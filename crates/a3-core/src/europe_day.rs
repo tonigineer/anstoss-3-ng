@@ -31,9 +31,10 @@
 //! A side the match marks as having given up loses (`FUN_006fbae3`, the
 //! sides' 0x80 at +0x13c/+0x330) — the replica's matches mark none.
 //!
-//! Left to the cups' other parts: the group tables (`FUN_00423ad2`), the
-//! next rounds' draws, the gates, TV money, prizes and ranking points
-//! (the rest of `FUN_00421d45`) and the results page (`FUN_0062dfa3`).
+//! Left to the cups' other parts: the next rounds' draws, the gates, TV
+//! money, prizes and ranking points (the rest of `FUN_00421d45`) and the
+//! results page (`FUN_0062dfa3`) but for its groups
+//! ([`crate::europe_groups`]).
 
 use crate::calendar::Calendar;
 use crate::europe_entry::{CHAMPIONS, UEFA_CUP, UEFA_TIES};
@@ -160,6 +161,9 @@ pub fn play_day(records: &mut Records, calendar: &Calendar, day: usize, random: 
             }
         }
     }
+    // Then the day's results page: the group tables and the draws
+    // (`FUN_0062dfa3`, [`crate::europe_groups::results_day`]).
+    crate::europe_groups::results_day(records, calendar.entry(0, day), random);
 }
 
 /// One game of a pairing as `FUN_004228a9` writes it: `first` and
@@ -223,8 +227,8 @@ mod tests {
 
     /// The new season's Champions League qualifiers, as the original drew
     /// them into `NewSeason000.an3`, play on their two days: every
-    /// pairing takes its first leg, then its second and a winner, and
-    /// nothing else of the object moves.
+    /// pairing takes its first leg, nothing else of the object moving,
+    /// then its second and a winner, and the groups are drawn.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn the_champions_leagues_qualifiers_play_their_two_legs() {
@@ -247,13 +251,13 @@ mod tests {
         assert!(ties(&ours).iter().all(|t| t[0] != 0 && t[4] != 0 && t[0xc] == 0), "drawn and unplayed");
         play_day(&mut ours, &data.calendar, days[0], &mut random);
         assert!(ties(&ours).iter().all(|t| t[0xc] == FIRST_PLAYED));
+        assert!(ours.block(CHAMPIONS).unwrap()[16 * PAIRING..] == before[16 * PAIRING..], "only the qualifiers moved");
         play_day(&mut ours, &data.calendar, days[1], &mut random);
         for t in ties(&ours) {
             assert_eq!(t[0xc] & !OVERTIME, SECOND_PLAYED);
             assert!(t[0xd] < 2);
         }
-        let after = ours.block(CHAMPIONS).unwrap();
-        assert_eq!(after[16 * PAIRING..], before[16 * PAIRING..], "only the qualifiers moved");
+        assert_eq!(ours.globals.europe_stage(), 1, "the return day draws the groups");
         assert!(ties(&ours).iter().any(|t| t[8] + t[0xa] != 0 || t[9] + t[0xb] != 0), "goals scored");
     }
 }

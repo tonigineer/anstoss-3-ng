@@ -843,6 +843,16 @@ const DRAW_CLEARED_AT: usize = 0x744;
 /// never builds; the stadium flag every played club's stadium drops after
 /// the draw, `FUN_0067516a`, and the results' notice, `FUN_0062df2a`, are
 /// left out.)
+/// A drawn club of the countries `FUN_0063f74a` names has its +0x744 put
+/// to nought.
+pub(crate) fn clear_drawn(records: &mut Records, country: u8, number: i16) {
+    if DRAW_CLEARED.contains(&country) && (0..records.countries.team_count(usize::from(country))).contains(&number) {
+        if let Some(t) = records.team_mut(u16::from(country), number as u16) {
+            t.put::<i32>(DRAW_CLEARED_AT, 0);
+        }
+    }
+}
+
 pub fn draw_uefa_qualifiers(records: &mut Records, random: &mut Random) {
     let Some(entrants) = records.block(ENTRANTS).map(<[u8]>::to_vec) else { return };
     let sides = 2 * UEFA_QUALIFIER_TIES;
