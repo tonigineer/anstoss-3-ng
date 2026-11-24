@@ -815,6 +815,124 @@ pub fn open_season(records: &mut Records, random: &mut Random) {
     records.globals.set_europe_stage(0);
 }
 
+/// The half week the UEFA cup's qualifiers are drawn on (`FUN_006da3a9`,
+/// `DAT_00b5cbd2 == 0xc`).
+pub const UEFA_DRAW_HALF_WEEK: u16 = 12;
+/// The qualifiers' ties, and the three the Intertoto's winners add.
+const UEFA_QUALIFIER_TIES: usize = 41;
+const INTERTOTO_WINNER_TIES: usize = 3;
+/// The Intertoto's last round, its first tie (the entrants' +0x4ca).
+const INTERTOTO_LAST: usize = 0x18;
+/// The countries whose drawn clubs have their +0x744 put to nought
+/// (`FUN_0063f74a`).
+const DRAW_CLEARED: [u8; 5] = [0xe, 0x10, 0x14, 0x1c, 0x3f];
+const DRAW_CLEARED_AT: usize = 0x744;
+
+/// The UEFA cup's qualifiers drawn (`FUN_0041fa24`, the twelfth half week):
+/// the 82 qualifier entrants paired in a drawn order into the first 41
+/// ties, then every side moved to a drawn place among them
+/// (`FUN_00411217(.., 1)` → `FUN_0041198e`: its two lists split by
+/// `FUN_0063f428`, which says 0 for every club, so the one list shuffled
+/// 82 times and swapped 256 times more, and `FUN_00411fc0` without the
+/// home rule). From the second season the Intertoto's last round's three
+/// winners make ties 41 to 43 (`FUN_00422a7c`), its losers leave Europe
+/// (`FUN_00422b35`, 0x4000 off), a human's winning club gains with the
+/// public, the fans, the media and the board (`FUN_0041fd02`), and the
+/// winners' countries count them. The UEFA round drawn last is then 0.
+/// (The losers' squads the original unloads, `FUN_00630044`, the replica
+/// never builds; the stadium flag every played club's stadium drops after
+/// the draw, `FUN_0067516a`, and the results' notice, `FUN_0062df2a`, are
+/// left out.)
+pub fn draw_uefa_qualifiers(records: &mut Records, random: &mut Random) {
+    let Some(entrants) = records.block(ENTRANTS).map(<[u8]>::to_vec) else { return };
+    let sides = 2 * UEFA_QUALIFIER_TIES;
+    let order = crate::cup_draw::order(sides, random);
+    let mut ties = vec![[0u8; 4]; sides];
+    for (k, side) in ties.iter_mut().enumerate() {
+        let at = UEFA_QUALIFIERS.at + 4 * order[k];
+        side.copy_from_slice(&entrants[at..at + 4]);
+    }
+    let mut perm: Vec<usize> = (0..sides).collect();
+    for k in 0..sides {
+        let j = random.below(sides as u32) as usize;
+        perm.swap(k, j);
+    }
+    for _ in 0..0x100 {
+        // The other list's two draws, of none (`FUN_0078a810(0)`).
+        let _ = (random.below(0), random.below(0));
+        let (a, b) = (random.below(sides as u32) as usize, random.below(sides as u32) as usize);
+        perm.swap(a, b);
+    }
+    for e in 0..sides - 1 {
+        let p = perm[e];
+        ties.swap(e, p);
+        if let Some(j) = (e..sides).find(|&j| perm[j] == e) {
+            perm[j] = p;
+        }
+    }
+    if let Some(b) = records.block_mut(UEFA_CUP) {
+        for (k, side) in ties.iter().enumerate() {
+            let at = UEFA_TIES + (k / 2) * PAIRING + 4 * (k % 2);
+            if let Some(s) = b.get_mut(at..at + 4) {
+                s.copy_from_slice(side);
+            }
+        }
+    }
+    if records.globals.seasons() > 1 {
+        let tie = |k: usize| -> [u8; PAIRING] {
+            let at = INTERTOTO_TIES + (INTERTOTO_LAST + k) * PAIRING;
+            entrants[at..at + PAIRING].try_into().unwrap()
+        };
+        for t in 0..INTERTOTO_WINNER_TIES {
+            let at = UEFA_TIES + (UEFA_QUALIFIER_TIES + t) * PAIRING;
+            for side in 0..2 {
+                let from = tie(2 * t + side);
+                let (winner, loser) = if from[0xd] == 0 { (0, 4) } else { (4, 0) };
+                let id: [u8; 4] = from[winner..winner + 4].try_into().unwrap();
+                if let Some(s) = records.block_mut(UEFA_CUP).and_then(|b| b.get_mut(at + 4 * side..at + 4 * side + 4)) {
+                    s.copy_from_slice(&id);
+                }
+                let team = |s: usize| (from[s], i16::from_le_bytes([from[s + 2], from[s + 3]]));
+                let (country, number) = team(winner);
+                if DRAW_CLEARED.contains(&country) && (0..records.countries.team_count(usize::from(country))).contains(&number) {
+                    if let Some(t) = records.team_mut(u16::from(country), number as u16) {
+                        t.put::<i32>(DRAW_CLEARED_AT, 0);
+                    }
+                }
+                let (country, number) = team(loser);
+                set_club_flags(records, country, number, 0, IN_EUROPE);
+            }
+            for side in 0..2 {
+                let from = tie(2 * t + side);
+                let s = if from[0xd] == 0 { 0 } else { 4 };
+                let (country, number) = (from[s], i16::from_le_bytes([from[s + 2], from[s + 3]]));
+                if crate::statistics::is_human(records, country, number) {
+                    crate::exhibition::move_standing(records, (country, number), [3, 6, 2], 5);
+                }
+            }
+            for side in 0..2 {
+                let from = tie(2 * t + side);
+                let country = if from[0xd] == 0 { from[0] } else { from[4] };
+                let at = COUNTRY_ENTRIES + usize::from(country);
+                records.globals.put::<u8>(at, records.globals.get::<u8>(at).wrapping_add(1));
+            }
+        }
+    }
+    records.globals.set_uefa_round(0);
+}
+
+/// A played country's club's season flags, `clear` off and `set` on
+/// (`FUN_0063e0d1`).
+fn set_club_flags(records: &mut Records, country: u8, team: i16, set: u16, clear: u16) {
+    if team == 200 || records.countries.kind(usize::from(country)) != 1 || team >= records.countries.team_count(usize::from(country)) {
+        return;
+    }
+    let Ok(number) = u16::try_from(team) else { return };
+    if let Some(t) = records.team_mut(u16::from(country), number) {
+        t.put::<u16>(0x110, (t.get::<u16>(0x110) & !clear) | set);
+    }
+}
+
 /// A played country's club takes a cup's flags (`FUN_0063e0d1`).
 fn flag_club(records: &mut Records, country: u8, team: i16, flags: u16) {
     if team == 200 || records.countries.kind(usize::from(country)) != 1 {
@@ -1089,5 +1207,81 @@ mod tests {
         for n in 0..usize::from(ours.globals.humans()) {
             assert_eq!(ours.managers[n].get::<i16>(0x11e), theirs.managers[n].get::<i16>(0x11e), "manager {n}'s nerves");
         }
+    }
+
+    /// The UEFA cup's qualifiers over the kept saves past their twelfth
+    /// half week, drawn again by the replica: the first 41 ties hold the 82
+    /// qualifier entrants as the original's, from the second season ties
+    /// 41 to 43 the Intertoto's last round's winners as the original's,
+    /// its losers out of Europe, every country's count of entrants as the
+    /// original's, and the UEFA round drawn last 0.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_uefa_cups_qualifiers_are_drawn_as_the_original() {
+        use a3_files::an3::Save;
+        let keeps = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"))
+            .parent()
+            .unwrap()
+            .join("saves-kept");
+        let mut later = 0;
+        for name in ["A", "A2", "Toni", "S2", "S2c", "S2late", "S2late3"] {
+            let load = || Records::from_save(Save::read(&keeps.join(format!("{name}.an3"))).unwrap()).unwrap();
+            let (mut ours, theirs) = (load(), load());
+            if theirs.globals.half_weeks() < UEFA_DRAW_HALF_WEEK || theirs.globals.uefa_round() < 0 {
+                continue;
+            }
+            let ties = UEFA_QUALIFIER_TIES + INTERTOTO_WINNER_TIES;
+            ours.block_mut(UEFA_CUP).unwrap()[UEFA_TIES..UEFA_TIES + ties * PAIRING].fill(0);
+            ours.globals.set_uefa_round(-1);
+            let entrants = theirs.block(ENTRANTS).unwrap().to_vec();
+            let second = theirs.globals.seasons() > 1;
+            let mut losers = Vec::new();
+            if second {
+                later += 1;
+                for k in 0..2 * INTERTOTO_WINNER_TIES {
+                    let at = INTERTOTO_TIES + (INTERTOTO_LAST + k) * PAIRING;
+                    let (w, l) = if entrants[at + 0xd] == 0 { (at, at + 4) } else { (at + 4, at) };
+                    let c = COUNTRY_ENTRIES + usize::from(entrants[w]);
+                    ours.globals.put::<u8>(c, ours.globals.get::<u8>(c) - 1);
+                    let (country, number) = (entrants[l], i16::from_le_bytes([entrants[l + 2], entrants[l + 3]]));
+                    set_club_flags(&mut ours, country, number, IN_EUROPE, 0);
+                    losers.push((country, number));
+                }
+            }
+            draw_uefa_qualifiers(&mut ours, &mut Random::new(7));
+            let (x, y) = (ours.block(UEFA_CUP).unwrap(), theirs.block(UEFA_CUP).unwrap());
+            let sides = |b: &[u8], from: usize, to: usize| {
+                let mut s: Vec<[u8; 4]> = (from..to)
+                    .flat_map(|k| [0, 4].map(|o| b[UEFA_TIES + k * PAIRING + o..][..4].try_into().unwrap()))
+                    .collect();
+                s.sort();
+                s
+            };
+            let mut listed: Vec<[u8; 4]> =
+                (0..2 * UEFA_QUALIFIER_TIES).map(|k| entrants[UEFA_QUALIFIERS.at + 4 * k..][..4].try_into().unwrap()).collect();
+            listed.sort();
+            assert_eq!(sides(x, 0, UEFA_QUALIFIER_TIES), listed, "{name}: the qualifiers' sides");
+            assert_eq!(sides(y, 0, UEFA_QUALIFIER_TIES), listed, "{name}: the original's qualifiers' sides");
+            assert_ne!(x[UEFA_TIES..UEFA_TIES + 8], y[UEFA_TIES..UEFA_TIES + 8], "{name}: a drawn order");
+            for k in UEFA_QUALIFIER_TIES..UEFA_QUALIFIER_TIES + INTERTOTO_WINNER_TIES {
+                let at = UEFA_TIES + k * PAIRING;
+                assert_eq!(x[at..at + 8], y[at..at + 8], "{name}: tie {k}");
+            }
+            if second {
+                assert!(x[UEFA_TIES + UEFA_QUALIFIER_TIES * PAIRING] != 0, "{name}: the Intertoto's winners");
+            }
+            for (country, number) in losers {
+                if let Ok(n) = u16::try_from(number) {
+                    if let Some(t) = ours.team(u16::from(country), n) {
+                        assert_eq!(t.get::<u16>(0x110) & IN_EUROPE, 0, "{name}: loser {country}/{number}");
+                    }
+                }
+            }
+            for k in 0..PLACE_COUNTRIES {
+                assert_eq!(ours.globals.get::<u8>(COUNTRY_ENTRIES + k), theirs.globals.get::<u8>(COUNTRY_ENTRIES + k), "{name}: country {k}'s entries");
+            }
+            assert_eq!(ours.globals.uefa_round(), 0, "{name}");
+        }
+        assert!(later > 0, "no second season's save past the draw among the saves");
     }
 }

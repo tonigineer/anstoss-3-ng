@@ -536,6 +536,11 @@ pub fn half_week(records: &mut Records, today: i32, random: &mut Random) -> Opti
     // nothing (`FUN_006da3a9`).
     let fresh = count > records.globals.half_weeks();
     records.globals.set_half_weeks(count);
+    // The twelfth draws the UEFA cup's qualifiers
+    // ([`crate::europe_entry::draw_uefa_qualifiers`]).
+    if fresh && count == crate::europe_entry::UEFA_DRAW_HALF_WEEK {
+        crate::europe_entry::draw_uefa_qualifiers(records, random);
+    }
     // Every second half week the betting shop redraws its quotas and
     // settles the matchday just behind (`FUN_0078107b`, `FUN_007811c5`).
     if fresh && count % 2 == 0 {
