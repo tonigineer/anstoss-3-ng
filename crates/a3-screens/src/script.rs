@@ -13224,4 +13224,65 @@ mod tests {
         let Some(runner) = on_save(&game, "A", &format!("{then}\nnow ok\nuntil day 67")) else { return };
         assert_eq!(runner.host.state().season.as_ref().unwrap().day, 67, "{}", runner.log.join("\n"));
     }
+
+    /// Walking on from A to day 66, a European return day, the cup
+    /// results open on the European cups alone, before any national cup
+    /// (`FUN_0062dfa3`), on the European picture: the Champions League's
+    /// first group stage in two halves, "(1)" and "(2)" beside the bar,
+    /// each group under "Gruppe %i:" in blue across the row, its two
+    /// days' games, an empty line and its table in its own columns, then
+    /// the UEFA cup's 41 qualifiers with their countries' letters. OK
+    /// turns to the UEFA cup's first round drawn, its 48 ties with no
+    /// legs.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_european_cups_show_on_the_cup_results() {
+        let game = game();
+        let play = "on 427 ok\non 218 click bar 0\non 147 click bar 18\non 302 click bar 18\non 384 press 4741\n\
+                    on 308 choose 4095 0\non 96 ok\non 93 press 1943\non 499 ok\non 41 ok\non 332 ok\non 269 ok\n\
+                    on 2 wait\non 381 wait\non 25 ok\non 270 ok\non 51 ok\non 200 ok\nuntil dialog 161";
+        let dialog = &game.dialogs[&161];
+        let list = control(dialog, 2763).unwrap();
+        let bar = control(dialog, 4778).unwrap();
+        type Row = (String, Option<[u8; 3]>, bool, bool);
+        let shown = |more: &str| -> Option<(String, String, Vec<Row>, (i32, i32), bool, usize)> {
+            let runner = on_save(&game, "A", &format!("{play}\n{more}"))?;
+            let view = runner.host.view();
+            let text = |id: u16| view.text(control(dialog, id).unwrap()).to_owned();
+            let l = view.list(list).unwrap();
+            let rows = (0..l.rows.len())
+                .map(|i| (l.rows[i].clone(), l.inks[i], l.spans[i], l.row_columns[i].is_some()))
+                .collect();
+            let range = view.value(bar).unwrap().range;
+            let picture = !view.controls[control(dialog, 9949).unwrap()].hidden;
+            assert_eq!(runner.host.state().season.as_ref().unwrap().day, 66);
+            Some((text(9924), text(5656), rows, range, picture, seen(&runner, 161)))
+        };
+        let Some((caption, cup, rows, range, picture, opened)) = shown("") else { return };
+        assert_eq!(caption, "ANSTOSS 3 - Ergebnisse Gruppenspiele Champions League");
+        assert_eq!((cup.as_str(), range, picture, opened), ("Champions League (1)", (0, 2), true, 1));
+        let blue = Some([0, 0, 255]);
+        assert_eq!(rows[0], ("Gruppe 1:".into(), blue, true, false));
+        let games = rows.iter().take_while(|r| !r.0.is_empty()).count() - 1;
+        assert_eq!(games, 4, "two days of two games");
+        assert!(rows[1].0.starts_with("FC Barcelona (ESP)\t- FC Basel (SUI)\t"));
+        let table = &rows[games + 2..games + 6];
+        assert!(table.iter().all(|r| r.3 && !r.2));
+        assert!(table[0].0.starts_with("1.\t") && table[3].0.starts_with("4.\t"));
+        assert_eq!(rows[games + 6].0, "");
+        assert_eq!(rows.iter().filter(|r| r.2).count(), 4, "groups 1 to 4");
+        let Some((_, cup, rows, ..)) = shown("now slide 4778 1") else { return };
+        assert_eq!((cup.as_str(), rows[0].0.as_str()), ("Champions League (2)", "Gruppe 5:"));
+        let Some((caption, cup, rows, ..)) = shown("now slide 4778 2") else { return };
+        assert_eq!((caption.as_str(), cup.as_str()), ("ANSTOSS 3 - Ergebnisse Qualifikation Europa League", "Europa League"));
+        assert_eq!(rows.len(), 41);
+        assert!(rows[0].0.starts_with("Caernarfon Town (WAL)\t- Bohemian FC Dublin (IRL)\t"));
+        let legs = |r: &Row| [3, 5].map(|n| r.0.split('\t').nth(n).is_some_and(|c| c.starts_with(':')));
+        assert!(rows.iter().all(|r| r.0.matches('\t').count() == 6 && legs(r) == [true, true]), "both legs played");
+        // OK: the UEFA cup's first round drawn.
+        let Some((caption, cup, rows, range, ..)) = shown("now press 2762") else { return };
+        assert_eq!((caption.as_str(), cup.as_str(), range), ("ANSTOSS 3 - Auslosung Runde 1 Europa League", "Europa League", (0, 0)));
+        assert_eq!(rows.len(), 48);
+        assert!(rows.iter().all(|r| r.0.ends_with(")\t\t\t\t\t")));
+    }
 }

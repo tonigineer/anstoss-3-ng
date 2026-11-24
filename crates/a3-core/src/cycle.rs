@@ -489,8 +489,8 @@ pub enum Args {
     /// The nations offering a human their team at an even year's turn,
     /// each with its first terms (dialog 356's rows).
     NationalOffers { terms: [crate::national::Terms; crate::national::OFFERS_MOST], count: u8 },
-    /// The day's national cups for the cup results (the block at
-    /// `0xa3b488`).
+    /// The day's national or European cups for the cup results (the
+    /// block at `0xa3b488`).
     CupResults(crate::cup_results::CupDay),
     /// A day's event for its window (the block at `0xa2f6d8`).
     Event(crate::event_text::Posted),
@@ -1410,6 +1410,7 @@ impl Cycle {
                 let mut reported = Vec::new();
                 let mut controls = Vec::new();
                 let mut cups = None;
+                let mut european_cups = None;
                 let mut news = Vec::new();
                 let mut news_controls = Vec::new();
                 let mut fine_questions = Vec::new();
@@ -1516,8 +1517,11 @@ impl Cycle {
                         // The doping controls of the humans' clubs
                         // (event 0xcb each, `FUN_005dae5f`).
                         controls = played.controls.clone();
-                        // The day's cup rounds, their next drawn
-                        // (`FUN_0062eac3`, event 0xc9).
+                        // The day's European rounds and those drawn
+                        // behind them on a page of their own
+                        // (`FUN_0062dfa3`, its own event 0xc9), then the
+                        // national cups' (`FUN_0062eac3`).
+                        european_cups = crate::cup_results::europe(records, &self.data.calendar, season.day);
                         cups = crate::cup_results::day(records, &self.data.calendar, season.day);
                         // The play-offs of the relegation stand up on
                         // a league's last matchday (the same
@@ -1616,7 +1620,11 @@ impl Cycle {
                     let count = tables.len() as u8;
                     self.ask(Request::with(TABLES_AFTER, Args::Tables { leagues, count }))?;
                 }
-                // The cup results behind it (event 0xc9, `FUN_0052b2bf`).
+                // The cup results behind it (event 0xc9, `FUN_0052b2bf`),
+                // the European cups' first.
+                if let Some(cups) = european_cups {
+                    self.ask(Request::with(CUP_RESULTS, Args::CupResults(cups)))?;
+                }
                 if let Some(cups) = cups {
                     self.ask(Request::with(CUP_RESULTS, Args::CupResults(cups)))?;
                 }

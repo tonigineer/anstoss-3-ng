@@ -4516,7 +4516,7 @@ fn pairings(cup: Option<&[u8]>, round: i16) -> Vec<CupPairing> {
 
 /// One pairing's 0xe bytes: the two clubs by country and number, the
 /// legs' goals where they were played, and how it was decided.
-fn pairing(p: &[u8]) -> CupPairing {
+pub(crate) fn pairing(p: &[u8]) -> CupPairing {
     CupPairing {
         home_country: p[0],
         home: i16::from_le_bytes([p[2], p[3]]),

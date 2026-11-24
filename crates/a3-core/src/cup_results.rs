@@ -18,17 +18,27 @@
 //! opens it with "Pokalergebnisse" on (byte 9 of the options,
 //! `DAT_00b5d145`).
 //!
+//! Before it `FUN_0062dfa3` does the same for the European cups
+//! ([`europe`]), from the first calendar row's code: it empties the
+//! block, notes the rounds a European day played and drew, and posts the
+//! event itself, so their page opens on its own, before the national
+//! cups'.
+//!
 //! Left out: the league cup (0x01), the supercup (0x30) and the
 //! relegation games (0x10, `FUN_0062e9b7`; the set-up `FUN_0062e8fb`
 //! they share the row with stands for country 0x18 in [`crate::promotion`])
-//! on the same row, the European cups (`FUN_0062dfa3`) and the internationals
-//! (`FUN_0062f34f`), which fill the other parts of the block and open the
-//! dialog by the same event; and the cup's prize and bonus dialogs the
-//! entries behind it (`0xa3b4f8`, `FUN_0077d510`) open after it.
+//! on the same row, the European supercup's and the club world cup's days
+//! (0x60000000 and 0x70000000 on the first row, `0xa3b4ae` and
+//! `0xa3b4b0`), the internationals (`FUN_0062f34f`), which fill the other
+//! parts of the block and open the dialog by the same event; and the
+//! cup's prize and bonus dialogs the entries behind it (`0xa3b4f8`,
+//! `FUN_0077d510`) open after it.
 
 use crate::calendar::Calendar;
+use crate::europe_entry::{CHAMPIONS, ENTRANTS, INTERTOTO_TIES, UEFA_CUP, UEFA_TIES};
 use crate::opponent::{CUPS_AT, PAIRING, PAIRINGS, cup_pairings};
 use crate::records::Records;
+use crate::statistics::{CupPairing, pairing};
 
 /// The block's slots: one a played country, by its slot.
 pub const SLOTS: usize = 5;
@@ -51,28 +61,216 @@ const NORMAL_PREPARATION: u8 = 5;
 /// `0xb5d13c` (`DAT_00b5d145`).
 const SWITCH: usize = 0x09;
 
-/// The national cups' part of the day's block, by slot: the round played
+/// The day's block: the national cups' part by slot, the round played
 /// today (`0xa3b490`, the results page) and the round drawn behind it
-/// (`0xa3b4c4`, the draw page), −1 where none.
+/// (`0xa3b4c4`, the draw page); and the European cups', each its round
+/// played and drawn: the Champions League (`0xa3b488`, `0xa3b4bc`), the
+/// UEFA cup (`0xa3b48c`, `0xa3b4c0`) and the Intertoto (`0xa3b48e`,
+/// `0xa3b4c2`). −1 where none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CupDay {
     pub results: [i16; SLOTS],
     pub draws: [i16; SLOTS],
+    pub champions: [i16; 2],
+    pub uefa: [i16; 2],
+    pub intertoto: [i16; 2],
 }
 
 impl Default for CupDay {
     fn default() -> Self {
-        Self { results: [-1; SLOTS], draws: [-1; SLOTS] }
+        Self { results: [-1; SLOTS], draws: [-1; SLOTS], champions: [-1; 2], uefa: [-1; 2], intertoto: [-1; 2] }
     }
 }
 
 impl CupDay {
-    /// Whether the page holds a round (`FUN_0052c679`'s and OK's tests,
-    /// of the national cups' part).
+    /// Whether the page holds a round (`FUN_0052c679`'s and OK's tests).
     pub fn any(&self, draw: bool) -> bool {
         let page = if draw { &self.draws } else { &self.results };
-        page.iter().any(|&r| r >= 0)
+        page.iter().any(|&r| r >= 0) || self.european(draw)
     }
+
+    /// Whether the page holds a European round: then the dialog takes
+    /// its European picture (`FUN_0052c679`).
+    pub fn european(&self, draw: bool) -> bool {
+        let at = usize::from(draw);
+        [self.champions, self.uefa, self.intertoto].iter().any(|p| p[at] >= 0)
+    }
+}
+
+/// The first row's European day (either leg) and the return leg's bit
+/// with it, the Intertoto's day (`FUN_0062dfa3`).
+const EUROPEAN: u32 = 0x5000_0000;
+const EUROPEAN_RETURN: u32 = 0xd000_0000;
+const LEG_KIND: u32 = 0xff00_0000;
+const INTERTOTO: u32 = 0x2000_0000;
+/// The Intertoto plays from the second season on (`DAT_00b5cbc8`).
+const INTERTOTO_FROM: u16 = 2;
+
+/// The European cups' part of the day's block as `FUN_0062dfa3` notes
+/// it, once the day's games are played and drawn
+/// ([`crate::europe_day::play_day`]); `None` where the dialog does not
+/// open. A European day's code (the low six bits) names the round each
+/// cup played: the Champions League's qualifiers on 0–1, its first group
+/// stage on 2–7 with the UEFA cup's qualifiers, first and second rounds
+/// two days each, the second stage on 8–13 with the UEFA cup's third
+/// round and last sixteen, both cups' quarter- and semi-finals on 14–17,
+/// the UEFA final on 0x16, the Champions League's on 0x18. A return day
+/// notes the rounds it drew behind it; the Intertoto's days 1–6 its
+/// rounds, two days each, the return days 2 and 4 the next drawn.
+pub fn europe(records: &Records, calendar: &Calendar, day: usize) -> Option<CupDay> {
+    let code = calendar.entry(0, day);
+    let round = (code & ROUND) as i16;
+    let mut noted = CupDay::default();
+    let intertoto = records.globals.seasons() >= INTERTOTO_FROM;
+    if code & KIND == EUROPEAN {
+        let (champions, uefa) = match round {
+            0 | 1 => (0, -1),
+            2..=7 => (1, round / 2 - 1),
+            8 | 9 => (2, 3),
+            10 | 11 => (2, -1),
+            12 | 13 => (2, 4),
+            14 | 15 => (5, 5),
+            16 | 17 => (6, 6),
+            0x16 => (-1, 7),
+            0x18 => (7, -1),
+            _ => (-1, -1),
+        };
+        noted.champions[0] = champions;
+        noted.uefa[0] = uefa;
+    } else if code & KIND == INTERTOTO && (1..7).contains(&round) && intertoto {
+        noted.intertoto[0] = (round - 1) / 2;
+    }
+    if code & LEG_KIND == EUROPEAN_RETURN {
+        let (champions, uefa) = match round {
+            1 => (1, -1),
+            3 => (-1, 1),
+            5 => (-1, 2),
+            7 => (2, 3),
+            9 => (-1, 4),
+            0xd | 0xf => (round / 2 - 1, round / 2 - 1),
+            0x11 => (7, 7),
+            _ => (-1, -1),
+        };
+        noted.champions[1] = champions;
+        noted.uefa[1] = uefa;
+    } else if code & KIND == INTERTOTO && intertoto && (round == 2 || round == 4) {
+        noted.intertoto[1] = round / 2;
+    }
+    let globals = &records.globals;
+    let shown = day >= SHOWN_FROM || globals.preparation() == NORMAL_PREPARATION;
+    ((noted.any(false) || noted.any(true)) && shown && globals.game_options()[SWITCH] == 1).then_some(noted)
+}
+
+/// The Champions League's rounds' first pairings (`FUN_0041e4f4`, the
+/// object's +0xf48 … +0xf58): the qualifiers from 0, the group stages',
+/// the quarter-finals', the semi-finals' and the final's; behind the
+/// final its own number and one.
+fn champions_start(cl: &[u8], round: i16) -> usize {
+    let at = |field: usize| long(cl, field - 0x20);
+    match round {
+        0 => 0,
+        1 => at(0xf48),
+        2 | 4 => at(0xf4c),
+        5 => at(0xf50),
+        6 => at(0xf54),
+        8 => at(0xf58) + 1,
+        _ => at(0xf58),
+    }
+}
+
+fn long(b: &[u8], at: usize) -> usize {
+    b.get(at..at + 4).map_or(0, |w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]) as usize)
+}
+
+fn pairings_in(b: Option<&[u8]>, first: usize, from: usize, to: usize) -> Vec<CupPairing> {
+    let Some(b) = b else { return Vec::new() };
+    (from..to).filter_map(|q| b.get(first + q * PAIRING..first + (q + 1) * PAIRING)).map(pairing).collect()
+}
+
+/// A knock-out round of the Champions League as its page lists it
+/// (`FUN_0052de26`): its pairings from the round's first to the next's.
+pub fn champions_round(records: &Records, round: i16) -> Vec<CupPairing> {
+    let cl = records.block(CHAMPIONS);
+    let Some(b) = cl else { return Vec::new() };
+    pairings_in(cl, 0, champions_start(b, round), champions_start(b, round + 1))
+}
+
+/// A row of a group's table (0x14 bytes, [`crate::europe_groups`]): the
+/// club, its games, points, goals for and against.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GroupRow {
+    pub country: u8,
+    pub number: i16,
+    pub games: i16,
+    pub points: i16,
+    pub goals: (i16, i16),
+}
+
+/// A group as its page shows it (`FUN_0052d806`): its games, each match
+/// day's two in order, and its table.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Group {
+    pub games: Vec<CupPairing>,
+    pub table: [GroupRow; 4],
+}
+
+/// The groups `groups` of a group stage (1 or 2: eight groups or four):
+/// a group's games on match day d at the stage's first game + 2·g +
+/// 2·d·(groups), two a day over six days; its table at 0xb62 or 0xde2,
+/// 0x50 a group.
+pub fn champions_groups(records: &Records, stage: i16, groups: std::ops::Range<usize>) -> Vec<Group> {
+    let Some(b) = records.block(CHAMPIONS) else { return Vec::new() };
+    let (count, tables, first) = if stage == 1 { (8, 0xb62, 0xf48) } else { (4, 0xde2, 0xf4c) };
+    let first = long(b, first - 0x20);
+    let word = |at: usize| b.get(at..at + 2).map_or(0, |w| i16::from_le_bytes([w[0], w[1]]));
+    groups
+        .map(|g| {
+            let games = (0..6)
+                .flat_map(|d| (0..2).map(move |k| first + g * 2 + d * count * 2 + k))
+                .filter_map(|q| b.get(q * PAIRING..(q + 1) * PAIRING))
+                .map(pairing)
+                .collect();
+            let mut table = [GroupRow::default(); 4];
+            for (slot, row) in table.iter_mut().enumerate() {
+                let at = tables + g * 0x50 + slot * 0x14;
+                *row = GroupRow {
+                    number: word(at),
+                    country: word(at + 2) as u8,
+                    games: word(at + 6),
+                    points: word(at + 8),
+                    goals: (word(at + 0xa), word(at + 0xc)),
+                };
+            }
+            Group { games, table }
+        })
+        .collect()
+}
+
+/// The UEFA cup's qualifiers, 41 pairings — 44 from the second season,
+/// with the Intertoto's winners —, its final one, every other round its
+/// pairings to the next round's first (`FUN_0052e719`, the starts at the
+/// object's +0x20).
+pub fn uefa_round(records: &Records, round: i16) -> Vec<CupPairing> {
+    let cup = records.block(UEFA_CUP);
+    let Some(b) = cup else { return Vec::new() };
+    let Ok(r) = usize::try_from(round) else { return Vec::new() };
+    let from = long(b, 4 * r);
+    let count = match r {
+        0 if records.globals.seasons() >= INTERTOTO_FROM => 44,
+        0 => 41,
+        7 => 1,
+        _ => long(b, 4 * (r + 1)).saturating_sub(from),
+    };
+    pairings_in(cup, UEFA_TIES, from, from + count)
+}
+
+/// The Intertoto's rounds' pairings (`0x87724c`: 12, 12 and 6, from
+/// 0x8e8172 on, `FUN_0052e958`).
+const INTERTOTO_STARTS: [usize; 4] = [0, 12, 24, 30];
+
+pub fn intertoto_round(records: &Records, round: i16) -> Vec<CupPairing> {
+    let Some(r) = usize::try_from(round).ok().filter(|&r| r + 1 < INTERTOTO_STARTS.len()) else { return Vec::new() };
+    pairings_in(records.block(ENTRANTS), INTERTOTO_TIES, INTERTOTO_STARTS[r], INTERTOTO_STARTS[r + 1])
 }
 
 /// The day's national cups as `FUN_0062eac3` notes them, once the day's
@@ -136,6 +334,10 @@ mod tests {
         assert!(day.any(false) && !day.any(true));
         day.draws[0] = 2;
         assert!(day.any(true));
+        // A European round alone holds a page too, and takes the picture.
+        let mut day = CupDay::default();
+        day.uefa[1] = 1;
+        assert!(day.any(true) && day.european(true) && !day.any(false) && !day.european(false));
     }
 
     #[test]

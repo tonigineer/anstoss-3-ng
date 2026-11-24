@@ -13,21 +13,34 @@
 //! and "n.V." or "n.E." (`FUN_0052e430`), red where a human's club plays
 //! (`FUN_0052c252`). The day's cups are [`a3_core::cup_results`].
 //!
+//! The European cups come first on the list: the Champions League by its
+//! name — twice, "(1)" and "(2)", in the first group stage, its groups
+//! A–D and E–H —, the UEFA cup by its name, then "UI-Cup". A cup's page
+//! (`FUN_0052de26`, `FUN_0052e719`, `FUN_0052e958`) names the title, the
+//! round and the cup in the caption and lists its ties as the national
+//! cup's with the clubs' countries' letters for their leagues, red with a
+//! human's club, blue with one of a played country's (`FUN_0052c2a6`); a
+//! group stage (`FUN_0052d806`) lists each group under "Gruppe %i:" in
+//! blue, its games played, and below them its table, rank, club,
+//! games, points, goal difference and goals. With any European round on
+//! it the dialog takes the European picture (`FUN_0052c679`).
+//!
 //! Not built: the draw's animation the draw page opens for each cup once
 //! with the graphic option on (dialog 338, `CDiAuslosung`, `DAT_00b5d149`),
-//! and the other competitions the original lists before and after the
-//! national cups.
+//! and the other competitions the original lists after the national
+//! cups, and the European supercup's and club world cup's pages.
 
 use std::collections::HashMap;
 
-use a3_core::cup_results::{CupDay, FINAL_ROUND, SLOTS};
+use a3_core::cup_results::{self as cups, CupDay, FINAL_ROUND, Group, SLOTS};
 use a3_core::records::Records;
 use a3_core::statistics::{self, CupPairing};
-use a3_files::rch::Dialog;
+use a3_files::rch::{Align, Dialog};
 
 use super::discipline::CAPTION_ID;
 use super::youth_tables::set_columns;
 use super::{Args, Cx, Outcome, Reply, Screen, control, mark_inert, set};
+use crate::controls::bitmap::Picture;
 use crate::controls::slider;
 use crate::game::Game;
 use crate::pointer::Target;
@@ -75,32 +88,95 @@ const PAIR_LEFT: f32 = 50.0;
 const OWN_INK: [u8; 3] = [255, 0, 0];
 const PAIR_INK: [u8; 3] = [0, 0, 255];
 
+/// The European cups' rounds by their number on the Champions League's
+/// page (`0x8862c0`, the draw's `0x8862ec` the same) and the UEFA cup's
+/// (`0x88631c`, its third round "Runde 2" as well); the Intertoto's page
+/// names only "UI-Cup".
+const CHAMPIONS_ROUNDS: [u16; 8] = [0xb44, 0xb4b, 0xb4b, 0xb4b, 0xb4b, 0xb48, 0xb49, 0xb4a];
+const UEFA_ROUNDS: [u16; 8] = [0xb44, 0xb45, 0xb46, 0xb46, 0xb47, 0xb48, 0xb49, 0xb4a];
+const INTERTOTO: u16 = 0xb55;
+const INTERTOTO_LABEL: u16 = 0x610;
+/// "Gruppe %i:", a group's line over its games.
+const GROUP: u16 = 0xc44;
+/// A group's table rows' own columns (`0x8861f8`): the rank centred in
+/// twenty pixels, the club, games and points right in thirty, the goal
+/// difference and the goals for right in twenty, the goals against.
+const TABLE_COLUMNS: [(u16, u16); 7] =
+    [(0x402d, 0x14), (0x46, 0), (0x80dc, 0x1e), (0x80fa, 0x1e), (0x8118, 0x14), (0x812c, 0x14), (0x140, 0)];
+/// A played country's club blue.
+const PLAYED_INK: [u8; 3] = [0, 0, 255];
+/// The dialog's picture with a European round on it (`FUN_007a12fc(0xa8b)`),
+/// over the whole screen.
+const EUROPEAN_PICTURE: u16 = 0xa8b;
+const BACKDROP: u16 = 9949;
+
 /// The dialog keeps its title to itself; the caption bar takes it.
 pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
     let Some(dialog) = dialogs.get_mut(&CUP_RESULTS) else { return };
     let caption = super::caption(dialog.frame, CAPTION_ID, dialog.title.clone());
     dialog.controls.insert(0, caption);
+    let whole = a3_files::rch::Control {
+        kind: a3_files::rch::Kind::Bitmap,
+        rect: bevy_math::Rect::new(0.0, 0.0, 640.0, 480.0),
+        align: Align::Left,
+        text: String::new(),
+        id: Some(BACKDROP),
+        font: a3_files::rch::PLAIN_FONT,
+        ink: [0; 3],
+    };
+    dialog.controls.insert(0, whole);
 }
+
+/// A cup on the page's list (+0x101c): the Champions League (kind 1)
+/// with which half of its first stage's groups, the UEFA cup (3), the
+/// Intertoto (4), a national cup by its slot (100 on).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Entry {
+    Champions(usize),
+    Uefa,
+    Intertoto,
+    National(usize),
+}
+
+/// The list holds five cups at most.
+const ENTRIES: usize = 5;
 
 #[derive(Default)]
 pub struct CupResults {
     day: CupDay,
     /// The draw's page (+0xf94), else the results'.
     draw: bool,
-    /// The page's cups by their slots (+0x101c, kinds 100 on).
-    cups: Vec<usize>,
+    /// The page's cups (+0x101c).
+    cups: Vec<Entry>,
     /// The page's title (+0x1010), which a final overwrites.
     title: u16,
 }
 
 impl CupResults {
-    /// The page (`FUN_0052c84e`): its cups by slot, the bar over them,
-    /// the first shown.
+    /// The page (`FUN_0052c84e`): its cups, the European ones first, the
+    /// bar over them, the first shown.
     fn fill(&mut self, cx: &Cx, view: &mut View) {
         let dialog = cx.dialog;
         self.title = if self.draw { DRAW_TITLE } else { RESULTS_TITLE };
+        let at = usize::from(self.draw);
         let rounds = if self.draw { &self.day.draws } else { &self.day.results };
-        self.cups = (0..SLOTS).filter(|&s| rounds[s] >= 0).collect();
+        self.cups.clear();
+        match self.day.champions[at] {
+            1 => self.cups.extend([Entry::Champions(1), Entry::Champions(2)]),
+            r if r >= 0 => self.cups.push(Entry::Champions(1)),
+            _ => {}
+        }
+        if self.day.uefa[at] >= 0 {
+            self.cups.push(Entry::Uefa);
+        }
+        if self.cups.len() < ENTRIES && self.day.intertoto[at] >= 0 {
+            self.cups.push(Entry::Intertoto);
+        }
+        for s in 0..SLOTS {
+            if self.cups.len() < ENTRIES && rounds[s] >= 0 {
+                self.cups.push(Entry::National(s));
+            }
+        }
         if let Some(c) = control(dialog, BAR) {
             let n = self.cups.len() as i32;
             let handle = slider::handle_for(&dialog.controls[c], n);
@@ -116,9 +192,13 @@ impl CupResults {
 
     /// The bar's cup: its name beside the bar, its round in the list.
     fn show(&mut self, cx: &Cx, view: &mut View, at: usize) {
+        let Some(&entry) = self.cups.get(at) else { return };
+        let Entry::National(slot) = entry else {
+            self.show_european(cx, view, entry);
+            return;
+        };
         let (game, dialog) = (cx.game, cx.dialog);
         let Some(records) = cx.state.records.as_ref() else { return };
-        let Some(&slot) = self.cups.get(at) else { return };
         // The slot's country (`DAT_00ae5d8e`, from the main one's).
         let country = usize::try_from(records.countries.slot_country(slot + 1)).unwrap_or(0);
         let letters = game.world.nation_codes.get(country).cloned().unwrap_or_default();
@@ -141,6 +221,7 @@ impl CupResults {
         let (rows, inks, spans) = rows(game, records, slot, country, round);
         if let Some(list) = view.list_mut(c) {
             list.span_left = spans.iter().map(|&s| if s { PAIR_LEFT } else { 0.0 }).collect();
+            list.row_columns.clear();
             list.rows = rows;
             list.inks = inks;
             list.spans = spans;
@@ -148,6 +229,177 @@ impl CupResults {
             list.scroll = 0;
         }
     }
+}
+
+impl CupResults {
+    /// A European cup's round (`FUN_0052de26`, `FUN_0052e719`,
+    /// `FUN_0052e958`): its name beside the bar, the title, the round and
+    /// the cup in the caption, its ties or groups in the list.
+    fn show_european(&self, cx: &Cx, view: &mut View, entry: Entry) {
+        let (game, dialog) = (cx.game, cx.dialog);
+        let Some(records) = cx.state.records.as_ref() else { return };
+        let at = usize::from(self.draw);
+        let [champions, uefa] = records.countries.cup_names();
+        let round_name = |names: &[u16; 8], round: i16| {
+            usize::try_from(round).ok().and_then(|r| names.get(r)).map_or("", |&t| game.text(t))
+        };
+        let title = game.text(self.title);
+        let (label, caption, lines) = match entry {
+            Entry::Champions(half) => {
+                let round = self.day.champions[at];
+                let label = if round == 1 { format!("{champions} ({half})") } else { champions.clone() };
+                let caption = format!("{title} {} {champions}", round_name(&CHAMPIONS_ROUNDS, round));
+                let lines = match round {
+                    1 => groups(game, records, &cups::champions_groups(records, 1, (half - 1) * 4..half * 4), (half - 1) * 4),
+                    2 => groups(game, records, &cups::champions_groups(records, 2, 0..4), 0),
+                    _ => ties(game, records, &cups::champions_round(records, round)),
+                };
+                (label, caption, lines)
+            }
+            Entry::Uefa => {
+                let round = self.day.uefa[at];
+                let caption = format!("{title} {} {uefa}", round_name(&UEFA_ROUNDS, round));
+                (uefa.clone(), caption, ties(game, records, &cups::uefa_round(records, round)))
+            }
+            _ => {
+                let round = self.day.intertoto[at];
+                let caption = format!("{title} {}", game.text(INTERTOTO));
+                let label = game.text(INTERTOTO_LABEL).to_owned();
+                (label, caption, ties(game, records, &cups::intertoto_round(records, round)))
+            }
+        };
+        set(view, dialog, CUP_NAME, label);
+        set(view, dialog, CAPTION_ID, caption);
+        let Some(c) = control(dialog, LIST) else { return };
+        set_columns(view, c, &COLUMNS);
+        if let Some(list) = view.list_mut(c) {
+            list.span_left = lines.iter().map(|_| 0.0).collect();
+            list.spans = lines.iter().map(|l| l.kind == Line::Span).collect();
+            list.row_columns = lines.iter().map(|l| (l.kind == Line::Table).then(table_columns)).collect();
+            list.inks = lines.iter().map(|l| l.ink).collect();
+            list.rows = lines.into_iter().map(|l| l.text).collect();
+            list.selected = None;
+            list.scroll = 0;
+        }
+    }
+}
+
+/// How a European page's line is set: in the list's columns, as one
+/// across the row from its left edge (a group's name, `0x886278`), or
+/// in a table row's own (`0x8861f8`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Line {
+    Columns,
+    Span,
+    Table,
+}
+
+struct Shown {
+    text: String,
+    ink: Option<[u8; 3]>,
+    kind: Line,
+}
+
+fn table_columns() -> (Vec<f32>, Vec<Option<(Align, f32)>>) {
+    let tabs = TABLE_COLUMNS.iter().map(|&(x, _)| f32::from(x & 0x3fff)).collect();
+    let aligns = TABLE_COLUMNS
+        .iter()
+        .map(|&(x, w)| match x & 0xc000 {
+            0x4000 => Some((Align::Centre, f32::from(w))),
+            0x8000 => Some((Align::Right, f32::from(w))),
+            _ => None,
+        })
+        .collect();
+    (tabs, aligns)
+}
+
+/// A club's ink: red a human's (`FUN_00677428`), blue a played
+/// country's (`FUN_00676c03`), else the list's.
+fn ink(records: &Records, sides: &[(u8, i16)]) -> Option<[u8; 3]> {
+    let human = |&(c, n): &(u8, i16)| {
+        u16::try_from(n).ok().and_then(|n| records.team(c.into(), n)).is_some_and(|t| t.human() > 0)
+    };
+    let globals = &records.globals;
+    let more = usize::try_from(globals.more_count()).unwrap_or(0).min(globals.more_countries().len());
+    let played = |&(c, _): &(u8, i16)| {
+        let c = i16::from(c);
+        globals.main_country() == c || globals.more_countries()[..more].contains(&c)
+    };
+    if sides.iter().any(human) {
+        Some(OWN_INK)
+    } else if sides.iter().any(played) {
+        Some(PLAYED_INK)
+    } else {
+        None
+    }
+}
+
+fn letters(game: &Game, country: u8) -> String {
+    game.world.nation_codes.get(usize::from(country)).cloned().unwrap_or_default()
+}
+
+/// A European tie as `FUN_0052e26e` writes it: "%s (%s)\t- %s (%s)\t%s\t%s\t%s",
+/// each club with its country's letters, each leg "%d\t:%d" where it
+/// stands, else a tab, and "n.E." or "n.V." (`FUN_00531906`).
+fn ties(game: &Game, records: &Records, pairings: &[CupPairing]) -> Vec<Shown> {
+    let leg = |leg: Option<(u8, u8)>| leg.map_or_else(|| "\t".to_owned(), |(a, b)| format!("{a}\t:{b}"));
+    pairings
+        .iter()
+        .map(|p| {
+            let note = if p.penalties {
+                game.text(PENALTIES)
+            } else if p.extra_time {
+                game.text(EXTRA_TIME)
+            } else {
+                ""
+            };
+            let text = format!(
+                "{} ({})\t- {} ({})\t{}\t{}\t{note}",
+                game.club_name(Some(records), p.home_country, p.home),
+                letters(game, p.home_country),
+                game.club_name(Some(records), p.away_country, p.away),
+                letters(game, p.away_country),
+                leg(p.first),
+                leg(p.second)
+            );
+            let ink = ink(records, &[(p.home_country, p.home), (p.away_country, p.away)]);
+            Shown { text, ink, kind: Line::Columns }
+        })
+        .collect()
+}
+
+/// A group stage's groups as `FUN_0052d806` lists them: "Gruppe %i:" in
+/// blue, the games played ("%s (%s)\t- %s (%s)\t%d\t:%d\t"), an empty
+/// line, the table ("%d.\t%s (%s)\t%d\t%d\t%d\t%d\t:%d\t"), another.
+fn groups(game: &Game, records: &Records, groups: &[Group], first: usize) -> Vec<Shown> {
+    let mut lines = Vec::new();
+    let line = |text: String, ink: Option<[u8; 3]>, kind: Line| Shown { text, ink, kind };
+    let name = |c: u8, n: i16| format!("{} ({})", game.club_name(Some(records), c, n), letters(game, c));
+    for (g, group) in groups.iter().enumerate() {
+        let number = format!("{}", first + g + 1);
+        lines.push(line(game.text(GROUP).replacen("%i", &number, 1), Some(PAIR_INK), Line::Span));
+        for p in &group.games {
+            let Some((a, b)) = p.first else { continue };
+            let text = format!("{}\t- {}\t{a}\t:{b}\t", name(p.home_country, p.home), name(p.away_country, p.away));
+            let ink = ink(records, &[(p.home_country, p.home), (p.away_country, p.away)]);
+            lines.push(line(text, ink, Line::Columns));
+        }
+        lines.push(line(String::new(), None, Line::Columns));
+        for (rank, row) in group.table.iter().enumerate() {
+            let (scored, conceded) = row.goals;
+            let text = format!(
+                "{}.\t{}\t{}\t{}\t{}\t{scored}\t:{conceded}\t",
+                rank + 1,
+                name(row.country, row.number),
+                row.games,
+                row.points,
+                scored - conceded
+            );
+            lines.push(line(text, ink(records, &[(row.country, row.number)]), Line::Table));
+        }
+        lines.push(line(String::new(), None, Line::Columns));
+    }
+    lines
 }
 
 /// The round's lines (`FUN_0052eb17`): the ties in their order, a line of
@@ -265,6 +517,11 @@ impl Screen for CupResults {
         let Args::CupResults(day) = args else { return };
         self.day = day;
         self.draw = !day.any(false);
+        if let Some(c) = control(dialog, BACKDROP) {
+            let european = day.european(false) || day.european(true);
+            view.controls[c].hidden = !european;
+            view.set_picture(c, european.then(|| Picture::graphic(EUROPEAN_PICTURE)));
+        }
         self.fill(cx, view);
         mark_inert(view, dialog, |t| match t {
             Target::Button(c) => dialog.controls[c].id == Some(OK),
