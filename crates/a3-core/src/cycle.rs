@@ -1135,7 +1135,9 @@ impl Cycle {
                         // The week's negotiations and the court's day go
                         // into the human clubs' planners (`FUN_0072d850`).
                         crate::court::book_week(records);
-                        crate::stock::roll_week(records, season.day as i32, &mut season.random);
+                        // Its entries pushed to the floor of five euros
+                        // tell their holders, behind the trials above.
+                        trials.extend(crate::stock::roll_week(records, &mut season.random));
                     }
                 }
             }

@@ -28,7 +28,10 @@
 //! the block's kind 1 with its label and its values, and the window is
 //! `CEreignis1Wert` whichever way the text runs), the day's news
 //! ([`crate::news`]: its appointments and their loan news, its doping
-//! news) and the youth week, which build their texts the same way.
+//! news) and the youth week, which build their texts the same way, and
+//! the market's news of an entry pushed to the floor of five euros
+//! ([`crate::stock::roll_week`]: event 0x5e at texts 0x7cd and 0x7ce,
+//! the row's name in its `%s` through [`Fill::Market`]).
 //! Not here: the training's ability and trait events (105 to 107), the session's own
 //! injury and luck news (`FUN_0074a1ec`: text 0x396 with the next match
 //! or 0x714, then 0x397 with the injury's name, and 0x332 to 0x33a), and
@@ -163,6 +166,10 @@ pub enum Fill {
     /// `CEreignis1Wert` stands the number the part stood at and stands
     /// at now (player events 10 to 14 and 16).
     Value(u16, Value),
+    /// Its `%s` the name of a market row, by its place in the market
+    /// block (`FUN_00406917`'s news of an entry pushed to the floor of
+    /// five euros, the name at `DAT_008be43c`).
+    Market(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -326,6 +333,16 @@ pub fn make(
         Fill::Bomb(_, shooter, _) => format!("{}\n{}", body.replacen("%s", &name(shooter), 1), saq(0x2b)),
         Fill::NamedThen(id, _) => body.replacen("%s", &name(id), 1),
         Fill::Value(player, _) => numbered(body, &[name(player), String::new()]),
+        Fill::Market(row) => {
+            // The row's name as the market block carries it, from the
+            // entry's start up to the next nought (`DAT_008be43c`).
+            let at = 0x14 + row * 0x108;
+            let name = records.block("0x8be408").map_or(String::new(), |b| {
+                let field = b.get(at..(at + 0x108).min(b.len())).unwrap_or_default();
+                a3_files::sav::cp1252(field.split(|&c| c == 0).next().unwrap_or_default())
+            });
+            body.replacen("%s", &name, 1)
+        }
     };
     // The second part of the two-part events (`DAT_00a2f8f4`).
     let second = match posted.fill {
