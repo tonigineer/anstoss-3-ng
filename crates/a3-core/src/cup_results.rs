@@ -19,8 +19,9 @@
 //! `DAT_00b5d145`).
 //!
 //! Left out: the league cup (0x01), the supercup (0x30) and the
-//! relegation games (0x10, `FUN_0062e8fb`, `FUN_0062e9b7`) on the same
-//! row, the European cups (`FUN_0062dfa3`) and the internationals
+//! relegation games (0x10, `FUN_0062e9b7`; the set-up `FUN_0062e8fb`
+//! they share the row with stands for country 0x18 in [`crate::promotion`])
+//! on the same row, the European cups (`FUN_0062dfa3`) and the internationals
 //! (`FUN_0062f34f`), which fill the other parts of the block and open the
 //! dialog by the same event; and the cup's prize and bonus dialogs the
 //! entries behind it (`0xa3b4f8`, `FUN_0077d510`) open after it.

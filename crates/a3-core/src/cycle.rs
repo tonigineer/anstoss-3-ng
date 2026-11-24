@@ -1517,6 +1517,11 @@ impl Cycle {
                         // The day's cup rounds, their next drawn
                         // (`FUN_0062eac3`, event 0xc9).
                         cups = crate::cup_results::day(records, &self.data.calendar, season.day);
+                        // The play-offs of the relegation stand up on
+                        // a league's last matchday (the same
+                        // `FUN_0062eac3`'s `FUN_0062e8fb`), before the
+                        // clubs note those days as their next matches.
+                        crate::promotion::set_up(records, &self.data.calendar, season.day, &mut season.random);
                         // The clubs note their next matches anew
                         // (`FUN_0062c74b`'s `FUN_0062bfc9`), a cup tie
                         // among them opening its sales record.

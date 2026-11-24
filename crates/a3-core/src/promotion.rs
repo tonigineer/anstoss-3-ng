@@ -55,8 +55,13 @@
 //! down; 0x18 (`FUN_006b1c01`) sends its last down, takes the riser its
 //! play-offs' set-up kept and each group's winner for its sixteenth and
 //! seventeenth places, a winner from below sending that place down.
-//! Without the groups' records — a season the replica played has none —
-//! both fall back to the plain rule.
+//! Country 0x18's records stand up on its own: on the last matchday of
+//! one of its leagues the day's end ([`set_up`]) draws seven clubs from
+//! below, keeps the first of them as the riser in the country block and
+//! fills the two groups with the other six. 0x3b's set-up
+//! (`FUN_006d6c77`) is not ported; without the records — the final
+//! round's always, 0x18's in a season without its set-up — both fall
+//! back to the plain rule.
 //!
 //! Left out: Germany's rules before 2000 (`FUN_006915f1`); what the
 //! booked moves set off besides — the news (`FUN_006143d2`); the
@@ -65,6 +70,7 @@
 //! history, `FUN_00640b2d`, `FUN_00640b9f`) counts every booked move. The clubs from outside
 //! are drawn with the replica's own generator.
 
+use crate::calendar::Calendar;
 use crate::opponent::{LEAGUE_FIELDS, League};
 use crate::random::Random;
 use crate::records::Records;
@@ -692,6 +698,128 @@ fn by_groups(records: &Records, country: u16, moves: &mut Moves) -> Option<Vec<i
         .and_then(|b| b.get(RISER..RISER + 2))
         .map(|w| i16::from_le_bytes([w[0], w[1]]))?;
     Some(move_groups(&table, [&groups[0], &groups[1]], riser, &current, moves))
+}
+
+/// The rounds of a play-off group (`DAT_008a6538`, written by
+/// `FUN_006d69f8`): three matchdays, each pairing the four places, the
+/// first of each pair at home.
+const GROUP_ROUNDS: [u8; 12] = [0, 1, 2, 3, 2, 0, 3, 1, 0, 3, 1, 2];
+
+/// What `FUN_006d64df` clears of a play-off record: country, level and
+/// the word at +8 to nought and one, the played flag, the points, the
+/// pairings and the rounds to nought, the scores to 0xff; the bytes at
+/// +0x2e it leaves.
+fn clear_play_off(block: &mut [u8], rec: usize) {
+    let b = &mut block[rec..rec + PLAYOFF];
+    b[..8].fill(0);
+    b[8..12].copy_from_slice(&1i32.to_le_bytes());
+    b[0x1c..0x2e].fill(0);
+    b[0x36..0xd0].fill(0);
+    b[0xd0..].fill(0xff);
+}
+
+/// Country 0x18's group record as `FUN_006d69f8` lays it: the country
+/// and the group, the four clubs — the first league's sixteenth place
+/// for the first group, its seventeenth for the second, and three of
+/// the clubs from below — and the three rounds with free scores.
+fn lay_group_record(block: &mut [u8], rec: usize, group: i16, place: i16, below: &[i16; 6]) {
+    let b = &mut block[rec..rec + PLAYOFF];
+    b[0..2].copy_from_slice(&GROUPS.to_le_bytes());
+    b[2..4].copy_from_slice(&group.to_le_bytes());
+    b[4..6].copy_from_slice(&(PLAYOFF_TEAMS as i16).to_le_bytes());
+    b[8..12].copy_from_slice(&0i32.to_le_bytes());
+    let teams = std::iter::once(place).chain(below[group as usize * 3..][..3].iter().copied());
+    for (k, team) in teams.enumerate() {
+        b[PLAYOFF_NUMBERS + k * 2..][..2].copy_from_slice(&team.to_le_bytes());
+    }
+    for round in 0..3 {
+        b[0x60 + round * 8..0x64 + round * 8].copy_from_slice(&GROUP_ROUNDS[round * 4..][..4]);
+    }
+    b[0xd0..].fill(0xff);
+}
+
+/// The two group records `FUN_006d8ea5` adds to the play-off block,
+/// each by `FUN_006d8658` with `FUN_006d69f8`: none past the tenth,
+/// and `FUN_00675630`'s order of the clubs from below drawn for both
+/// groups though only the first's is kept — the second group takes the
+/// first's three remaining clubs and draws its order for nothing. The
+/// riser, the order's first club, is returned for the country block
+/// (`FUN_006811f1`).
+fn lay_play_off_groups(block: &mut [u8], below: &[i16], table: &[i16], random: &mut Random) -> Option<i16> {
+    let mut riser = None;
+    let mut six = [0i16; 6];
+    for group in 0..2i16 {
+        let count = i16::from_le_bytes([block[PLAYOFF_COUNT], block[PLAYOFF_COUNT + 1]]);
+        if count >= 10 {
+            break;
+        }
+        let order = permutation(below.len(), random);
+        if group == 0 {
+            riser = Some(below[order[0]]);
+            six = [1, 2, 3, 4, 5, 6].map(|k| below[order[k]]);
+        }
+        let rec = usize::try_from(count).unwrap_or(0) * PLAYOFF;
+        clear_play_off(block, rec);
+        lay_group_record(block, rec, group, table[15 + usize::try_from(group).unwrap_or(0)], &six);
+        block[PLAYOFF_COUNT..PLAYOFF_COUNT + 2].copy_from_slice(&(count + 1).to_le_bytes());
+    }
+    riser
+}
+
+/// Country 0x18's play-off set-up on its own: seven clubs drawn from
+/// those who may come up (`FUN_00680706`, `FUN_00675630`), the riser
+/// into the country block's +0x256 and the six with the first league's
+/// sixteenth and seventeenth places into the two group records. England's
+/// and 0x3b's set-up (`FUN_006d656c`, `FUN_006d6c77`) is not ported;
+/// their rules draw plain without records. The day's dialog word the
+/// original clears beside it (`DAT_00a3b4e6`) belongs to the relegation
+/// dialog the replica has not.
+pub fn set_up_play_off_groups(records: &mut Records, country: u16, random: &mut Random) {
+    if country != GROUPS {
+        return;
+    }
+    let below = risers(records, country);
+    let table: Vec<i16> = match closed(records, country, 0) {
+        Some(c) => c.rows.iter().map(|r| r.team).collect(),
+        None => return,
+    };
+    // The original reads the order's first seven places and the table's
+    // sixteenth and seventeenth whatever the leagues hold.
+    if below.len() < 7 || table.len() < 17 {
+        return;
+    }
+    let slot = records.countries.slot(usize::from(country));
+    let riser = records.block_mut(PLAYOFFS).and_then(|b| lay_play_off_groups(b, &below, &table, random));
+    if let (Some(riser), Some(b)) = (riser, records.block_mut(&format!("0x19f7fd0[{slot}]"))) {
+        b[RISER..RISER + 2].copy_from_slice(&riser.to_le_bytes());
+    }
+}
+
+/// The day's end look for the play-offs' set-up (`FUN_0062eac3`'s
+/// `FUN_0062e8fb` over the main country's every league and each further
+/// played country's first): on the day whose entry on the league's
+/// calendar row (`FUN_00698f51`) is the league's last matchday
+/// (`FUN_00692a30`'s word at +2), the country's play-offs stand up. Of
+/// `FUN_006d645f`'s three countries only 0x18's are ([`set_up_play_off_groups`]).
+pub fn set_up(records: &mut Records, calendar: &Calendar, day: usize, random: &mut Random) {
+    let main = u16::try_from(records.globals.main_country()).unwrap_or(0);
+    let mut countries: Vec<(u16, usize)> =
+        (0..records.countries.leagues(usize::from(main)).max(0) as usize).map(|level| (main, level)).collect();
+    let further = records.globals.more_countries();
+    let more = usize::try_from(records.globals.more_count()).unwrap_or(0).min(further.len());
+    countries.extend(further[..more].iter().filter_map(|&c| u16::try_from(c).ok()).map(|c| (c, 0)));
+    for (country, level) in countries {
+        if country != GROUPS {
+            continue;
+        }
+        let (Some(row), Some(league)) = (calendar.row(country, level), League::of(records, country, level as u8)) else {
+            continue;
+        };
+        if league.matchdays() == 0 || calendar.entry(row, day) as i32 != league.matchdays() as i32 {
+            continue;
+        }
+        set_up_play_off_groups(records, country, random);
+    }
 }
 
 /// Country 0x10's four leagues as the main country (`FUN_006af8fd`). A
@@ -1671,6 +1799,58 @@ mod tests {
         let got: Vec<(i16, i32, i32)> = rows.iter().map(|r| (r.team, r.points, r.games)).collect();
         // 13 starts from 5 less a penalty's three, then draws.
         assert_eq!(got, [(10, 3, 1), (13, 3, 1), (11, 2, 1), (12, 1, 1)]);
+    }
+
+    /// The set-up's two group records (twice `FUN_006d8658` with
+    /// `FUN_006d69f8`): the order's first club as the riser, the other
+    /// six with the closed table's sixteenth and seventeenth places as
+    /// the groups' clubs, the standing rounds and free scores; the
+    /// second group's order is drawn and wasted, and a second set-up,
+    /// as another league's last matchday brings one, adds a second pair.
+    #[test]
+    fn the_set_up_lays_the_two_group_records() {
+        let mut block = vec![0u8; PLAYOFF_COUNT + 2];
+        let below: Vec<i16> = (100..118).collect();
+        let table: Vec<i16> = (0..18).collect();
+        let mut random = Random::new(11);
+        let riser = lay_play_off_groups(&mut block, &below, &table, &mut random).unwrap();
+        let mut check = Random::new(11);
+        let order = permutation(below.len(), &mut check);
+        permutation(below.len(), &mut check); // the second group's draw, wasted
+        assert_eq!(riser, below[order[0]], "the order's first club is the riser");
+        let seven: Vec<i16> = std::iter::once(riser).chain((1..7).map(|k| below[order[k]])).collect();
+        assert!(seven.iter().all(|club| below.contains(club)));
+        let mut distinct = seven;
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), 7, "seven different clubs from below");
+        let word = |at: usize| i16::from_le_bytes([block[at], block[at + 1]]);
+        assert_eq!(word(PLAYOFF_COUNT), 2);
+        for (rec, group) in [(0, 0usize), (PLAYOFF, 1)] {
+            assert_eq!(word(rec), 0x18);
+            assert_eq!(word(rec + 2), group as i16);
+            assert_eq!(word(rec + 4), 4);
+            assert_eq!(word(rec + 8), 0);
+            let want = [
+                table[15 + group],
+                below[order[1 + group * 3]],
+                below[order[2 + group * 3]],
+                below[order[3 + group * 3]],
+            ];
+            for (k, &team) in want.iter().enumerate() {
+                assert_eq!(word(rec + 0xc + k * 2), team, "group {group} place {k}");
+            }
+            assert_eq!(&block[rec + 0x1e..rec + 0x2e], &[0u8; 16], "the points start free");
+            assert_eq!(&block[rec + 0x60..rec + 0x64], &[0, 1, 2, 3]);
+            assert_eq!(&block[rec + 0x68..rec + 0x6c], &[2, 0, 3, 1]);
+            assert_eq!(&block[rec + 0x70..rec + 0x74], &[0, 3, 1, 2]);
+            assert!(block[rec + 0x74..rec + 0xd0].iter().all(|&b| b == 0), "no rounds past the third");
+            assert!(block[rec + 0xd0..rec + PLAYOFF].iter().all(|&b| b == 0xff), "every score free");
+        }
+        lay_play_off_groups(&mut block, &below, &table, &mut random);
+        let at = |at: usize| i16::from_le_bytes([block[at], block[at + 1]]);
+        assert_eq!(at(PLAYOFF_COUNT), 4);
+        assert_eq!(at(2 * PLAYOFF + 2), 0, "the second pair stands behind the first");
     }
 
     /// Country 0x10's four leagues as the main country (`FUN_006af8fd`):
