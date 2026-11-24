@@ -106,6 +106,7 @@ pub mod tactics;
 pub mod talk;
 pub mod tickets;
 pub mod tournament;
+pub mod trophies;
 pub mod trainers;
 pub mod training;
 pub mod training_day;

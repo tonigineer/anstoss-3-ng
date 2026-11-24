@@ -13285,4 +13285,28 @@ mod tests {
         assert_eq!(rows.len(), 48);
         assert!(rows.iter().all(|r| r.0.ends_with(")\t\t\t\t\t")));
     }
+
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_trophy_hall_shows_the_clubs_titles_games_and_records() {
+        let game = game();
+        let open = "now click bar 13\nuntil dialog 439\nnow press 5388\nuntil dialog 370";
+        let Some(runner) = on_save(&game, "A", open) else { return };
+        let dialog = &game.dialogs[&370];
+        let text = |id| runner.host.view().text(control(dialog, id).unwrap()).to_owned();
+        assert_eq!(text(9935), "ANSTOSS 3 - Troph\u{e4}enhalle vom 1.FC Union Berlin (gegr\u{fc}ndet 1966)");
+        assert_eq!([text(4611), text(4632), text(4651)], ["0", "", ""]);
+        assert_eq!(text(4641), "FC Bayern M\u{fc}nchen (34)");
+        assert_eq!([text(4668), text(4644), text(4652)], ["FC Bayern M\u{fc}nchen (20)", "FC Bayern M\u{fc}nchen (16)", "FC Bayern M\u{fc}nchen (1)"]);
+        assert_eq!([text(4645), text(4647), text(4648), text(4649)], ["FC Sevilla (6)", "Real Madrid (15)", "", "AC Mailand (4)"]);
+        assert_eq!([text(4621), text(4622), text(4623), text(4624), text(4625)], ["1", "0", "2", "3", "4:4"]);
+        assert_eq!([text(4659), text(4660), text(4661)], ["34%", "0%", "66%"]);
+        assert_eq!([text(4662), text(4663), text(4664)], ["100%", "0%", "0%"]);
+        assert_eq!([text(4629), text(4665)], ["0", ""]);
+        assert_eq!([text(4610), text(6300), text(6301)], ["Ligapokal", "Champions League", "Europa League"]);
+        // OK: back on the board.
+        let back = format!("{open}\nnow ok\nuntil dialog 439");
+        let runner = on_save(&game, "A", &back).unwrap();
+        assert_eq!((seen(&runner, 439), seen(&runner, 370)), (2, 1));
+    }
 }

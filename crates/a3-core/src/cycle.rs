@@ -141,6 +141,8 @@ pub mod dialogs {
     pub const CONTACTS: u16 = 404;
     /// The board ("Vereinsführung", bar symbol 13).
     pub const BOARD: u16 = 439;
+    /// The club's trophy hall, from the board.
+    pub const TROPHY_HALL: u16 = 370;
     /// The statistics archive ("Statistiken", bar symbol 14).
     pub const STATISTICS: u16 = 18;
     /// The manager's own page ("Persönliche Erfolge", bar symbol 16).
