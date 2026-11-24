@@ -2443,8 +2443,9 @@ const STANDING_MOST: i16 = 70;
 /// `FUN_006247a0`, `FUN_00624806` for each club): its manager-trainer,
 /// trainer and manager (team +0x9c, +0x9e, +0xa0), each with two
 /// contract years or more, a year less (the person's +0x2c), a season
-/// more at the club (+0x34) and his +0x36 halved — the new season then
-/// holds every person's +0x36 at nought, by a step not traced. One with
+/// more at the club (+0x34) and his +0x36 halved — the staff's season
+/// end behind it ([`crate::staff_aging`]) clears it in the played bands,
+/// his +0x2d too. One with
 /// less the club lets go by a draw of a hundred under 0, 30, 50 or 90
 /// as it fell short of its goal by no place, one, two, three and more
 /// (team +0x137, `DAT_00891240`), or at once while his +0x4e is set: his

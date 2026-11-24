@@ -13,9 +13,9 @@
 use crate::records::{Person, Records};
 use crate::random::Random;
 
-const CO_POOL: &str = "0xbe3920";
+pub(crate) const CO_POOL: &str = "0xbe3920";
 const CO_LAST: i16 = 1499;
-const KEEPER_POOL: &str = "0xbe17f8";
+pub(crate) const KEEPER_POOL: &str = "0xbe17f8";
 const KEEPER_LAST: i16 = 100;
 const CO_MARKET: &str = "0x8e27a0";
 const KEEPER_MARKET: &str = "0x8e2490";
@@ -37,8 +37,8 @@ const MARKET_DRAW: u32 = 60;
 /// system: the co-trainers' first and past-last ids (`DAT_00ae6306`,
 /// `DAT_00ae6320`), and by country slot the goalkeeper trainers'
 /// (`DAT_00ae633a`, `DAT_00ae6354`).
-const CO_FIRST: usize = 0xae6306;
-const CO_PAST: usize = 0xae6320;
+pub(crate) const CO_FIRST: usize = 0xae6306;
+pub(crate) const CO_PAST: usize = 0xae6320;
 const KEEPER_FIRST: usize = 0xae633a;
 const KEEPER_PAST: usize = 0xae6354;
 /// The countries played, by slot (`DAT_00ae5d8e`).
@@ -143,7 +143,7 @@ pub(crate) fn store_person(records: &mut Records, id: u16) {
 }
 
 /// Edits a pool block, and the co-trainers' person as the records keep it.
-fn edit(records: &mut Records, pool: &str, id: i16, f: impl FnOnce(&mut [u8])) {
+pub(crate) fn edit(records: &mut Records, pool: &str, id: i16, f: impl FnOnce(&mut [u8])) {
     let Some(b) = records.block_mut(&format!("{pool}[{id}]")) else { return };
     f(b);
     if pool == CO_POOL {

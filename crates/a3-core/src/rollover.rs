@@ -304,51 +304,37 @@ fn close_youths(records: &mut Records, country: u8, number: u16) {
     }
 }
 
-/// The first liking of a staff block (person +0x4a, where `move_likings`
-/// writes the three; these blocks hold the struct from +0x20).
-const STAFF_LIKING: usize = 0x4a - 0x20;
+/// The contract years of a staff block (the copy's +0xe of
+/// `FUN_006317c6`, `FUN_00631a0e`; these blocks hold the struct from
+/// +0x20).
+const STAFF_YEARS: usize = 0x0c;
 
 /// What the season's end does to a club's staff (`FUN_006b4d51`): the
 /// co-trainer (team +0xa2, a person of `0xbe3920` up to 1499) and the
-/// second coach (team +0xa4, one of `0xbe17f8` up to 100) each lose a
-/// point of their first liking, the byte at +0x4a that a friendly's visit
-/// moves. Where it stands at nought after the year — or stood there
-/// already — the club lets the slot go; an id outside the tables stands
-/// for nobody and leaves the slot too.
+/// second coach (team +0xa4, one of `0xbe17f8` up to 100) each serve a
+/// year of their contract. Where it stands at nought after the year — or
+/// stood there already — the club lets the slot go; an id outside the
+/// tables stands for nobody and leaves the slot too.
 fn close_staff(records: &mut Records, country: u16, number: u16) {
     let Some(team) = records.team(country, number) else { return };
     let (co_trainer, coach) = (team.co_trainer(), team.second_coach());
     let mut gone = (false, false);
-    if co_trainer != 0 {
-        let staff = (1..=1499)
-            .contains(&co_trainer)
-            .then(|| records.block_mut(&format!("0xbe3920[{co_trainer}]")))
-            .flatten();
-        match staff {
-            Some(block) => {
-                let left = block[STAFF_LIKING];
-                if left != 0 {
-                    block[STAFF_LIKING] = left - 1;
-                }
-                gone.0 = left <= 1;
-            }
-            None => gone.0 = true,
+    for (k, id, pool, last) in [(0, co_trainer, "0xbe3920", 1499), (1, coach, "0xbe17f8", 100)] {
+        if id == 0 {
+            continue;
         }
-    }
-    if coach != 0 {
-        let staff = (1..=100)
-            .contains(&coach)
-            .then(|| records.block_mut(&format!("0xbe17f8[{coach}]")))
-            .flatten();
-        match staff {
-            Some(block) => {
-                let left = block[STAFF_LIKING];
-                if left != 0 {
-                    block[STAFF_LIKING] = left - 1;
-                }
-                gone.1 = left <= 1;
-            }
-            None => gone.1 = true,
+        let mut left = None;
+        if (1..=last).contains(&id) {
+            crate::staff_market::edit(records, pool, id, |block| {
+                left = Some(block[STAFF_YEARS]);
+                block[STAFF_YEARS] = block[STAFF_YEARS].saturating_sub(1);
+            });
+        }
+        let spent = left.is_none_or(|left| left <= 1);
+        if k == 0 {
+            gone.0 = spent;
+        } else {
+            gone.1 = spent;
         }
     }
     if gone == (false, false) {
@@ -1461,13 +1447,13 @@ mod tests {
     /// The season's end runs the played clubs' staff standing down
     /// ([`close_staff`], `FUN_006b4d51`), over the original's pair and on
     /// the bytes that pair does not show: of SeasonEnd364's played clubs
-    /// only team 14 84 has staff, and both its men stood spent — the club
+    /// only team 14 84 has staff, both its men in their last year — the club
     /// lets the co-trainer and the second coach go, and the original's
     /// staff market at the season's opening (`FUN_00409a3f`, built in
     /// [`crate::staff_market`]) draws 261 and 16 to stand in NewSeason000
-    /// where these slots stand empty. Set on the same save, a man with a liking to
-    /// spare keeps his id, one point shorter; one at his last point, and
-    /// an id outside the tables, leave the club.
+    /// where these slots stand empty. Set on the same save, a man with
+    /// years to serve keeps his id, a year shorter; one at his last year,
+    /// and an id outside the tables, leave the club.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn the_season_end_runs_the_staff_down() {
@@ -1506,29 +1492,22 @@ mod tests {
                 }
             }
         }
-        assert_eq!(
-            ours.block(&format!("0xbe3920[{co}]")).unwrap()[STAFF_LIKING],
-            0,
-            "the spent liking"
-        );
-        assert_eq!(
-            ours.block(&format!("0xbe17f8[{coach}]")).unwrap()[STAFF_LIKING],
-            theirs.block(&format!("0xbe17f8[{coach}]")).unwrap()[STAFF_LIKING],
-            "the coach spent liking stays"
-        );
+        for (pool, id) in [("0xbe3920", co), ("0xbe17f8", coach)] {
+            let name = format!("{pool}[{id}]");
+            assert_eq!(before.block(&name).unwrap()[STAFF_YEARS], 1, "{name}'s last year");
+            assert_eq!(ours.block(&name).unwrap()[STAFF_YEARS], 0, "{name} served it");
+            assert_eq!(theirs.block(&name).unwrap()[STAFF_YEARS], 0, "{name} as the original's");
+        }
+        assert_eq!(ours.persons[co as usize].bytes()[STAFF_YEARS], 0, "the person kept in step");
         let mut probe = read("SeasonEnd364.an3");
-        probe.block_mut(&format!("0xbe3920[{co}]")).unwrap()[STAFF_LIKING] = 3;
-        probe.block_mut(&format!("0xbe17f8[{coach}]")).unwrap()[STAFF_LIKING] = 1;
+        probe.block_mut(&format!("0xbe3920[{co}]")).unwrap()[STAFF_YEARS] = 3;
+        probe.block_mut(&format!("0xbe17f8[{coach}]")).unwrap()[STAFF_YEARS] = 1;
         close_played(&mut probe, &mut Random::new(7));
         let team = probe.team(nation, place).unwrap();
-        assert_eq!(team.co_trainer(), co, "the man with a liking to spare");
-        assert_eq!(
-            probe.block(&format!("0xbe3920[{co}]")).unwrap()[STAFF_LIKING],
-            2,
-            "one point shorter"
-        );
-        assert_eq!(team.second_coach(), 0, "the man at his last point");
-        assert_eq!(probe.block(&format!("0xbe17f8[{coach}]")).unwrap()[STAFF_LIKING], 0);
+        assert_eq!(team.co_trainer(), co, "the man with years to serve");
+        assert_eq!(probe.block(&format!("0xbe3920[{co}]")).unwrap()[STAFF_YEARS], 2, "one year shorter");
+        assert_eq!(team.second_coach(), 0, "the man at his last year");
+        assert_eq!(probe.block(&format!("0xbe17f8[{coach}]")).unwrap()[STAFF_YEARS], 0);
         let mut probe = read("SeasonEnd364.an3");
         if let Some(mut team) = probe.team_mut(nation, place) {
             team.set_co_trainer(9000);

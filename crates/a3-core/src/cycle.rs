@@ -1816,6 +1816,8 @@ impl Cycle {
                 crate::statistics::roll_ranking(records);
                 // The transfer list closes the season (`FUN_00428fa2`).
                 crate::transfer_week::close_season(records, &mut season.random);
+                // The staff age, grow and retire behind it (`FUN_006b5a01`).
+                crate::staff_aging::close_season(records, &mut season.random);
                 // The original's leagues take their new clubs before its
                 // settlement, which reads the places the archive kept;
                 // the replica's settlement reckons the closed tables
