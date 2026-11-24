@@ -129,6 +129,8 @@ const ATTENDANCE_BONUS: usize = 0x528;
 /// club reaches, and for the final won (`FUN_006cebcd`, `FUN_006cec7f`).
 const CUP_ROUND_EXTRA: usize = 0x520;
 const CUP_FINAL_EXTRA: usize = 0x51c;
+/// Its extra for a European cup won (`FUN_00422728`).
+const EUROPE_TITLE_EXTRA: usize = 0x524;
 /// The team bonuses' mode (0 paid, 1 halved, others none; `FUN_0062266a`)
 /// and the bonuses each player gets for the title, a European place, the
 /// promotion and the last one, paid unless the club goes down.
@@ -277,6 +279,21 @@ pub fn cup_premium(records: &mut Records, country: u16, number: u16, won_the_fin
     };
     let manager = manager_of(records, i).map(|m| &mut records.managers[m]);
     cup_round(&mut records.teams[i], manager, won_the_final);
+}
+
+/// A European cup won (`FUN_00422728`): the main sponsor pays its extra
+/// for it (+0x524) into its money unless it pays no extras, and the human
+/// running the club takes his premium for a title (`FUN_006228c0`).
+pub fn europe_title(records: &mut Records, country: u16, number: u16) {
+    let Some(i) = records.team_index(country, number).filter(|&i| i < records.teams.len()) else {
+        return;
+    };
+    let manager = manager_of(records, i).map(|m| &mut records.managers[m]);
+    let team = &mut records.teams[i];
+    if club::<u8>(team, SPONSOR) != 0 && team.get::<u8>(SPONSOR_FLAGS) & NO_EXTRAS == 0 {
+        add(team, SPONSOR_MONEY, club::<i32>(team, EUROPE_TITLE_EXTRA));
+    }
+    pay_premium(team, manager);
 }
 
 /// What a title or a promotion pays the human running the club, on top of

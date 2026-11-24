@@ -443,7 +443,7 @@ mod tests {
         let losers_before = word(r.block(ENTRANTS).unwrap(), LOSERS_COUNT);
         let draw_day = days.iter().position(|&d| code(d) & 0x3f == 1 && code(d) & KIND_RETURN == EUROPEAN_RETURN).unwrap();
         for &d in &days[..draw_day] {
-            crate::europe_day::play_day(&mut r, &data.calendar, d, &mut random);
+            crate::europe_day::play_day(&mut r, &data, d, &mut random);
         }
         let tv = |r: &Records, s: [u8; 4]| r.team(u16::from(s[0]), u16::from_le_bytes([s[2], s[3]])).map(|t| t.get::<i32>(TELEVISION));
         let main = r.globals.main_country() as u8;
@@ -455,7 +455,7 @@ mod tests {
         let candidates: Vec<[u8; 4]> = (0..16).map(|k| id(e, SEEDS + 4 * k)).chain((0..32).map(|k| id(b, (k / 2) * PAIRING + (k % 2) * 4))).collect();
         let tv_before: Vec<([u8; 4], Option<i32>)> = candidates.iter().map(|&s| (s, tv(&r, s))).collect();
         let season_before = season(&r);
-        crate::europe_day::play_day(&mut r, &data.calendar, days[draw_day], &mut random);
+        crate::europe_day::play_day(&mut r, &data, days[draw_day], &mut random);
         assert_eq!(r.globals.europe_stage(), STAGE_FIRST);
         let b = r.block(CHAMPIONS).unwrap().to_vec();
         let drawn: Vec<[u8; 4]> = (0..32).map(|k| id(&b, GROUPS_FIRST + (k / 4) * GROUP + (k % 4) * GROUP_SLOT)).collect();
@@ -481,7 +481,7 @@ mod tests {
             assert_eq!(id(tie, w), id(&e, WINNERS + 4 * k));
         }
         let next = days[draw_day + 1];
-        crate::europe_day::play_day(&mut r, &data.calendar, next, &mut random);
+        crate::europe_day::play_day(&mut r, &data, next, &mut random);
         let b = r.block(CHAMPIONS).unwrap();
         for g in 0..8 {
             let games: i16 = (0..4).map(|s| word(b, TABLES_FIRST + g * TABLE + s * ROW + 6)).sum();
@@ -489,7 +489,7 @@ mod tests {
         }
         let thirds_before = word(r.block(ENTRANTS).unwrap(), THIRDS_COUNT);
         for &d in &days[draw_day + 2..] {
-            crate::europe_day::play_day(&mut r, &data.calendar, d, &mut random);
+            crate::europe_day::play_day(&mut r, &data, d, &mut random);
         }
         assert_eq!(r.globals.europe_stage(), STAGE_SECOND, "the last return day draws the second stage");
         assert_eq!(word(r.block(ENTRANTS).unwrap(), THIRDS_COUNT), thirds_before + 8);

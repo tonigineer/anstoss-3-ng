@@ -33,7 +33,7 @@ fn clubs(records: &Records) -> Vec<(u8, i16, u8, u8)> {
 }
 
 /// `FUN_006dd987`: the trainer's season marks (his record +0x204), unclamped.
-fn marks(records: &mut Records, club: (u8, i16), by: i32) {
+pub(crate) fn marks(records: &mut Records, club: (u8, i16), by: i32) {
     let Some(t) = u16::try_from(club.1).ok().and_then(|n| records.team(club.0.into(), n)) else { return };
     let trainer = t.humans()[0];
     if let Some(m) = usize::from(trainer).checked_sub(1).and_then(|i| records.managers.get_mut(i)) {

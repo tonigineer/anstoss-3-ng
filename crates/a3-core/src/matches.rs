@@ -101,7 +101,7 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     crate::promotion::play_day(records, calendar, day, &mut season.random);
     // The European cups' games of a European day on the first row
     // (`FUN_0062a325`'s 0x50000000, [`crate::europe_day::play_day`]).
-    crate::europe_day::play_day(records, calendar, day, &mut season.random);
+    crate::europe_day::play_day(records, data, day, &mut season.random);
     crate::training_day::refresh_individual(records, &mut season.clubs, world);
     let reported = faced.iter().map(|f| f.club).collect();
     MatchDay { leagues: played, reported, faced, controls, cups }

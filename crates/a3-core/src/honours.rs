@@ -123,6 +123,61 @@ pub fn cup_final(records: &mut Records, country: u16, tie: &[u8]) {
     records.globals.put::<u16>(LAST_CUP_FINAL_DAY, day);
 }
 
+/// Whether the game keeps a club's records: its country played
+/// (`FUN_00676c03`) and its number within the country's clubs
+/// (`DAT_00ae5e06`).
+fn kept(records: &Records, country: u16, number: u16) -> bool {
+    records.globals.played(country as i16) && i32::from(number) < i32::from(records.countries.team_count(usize::from(country)))
+}
+
+/// A European cup won (`FUN_00634cb8` → `FUN_00634c47`): a kept club
+/// counts one more in the third of its titles lists (the lists block
+/// +0x10a18, 0xd8 a slot), the record champions' European cups.
+pub fn european_title(records: &mut Records, country: u16, number: u16) {
+    use crate::statistics::{LISTS, TITLES, TITLES_SLOT};
+    if !kept(records, country, number) {
+        return;
+    }
+    let slot = usize::from(records.countries.slot(usize::from(country)));
+    let at = TITLES[2] + slot * TITLES_SLOT + usize::from(number) * 2;
+    if let Some(w) = records.block_mut(LISTS).and_then(|b| b.get_mut(at..at + 2)) {
+        let v = i16::from_le_bytes([w[0], w[1]]).wrapping_add(1);
+        w.copy_from_slice(&v.to_le_bytes());
+    }
+}
+
+/// Where a kind of title counts in a club's history (`FUN_00640a11`'s
+/// kinds, each a count and the calendar years of its last five): the
+/// championship at +0 (`FUN_00640d8b`, the champions' day's), the
+/// Champions League at +0x44 (kind 0, `FUN_00640e6f`), the UEFA cup at
+/// +0x2c (kind 2, `FUN_00640f59`).
+pub const HISTORY_CHAMPIONSHIP: usize = 0;
+pub const HISTORY_CHAMPIONS_LEAGUE: usize = 0x44;
+pub const HISTORY_UEFA_CUP: usize = 0x2c;
+
+/// A title into a kept club's history (`FUN_0064059d` …
+/// `FUN_006405f6`, the object `0xa6d348`, 0x80 a club): one more at `at`
+/// and the calendar year (`DAT_00b5cbde`) among the last five after it,
+/// the oldest moved out.
+pub fn history_title(records: &mut Records, country: u16, number: u16, at: usize) {
+    if !kept(records, country, number) {
+        return;
+    }
+    let year = records.globals.date()[2] as i16;
+    let Some(index) = records.team_index(country, number) else { return };
+    let from = index * HISTORY_CLUB + at;
+    let Some(h) = records.block_mut(HISTORY).and_then(|b| b.get_mut(from..from + HISTORY_YEARS_END)) else { return };
+    let count = i16::from_le_bytes([h[0], h[1]]);
+    if count < 5 {
+        let at = 2 + 2 * usize::try_from(count).unwrap_or(0);
+        h[at..at + 2].copy_from_slice(&year.to_le_bytes());
+    } else {
+        h.copy_within(4..12, 2);
+        h[10..12].copy_from_slice(&year.to_le_bytes());
+    }
+    h[0..2].copy_from_slice(&count.wrapping_add(1).to_le_bytes());
+}
+
 /// A club's title of `kind` in one man's career (`FUN_006b5190`): a
 /// computer club credits its trainer, one with a human manager (club
 /// +0x8b) credits the career record of his slot ([`crate::career::title`],
@@ -430,20 +485,7 @@ pub fn champions_day(records: &mut Records) {
         }
         // The club's history: one title more and its year among the last
         // five (`FUN_0064089e`, `FUN_00640d8b`).
-        let year = records.globals.date()[2] as i16;
-        if let (Some(index), Some(b)) = (records.team_index(country, number), records.block_mut(HISTORY))
-            && let Some(h) = b.get_mut(index * HISTORY_CLUB..index * HISTORY_CLUB + HISTORY_YEARS_END)
-        {
-            let count = i16::from_le_bytes([h[0], h[1]]);
-            if count < 5 {
-                let at = 2 + 2 * usize::try_from(count).unwrap_or(0);
-                h[at..at + 2].copy_from_slice(&year.to_le_bytes());
-            } else {
-                h.copy_within(4..12, 2);
-                h[10..12].copy_from_slice(&year.to_le_bytes());
-            }
-            h[0..2].copy_from_slice(&count.wrapping_add(1).to_le_bytes());
-        }
+        history_title(records, country, number, HISTORY_CHAMPIONSHIP);
         let squad = records.team(country, number).map_or_else(Vec::new, |t| t.players());
         if let Some(t) = records.team_mut(country, number) {
             t.put::<u8>(TEAM_HONOURS, t.get::<u8>(TEAM_HONOURS) | CHAMPION_MARK);
