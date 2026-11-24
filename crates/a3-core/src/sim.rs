@@ -382,23 +382,23 @@ pub struct Match {
     pub chance_slot: u8,
     /// +0x451: byte 6 down by two places selects the added time's draw.
     pub added_draw: u8,
-    /// +0x458: the referee, a record index; the pre-match walk draws one
-    /// only for a national tie and leaves a plain fixture at 0xffff.
+    /// +0x458: the referee record's byte +7, widened; the pre-match walk
+    /// finds a referee only for a marked match and leaves a plain fixture
+    /// at 0xffff.
     pub referee: i16,
     /// +0x45a: the bookings both sides took in the match (`FUN_0065a6b0`).
     pub bookings: i16,
     /// +0x468: this match's place in the day's row, set by the pre-match
     /// walk.
     pub index: u16,
-    /// +0x474: the national marker — a side standing in the saved national
-    /// teams raises bit 1 or 2 (`FUN_00677428`), in the regional
-    /// selections bit 4 or 8 (`FUN_0067764c`); the two sides' places in
-    /// the national list sit in the short's upper bytes (`FUN_00677574`,
-    /// read three bits each), and the walk's third loop numbers the day's
-    /// national ties from bit 4 up. A plain club fixture stays at nought;
-    /// a tie carrying a national side is simulated in bulk at pre-match
-    /// (`FUN_0070c334`) and joins the minute walk only when the whole day
-    /// runs watched.
+    /// +0x474: the humans' marker ([`human_marks`]) — a side standing in
+    /// the humans' saved lists, the human's own club or a human's national
+    /// team, raises bit 1 or 2 (`FUN_00677428`), its entry's +4 short bit
+    /// 4 or 8 (`FUN_0067764c`); the entries' +6 shorts sit in the upper
+    /// bytes (`FUN_00677574`, read three bits each), and the walk's sixth
+    /// loop numbers the day's marked matches from bit 4 up, which waits.
+    /// A plain fixture stays at nought; a marked one walks its minutes
+    /// only on a watched day.
     pub nat_bits: u16,
     /// +0x244,+0x438: the bonus each side plays for, the club's +0xb0,
     /// which the pre-match walk lays only after the kick-off strengths
@@ -436,11 +436,12 @@ struct Clock {
 
 /// Play the day's matches minute by minute, as `FUN_006f352e` does: both
 /// halves, added time, extra time and penalties when the tie needs them.
-/// `live` is the original's flag for a day whose matches are watched; the
-/// replica plays all its matches to themselves, so it passes false with
-/// every `Match::nat_bits` zero — a tie carrying a national side is
-/// simulated in bulk at pre-match (`FUN_0070c334`) and joins the walk
-/// only on a watched day.
+/// `live` is the original's third parameter to `FUN_006f352e`: a watched
+/// day's walk, in which a marked match (`Match::nat_bits`, the human's
+/// own) plays its minutes too; the league day passes it as
+/// `FUN_006f38b0` does but for the modes 0x1a and 0x21 of dialog 0x74,
+/// whose finishers for the marked matches (`FUN_006f3884`,
+/// `FUN_006f389a`) wait.
 ///
 /// All the day's matches walk together, one minute at a time, and the
 /// added time is drawn for every match of the row — the original draws
@@ -550,35 +551,100 @@ pub fn play_matches(
     }
 }
 
+/// The id a national side stands at in a match's id pairs: club 200,
+/// the club object's number the walk's loops ask (`team == 200`).
+const NATIONAL_SIDE: u16 = 200;
+/// The humans' saved lists the walk marks its sides by: the clubs'
+/// (`DAT_00b5cbe2`, `FUN_006355f4`, its count at `DAT_00b5cc02`) and the
+/// national teams' (`DAT_00b5d17a`, `FUN_006b990d`, always four), eight
+/// bytes an entry — the country byte, the side's number, and two
+/// shorts behind (+4, +6: the manager's number, [`crate::career::rebuild_human_clubs`]).
+const HUMAN_CLUBS: usize = 0xb5cbe2;
+const HUMAN_CLUB_COUNT: usize = 0xb5cc02;
+const HUMAN_NATIONS: usize = 0xb5d17a;
+const LIST_ENTRIES: usize = 4;
+/// The game option at +0x1e of the row at `0xb5d13c` (`DAT_00b5d15a`):
+/// without it a human's side plays without its assistant on a day the
+/// matches are shown.
+const ASSISTANT_OPTION: usize = 0x1e;
+
+/// Whether a side's id is a national side's.
+fn national_side(id: u16) -> bool {
+    id == NATIONAL_SIDE
+}
+
+/// Where a side stands in the humans' lists: the list of the national
+/// teams for id 200, of the clubs otherwise, the entry whose country
+/// byte and number match. `FUN_00677428` asks only that it stands; for a
+/// national side `FUN_0067764c` and `FUN_00677574` both hand back its
+/// index plus one, for a club its entry's +4 and +6 shorts. None where
+/// no entry holds it.
+fn human_entry(records: &Records, country: u8, id: u16) -> Option<(i16, i16)> {
+    let g = &records.globals;
+    let (at, count) = if national_side(id) {
+        (HUMAN_NATIONS, LIST_ENTRIES)
+    } else {
+        (HUMAN_CLUBS, usize::try_from(g.get::<i16>(HUMAN_CLUB_COUNT)).unwrap_or(0).min(LIST_ENTRIES))
+    };
+    (0..count).find_map(|k| {
+        let e = at + 8 * k;
+        (g.get::<u8>(e) == country && g.get::<i16>(e + 2) == id as i16).then(|| {
+            if national_side(id) {
+                (k as i16 + 1, k as i16 + 1)
+            } else {
+                (g.get::<i16>(e + 4), g.get::<i16>(e + 6))
+            }
+        })
+    })
+}
+
+/// The marker a match carries at +0x474 (`FUN_006ef296`'s first loop):
+/// nought unless a side stands in the humans' lists; then bit 1 or 2 for
+/// the side that stands (`FUN_00677428`), 4 or 8 where its +4 short does
+/// (`FUN_0067764c`), and the +6 shorts (`FUN_00677574`) times 0x100 for
+/// the first side and 0x1000 for the second, added as the short adds.
+fn human_marks(records: &Records, ids: [u16; 4]) -> u16 {
+    let entries = [human_entry(records, ids[0] as u8, ids[1]), human_entry(records, ids[2] as u8, ids[3])];
+    if entries.iter().all(Option::is_none) {
+        return 0;
+    }
+    let shorts = |which: usize| entries[which].unwrap_or((0, 0));
+    let bits = u16::from(entries[0].is_some())
+        + 2 * u16::from(entries[1].is_some())
+        + 4 * u16::from(shorts(0).0 != 0)
+        + 8 * u16::from(shorts(1).0 != 0);
+    bits.wrapping_add((shorts(0).1 as u16).wrapping_mul(0x100)).wrapping_add((shorts(1).1 as u16).wrapping_mul(0x1000))
+}
+
 /// The day's pre-match walk (`FUN_006ef296`), run once over the row
-/// before the minutes. Its first loop numbers the row and tests each
-/// side's id pair against the saved national teams (`FUN_00677428`) and
-/// the regional selections (`FUN_0067764c`), keeping the sides' places in
-/// the national list in the marker's upper bytes (`FUN_00677574`); the
-/// replica has no national lists, so its ids stand for clubs and every
-/// fixture stays plain. The second loop hands both sides' staff the
-/// talk (+0x150/+0x344) and lays the plain fixture's defaults: chance
-/// slot and added-time byte at 5 — two places down that byte is
-/// `added_time`'s selector one, so a plain fixture's stoppage sits a
-/// touch before the hour — and no referee, the record's 0xffff. Nothing here
-/// draws a random number: the league day's draw stream starts at its
-/// first minute, as the week's trace shows. The walk's third loop — the
-/// national call-ups, the crowd `FUN_0078b26c` reckons ([`crowd_row`]: the
-/// lean; the gate, its home and away fans at +0x50/+0x54 settling the
-/// crowd byte at +0x58, wait), and the referee pair `FUN_006cdbb9`/`FUN_004244da` unpacked by `FUN_0063161e`
-/// into +0x44a..+0x458 for a national tie — works on the clubs and waits
-/// there; its fourth, the sides' line-ups, is [`line_up_row`].
-pub fn pre_match(row: &mut [Match]) {
+/// before the minutes. Its first loop numbers the row and marks each
+/// match whose sides stand in the humans' saved lists ([`human_marks`],
+/// +0x474) — the human's own club, or a human's national team. The
+/// second loop hands both sides' staff the talk (+0x150/+0x344) and lays
+/// the plain fixture's defaults: chance slot and added-time byte at 5 —
+/// two places down that byte is `added_time`'s selector one, so a plain
+/// fixture's stoppage sits a touch before the hour — and no referee, the
+/// record's 0xffff. A marked match instead takes its referee: on a day
+/// whose matches are shown (`FUN_006ef262`, [`crate::prematch::live`]) a
+/// human's side (club +0x8a) plays without its assistant where the
+/// option byte `DAT_00b5d15a` stands nought or the club keeps no
+/// co-trainer (+0x84); then a league match, or one of the kinds
+/// 0x40000000 and 0x30000000, asks the country's bookings for the day
+/// (`FUN_006cdbb9`, [`crate::referee_booking::national`]), any other
+/// the international ones (`FUN_004244da`,
+/// [`crate::referee_booking::international`]) — the human's next match
+/// was booked before, so its man comes back undrawn — and
+/// `FUN_0063161e` unpacks his record: +5 into the added-time byte
+/// (+0x451), +6 into the chance slot (+0x450), +7 widened into +0x458;
+/// the record's other parts (+0x44a, +0x44c, +0x454) feed the live
+/// display alone. Without the records nothing is marked. The walk's
+/// third loop — the national call-ups, the crowd `FUN_0078b26c` reckons
+/// ([`crowd_row`]), wait — works on the clubs and waits there; its
+/// fourth, the sides' line-ups, is [`line_up_row`].
+pub fn pre_match(row: &mut [Match], mut records: Option<&mut Records>, random: &mut Random) {
     for (index, m) in row.iter_mut().enumerate() {
         m.index = index as u16;
-        let national = [is_national(m.ids[1]), is_national(m.ids[3])];
-        m.nat_bits = 0;
-        if national[0] || national[1] {
-            // the regional bits 4 and 8, the list places in bytes two
-            // and three, and the day's national-tie number from bit 4
-            // up wait with the lists
-            m.nat_bits = national[0] as u16 + 2 * national[1] as u16;
-        }
+        m.nat_bits = records.as_deref().map_or(0, |r| human_marks(r, m.ids));
     }
     for m in row.iter_mut() {
         m.sides[0].assistant = 1;
@@ -588,16 +654,44 @@ pub fn pre_match(row: &mut [Match]) {
         // slot wait with those events
         m.sides[0].men = 11;
         m.sides[1].men = 11;
-        if m.nat_bits == 0 {
-            m.added_draw = 5;
-            m.chance_slot = 5;
-            m.referee = -1;
-        } else {
-            // the assistants drop where the club has none (its f_08a and
-            // f_084 flags), and the referee drawn out of the two clubs
-            // fills the slot, the added byte and +0x44a..+0x454
+        match records.as_deref_mut() {
+            Some(records) if m.nat_bits != 0 => marked_referee(m, records, random),
+            _ => {
+                m.added_draw = 5;
+                m.chance_slot = 5;
+                m.referee = -1;
+            }
         }
     }
+}
+
+/// The second loop's marked match: the assistants a shown day drops and
+/// the referee unpacked into the record ([`pre_match`]).
+fn marked_referee(m: &mut Match, records: &mut Records, random: &mut Random) {
+    let today = records.globals.day();
+    if crate::prematch::live(records, usize::from(today)) {
+        let option = records.globals.game_options()[ASSISTANT_OPTION];
+        for which in 0..2 {
+            let Some(team) = records.team(m.ids[which * 2], m.ids[which * 2 + 1]) else { continue };
+            if team.human() != 0 && (option == 0 || team.co_trainer() == 0) {
+                m.sides[which].assistant = 0;
+            }
+        }
+    }
+    let home = (m.ids[0] as u8, m.ids[1] as i16);
+    let away = (m.ids[2] as u8, m.ids[3] as i16);
+    let kind = m.kind & 0x7f00_0000;
+    let day = today as i16;
+    let referee = if kind < 0x3f || kind == 0x4000_0000 || kind == 0x3000_0000 {
+        crate::referee_booking::national(records, home.0, home.1, away.1, day, i32::from(today), false, random)
+    } else {
+        crate::referee_booking::international(records, home, away, day, i32::from(today), false, random)
+    };
+    let record = records.referee_record(referee).filter(|r| r.len() > 7);
+    let at = |k: usize| record.map_or(0, |r| r[k]);
+    m.added_draw = at(5);
+    m.chance_slot = at(6);
+    m.referee = i16::from(at(7) as i8);
 }
 
 /// The walk's third loop's crowd for each league fixture of the row
@@ -608,7 +702,7 @@ pub fn pre_match(row: &mut [Match]) {
 pub fn crowd_row(row: &mut [Match], records: &Records, data: &crate::data::Data) {
     let today = records.globals.day() as i16;
     for m in row.iter_mut() {
-        if m.kind & 0x7f00_0000 != 0 || is_national(m.ids[1]) || is_national(m.ids[3]) {
+        if m.kind & 0x7f00_0000 != 0 || national_side(m.ids[1]) || national_side(m.ids[3]) {
             continue;
         }
         let side = |which: usize| (m.ids[which * 2] as u8, m.ids[which * 2 + 1] as i16);
@@ -667,7 +761,7 @@ pub fn line_up_row(row: &[Match], records: &mut Records, data: &crate::data::Dat
     for m in row {
         for which in 0..2 {
             let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
-            if is_national(number) {
+            if national_side(number) {
                 continue;
             }
             crate::autolineup::line_up_computer(records, data, country, number);
@@ -1109,7 +1203,7 @@ pub fn ready_row(row: &mut [Match], records: &mut Records, random: &mut Random) 
 /// kick-off and tactics ([`kick_off_row`]) and the men and added time
 /// ([`ready_row`]).
 pub fn pre_match_walk(row: &mut [Match], records: &mut Records, data: &crate::data::Data, random: &mut Random) {
-    pre_match(row);
+    pre_match(row, Some(records), random);
     crowd_row(row, records, data);
     line_up_row(row, records, data);
     kick_off_row(row, records, data, random);
@@ -1339,21 +1433,27 @@ fn minute_play(m: &mut Match, clock: &Clock, mut records: Option<&mut Records>, 
         }
     }
     // The chances. `FUN_00677428` asks whether either side stands in the
-    // saved selection lists — the same answer that marks the match at
+    // humans' saved lists — the same answer that marks the match at
     // +0x474 (`m.nat_bits`); a plain fixture, nothing marked, runs the
     // plain chance frame and the trailing side's talk (`FUN_006f6007`,
-    // `FUN_0041321d`). A marked match — a national side, or a club whose
-    // men stand in a selection, as the human's club does — instead runs
-    // through the clubs' match-day state (`FUN_00658b30` twice), the set
-    // pieces (`FUN_006f543f`) and, when those come to nothing, open play
-    // (`FUN_006f562b`).
-    if m.nat_bits & 3 == 0 {
+    // `FUN_0041321d`). A marked match — the human's own club, or a
+    // human's national team — instead runs through the clubs' match-day
+    // state (`FUN_00658b30` twice), the set pieces (`FUN_006f543f`) and,
+    // when those come to nothing, open play (`FUN_006f562b`), whose
+    // chances all go to the duel engine (`FUN_0073ae43`). Until that
+    // engine stands ([`DUEL_ENGINE`]) a marked match plays the plain
+    // frame as well, so the human's match keeps its goals.
+    if m.nat_bits & 3 == 0 || !DUEL_ENGINE {
         chance_minute(m, clock, records.as_deref_mut(), random);
         morale_talk(m, clock, random);
     } else {
         national_minute(m, clock, records, random);
     }
 }
+
+/// Whether a marked match's minute runs its own way ([`national_minute`]);
+/// it waits with the duel engine its chances go to (`FUN_0073ae43`).
+const DUEL_ENGINE: bool = false;
 
 /// One side's rated strengths of the minute, the middle of `FUN_006f4744`.
 /// The stance scales the minute's base; the tilt trades strength 5 forward
@@ -1518,10 +1618,10 @@ fn cautioned(side: &Side, p: &Player) -> bool {
 /// four reads `DAT_00a58408`); a computer club names nobody, and a
 /// national side's own block (`DAT_00a559f2`) the replica does not read.
 fn foul_pick(m: &Match, which: usize, records: &Records) -> u16 {
-    if m.nat_bits != 0 {
+    let at = which * 2;
+    if national_side(m.ids[at + 1]) {
         return 0;
     }
-    let at = which * 2;
     records
         .team(m.ids[at], m.ids[at + 1])
         .and_then(|t| records.extras.get(usize::from(t.human()).checked_sub(1)?))
@@ -2723,10 +2823,10 @@ fn fill_entries(m: &mut Match, which: usize, records: &Records) {
 /// those ties and the computer clubs, which list nothing, fall to the
 /// argmax. The pick draws no number.
 fn designated_taker(m: &Match, which: usize, records: &Records, duty: Duty, from: usize) -> Option<u16> {
-    if m.nat_bits != 0 {
+    let at = which * 2;
+    if national_side(m.ids[at + 1]) {
         return None;
     }
-    let at = which * 2;
     let team = records.team(m.ids[at], m.ids[at + 1])?;
     let extra = records.extras.get(usize::from(team.human()).checked_sub(1)?)?;
     let squad = team.players();
@@ -2935,12 +3035,6 @@ fn penalties(m: &mut Match, records: Option<&Records>, today: NaiveDate, random:
     let att = side_men(m, 0, records);
     let def = side_men(m, 1, records);
     penalty_shootout(m, (&att, &def), today, random);
-}
-
-/// Whether an id is a national side (`FUN_00677428`) — not ported; every
-/// fixture runs the club path until it is.
-fn is_national(_id: u16) -> bool {
-    false
 }
 
 /// The stoppage the half gets (`FUN_0040bc1b`): the record's byte at +0x451
@@ -3704,7 +3798,7 @@ mod tests {
             ..Side::default()
         };
         let mut m = Match { sides: [side, side], ends_at: 0, ..Match::default() };
-        pre_match(std::slice::from_mut(&mut m));
+        pre_match(std::slice::from_mut(&mut m), None, &mut Random::new(1));
         m
     }
 
@@ -4131,7 +4225,7 @@ mod tests {
     #[test]
     fn the_pre_match_walk_lays_the_plain_fixture() {
         let mut row = [Match::default(), Match::default()];
-        pre_match(&mut row);
+        pre_match(&mut row, None, &mut Random::new(1));
         for (index, m) in row.iter().enumerate() {
             assert_eq!(m.index, index as u16); // +0x468, the place in the row
             assert_eq!(m.nat_bits, 0); // +0x474: no national side stands in
@@ -4142,12 +4236,37 @@ mod tests {
         }
     }
 
+    /// On A the human's own club (Union, 14/84) stands first in the
+    /// humans' list with his number 1 behind it: a fixture it plays at
+    /// home is marked 1 | 4 | 0x100, away 2 | 8 | 0x1000, and it takes the
+    /// referee's added-time byte and chance slot; the other clubs'
+    /// fixture stays plain.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_walk_marks_the_humans_own_match() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let (country, number) = statistics::human_clubs(&records)[0];
+        let (c, n) = (u16::from(country), number as u16);
+        let mut row = [Match::default(), Match::default(), Match::default()];
+        row[0].ids = [c, n, c, 2];
+        row[1].ids = [c, 2, c, n];
+        row[2].ids = [c, 2, c, 3];
+        pre_match(&mut row, Some(&mut records), &mut Random::new(1));
+        assert_eq!(row.map(|m| m.nat_bits), [0x105, 0x100a, 0]);
+        for m in &row[..2] {
+            assert_ne!((m.added_draw, m.chance_slot, m.referee), (5, 5, -1), "a referee's bytes");
+        }
+        assert_eq!((row[2].added_draw, row[2].chance_slot, row[2].referee), (5, 5, -1));
+    }
+
     #[test]
     fn the_pre_match_walk_draws_nothing() {
         // the league day's stream of draws starts at its first minute
         let mut row = [Match::default(), Match::default()];
         let mut r = Random::new(9);
-        pre_match(&mut row);
+        pre_match(&mut row, None, &mut r);
         assert_eq!(r, Random::new(9));
     }
 
@@ -4167,7 +4286,7 @@ mod tests {
         m.ids = [14, 2, 14, 3];
         (m.home_nation, m.home_id) = (14, 2);
         let mut row = [m];
-        pre_match(&mut row);
+        pre_match(&mut row, Some(&mut records), &mut Random::new(1));
         line_up_row(&row, &mut records, &data);
         let listed: usize = [2, 3]
             .iter()
@@ -5207,8 +5326,8 @@ mod tests {
             assert_ne!(got, argmax, "the list outranks the strongest here");
         }
         // a national side keeps its lists in its own block, which the
-        // replica does not read: the very club now falls to the argmax
-        m.nat_bits = 1;
+        // replica does not read: the side falls to the argmax
+        m.ids[1] = NATIONAL_SIDE;
         assert_eq!(
             big_taker(&m, 0, &records),
             ai_big_taker(&side_men(&m, 0, &records)),
@@ -6163,10 +6282,12 @@ mod tests {
     /// `FUN_0040bc1b`), the doping control's picks between on the match
     /// the listing marked, match by match as the original does, and ends
     /// each half where the original's throw puts it: 585 of 585 matches
-    /// over ten days. The human's own match takes the national branch
-    /// there (`FUN_00677428` names the human managers' clubs, +0x474;
-    /// `FUN_006fc8c6`, the bulk run `FUN_0070c334`), which waits; the
-    /// test steps over it on the original's throws.
+    /// over ten days. The human's own match takes the marked branch
+    /// there (`FUN_006fc8c6`, the walk's marked steps), which waits; the
+    /// test steps over it on the original's throws, but the replica's walk
+    /// marks it as the original does (`FUN_00677428` on the humans'
+    /// lists, +0x474) and its referee's added-time byte names the range
+    /// of its half's throw — three or four on the season's seven.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season run from $ANSTOSS3_ORACLE"]
     fn the_walk_throws_as_the_originals_league_days() {
@@ -6178,6 +6299,7 @@ mod tests {
         let added = |c: u32| (0x40bc1b..0x40bc96).contains(&c);
         let fifth = |d: &(u32, u32, u32, u32)| kick(d.0) || tactic(d.3) || press(d.0);
         let (mut days, mut wholes, mut fifths, mut matches, mut sixths, mut pressed) = (0, 0, 0, 0, 0, 0);
+        let (mut humans, mut marked) = (0, 0);
         for TracedDay { day, start, end, state, records, row, .. } in traced {
             let Some(first) = (start..end).find(|&i| fifth(&draws[i])) else { continue };
             // the generator at the walk's first throw, the day's draws
@@ -6228,7 +6350,9 @@ mod tests {
                 m.home_nation = m.ids[0] as u8;
                 m.home_id = m.ids[1];
             }
-            pre_match(&mut row);
+            // its first loops before the fifth, which draw only where a
+            // marked match's referee was not booked yet
+            pre_match(&mut row, Some(&mut records), &mut original.clone());
             line_up_row(&row, &mut records, &data);
             let mut ours = original.clone();
             kick_off_row(&mut row, &mut records, &data, &mut ours);
@@ -6250,11 +6374,22 @@ mod tests {
                 for d in span {
                     assert_eq!(original.below(d.1), d.2);
                 }
+                let throw = span[span.len() - 1];
                 if human {
-                    // the human's match, the national branch, waits
+                    // the human's match: marked at +0x474, and its
+                    // referee's added-time byte names the range of its
+                    // half's throw; the marked branch's draws before it
+                    // wait
+                    humans += 1;
+                    let range = [3, 3, 4, 5][usize::from(m.added_draw >> 2).min(3)];
+                    if m.nat_bits & 3 != 0 && throw.1 == range {
+                        marked += 1;
+                    } else {
+                        eprintln!("day {day} match {k} {:?}: marked {:#x}, added byte {}, the original's {throw:?}", m.ids, m.nat_bits, m.added_draw);
+                    }
                     continue;
                 }
-                let throw = span[span.len() - 1];
+                assert_eq!(m.nat_bits, 0, "day {day} match {k} {:?}: no human's side", m.ids);
                 matches += 1;
                 if ours == original && throw.1 == 3 && m.ends_at == throw.2 as i16 - 2 + 45 {
                     sixths += 1;
@@ -6263,8 +6398,10 @@ mod tests {
                 }
             }
         }
-        eprintln!("{days} days, {fifths} of {wholes} fifth loops agree, {sixths} of {matches} matches in the sixth, {pressed} press throws");
+        eprintln!("{days} days, {fifths} of {wholes} fifth loops agree, {sixths} of {matches} matches in the sixth, {pressed} press throws, {marked} of {humans} human matches marked");
         assert!(days >= 8, "only {days} league days found in the trace");
+        assert!(humans >= 6, "only {humans} human matches in the trace");
+        assert_eq!(marked, humans, "the human matches' marks and referees");
         assert!(fifths + 1 >= wholes, "{fifths} of {wholes} fifth loops leave the original's generator");
         assert_eq!(sixths, matches, "the sixth loop's throws");
     }
@@ -6347,7 +6484,7 @@ mod tests {
                 m.home_nation = m.ids[0] as u8;
                 m.home_id = m.ids[1];
             }
-            pre_match(&mut row);
+            pre_match(&mut row, Some(&mut records), &mut original.clone());
             crowd_row(&mut row, &records, &data);
             line_up_row(&row, &mut records, &data);
             let mut ours = original.clone();
@@ -6366,10 +6503,7 @@ mod tests {
                 for d in &draws[span.clone()] {
                     original.below(d.1);
                 }
-                if *human {
-                    // run in bulk by the national branch: the minutes pass it
-                    m.nat_bits |= 1;
-                }
+                assert_eq!(m.nat_bits != 0, *human, "the walk marks the human's match");
             }
             let walk = theirs.last().map_or(six, |t| t.3.end);
             days += 1;

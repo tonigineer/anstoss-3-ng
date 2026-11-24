@@ -57,12 +57,13 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     let day = season.day;
     let (mut day_row, spans) = walk_row(records, calendar, day, listed);
     if !day_row.is_empty() {
-        // The plain day (mode 1, `FUN_006f352e(count, row, 1)`): with
-        // every `nat_bits` nought the watched walk and the unwatched
-        // one play alike. The walk's lessons wait: the settlement's
-        // scorers teach theirs.
+        // The watched day (`FUN_006f38b0`'s `FUN_006f352e(count, row,
+        // 1)`, unless dialog 0x74 picks its modes 0x1a or 0x21, which
+        // wait): the human's marked match plays its minutes with the
+        // rest. The walk's lessons wait: the settlement's scorers teach
+        // theirs.
         sim::pre_match_walk(&mut day_row, records, data, &mut season.random);
-        sim::play_matches(&mut day_row, false, Some(records), None, season.date(), &mut season.random);
+        sim::play_matches(&mut day_row, true, Some(records), None, season.date(), &mut season.random);
     }
     let mut played = Vec::new();
     let mut faced = Vec::new();
@@ -2551,7 +2552,7 @@ mod listing_tests {
         }
         sim::pre_match_walk(&mut row, &mut records, &data, &mut random);
         let today = chrono::NaiveDate::from_ymd_opt(2000, 9, 1).unwrap();
-        sim::play_matches(&mut row, false, Some(&mut records), None, today, &mut random);
+        sim::play_matches(&mut row, true, Some(&mut records), None, today, &mut random);
         let walked = &row[span];
         let results: Vec<u8> =
             walked.iter().flat_map(|m| [m.goals[0] as u8, m.goals[1] as u8, m.half[0], m.half[1]]).collect();

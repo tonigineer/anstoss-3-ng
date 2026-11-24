@@ -2140,6 +2140,13 @@ impl Records {
         Some((self.name(name), *bytes.get(5)?, *bytes.get(6)?))
     }
 
+    /// A referee's whole record, 0x34 bytes (`FUN_0063161e` copies its
+    /// parts out of it); none outside 1 to 240.
+    pub fn referee_record(&self, id: i16) -> Option<&[u8]> {
+        let id = usize::try_from(id).ok().filter(|id| (1..=REFEREES).contains(id))?;
+        self.block(&format!("{REFEREE_AT:#x}[{id}]"))
+    }
+
     /// A referee's country (his record's +4, `FUN_0063161e`), the foreign
     /// men's own.
     pub fn referee_country(&self, id: i16) -> Option<u8> {
