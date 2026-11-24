@@ -78,15 +78,20 @@ impl Told<'_> {
 /// One club's week for its youth (`FUN_006c41b1`); with `news` the club
 /// is a human's and is told what came of it, its trainer's and manager's
 /// standing moving with it. A youth poached from a human club is told to
-/// that one in `posted` either way.
-pub(crate) fn walk(records: &mut Records, (country, number): (u8, u16), news: bool, random: &mut Random, posted: &mut Vec<Posted>) {
+/// that one in `posted` either way. Whether something came of it
+/// (`FUN_006c41b1`'s value, which ends a human club's day news): a youth
+/// grown, taken, hurt or slipped away on their draws, the draw of a
+/// thousand the poachers stand on and a new amateur; not the summer, a
+/// club with a youth team in the leagues, the scout's week nor the
+/// amateurs' other news.
+pub(crate) fn walk(records: &mut Records, (country, number): (u8, u16), news: bool, random: &mut Random, posted: &mut Vec<Posted>) -> bool {
     let [_, month, _] = records.globals.date();
     if SUMMER.contains(&month) {
-        return;
+        return false;
     }
-    let Some(team) = records.team(u16::from(country), number) else { return };
+    let Some(team) = records.team(u16::from(country), number) else { return false };
     if team.linked()[0] >= 0 {
-        return;
+        return false;
     }
     let draw = random.below(DRAW);
     let support = team.get::<i32>(crate::newplayer::YOUTH_SUPPORT);
@@ -106,18 +111,18 @@ pub(crate) fn walk(records: &mut Records, (country, number): (u8, u16), news: bo
             }
             let strength = records.player(id).map_or(0, |p| p.strength());
             told.post(GROWN_TEXT, Fill::NamedNumber(id, i32::from(strength)));
-            return;
+            return true;
         }
     } else {
         if HURT.contains(&draw) {
             if let Some(id) = hurt(records, (country, number), random) {
                 told.post(HURT_TEXT, Fill::Named(id));
             }
-            return;
+            return true;
         }
         if POACHED.contains(&draw) {
             slip(records, (country, number), &mut told, random);
-            return;
+            return true;
         }
         if i32::from(can) < draw as i32 / DRAW_UNIT {
             // Too poor for a new youth: a human manager's talent scout
@@ -132,16 +137,15 @@ pub(crate) fn walk(records: &mut Records, (country, number): (u8, u16), news: bo
                 crate::exhibition::move_standing(records, standing, [1, 1, 0], 0);
             }
             told.post(TAKEN_TEXT, Fill::Named(id));
-            return;
+            return true;
         }
     }
     if draw != POACHES {
-        amateurs(records, (country, number), &mut told, random);
-        return;
+        return amateurs(records, (country, number), &mut told, random);
     }
     let level = records.team(u16::from(country), number).map_or(POACHING_LEVELS, |t| t.level());
     if level >= POACHING_LEVELS {
-        return;
+        return true;
     }
     // The club he came from told, if a human's (`FUN_00677428`,
     // `FUN_005f0556`).
@@ -151,6 +155,7 @@ pub(crate) fn walk(records: &mut Records, (country, number): (u8, u16), news: bo
     {
         told.posted.push(Posted { club: (u16::from(from), u16::from(from_number)), code: POACHED_EVENT, text: POACHED_TEXT, fill: Fill::Named(id) });
     }
+    true
 }
 
 /// What the club plans for its amateurs (club +0x294) counts in these
@@ -184,11 +189,12 @@ const GIVES_UP_BELOW: u8 = 3;
 /// of 30 under five less half of it, an amateur of the pool not hurt
 /// rises or falls a status; else on one in 500, one of the pool not hurt
 /// is hurt for months one time in five, or else may slip
-/// (`FUN_006c3daf`).
-fn amateurs(records: &mut Records, (country, number): (u8, u16), told: &mut Told, random: &mut Random) {
-    let Some(team) = records.team(u16::from(country), number) else { return };
+/// (`FUN_006c3daf`). Whether a new amateur came, the one of it that ends
+/// a human club's day news.
+fn amateurs(records: &mut Records, (country, number): (u8, u16), told: &mut Told, random: &mut Random) -> bool {
+    let Some(team) = records.team(u16::from(country), number) else { return false };
     if team.linked()[1] >= 0 {
-        return;
+        return false;
     }
     let budget = i32::from(((team.get::<i32>(AMATEUR_BUDGET) / BUDGET_UNIT) as i16).min(BUDGET_MOST));
     if random.below(NEW_DRAW) as i32 <= budget {
@@ -197,7 +203,7 @@ fn amateurs(records: &mut Records, (country, number): (u8, u16), told: &mut Told
             if let Some(id) = crate::newplayer::amateur_for(records, (country, number), random) {
                 told.post(AMATEUR_TEXT, Fill::Named(id));
             }
-            return;
+            return true;
         }
     }
     if (random.below(STATUS_DRAW) as i32) < STATUS_ODDS - budget / 2 {
@@ -205,6 +211,7 @@ fn amateurs(records: &mut Records, (country, number): (u8, u16), told: &mut Told
     } else if random.below(MISHAP_DRAW) == 0 {
         mishap(records, (country, number), told, random);
     }
+    false
 }
 
 /// Days he is still out hurt (L+0x2c).

@@ -31,15 +31,19 @@
 //! news) and the youth week, which build their texts the same way, and
 //! the market's news of an entry pushed to the floor of five euros
 //! ([`crate::stock::roll_week`]: event 0x5e at texts 0x7cd and 0x7ce,
-//! the row's name in its `%s` through [`Fill::Market`]).
+//! the row's name in its `%s` through [`Fill::Market`]), and the human
+//! manager's own day ([`crate::private_news`]: a part of his stadium or
+//! grounds finished under 0x5d, his wife and his board under 0x5e and
+//! 0x5f, the black cash box's attacks under 0x5c and 0x61).
 //! Not here: the training's ability and trait events (105 to 107), the session's own
 //! injury and luck news (`FUN_0074a1ec`: text 0x396 with the next match
 //! or 0x714, then 0x397 with the injury's name, and 0x332 to 0x33a), and
 //! every happening the replica does not run — the money news
 //! (`FUN_005e6153`, event 0x62) with the news of a paid youth salary
 //! (`FUN_005e9cfb` at text 0x36b), the human manager's own news
-//! (`FUN_005f0133`, event 0x5d, with the media part `FUN_005f3baf` and
-//! the legal part `FUN_005e9ed1`), the ground and spectator news (event
+//! (`FUN_005f0133`'s families of happenings, with the media part
+//! `FUN_005f3baf` and the legal part `FUN_005e9ed1`), the ground and
+//! spectator news (event
 //! 0x57), the fine for fan violence (event 0x5e, text 0x709), the moved
 //! club's contract news (`FUN_00716522`), the appointment kinds nothing
 //! books (`FUN_006a7cfe`, `FUN_006a7f52`), the trainer's complaint over

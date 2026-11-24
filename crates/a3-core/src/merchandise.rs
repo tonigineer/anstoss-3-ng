@@ -208,6 +208,18 @@ impl Range {
         })
     }
 
+    /// Every place's stock gone, in the range or not (the fire of
+    /// `FUN_006571ff`); what it held, summed as the original does.
+    pub fn burn(&mut self) -> i32 {
+        let mut burnt = 0i32;
+        for place in 0..ARTICLES {
+            let at = place * ARTICLE + STOCK;
+            burnt = burnt.wrapping_add(self.i32_(at));
+            self.put_i32(at, 0);
+        }
+        burnt
+    }
+
     /// The sales of the ten weeks before, the oldest first and last week's
     /// at the end, as the article's chart draws them.
     pub fn sales(&self, place: usize) -> [i32; 10] {

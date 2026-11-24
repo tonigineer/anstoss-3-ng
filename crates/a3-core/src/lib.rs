@@ -81,6 +81,7 @@ pub mod render;
 pub mod rollover;
 pub mod rooms;
 pub mod presale;
+pub mod private_news;
 pub mod promotion;
 pub mod report;
 pub mod season;

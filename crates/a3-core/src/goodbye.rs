@@ -86,6 +86,20 @@ pub(crate) fn day_number(day: i32, month: i32, year: i32) -> i32 {
     (year / 100) * 146_097 / 4 + (year % 100) * 1461 / 4 + 719_469 + day + (month * 153 + 2) / 5
 }
 
+/// The days since the human in `slot` signed with his club
+/// (`FUN_006fe28c`): today's day number less that of his signing.
+pub(crate) fn days_at_club(records: &Records, slot: usize) -> i32 {
+    let [d, m, y] = records.globals.date().map(|w| i32::from(w as i16));
+    records.managers.get(slot).map_or(0, |mgr| {
+        day_number(d, m, y)
+            - day_number(
+                i32::from(mgr.signed_day() as i8),
+                i32::from(mgr.signed_month() as i8),
+                i32::from(mgr.signed_year() as i16),
+            )
+    })
+}
+
 /// The notice the club of `country` and `number` gives of the human in
 /// `slot` leaving it (`FUN_005dfec7(manager, club, reason, kind, shown,
 /// extra)`), stamped with today's day and date.
@@ -105,15 +119,7 @@ pub fn notice(
             car.get(CLUBS_AT + last * STATION + WON_CHAMPIONSHIPS).copied()
         })
         .unwrap_or(0);
-    let [d, m, y] = records.globals.date().map(|w| i32::from(w as i16));
-    let days = records.managers.get(slot).map_or(0, |mgr| {
-        day_number(d, m, y)
-            - day_number(
-                i32::from(mgr.signed_day() as i8),
-                i32::from(mgr.signed_month() as i8),
-                i32::from(mgr.signed_year() as i16),
-            )
-    });
+    let days = days_at_club(records, slot);
     Notice {
         manager: slot as i16 + 1,
         kind,

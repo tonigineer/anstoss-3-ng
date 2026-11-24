@@ -1736,7 +1736,7 @@ fn nose_due(records: &Records, club: (u16, u16), league: &crate::league::LeagueT
 }
 
 /// The human club's two bytes at +0x11e4 rising (`FUN_0069947b`).
-fn rising(records: &Records, team: &crate::records::Team) -> bool {
+pub(crate) fn rising(records: &Records, team: &crate::records::Team) -> bool {
     usize::from(team.human())
         .checked_sub(1)
         .and_then(|s| records.extras.get(s))
@@ -5117,7 +5117,7 @@ fn weighed(table: &[(u32, u16)], random: &mut Random) -> u16 {
 
 /// One draw over a weighed table registered at a cap (`FUN_0060bdb7`
 /// raises it to the weights' sum): a roll past the weights draws 0.
-fn weighed_within(table: &[(u32, u16)], cap: u32, random: &mut Random) -> u16 {
+pub(crate) fn weighed_within(table: &[(u32, u16)], cap: u32, random: &mut Random) -> u16 {
     let mut rest = random.below(cap.max(table.iter().map(|&(weight, _)| weight).sum()));
     for &(weight, code) in table {
         if weight > rest {
@@ -5570,6 +5570,9 @@ const WOMEN_HOBBY: u8 = 0xc;
 /// and two noted for his intrigue for a starting place, told in its
 /// window only (0x522, not posted). Codes 57 to 59 fall in the case
 /// switch's default and end consumed with nothing told.
+/// Whether it ends the day's news (`FUN_005e08f1`'s value, which the
+/// wrapper hands on): every happening drawn does, met lately, gated by
+/// its trait or told; only a draw of none lets the day go on.
 pub fn player_news(
     records: &mut Records,
     club: (u16, u16),
@@ -5579,14 +5582,17 @@ pub fn player_news(
     recent: &mut Vec<i32>,
     posted: &mut Vec<Posted>,
     random: &mut Random,
-) {
-    let Some(man) = drawn_man(records, club, random) else { return };
+) -> bool {
+    let Some(man) = drawn_man(records, club, random) else { return false };
     let code = weighed_within(&PLAYER_EVENTS, u32::MAX, random);
-    if code == 0 || !meet(recent, i32::from(code) + HAPPENING_MET) {
-        return;
+    if code == 0 {
+        return false;
+    }
+    if !meet(recent, i32::from(code) + HAPPENING_MET) {
+        return true;
     }
     if asked_trait(code).is_some_and(|bit| records.player(man).is_none_or(|p| p.traits()[1] & bit == 0)) {
-        return;
+        return true;
     }
     // (`FUN_006c6380`, the frame's five-byte no-op, stands.)
     match code {
@@ -5884,6 +5890,7 @@ pub fn player_news(
         }
         _ => {}
     }
+    true
 }
 
 /// The thirty happenings of the player-manager's own news, weighed
@@ -6016,7 +6023,10 @@ const SPOT_OFFENCE: u8 = 1;
 /// days out (`*(short*)(man + 0x2c)`, [`crate::load::days_to`] off
 /// +0x1da) played the ski ad against his injury: one noted
 /// ([`SPOT_OFFENCE`]) and the reaction asked (0x54a, posted by name).
-/// Codes 2 and 5 have no case body at all.
+/// Codes 2 and 5 have no case body at all. Whether it ends the day's
+/// news (`FUN_005e2152`'s value): every happening drawn does, met lately
+/// or not; a player at play past [`LAST_REAL_ID`] or a draw of none
+/// lets the day go on.
 pub fn manager_news(
     records: &mut Records,
     club: (u16, u16),
@@ -6024,14 +6034,17 @@ pub fn manager_news(
     recent: &mut Vec<i32>,
     posted: &mut Vec<Posted>,
     random: &mut Random,
-) {
-    let Some(man) = drawn_man(records, club, random) else { return };
+) -> bool {
+    let Some(man) = drawn_man(records, club, random) else { return false };
     if man > LAST_REAL_ID {
-        return;
+        return false;
     }
     let code = weighed_within(&MANAGER_EVENTS, u32::MAX, random);
-    if code == 0 || !meet(recent, i32::from(code) + MANAGER_MET) {
-        return;
+    if code == 0 {
+        return false;
+    }
+    if !meet(recent, i32::from(code) + MANAGER_MET) {
+        return true;
     }
     // (`FUN_006c6380`, the frame's five-byte no-op, stands.)
     let called = records.known_as(man).unwrap_or_default();
@@ -6243,6 +6256,7 @@ pub fn manager_news(
         }
         _ => {}
     }
+    true
 }
 
 /// Notes an offence of `level` on the drawn man (`FUN_00702d95`, meted

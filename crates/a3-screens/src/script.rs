@@ -11963,14 +11963,14 @@ mod tests {
     /// Walking on from A with the generator at 12345/67890, the original
     /// opens its first event window (dialog 51) on day 64, for a youth
     /// player grown out of the day's news (text 861) — the replica's
-    /// draws part before it. With the generator at 12416/68173
+    /// draws part before it. With the generator at 12422/68173
     /// (the court's draw of day 67, the men's own training rolls, the
     /// week end's look at its last day's matches, each matchday's own
     /// two lists, the resting world's rolls, the condition the
     /// competition matches leave and the youth's weeks and the players'
     /// private lives, moods, the squad's own news, the men's hobbies,
-    /// the crowd's lean on the minutes and the share market's week move
-    /// the replica's later ones) its first
+    /// the crowd's lean on the minutes, the share market's week move and
+    /// the managers' own days move the replica's later ones) its first
     /// comes from a
     /// training: player event 4, the brawl of text 7, in the same window, its caption "Ereignis", Union's manager and the
     /// club as the original's (the caption bar matched pixel for pixel),
@@ -11986,7 +11986,7 @@ mod tests {
                         on 41 ok\non 383 click at 460 210\non 99 press 2\non 307 click at 320 240\non 310 click at 320 240\n\
                         on 331 press 4303\non 65 click at 165 330\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 2 wait\non 381 wait\non 270 ok\non 338 ok\n";
-        let then = format!("now random 12416 68173\n{handlers}until dialog 51");
+        let then = format!("now random 12422 68173\n{handlers}until dialog 51");
         let Some(runner) = on_save(&game, "A", &then) else { return };
         let dialog = &game.dialogs[&51];
         let text = |id: u16| runner.host.view().text(control(dialog, id).unwrap()).to_owned();
@@ -13167,9 +13167,10 @@ mod tests {
         }
     }
 
-    /// Walking on from A with the generator at 12360/67905, the day's
+    /// Walking on from A with the generator at 12350/67905 (since the
+    /// managers' own days draw too), the day's
     /// training events take their own window: on day 66 player event 12
-    /// (the text of 0xf) opens CEreignis1Wert (dialog 392) — Nsoki's four
+    /// (the text of 0xf) opens CEreignis1Wert (dialog 392) — Köhn's four
     /// goals in a training game with his name in its "%1", "Mannschaft"
     /// under the label table at "Trainer" plus the training's kind 1, the
     /// team part 98 before and 100 after its +2, and the caption as 392's
@@ -13187,7 +13188,7 @@ mod tests {
                         on 41 ok\non 383 click at 460 210\non 99 press 2\non 307 click at 320 240\non 310 click at 320 240\n\
                         on 331 press 4303\non 65 click at 165 330\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 2 wait\non 381 wait\non 270 ok\n";
-        let then = format!("now random 12360 67905\n{handlers}until dialog 392");
+        let then = format!("now random 12350 67905\n{handlers}until dialog 392");
         let Some(runner) = on_save(&game, "A", &then) else { return };
         let dialog = &game.dialogs[&392];
         let text = |id: u16| runner.host.view().text(control(dialog, id).unwrap()).to_owned();
@@ -13201,7 +13202,7 @@ mod tests {
         assert_eq!(text(crate::screens::discipline::CAPTION_ID), caption);
         let texts = a3_files::saq::EventTexts::load(&game.dir).unwrap();
         let body = texts.get(0xf).unwrap();
-        let filled = a3_core::event_text::numbered(body, &["Stanley Nsoki".into(), String::new()]);
+        let filled = a3_core::event_text::numbered(body, &["Derrick Köhn".into(), String::new()]);
         assert_eq!(text(crate::screens::discipline::CHANGE_TEXT), filled);
         assert_eq!(text(crate::screens::discipline::WHAT), game.text(4772), "Mannschaft");
         assert_eq!(text(crate::screens::discipline::BEFORE), "98");

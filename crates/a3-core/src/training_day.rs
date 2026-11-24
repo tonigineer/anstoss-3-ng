@@ -617,7 +617,9 @@ pub fn refresh_individual(records: &Records, clubs: &mut BTreeMap<(usize, usize)
 /// behind the club's human marker at +0x8a); else on every
 /// third half week by the club's number the club's youth walks its
 /// week, the human told
-/// ([`crate::youth_week::walk`]). A picked category's handler that
+/// ([`crate::youth_week::walk`]). When none of these three told
+/// anything, the club's human manager has his own news
+/// ([`crate::private_news::day`]). A picked category's handler that
 /// posts nothing goes on so too: categories 1 ([`crate::news::children`])
 /// to 6 ([`crate::news::suspicion`]), 7 ([`crate::news::affair_known`]),
 /// 8 ([`crate::news::family`]), 9 ([`crate::news::engaged`]), 10
@@ -725,16 +727,17 @@ pub fn news(
         if told {
             continue;
         }
-        if random.below(PLAYER_NEWS) < u32::from(squad) {
-            crate::news::player_news(records, club, today, planned, league, recent, &mut posted, random);
-            continue;
-        }
-        if random.below(OTHER_NEWS) < u32::from(squad) {
-            crate::news::manager_news(records, club, planned, recent, &mut posted, random);
-            continue;
-        }
-        if records.globals.half_weeks() % 3 == number as u16 % 3 {
-            crate::youth_week::walk(records, (country, number as u16), true, random, &mut posted);
+        let told = if random.below(PLAYER_NEWS) < u32::from(squad) {
+            crate::news::player_news(records, club, today, planned, league, recent, &mut posted, random)
+        } else if random.below(OTHER_NEWS) < u32::from(squad) {
+            crate::news::manager_news(records, club, planned, recent, &mut posted, random)
+        } else {
+            records.globals.half_weeks() % 3 == number as u16 % 3
+                && crate::youth_week::walk(records, (country, number as u16), true, random, &mut posted)
+        };
+        // (Else the town's share in the stadium's building is not built.)
+        if !told && records.team(club.0, club.1).is_some_and(|t| t.humans()[1] != 0) {
+            crate::private_news::day(records, club, today, league, &mut posted, random);
         }
     }
     posted
