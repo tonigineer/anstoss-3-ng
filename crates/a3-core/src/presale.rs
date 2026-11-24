@@ -26,7 +26,7 @@ use crate::tickets::{REFERENCE_PRICES, ftol, weight};
 /// (2 a league match, 3 and 4 a cup tie, 5 to 10 an international one),
 /// the tickets sold, whether either order of the clubs matches, the four
 /// prices (standing, behind the goal, side, boxes).
-const SALES_AT: &str = "0x1c5c468";
+pub(crate) const SALES_AT: &str = "0x1c5c468";
 const SALES: usize = 30;
 const SALE: usize = 0x24;
 const SALE_ISSUER: usize = 8;

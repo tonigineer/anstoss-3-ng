@@ -1725,6 +1725,45 @@ mod tests {
         assert_eq!(checked, 2, "both finals stand on the calendar's first row");
     }
 
+    /// The world's days leave the office records alone: noted anew from the
+    /// day before, a patched tie's sides do note the European supercup's or
+    /// the world cup's final as their next match — kind 9 or 10, round 7 —
+    /// but `FUN_0062bfc9` answers those kinds with neither of its two
+    /// office writers, so the ticket office's block stands byte for byte as
+    /// the save has it. (The tie is patched into `A.an3` as its sibling
+    /// does.)
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_worlds_final_days_open_no_office_record() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let data = crate::data::Data::load(&dir).unwrap();
+        let mut n = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let country = crate::opponent::played_nations(&n)[0];
+        let (home, away) = (n.team(country, 0).unwrap().clone(), n.team(country, 1).unwrap().clone());
+        let side = |t: &crate::records::Team| [t.country(), 0, t.number(), 0];
+        let office = |r: &Records| r.block(crate::presale::SALES_AT).map(<[u8]>::to_vec);
+        let noted = |t: &crate::records::Team| (t.next_day(), t.next_country(), t.next_number(), t.next_venue(), t.next_kind(), t.next_round());
+        let mut checked = 0;
+        for (code, tie, kind) in [(EUROPEAN_SUPERCUP_DAY, EUROPEAN_SUPERCUP_TIE, NEXT_EUROPEAN_SUPERCUP), (WORLD_CUP_DAY, WORLD_CUP_TIE, NEXT_WORLD_CUP)] {
+            let Some(d) = (1..SEASON_DAYS).find(|&d| data.calendar.entry(0, d) & COMPETITION == code) else { continue };
+            let b = n.block_mut(crate::europe_entry::ENTRANTS).unwrap();
+            b[tie..tie + 4].copy_from_slice(&side(&home));
+            b[tie + 4..tie + 8].copy_from_slice(&side(&away));
+            let before = office(&n);
+            let mut random = crate::random::Random::new(1);
+            note_next_matches(&mut n, &data, d - 1, &mut random);
+            let (h, a) = (n.team(country, 0).unwrap(), n.team(country, 1).unwrap());
+            assert_eq!(noted(h), (d as i16, away.country(), away.number() as i16, 0, kind, WORLD_ROUND), "day {d} kind {kind}: the first side at home");
+            assert_eq!(noted(a), (d as i16, home.country(), home.number() as i16, 1, kind, WORLD_ROUND), "day {d} kind {kind}: the second away");
+            assert_eq!(office(&n), before, "day {d} kind {kind} opened an office record");
+            n.block_mut(crate::europe_entry::ENTRANTS).unwrap()[tie..tie + 8].fill(0);
+            checked += 1;
+        }
+        assert_eq!(checked, 2, "both finals stand on the calendar's first row");
+    }
+
     /// A relegation's day in a club's league row: a round-robin play-off
     /// record pairs its clubs by index for the code's matchday, the first
     /// at home; a knock-out one names its tie, turned where the code says;
