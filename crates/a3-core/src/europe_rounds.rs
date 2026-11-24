@@ -34,7 +34,8 @@
 //! list of twenty the save does not keep (0xb1a348, 0xb1a5c8) and the
 //! honours of the final's clubs (`FUN_0062bfc9`, `FUN_006bcd93`).
 
-use crate::europe_entry::{clear_drawn, set_club_flags, shuffle_sides, spread, CHAMPIONS, ENTRANTS, IN_EUROPE, UEFA_CUP, UEFA_TIES};
+use crate::calendar::Calendar;
+use crate::europe_entry::{clear_drawn, set_club_flags, shuffle_sides, spread, CHAMPIONS, ENTRANTS, INTERTOTO_B_AT, INTERTOTO_TIES, IN_EUROPE, UEFA_CUP, UEFA_TIES};
 use crate::opponent::PAIRING;
 use crate::random::Random;
 use crate::records::Records;
@@ -42,6 +43,12 @@ use crate::records::Records;
 const KIND: u32 = 0x7f00_0000;
 const EUROPEAN: u32 = 0x5000_0000;
 const KIND_RETURN: u32 = 0xff00_0000;
+/// The first row's Intertoto day, its six legs counted from 1, and the
+/// second round's twelve ties from tie 12 on.
+const INTERTOTO: u32 = 0x2000_0000;
+const INTERTOTO_LEGS: std::ops::RangeInclusive<u32> = 1..=6;
+const INTERTOTO_SECOND: usize = 12;
+const INTERTOTO_SECOND_TIES: usize = 12;
 const EUROPEAN_RETURN: u32 = 0xd000_0000;
 
 /// The Champions League's quarter-finals', semi-finals' and final's first
@@ -142,6 +149,51 @@ pub fn results_day(records: &mut Records, code: u32, random: &mut Random) {
                 crown(records, CHAMPIONS, at, CHAMPIONS_HOLDER, CHAMPIONS_WON);
             }
             _ => {}
+        }
+    }
+}
+
+/// The Intertoto's next round drawn on its return days (`FUN_0062dfa3`
+/// from the second season, an even leg's number, → `FUN_004214ee`):
+/// after the first round its twelve winners in their order at home in
+/// ties 12 to 23 (`FUN_00422a7c`), the second list's twelve (the
+/// entrants' +0x49a) their visitors in a drawn order (`FUN_00675630`);
+/// after the second and the third the round's winners two by two into
+/// the next round's ties, counted by the exe's table
+/// (`Calendar::intertoto_ties`: 24 to 29, then 30 to 32, which the UEFA
+/// cup's draw does not read — it takes the third round's winners
+/// itself). The losers keep their European flag; the squads unloaded
+/// (`FUN_00630044`) and the drawn clubs' fixtures (`FUN_0062bfc9`) are
+/// left out.
+pub fn intertoto_results(records: &mut Records, calendar: &Calendar, code: u32, random: &mut Random) {
+    let leg = code & 0x3f;
+    if code & KIND != INTERTOTO || !INTERTOTO_LEGS.contains(&leg) || records.globals.seasons() < 2 || code & 1 != 0 {
+        return;
+    }
+    let tie = |k: usize| INTERTOTO_TIES + k * PAIRING;
+    let round = (leg as usize - 1) >> 1;
+    if round == 0 {
+        let order = crate::cup_draw::order(INTERTOTO_SECOND_TIES, random);
+        let Some(b) = records.block_mut(ENTRANTS) else { return };
+        for c in 0..INTERTOTO_SECOND_TIES {
+            let winner = sides(b, tie(c)).0;
+            put_id(b, tie(INTERTOTO_SECOND + c), winner);
+        }
+        for (c, &o) in order.iter().enumerate() {
+            let visitor = id(b, INTERTOTO_B_AT + 4 * o);
+            put_id(b, tie(INTERTOTO_SECOND + c) + 4, visitor);
+        }
+        return;
+    }
+    let (Some((mut from, _)), Some((first, last))) = (calendar.intertoto_ties(round), calendar.intertoto_ties(round + 1)) else {
+        return;
+    };
+    let Some(b) = records.block_mut(ENTRANTS) else { return };
+    for c in first..last {
+        for side in 0..2 {
+            let winner = sides(b, tie(from)).0;
+            put_id(b, tie(c) + 4 * side, winner);
+            from += 1;
         }
     }
 }
@@ -357,6 +409,110 @@ mod tests {
         let uefa = sides(u, UEFA_TIES + long(u, 4 * UEFA_FINAL_TIE) * PAIRING).0;
         assert_ne!(uefa, [0; 4]);
         assert_eq!(id(r.block(HOLDERS).unwrap(), UEFA_HOLDER), uefa);
+    }
+
+    fn intertoto_days(data: &crate::data::Data) -> Vec<usize> {
+        (0..364).filter(|&d| data.calendar.entry(0, d) & KIND == INTERTOTO && INTERTOTO_LEGS.contains(&(data.calendar.entry(0, d) & 0x3f))).collect()
+    }
+
+    /// The original's Intertoto of the second season, played through in
+    /// `S2.an3` and `S2c.an3`, drawn again by the port from each round's
+    /// results: the first round's winners at home in their order, the
+    /// second list's twelve their visitors in a drawn order, then the
+    /// winners two by two, tie for tie as the original's.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_intertoto_draws_its_rounds_as_the_original() {
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&dir).unwrap();
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let days = intertoto_days(&data);
+        assert_eq!(days.len(), 6, "six legs");
+        let tie = |k: usize| INTERTOTO_TIES + k * PAIRING;
+        for name in ["S2.an3", "S2c.an3"] {
+            let theirs = Records::from_save(Save::read(&keeps.join(name)).unwrap()).unwrap();
+            let t = theirs.block(ENTRANTS).unwrap().to_vec();
+            let mut ours = Records::from_save(Save::read(&keeps.join(name)).unwrap()).unwrap();
+            ours.block_mut(ENTRANTS).unwrap()[tie(12)..tie(33)].fill(0);
+            let mut random = Random::new(11);
+            for (n, &d) in days.iter().enumerate() {
+                let (from, to) = [(12, 24), (24, 30), (30, 33)][n / 2];
+                intertoto_results(&mut ours, &data.calendar, data.calendar.entry(0, d), &mut random);
+                let o = ours.block(ENTRANTS).unwrap();
+                if n % 2 == 0 {
+                    assert!(o[tie(from)..tie(to)].iter().all(|&x| x == 0), "{name}: a first leg draws nothing");
+                    continue;
+                }
+                if n == 1 {
+                    let mut visitors: Vec<[u8; 4]> = (12..24).map(|k| id(o, tie(k) + 4)).collect();
+                    let mut listed: Vec<[u8; 4]> = (0..12).map(|k| id(o, INTERTOTO_B_AT + 4 * k)).collect();
+                    visitors.sort();
+                    listed.sort();
+                    assert_eq!(visitors, listed, "{name}: the second list's twelve visit");
+                    for k in 12..24 {
+                        assert_eq!(id(o, tie(k)), id(&t, tie(k)), "{name}: tie {k}'s host");
+                    }
+                } else {
+                    for k in from..to {
+                        assert_eq!(o[tie(k)..tie(k) + 8], t[tie(k)..tie(k) + 8], "{name}: tie {k}");
+                    }
+                }
+                // The original's games of the round drawn, for the next.
+                ours.block_mut(ENTRANTS).unwrap()[tie(from)..tie(to)].copy_from_slice(&t[tie(from)..tie(to)]);
+            }
+        }
+    }
+
+    /// A second season's Intertoto played on its six days from the ties
+    /// the original drew into `NewSeason000.an3`: every round takes both
+    /// legs and a winner, the next drawn from them, no money booked, and
+    /// the UEFA cup's draw takes the last round's winners; in the first
+    /// season its days play nothing.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_intertoto_is_played_through_its_three_rounds() {
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&dir).unwrap();
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut r = Records::from_save(Save::read(&keeps.join("NewSeason000.an3")).unwrap()).unwrap();
+        let tie = |k: usize| INTERTOTO_TIES + k * PAIRING;
+        let gate = |r: &Records, s: [u8; 4]| r.team(u16::from(s[0]), number(s) as u16).map(|t| t.get::<i32>(0x238 + crate::finances::CLUB_TO_TEAM));
+        let hosts: Vec<[u8; 4]> = (0..12).map(|k| id(r.block(ENTRANTS).unwrap(), tie(k))).collect();
+        let before: Vec<_> = hosts.iter().map(|&h| gate(&r, h)).collect();
+        let (cl, uefa) = (r.block(CHAMPIONS).unwrap().to_vec(), r.block(UEFA_CUP).unwrap().to_vec());
+        let mut random = Random::new(5);
+        for d in intertoto_days(&data) {
+            crate::europe_day::play_day(&mut r, &data.calendar, d, &mut random);
+        }
+        let e = r.block(ENTRANTS).unwrap();
+        for k in 0..30 {
+            assert_eq!(e[tie(k) + 0xc] & 0x30, 0x30, "tie {k} played both legs");
+            assert!(e[tie(k) + 0xd] < 2);
+        }
+        for k in 0..12 {
+            assert_eq!(id(e, tie(12 + k)), sides(e, tie(k)).0, "round one's winner {k}");
+        }
+        for (first, from, count) in [(24, 12, 6), (30, 24, 3)] {
+            for k in 0..count {
+                let pair = [id(e, tie(first + k)), id(e, tie(first + k) + 4)];
+                assert_eq!(pair, [sides(e, tie(from + 2 * k)).0, sides(e, tie(from + 2 * k + 1)).0], "tie {}", first + k);
+            }
+        }
+        assert!(e[tie(30)..tie(33)].chunks(PAIRING).all(|t| t[0] != 0 && t[4] != 0 && t[0xc] == 0), "the winners paired, unplayed");
+        assert_eq!(hosts.iter().map(|&h| gate(&r, h)).collect::<Vec<_>>(), before, "no gate booked");
+        assert_eq!((r.block(CHAMPIONS).unwrap(), r.block(UEFA_CUP).unwrap()), (&cl[..], &uefa[..]), "the other cups untouched");
+        let winners: Vec<[u8; 4]> = (30..33).flat_map(|k| [id(e, tie(k)), id(e, tie(k) + 4)]).collect();
+        crate::europe_entry::draw_uefa_qualifiers(&mut r, &mut random);
+        let u = r.block(UEFA_CUP).unwrap();
+        let drawn: Vec<[u8; 4]> = (41..44).flat_map(|k| [id(u, UEFA_TIES + k * PAIRING), id(u, UEFA_TIES + k * PAIRING + 4)]).collect();
+        assert_eq!(drawn, winners, "the UEFA cup takes the third round's winners");
+        // The first season's Intertoto days play nothing.
+        let mut first = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let e = first.block(ENTRANTS).unwrap().to_vec();
+        for d in intertoto_days(&data) {
+            crate::europe_day::play_day(&mut first, &data.calendar, d, &mut random);
+        }
+        assert_eq!(first.block(ENTRANTS).unwrap(), &e[..]);
     }
 }
 

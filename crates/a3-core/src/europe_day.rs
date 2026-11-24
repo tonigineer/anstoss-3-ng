@@ -31,6 +31,16 @@
 //! A side the match marks as having given up loses (`FUN_006fbae3`, the
 //! sides' 0x80 at +0x13c/+0x330) — the replica's matches mark none.
 //!
+//! The Intertoto's days (`& 0x7f000000` = 0x20000000, from the second
+//! season on) list its ties in the entrants' block (`FUN_004217be` →
+//! `FUN_004212b0`): the code's number counts the six legs from 1, the
+//! rounds' twelve, twelve and six ties from ties 0, 12 and 24, the
+//! return leg (0x80080000) deciding. `FUN_00422775` writes each game
+//! back by `FUN_004228a9` and books no money; the human clubs' streaks
+//! and the visitor's travel (`FUN_0069e937`, `FUN_00622472`) are left
+//! out. The return days draw the next round
+//! ([`crate::europe_rounds::intertoto_results`]).
+//!
 //! Each game then books its money as `FUN_00421d45` does
 //! ([`book_money`]): the home club's gate and, in the UEFA cup, its TV
 //! money; a UEFA cup game then its clubs' ranking points
@@ -40,7 +50,7 @@
 //! ([`crate::europe_groups`]).
 
 use crate::calendar::Calendar;
-use crate::europe_entry::{CHAMPIONS, UEFA_CUP, UEFA_TIES};
+use crate::europe_entry::{CHAMPIONS, ENTRANTS, INTERTOTO_TIES, UEFA_CUP, UEFA_TIES};
 use crate::finances::CLUB_TO_TEAM;
 use crate::matches::{EVEN, score_tie};
 use crate::opponent::PAIRING;
@@ -49,6 +59,11 @@ use crate::records::Records;
 
 /// The first row's European day (`& 0x7f000000`).
 const EUROPEAN: u32 = 0x5000_0000;
+/// The first row's Intertoto day, and its rounds' first ties and how
+/// many each lists (`FUN_004212b0`'s arguments).
+const INTERTOTO: u32 = 0x2000_0000;
+const INTERTOTO_ROUNDS: [(usize, usize); 3] = [(0, 12), (12, 12), (24, 6)];
+const INTERTOTO_LEGS: u32 = 6;
 const KIND: u32 = 0x7f00_0000;
 /// A code's second leg.
 const SECOND_LEG: u32 = 0x8000_0000;
@@ -89,6 +104,17 @@ struct Run {
 /// the UEFA cup's.
 fn runs(records: &Records, code: u32) -> Vec<Run> {
     let mut runs = Vec::new();
+    if code & KIND == INTERTOTO {
+        // `FUN_004212b0`: nothing in the first season, and a leg's
+        // number from 1; the return leg's pairings coded 0x80080000.
+        let leg = (code & 0x3f).wrapping_sub(1);
+        if records.globals.seasons() > 1 && leg < INTERTOTO_LEGS {
+            let (first, count) = INTERTOTO_ROUNDS[leg as usize / 2];
+            let turned = if leg & 1 == 1 { SECOND_LEG | DECIDES } else { 0 };
+            runs.push(Run { block: ENTRANTS, base: INTERTOTO_TIES, first, count, code: INTERTOTO | turned | first as u32 });
+        }
+        return runs;
+    }
     if code & KIND != EUROPEAN {
         return runs;
     }
@@ -160,7 +186,10 @@ pub fn play_day(records: &mut Records, calendar: &Calendar, day: usize, random: 
                     .unwrap_or(EVEN)
             };
             play(&mut tie, run.code, strength(0), strength(4), random);
-            book_money(records, run.block == CHAMPIONS, k, run.code, &tie, random);
+            // `FUN_00422775`: the Intertoto's games book nothing.
+            if run.block != ENTRANTS {
+                book_money(records, run.block == CHAMPIONS, k, run.code, &tie, random);
+            }
             if run.block == UEFA_CUP {
                 ranking_points(records, k, run.code, &tie);
             }
@@ -173,6 +202,7 @@ pub fn play_day(records: &mut Records, calendar: &Calendar, day: usize, random: 
     // (`FUN_0062dfa3`, [`crate::europe_groups::results_day`]).
     crate::europe_groups::results_day(records, calendar.entry(0, day), random);
     crate::europe_rounds::results_day(records, calendar.entry(0, day), random);
+    crate::europe_rounds::intertoto_results(records, calendar, calendar.entry(0, day), random);
 }
 
 /// The club's season's European gates (club +0x238, `f_238`), its TV

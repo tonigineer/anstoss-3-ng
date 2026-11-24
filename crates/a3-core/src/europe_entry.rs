@@ -39,6 +39,9 @@ const UEFA: List = List { count: 0x04, at: 0x112, most: i16::MAX };
 const UEFA_QUALIFIERS: List = List { count: 0x06, at: 0x2b2, most: 82 };
 const INTERTOTO_A: List = List { count: 0x0e, at: 0x43a, most: 24 };
 const INTERTOTO_B: List = List { count: 0x10, at: 0x49a, most: 20 };
+/// The Intertoto's second list, which joins its second round
+/// ([`crate::europe_rounds::intertoto_results`]).
+pub(crate) const INTERTOTO_B_AT: usize = INTERTOTO_B.at;
 const LISTS: [List; 6] = [SEEDS, QUALIFIERS, UEFA, UEFA_QUALIFIERS, INTERTOTO_A, INTERTOTO_B];
 const UEFA_LIMIT: usize = 0x08;
 const COUNTS: [usize; 9] = [0x00, 0x02, 0x04, 0x06, 0x08, 0x0a, 0x0c, 0x0e, 0x10];
