@@ -730,7 +730,8 @@ const IN_INTERTOTO: u16 = 0x20;
 /// list drawn into twelve ties, and the Champions League's qualifiers
 /// paired: each of the first sixteen away to one of the other sixteen in
 /// a drawn order (`FUN_0041bef4`). (The favourites' lists, `FUN_0077f5d9`
-/// at 0x1c67758, live outside the save and are not built.)
+/// at 0x1c67758, live outside the save; `season_odds::european_odds`
+/// builds them.)
 pub fn open_season(records: &mut Records, random: &mut Random) {
     let main = u16::try_from(records.globals.main_country()).unwrap_or(0);
     let rules: Option<[u8; 8]> = crate::opponent::League::block_name(records, main, 0)
