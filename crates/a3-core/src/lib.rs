@@ -23,6 +23,7 @@ pub mod doping_control;
 pub mod data;
 pub mod deals;
 pub mod development;
+pub mod europe_day;
 pub mod europe_entry;
 pub mod discipline;
 pub mod duties;
