@@ -1294,6 +1294,56 @@ mod tests {
         assert!(first <= sold && sold <= room && sold > 0, "{first} then {sold} of {room}");
     }
 
+    /// The UEFA cup's final goes over the list too: `FUN_0062cf7f` marks
+    /// its day — id 22 — as a final, and `FUN_0042055a`'s note names the
+    /// ground `DAT_00b21abc`, the second final ground, for it. No kept
+    /// save stands the human in the final, so it is written into the
+    /// final tie's first side in `S2late.an3` and the day before the
+    /// final's noted: the office opens the record with the human home
+    /// first, issued by that drawn ground and not its own, marked 7 and
+    /// priced at the list's [10, 20, 20, 20] whatever its columns say —
+    /// and it opens no other for the day, the far side being a computer
+    /// club.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_uefa_cups_final_sells_over_the_list_from_its_drawn_ground() {
+        let data = crate::data::Data::load(&std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"))).unwrap();
+        let mut ours = Records::from_save(Save::read(&keeps().join("S2late.an3")).unwrap()).unwrap();
+        // The UEFA cup's final day: the European code on the first row's
+        // entry, its id 22.
+        let day = (0..364).find(|&d| data.calendar.entry(0, d) & 0x7f00_0000 == 0x5000_0000 && data.calendar.entry(0, d) & 0xff == 0x16).expect("no UEFA final day");
+        // Write the human club into the final tie — the one at the last
+        // round's start, the object's +0x1c — and keep the far side.
+        let mut away = (0, 0);
+        if let Some(b) = ours.block_mut(crate::europe_entry::UEFA_CUP) {
+            let n = usize::try_from(i32::from_le_bytes(b[0x1c..0x20].try_into().unwrap())).unwrap();
+            let at = crate::europe_entry::UEFA_TIES + n * 0xe;
+            away = (b[at + 4], i16::from_le_bytes([b[at + 6], b[at + 7]]));
+            b[at] = 14;
+            b[at + 2..at + 4].copy_from_slice(&84i16.to_le_bytes());
+        }
+        patch_columns(&mut ours, (14, 84), [(0x49c, [11, 12, 13, 14i16]), (0x49e, [21, 22, 23, 24]), (0x4a0, [31, 32, 33, 34])]);
+        let mut random = Random::new(1);
+        crate::year::note_next_matches(&mut ours, &data, day - 1, &mut random);
+        let human = ours.team(14, 84).expect("no human club 14.84");
+        assert_eq!(
+            (human.next_day(), human.next_kind(), human.next_round(), human.next_venue(), human.next_country(), human.next_number()),
+            (day as i16, UEFA as u8, 0, 0, away.0, away.1)
+        );
+        let opened: Vec<Sale> = live(&ours).into_iter().filter(|s| s.day == day as i16).collect();
+        assert_eq!(opened.len(), 1, "{opened:?}");
+        let tie = &opened[0];
+        assert_eq!((tie.kind, tie.extra, tie.home, tie.away, tie.prices), (UEFA, 7, (14, 84), away, [10, 20, 20, 20]));
+        // The issuer is the second final ground `DAT_00b21abc`, which the
+        // turn drew for the final — not the human club's own.
+        let finals = ours.block("0xb1f860").expect("no finals block");
+        let drawn = (finals[0x225c], i16::from_le_bytes([finals[0x225e], finals[0x225f]]));
+        assert_ne!(drawn, (0, 0), "the save must hold a drawn ground");
+        assert_eq!(tie.issuer, drawn);
+        assert_eq!(crate::year::listed_ground(&ours, &data.calendar, human, &noted(day as i16, away, UEFA as u8, 0)), Some(drawn));
+        assert!(Side::of(&ours, drawn.0, drawn.1).is_some(), "the drawn ground is no club");
+    }
+
     /// The cup's final on a neutral ground goes over the list too:
     /// `FUN_0062cd4b` sets the list's +8 word for the id 6 under the
     /// 0x80000 flag — Germany's code on day 328 is 0x40080006 — and
