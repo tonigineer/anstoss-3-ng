@@ -191,6 +191,9 @@ pub enum Fill {
     /// Its `%d` a number alone (`sprintf`, as `FUN_005f6eaf` tells the
     /// shirts thrown away).
     Number(i32),
+    /// Its `%s` a staff person's name (`FUN_00637cbb`), as the
+    /// co-trainer's news has it (`FUN_005f2090`, or `sprintf`).
+    Staff(u16),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -392,6 +395,7 @@ pub fn make(
             numbered(body, &[president(records, posted.club), opposition(records, posted.club)])
         }
         Fill::Number(n) => body.replacen("%d", &n.to_string(), 1),
+        Fill::Staff(id) => body.replacen("%s", &records.person_name(id), 1),
     };
     // The second part of the two-part events (`DAT_00a2f8f4`).
     let second = match posted.fill {

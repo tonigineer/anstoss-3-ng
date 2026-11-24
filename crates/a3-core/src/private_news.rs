@@ -313,7 +313,7 @@ const PROTEST_TEXT: u16 = 0x71f;
 /// events lately met. What it tells
 /// goes to `posted`; the family drawn last is handed back, 0 for none or
 /// for a day ended before the draw. Of the families' happenings the
-/// trainer's ([`trainer`]), the fans' ([`fans`]), the ground's
+/// training's ([`training`], in part), the trainer's ([`trainer`]), the fans' ([`fans`]), the ground's
 /// ([`ground`]) and the board's ([`boardroom`]) are built; the others
 /// take their draw of the day all the same.
 pub fn day(
@@ -343,7 +343,9 @@ pub fn day(
         return 0;
     }
     let family = crate::news::weighed_within(&FAMILIES, FAMILIES_CAP, random);
-    if family == TRAINER_FAMILY {
+    if family == TRAINING_FAMILY {
+        training(records, club, today, posted, random);
+    } else if family == TRAINER_FAMILY {
         trainer(records, (slot, club), (league, planned), recent, posted, random);
     } else if family == FAN_FAMILY {
         fans(records, club, recent, posted, random);
@@ -627,6 +629,135 @@ fn out_of_the_cup(team: &crate::records::Team) -> bool {
         own < other
     } else {
         own2 < other2 && own + own2 < other + other2
+    }
+}
+
+/// The training's family (1, `FUN_0060ec50`): nothing on the weekend's
+/// days (`day % 7` 0 and 6), else one of twenty happenings drawn (sum
+/// 1230) and told under 99. Built here: 1, the manager asked about the
+/// training (question 0, `FUN_005f2813`) while the club has not yet
+/// answered (club +0xdf8 bit 4) and its league has played under twenty
+/// matchdays; its window is not built, so no answer is taken (the
+/// first row would set the bit, the second take ten off the mood with
+/// the will under 111); 6, 22 and 49 telling nothing; 18, the
+/// co-trainer learning from a better human trainer; 19, the co-trainer
+/// forgetting; 50, the co-trainer quarrelling (on a roll of 30 under
+/// code 0x60). The units booked (2, 3, 7, 21, 25) and the single men's
+/// (27, 43 to 48) take their draw and tell nothing yet. Whether it told.
+const TRAINING_FAMILY: u16 = 1;
+const TRAININGS: [(u32, u16); 20] = [
+    (30, 1),
+    (120, 2),
+    (120, 3),
+    (30, 6),
+    (30, 7),
+    (210, 0x11),
+    (240, 0x12),
+    (30, 0x13),
+    (30, 0x15),
+    (30, 0x16),
+    (90, 0x19),
+    (30, 0x1b),
+    (30, 0x2b),
+    (30, 0x2c),
+    (30, 0x2d),
+    (30, 0x2e),
+    (30, 0x2f),
+    (30, 0x30),
+    (30, 0x31),
+    (30, 0x32),
+];
+const TRAINING_EVENT: u16 = 99;
+const WEEKEND: [i32; 2] = [0, 6];
+/// Asked about the training (club +0xdf8 bit 4 once answered), while
+/// its league has played under twenty matchdays.
+const TRAINING_ANSWERED: u32 = 4;
+const ASKED_UNDER: usize = 0x14;
+/// The co-trainer's copy (`FUN_006317c6`) is his person's record from
+/// +0x1e on: his kind at +6 (+0x24, the one `FUN_0040a1ec` reads of the
+/// trainers), and at +0x14 (+0x32) the byte arm 18 wants at two or more.
+const PERSON_KIND: usize = 0x24;
+const LEARNS_FROM: usize = 0x32;
+const LEARNS_FROM_LEAST: u8 = 2;
+const LEARNT_TEXT: u16 = 0x1c;
+/// He forgets from a kind of two on (0x1d, his name in its `%s` through
+/// `FUN_005f2090`).
+const FORGETS_FROM: i8 = 2;
+const FORGOT_TEXT: u16 = 0x1d;
+/// The quarrel: one day in thirty, his name in saq(0x771), under 0x60.
+const QUARREL_ODDS: u32 = 0x1e;
+const QUARREL_TEXT: u16 = 0x771;
+const QUARREL_EVENT: u16 = 0x60;
+
+fn training(records: &mut Records, club: (u16, u16), today: i32, posted: &mut Vec<Posted>, random: &mut Random) -> bool {
+    if WEEKEND.contains(&(today % 7)) {
+        return false;
+    }
+    let code = crate::news::weighed_within(&TRAININGS, 0, random);
+    if code == 0 {
+        return false;
+    }
+    let Some(team) = records.team(club.0, club.1) else { return false };
+    let human_trainer = team.humans()[0];
+    let co = u16::try_from(team.co_trainer()).unwrap_or(0);
+    let post = |posted: &mut Vec<Posted>, text, fill| posted.push(Posted { club, code: TRAINING_EVENT, text, fill });
+    match code {
+        1 => {
+            if team.training_flags() & TRAINING_ANSWERED != 0 || crate::league::matchdays(records, team) >= ASKED_UNDER {
+                return false;
+            }
+            // The question's window (`FUN_005f2813(mgr, club, 0)`) is not
+            // built: no answer, nothing set.
+            true
+        }
+        6 | 0x16 | 0x31 => true,
+        0x12 => {
+            if human_trainer == 0 || co == 0 {
+                return false;
+            }
+            let trainer = trainer_kind(records, club);
+            let Some(p) = records.persons.get_mut(usize::from(co)) else { return false };
+            if p.get::<u8>(LEARNS_FROM) < LEARNS_FROM_LEAST || i16::from(p.get::<i8>(PERSON_KIND)) >= trainer {
+                return false;
+            }
+            post(posted, LEARNT_TEXT, Fill::Plain);
+            p.put::<i8>(PERSON_KIND, p.get::<i8>(PERSON_KIND).wrapping_add(1));
+            true
+        }
+        0x13 => {
+            let Some(p) = records.persons.get_mut(usize::from(co)).filter(|_| co != 0) else { return false };
+            if p.get::<i8>(PERSON_KIND) < FORGETS_FROM {
+                return false;
+            }
+            p.put::<i8>(PERSON_KIND, p.get::<i8>(PERSON_KIND).wrapping_sub(1));
+            post(posted, FORGOT_TEXT, Fill::Staff(co));
+            true
+        }
+        0x32 => {
+            if random.below(QUARREL_ODDS) != 0 || co == 0 {
+                return false;
+            }
+            posted.push(Posted { club, code: QUARREL_EVENT, text: QUARREL_TEXT, fill: Fill::Staff(co) });
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The trainer's kind the training weighs (`FUN_0040a1ec`): a human
+/// trainer's standing (`FUN_0040a168`, `FUN_006a61e5`), else the kind of
+/// the first staff person standing (club +0x7e, else +0x80), else two.
+fn trainer_kind(records: &Records, club: (u16, u16)) -> i16 {
+    let Some(team) = records.team(club.0, club.1) else { return 2 };
+    match team.humans()[0] {
+        0 => {
+            let staff = team.staff();
+            match if staff[0] != 0 { staff[0] } else { staff[1] } {
+                0 => 2,
+                id => records.persons.get(usize::from(id)).map_or(0, |p| i16::from(p.get::<i8>(PERSON_KIND))),
+            }
+        }
+        human => records.managers.get(usize::from(human) - 1).map_or(0, |m| m.standing() as i16),
     }
 }
 
@@ -978,7 +1109,7 @@ mod tests {
         let mut random = Random::new(s);
         let mut posted = Vec::new();
         assert_eq!(day(&mut r, club, today, (&league, false), &mut Vec::new(), &mut posted, &mut random), 1, "the training's family");
-        assert!(posted.is_empty());
+        assert!(posted.len() <= 1);
         let s = seed(&|random| random.below(100) >= 50 && random.below(FAMILIES_CAP) >= 1761);
         assert_eq!(day(&mut r, club, today, (&league, false), &mut Vec::new(), &mut Vec::new(), &mut Random::new(s)), 0, "most days none");
 
@@ -1014,6 +1145,46 @@ mod tests {
         let team = r.team(club.0, club.1).unwrap();
         assert!(Range::of(&r, team).unwrap().articles().iter().all(|a| a.stock == 0));
         assert_eq!(posted.len(), usize::from(before > 0));
+    }
+
+    /// A's human manager on the training's family (cumulative under 300
+    /// of ten thousand): on a weekend's day nothing more is drawn; on a
+    /// weekday the happening 19 (cumulative 780 to 809 of 1230) has his
+    /// co-trainer forget, told by his name, and leave one of his kind.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_training_family_has_the_co_trainer_forget_on_a_weekday() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut r = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let league = LeagueTables::load(&a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap();
+        let (hc, hn) = crate::statistics::human_clubs(&r)[0];
+        let club = (u16::from(hc), hn as u16);
+        let slot = usize::from(r.team(club.0, club.1).unwrap().humans()[1]) - 1;
+        r.managers[slot].set_confidence(100);
+        r.globals.put::<u16>(0xb5cbdc, 8);
+        let co = match r.team(club.0, club.1).unwrap().co_trainer() {
+            0 => 100,
+            id => id as u16,
+        };
+        r.team_mut(club.0, club.1).unwrap().set_co_trainer(co as i16);
+        r.persons[usize::from(co)].put::<i8>(PERSON_KIND, 3);
+        let seed = |keep: &dyn Fn(&mut Random) -> bool| (0..200_000u64).find(|&s| keep(&mut Random::new(s))).unwrap();
+        let s = seed(&|random| random.below(100) >= 50 && random.below(FAMILIES_CAP) < 300 && (780..810).contains(&random.below(1230)));
+
+        let mut random = Random::new(s);
+        let mut posted = Vec::new();
+        assert_eq!(day(&mut r, club, 7 * 40 + 6, (&league, false), &mut Vec::new(), &mut posted, &mut random), 1);
+        let mut expected = Random::new(s);
+        (expected.below(100), expected.below(FAMILIES_CAP));
+        assert!(posted.is_empty() && random == expected, "the weekend draws no happening");
+        assert_eq!(r.persons[usize::from(co)].get::<i8>(PERSON_KIND), 3);
+
+        let mut posted = Vec::new();
+        assert_eq!(day(&mut r, club, 7 * 40 + 2, (&league, false), &mut Vec::new(), &mut posted, &mut Random::new(s)), 1);
+        assert_eq!(posted, [Posted { club, code: TRAINING_EVENT, text: FORGOT_TEXT, fill: Fill::Staff(co) }]);
+        assert_eq!(r.persons[usize::from(co)].get::<i8>(PERSON_KIND), 2);
     }
 
     /// A's stadium on the ground's family (cumulative 1520 to 1549 of the
