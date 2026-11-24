@@ -31,13 +31,16 @@
 //! A side the match marks as having given up loses (`FUN_006fbae3`, the
 //! sides' 0x80 at +0x13c/+0x330) — the replica's matches mark none.
 //!
-//! Left to the cups' other parts: the next rounds' draws, the gates, TV
-//! money, prizes and ranking points (the rest of `FUN_00421d45`) and the
+//! Each game then books its money as `FUN_00421d45` does
+//! ([`book_money`]): the home club's gate and, in the UEFA cup, its TV
+//! money. Left to the cups' other parts: the Champions League's TV money
+//! (`FUN_0041ef40`), the finals' prizes and the ranking points, and the
 //! results page (`FUN_0062dfa3`) but for its groups
 //! ([`crate::europe_groups`]).
 
 use crate::calendar::Calendar;
 use crate::europe_entry::{CHAMPIONS, UEFA_CUP, UEFA_TIES};
+use crate::finances::CLUB_TO_TEAM;
 use crate::matches::{EVEN, score_tie};
 use crate::opponent::PAIRING;
 use crate::random::Random;
@@ -156,6 +159,7 @@ pub fn play_day(records: &mut Records, calendar: &Calendar, day: usize, random: 
                     .unwrap_or(EVEN)
             };
             play(&mut tie, run.code, strength(0), strength(4), random);
+            book_money(records, run.block == CHAMPIONS, k, run.code, &tie, random);
             if let Some(p) = records.block_mut(run.block).and_then(|b| b.get_mut(at..at + PAIRING)) {
                 p.copy_from_slice(&tie);
             }
@@ -165,6 +169,68 @@ pub fn play_day(records: &mut Records, calendar: &Calendar, day: usize, random: 
     // (`FUN_0062dfa3`, [`crate::europe_groups::results_day`]).
     crate::europe_groups::results_day(records, calendar.entry(0, day), random);
     crate::europe_rounds::results_day(records, calendar.entry(0, day), random);
+}
+
+/// The club's season's European gates (club +0x238, `f_238`), its TV
+/// money (+0x244), and the European TV deal's signing sum and sum per
+/// game (+0x5e8, +0x5ec, signed at the season's start).
+const BOOKED_EUROPE: usize = 0x238 + CLUB_TO_TEAM;
+const TELEVISION: usize = 0x244 + CLUB_TO_TEAM;
+const TV_SIGNING: usize = 0x5e8 + CLUB_TO_TEAM;
+const TV_PER_GAME: usize = 0x5ec + CLUB_TO_TEAM;
+/// The finals' pairings, which book no gate: the UEFA cup's start[7]
+/// (0x98) and the Champions League's +0xf58 (166, a constant).
+const UEFA_FINAL_TIE: usize = 0x98;
+const CL_FINAL_TIE: usize = 166;
+/// The UEFA cup's first and second rounds (pairings 0x32 … 0x79), whose
+/// TV Germany markets centrally: a German club with the team's +0x110
+/// bit 0x20 (`FUN_0069a121`) takes `DAT_00a3b314` a game instead.
+const CENTRAL_TV: std::ops::RangeInclusive<usize> = 0x32..=0x79;
+const GERMANY: u8 = 0xe;
+const CENTRALLY_MARKETED: u16 = 0x20;
+const CENTRAL_TV_MONEY: i32 = 2_000_000;
+
+/// A game's money as `FUN_00421d45` books it, after the pairing is
+/// written: the home club (the second side on a return leg) adds the
+/// match's gate (+0x38) to its European gates unless the game is a final,
+/// the crowd and its money reckoned as the cups' ([`crate::matches`]).
+/// In the UEFA cup (code 0x100) the home club then takes its TV deal's
+/// signing sum and sum per game, the signing sum cleared — or the central
+/// sum where Germany markets the round —, and at the final the other
+/// club takes the home club's sum per game as well. The Champions
+/// League's TV money (`FUN_0041ef40`) is left out.
+fn book_money(records: &mut Records, cl: bool, index: usize, code: u32, tie: &[u8; PAIRING], random: &mut Random) {
+    let side = |s: usize| (tie[s], u16::try_from(i16::from_le_bytes([tie[s + 2], tie[s + 3]])).ok());
+    let (home, away) = if code & SECOND_LEG != 0 { (side(4), side(0)) } else { (side(0), side(4)) };
+    let (country, Some(number)) = home else { return };
+    let last = if cl { CL_FINAL_TIE } else { UEFA_FINAL_TIE };
+    if index < last {
+        let gate = records.team(u16::from(country), number).map_or(0, |t| {
+            let att = crate::matches::attendance(t, crate::matches::capacity(records, u16::from(country), number), random);
+            crate::tickets::booked_gate(records, t, att, 0)
+        });
+        if let Some(t) = records.team_mut(u16::from(country), number) {
+            t.put::<i32>(BOOKED_EUROPE, t.get::<i32>(BOOKED_EUROPE).wrapping_add(gate));
+        }
+    }
+    if cl {
+        return;
+    }
+    let Some(t) = records.team_mut(u16::from(country), number) else { return };
+    let per_game = t.get::<i32>(TV_PER_GAME);
+    if CENTRAL_TV.contains(&index) && country == GERMANY && t.get::<u16>(0x110) & CENTRALLY_MARKETED != 0 {
+        t.put::<i32>(TELEVISION, t.get::<i32>(TELEVISION).wrapping_add(CENTRAL_TV_MONEY));
+    } else {
+        let sum = per_game.wrapping_add(t.get::<i32>(TV_SIGNING));
+        t.put::<i32>(TELEVISION, t.get::<i32>(TELEVISION).wrapping_add(sum));
+        t.put::<i32>(TV_SIGNING, 0);
+    }
+    if index == UEFA_FINAL_TIE
+        && let (country, Some(number)) = away
+        && let Some(t) = records.team_mut(u16::from(country), number)
+    {
+        t.put::<i32>(TELEVISION, t.get::<i32>(TELEVISION).wrapping_add(per_game));
+    }
 }
 
 /// One game of a pairing as `FUN_004228a9` writes it: `first` and
@@ -260,5 +326,59 @@ mod tests {
         }
         assert_eq!(ours.globals.europe_stage(), 1, "the return day draws the groups");
         assert!(ties(&ours).iter().any(|t| t[8] + t[0xa] != 0 || t[9] + t[0xb] != 0), "goals scored");
+    }
+
+    /// The Champions League's qualifiers book each home club's gate, the
+    /// visitors nothing; a UEFA cup's game adds the home club's TV deal's
+    /// sums, its signing sum cleared.
+    #[test]
+    #[ignore]
+    fn the_european_home_clubs_book_their_gates_and_tv_money() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&dir).unwrap();
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut ours = Records::from_save(Save::read(&keeps.join("NewSeason000.an3")).unwrap()).unwrap();
+        let day = (0..364).find(|&d| data.calendar.entry(0, d) & KIND == EUROPEAN && data.calendar.entry(0, d) & 0xff == 0).unwrap();
+        let sides = |r: &Records, s: usize| -> Vec<(u16, u16)> {
+            let b = r.block(CHAMPIONS).unwrap();
+            (0..16)
+                .map(|k| &b[k * PAIRING..])
+                .filter(|t| t[0] != 0 && t[4] != 0)
+                .map(|t| (u16::from(t[s]), u16::from_le_bytes([t[s + 2], t[s + 3]])))
+                .collect()
+        };
+        let money = |r: &Records, c: (u16, u16)| {
+            let t = r.team(c.0, c.1).unwrap();
+            [BOOKED_EUROPE, TELEVISION, TV_SIGNING, TV_PER_GAME].map(|at| t.get::<i32>(at))
+        };
+        assert_eq!(sides(&ours, 0).len(), 16, "the qualifiers drawn");
+        // The visitor of a played country, which plans its crowds (the
+        // others' plans stand at nought), put at home.
+        let planned = |r: &Records, c: (u16, u16)| r.team(c.0, c.1).unwrap().get::<i32>(0x120 + CLUB_TO_TEAM) > 0;
+        let k = sides(&ours, 4).into_iter().position(|c| planned(&ours, c) && crate::matches::capacity(&ours, c.0, c.1) > 0).unwrap();
+        let b = ours.block_mut(CHAMPIONS).unwrap();
+        let (a, z) = b[k * PAIRING..k * PAIRING + 8].split_at_mut(4);
+        a.swap_with_slice(z);
+        let (homes, aways) = (sides(&ours, 0), sides(&ours, 4));
+        let before: Vec<_> = homes.iter().chain(&aways).map(|&c| money(&ours, c)).collect();
+        play_day(&mut ours, &data.calendar, day, &mut Random::new(5));
+        let after: Vec<_> = homes.iter().chain(&aways).map(|&c| money(&ours, c)).collect();
+        let gates: i32 = (0..16).map(|k| after[k][0] - before[k][0]).sum();
+        assert!(after[k][0] > before[k][0], "the host's gate booked");
+        assert!((0..16).all(|k| after[k][0] >= before[k][0]) && gates > 0);
+        assert!((0..16).all(|k| after[k][1..] == before[k][1..]), "the CL's TV money left out");
+        assert_eq!(after[16..], before[16..], "the visitors book nothing");
+        // A UEFA cup's qualifier game on one of the ties.
+        let tie: [u8; PAIRING] = ours.block(CHAMPIONS).unwrap()[k * PAIRING..(k + 1) * PAIRING].try_into().unwrap();
+        let h = homes[k];
+        ours.team_mut(h.0, h.1).unwrap().put::<i32>(TV_SIGNING, 300_000);
+        ours.team_mut(h.0, h.1).unwrap().put::<i32>(TV_PER_GAME, 50_000);
+        let b = money(&ours, h);
+        book_money(&mut ours, false, 0, 0, &tie, &mut Random::new(1));
+        let a = money(&ours, h);
+        assert_eq!(a[1], b[1] + 350_000, "the TV money");
+        assert_eq!(a[2], 0, "the signing sum paid once");
+        assert_eq!(money(&ours, aways[k]), after[16 + k], "the visitor books nothing");
     }
 }

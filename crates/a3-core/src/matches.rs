@@ -2059,7 +2059,7 @@ pub(crate) fn capacity(records: &Records, nation: u16, team: u16) -> i32 {
 /// draws its crowd over the plan too (`FUN_0078e5e6`, its clubs' fills a
 /// little above and below the plan); the replica's luck rides a tenth to
 /// two tenths about it.
-fn attendance(team: &Team, capacity: i32, random: &mut Random) -> i32 {
+pub(crate) fn attendance(team: &Team, capacity: i32, random: &mut Random) -> i32 {
     let plan = team.get::<i32>(PLAN_ATTENDANCE + CLUB_TO_TEAM);
     if plan <= 0 {
         return 0;
