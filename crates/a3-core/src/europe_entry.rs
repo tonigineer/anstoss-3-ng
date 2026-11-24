@@ -70,6 +70,8 @@ const INTERTOTO_A_FILLED: i16 = 24;
 const RANKING_AT: usize = 0xb5d1a8;
 const RANKING_ROW: usize = 0x24;
 const RANKED: usize = 0x25;
+/// The row's running season, the last of its six (+8 … +0x20).
+const RANKING_SEASON: usize = 0x20;
 /// A club of a played country has entered the Intertoto cup (team +0x13d).
 const INTERTOTO_ENTERED: usize = 0x13d;
 /// The season flags a cup's winner and finalist take (team +0x110).
@@ -854,6 +856,23 @@ pub(crate) fn clear_drawn(records: &mut Records, country: u8, number: i16) {
             t.put::<i32>(DRAW_CLEARED_AT, 0);
         }
     }
+}
+
+/// A country's points of the running season in the ranking (its row's
+/// +0x20, `FUN_00423f47`): `points` shared among its clubs in the two
+/// cups; a country without a row or without such clubs takes none.
+pub(crate) fn country_points(records: &mut Records, country: u8, points: i16) {
+    let g = &mut records.globals;
+    let Some(row) = (0..RANKED).map(|k| RANKING_AT + k * RANKING_ROW).find(|&at| g.get::<i16>(at) == i16::from(country)) else {
+        return;
+    };
+    let entries = g.get::<u8>(COUNTRY_ENTRIES + usize::from(country));
+    if entries == 0 {
+        return;
+    }
+    let at = row + RANKING_SEASON;
+    let sum = f32::from(points) / f32::from(entries) + f32::from_bits(g.get::<u32>(at));
+    g.put::<u32>(at, sum.to_bits());
 }
 
 pub fn draw_uefa_qualifiers(records: &mut Records, random: &mut Random) {

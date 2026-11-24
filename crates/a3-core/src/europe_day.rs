@@ -44,8 +44,9 @@
 //! Each game then books its money as `FUN_00421d45` does
 //! ([`book_money`]): the home club's gate and, in the UEFA cup, its TV
 //! money; a UEFA cup game then its clubs' ranking points
-//! ([`ranking_points`]). Left to the cups' other parts: the Champions
-//! League's TV money (`FUN_0041ef40`), the finals' prizes, and the
+//! ([`ranking_points`]), a Champions League game its TV money, points
+//! bonus and ranking points ([`cl_money`]). Left to the cups' other
+//! parts: the finals' and ties' moods, marks, titles and bonuses, and the
 //! results page (`FUN_0062dfa3`) but for its groups
 //! ([`crate::europe_groups`]).
 
@@ -232,7 +233,7 @@ const CENTRAL_TV_MONEY: i32 = 2_000_000;
 /// signing sum and sum per game, the signing sum cleared — or the central
 /// sum where Germany markets the round —, and at the final the other
 /// club takes the home club's sum per game as well. The Champions
-/// League's TV money (`FUN_0041ef40`) is left out.
+/// League books its own ([`cl_money`]).
 fn book_money(records: &mut Records, cl: bool, index: usize, code: u32, tie: &[u8; PAIRING], random: &mut Random) {
     let side = |s: usize| (tie[s], u16::try_from(i16::from_le_bytes([tie[s + 2], tie[s + 3]])).ok());
     let (home, away) = if code & SECOND_LEG != 0 { (side(4), side(0)) } else { (side(0), side(4)) };
@@ -248,6 +249,7 @@ fn book_money(records: &mut Records, cl: bool, index: usize, code: u32, tie: &[u
         }
     }
     if cl {
+        cl_money(records, index, code, tie, home, away);
         return;
     }
     let Some(t) = records.team_mut(u16::from(country), number) else { return };
@@ -281,14 +283,15 @@ const QUARTER_FINALS: usize = 0x92;
 const WIN: f32 = 3.0;
 const FINAL_WIN: f32 = 6.0;
 
-/// One club's ranking points and game (`FUN_0069e453`(3, points, 1) on
-/// the club object; a club whose id has the top bits 0xe000 books none).
-fn rank(records: &mut Records, side: (u8, Option<u16>), points: f32) {
+/// One club's ranking points and games in a slot (`FUN_0069e453`(slot,
+/// points, games) on the club object; a club whose id has the top bits
+/// 0xe000 books none).
+fn rank(records: &mut Records, side: (u8, Option<u16>), slot: usize, points: f32, games: i16) {
     let (country, Some(number)) = side else { return };
     if let Some(t) = records.team_mut(u16::from(country), number) {
-        let (p, g) = (RANK_POINTS + 4 * UEFA_SLOT, RANK_GAMES + 2 * UEFA_SLOT);
+        let (p, g) = (RANK_POINTS + 4 * slot, RANK_GAMES + 2 * slot);
         t.put::<f32>(p, t.get::<f32>(p) + points);
-        t.put::<i16>(g, t.get::<i16>(g).wrapping_add(1));
+        t.put::<i16>(g, t.get::<i16>(g).wrapping_add(games));
     }
 }
 
@@ -302,7 +305,7 @@ fn ranking_points(records: &mut Records, index: usize, code: u32, tie: &[u8; PAI
     let side = |s: usize| (tie[s], u16::try_from(i16::from_le_bytes([tie[s + 2], tie[s + 3]])).ok());
     if index == UEFA_FINAL_TIE {
         let winner = if tie[8] > tie[9] { side(0) } else { side(4) };
-        rank(records, winner, FINAL_WIN);
+        rank(records, winner, UEFA_SLOT, FINAL_WIN, 1);
         return;
     }
     let points = if index < FIRST_ROUND {
@@ -314,12 +317,113 @@ fn ranking_points(records: &mut Records, index: usize, code: u32, tie: &[u8; PAI
     };
     let (first, second) = if code & SECOND_LEG != 0 { (tie[0xa], tie[0xb]) } else { (tie[8], tie[9]) };
     match first.cmp(&second) {
-        std::cmp::Ordering::Greater => rank(records, side(0), points * WIN),
-        std::cmp::Ordering::Less => rank(records, side(4), points * WIN),
+        std::cmp::Ordering::Greater => rank(records, side(0), UEFA_SLOT, points * WIN, 1),
+        std::cmp::Ordering::Less => rank(records, side(4), UEFA_SLOT, points * WIN, 1),
         std::cmp::Ordering::Equal => {
-            rank(records, side(4), points);
-            rank(records, side(0), points);
+            rank(records, side(4), UEFA_SLOT, points, 1);
+            rank(records, side(0), UEFA_SLOT, points, 1);
         }
+    }
+}
+
+/// The Champions League's slot of the ranking points, its points bonus
+/// a game (`DAT_00b5dfac`, 300 000 at a new game, raised by the league's
+/// talks) and the club's account of them (club +0x24c).
+const CL_SLOT: usize = 2;
+const POINTS_BONUS: usize = 0xb5dfac;
+const CL_PRIZES: usize = 0x24c + CLUB_TO_TEAM;
+/// The TV money a game brings (`DAT_00a3b3e4` × 600, × 4800, × 6000):
+/// both clubs of a group game, the home club of a quarter- or
+/// semi-final; the final's winner's and loser's (× 12000, × 7000).
+const CL_GROUP_TV: i32 = 600_000;
+const CL_QUARTER_TV: i32 = 4_800_000;
+const CL_SEMI_TV: i32 = 6_000_000;
+const CL_FINAL_WINNER: i32 = 12_000_000;
+const CL_FINAL_LOSER: i32 = 7_000_000;
+/// The groups' rounds score a point, the knock-out rounds two; the tie's
+/// winner from the quarter-finals on one more, as no game.
+const CL_GROUP_POINTS: f32 = 1.0;
+const CL_TIE_POINTS: f32 = 2.0;
+const CL_TIE_WON: f32 = 1.0;
+
+/// The Champions League's run ends (the object's +0xf48 … +0xf58).
+fn cl_end(records: &Records, k: usize) -> usize {
+    records
+        .block(CHAMPIONS)
+        .and_then(|b| b.get(CL_ENDS + 4 * k..CL_ENDS + 4 * k + 4))
+        .and_then(|w| usize::try_from(i32::from_le_bytes(w.try_into().ok()?)).ok())
+        .unwrap_or(0)
+}
+
+fn add(records: &mut Records, side: (u8, Option<u16>), at: usize, money: i32) {
+    if let (country, Some(number)) = side
+        && let Some(t) = records.team_mut(u16::from(country), number)
+    {
+        t.put::<i32>(at, t.get::<i32>(at).wrapping_add(money));
+    }
+}
+
+/// A Champions League game's money and ranking points (`FUN_0041ef40`,
+/// `home` and `away` the game's): nothing in the qualifiers; a group game
+/// gives both clubs the group TV money, a quarter- or semi-final the home
+/// club its round's; the final's winner by its goals (+8 > +9, else the
+/// away club) the winner's sum and six points, the loser the loser's.
+/// Before the final each game books its points bonus ([`cl_game`]).
+fn cl_money(records: &mut Records, index: usize, code: u32, tie: &[u8; PAIRING], home: (u8, Option<u16>), away: (u8, Option<u16>)) {
+    let (groups, quarters, semis, last) = (cl_end(records, 0), cl_end(records, 2), cl_end(records, 3), cl_end(records, 4));
+    if index < groups {
+        return;
+    }
+    if index < quarters {
+        cl_game(records, code, tie, home, away, CL_GROUP_POINTS);
+        add(records, home, TELEVISION, CL_GROUP_TV);
+        add(records, away, TELEVISION, CL_GROUP_TV);
+    } else if index < last {
+        cl_game(records, code, tie, home, away, CL_TIE_POINTS);
+        add(records, home, TELEVISION, if index < semis { CL_QUARTER_TV } else { CL_SEMI_TV });
+    } else {
+        let (winner, loser) = if tie[8] > tie[9] { (home, away) } else { (away, home) };
+        add(records, winner, TELEVISION, CL_FINAL_WINNER);
+        add(records, loser, TELEVISION, CL_FINAL_LOSER);
+        rank(records, winner, CL_SLOT, FINAL_WIN, 1);
+    }
+}
+
+/// One game's points bonus and ranking points (`FUN_0041e8df`, a second
+/// leg `FUN_0041ed16`): the winner by the game's goals takes twice the
+/// bonus and three times the round's points, a draw the bonus and the
+/// points to both — on a second leg both of a draw's points to the away
+/// club, the original's slip. A second leg then gives the tie's winner
+/// its point (`FUN_00677ed4`: the sum, then the away goals; level, the
+/// pairing's first side, `FUN_0041ec39`).
+fn cl_game(records: &mut Records, code: u32, tie: &[u8; PAIRING], home: (u8, Option<u16>), away: (u8, Option<u16>), points: f32) {
+    let bonus = records.globals.get::<i32>(POINTS_BONUS);
+    let second = code & SECOND_LEG != 0;
+    // The game's goals, the home club's first: the pairing's +8/+9, a
+    // second leg's +0xb/+0xa.
+    let (h, a) = if second { (tie[0xb], tie[0xa]) } else { (tie[8], tie[9]) };
+    match h.cmp(&a) {
+        std::cmp::Ordering::Greater => {
+            add(records, home, CL_PRIZES, bonus.wrapping_mul(2));
+            rank(records, home, CL_SLOT, points * WIN, 1);
+        }
+        std::cmp::Ordering::Less => {
+            add(records, away, CL_PRIZES, bonus.wrapping_mul(2));
+            rank(records, away, CL_SLOT, points * WIN, 1);
+        }
+        std::cmp::Ordering::Equal => {
+            add(records, home, CL_PRIZES, bonus);
+            add(records, away, CL_PRIZES, bonus);
+            rank(records, if second { away } else { home }, CL_SLOT, points, 1);
+            rank(records, away, CL_SLOT, points, 1);
+        }
+    }
+    if second {
+        // `FUN_00677ed4`(+8, +0xa, +9, +0xb) 2: the pairing's second
+        // side, the home club (`FUN_0041eb5f`).
+        let (first, other) = (u16::from(tie[8]) + u16::from(tie[0xa]), u16::from(tie[9]) + u16::from(tie[0xb]));
+        let home_won = other > first || other == first && tie[0xa] < tie[9];
+        rank(records, if home_won { home } else { away }, CL_SLOT, CL_TIE_WON, 0);
     }
 }
 
@@ -457,7 +561,7 @@ mod tests {
         let gates: i32 = (0..16).map(|k| after[k][0] - before[k][0]).sum();
         assert!(after[k][0] > before[k][0], "the host's gate booked");
         assert!((0..16).all(|k| after[k][0] >= before[k][0]) && gates > 0);
-        assert!((0..16).all(|k| after[k][1..] == before[k][1..]), "the CL's TV money left out");
+        assert!((0..16).all(|k| after[k][1..] == before[k][1..]), "the CL's qualifiers book no TV money");
         assert_eq!(after[16..], before[16..], "the visitors book nothing");
         // A UEFA cup's qualifier game on one of the ties.
         let tie: [u8; PAIRING] = ours.block(CHAMPIONS).unwrap()[k * PAIRING..(k + 1) * PAIRING].try_into().unwrap();
@@ -510,5 +614,52 @@ mod tests {
         ranking_points(&mut ours, UEFA_FINAL_TIE, UEFA_FINAL, &tie);
         assert_eq!(score(&ours, b), (pb.0 + 8.0, pb.1 + 2));
         assert_eq!(score(&ours, a), (pa.0 + 3.5, pa.1 + 2));
+    }
+
+    /// A Champions League game's money and points: the group game's TV
+    /// money to both and the winner's bonus, a second leg's draw with its
+    /// points twice to the visitor and the tie's point to its winner, the
+    /// final's sums to its winner and loser.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_champions_leagues_games_pay_their_tv_money_and_bonuses() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut ours = Records::from_save(Save::read(&keeps.join("NewSeason000.an3")).unwrap()).unwrap();
+        assert_eq!([0, 2, 3, 4].map(|k| cl_end(&ours, k)), [16, 160, 164, 166]);
+        let bonus = ours.globals.get::<i32>(POINTS_BONUS);
+        assert_eq!(bonus, 300_000, "a new game's bonus");
+        let clubs: Vec<(u8, u16)> = (1..=40u16).filter(|&n| ours.team(u16::from(GERMANY), n).is_some()).take(2).map(|n| (GERMANY, n)).collect();
+        let [a, b] = clubs[..] else { panic!("two German clubs") };
+        let (sa, sb) = ((a.0, Some(a.1)), (b.0, Some(b.1)));
+        let mut tie = [0u8; PAIRING];
+        let state = |r: &Records, c: (u8, u16)| {
+            let t = r.team(u16::from(c.0), c.1).unwrap();
+            (t.get::<i32>(TELEVISION), t.get::<i32>(CL_PRIZES), t.get::<f32>(RANK_POINTS + 8), t.get::<i16>(RANK_GAMES + 4))
+        };
+        let (a0, b0) = (state(&ours, a), state(&ours, b));
+        // A qualifier books nothing; a group game a wins at home 2:1.
+        tie[8] = 2;
+        tie[9] = 1;
+        cl_money(&mut ours, 15, 0x5000_0400, &tie, sa, sb);
+        assert_eq!((state(&ours, a), state(&ours, b)), (a0, b0));
+        cl_money(&mut ours, 16, CL_GROUPS, &tie, sa, sb);
+        assert_eq!(state(&ours, a), (a0.0 + 600_000, a0.1 + 2 * bonus, a0.2 + 3.0, a0.3 + 1));
+        assert_eq!(state(&ours, b), (b0.0 + 600_000, b0.1, b0.2, b0.3));
+        // A quarter-final's second leg at b's, drawn 1:1 after a's 2:1:
+        // the draw's points both to the visitor a, the tie's point too.
+        let (a1, b1) = (state(&ours, a), state(&ours, b));
+        tie[0xa] = 1;
+        tie[0xb] = 1;
+        cl_money(&mut ours, 160, 0xd000_0400 | SECOND_LEG, &tie, sb, sa);
+        assert_eq!(state(&ours, b), (b1.0 + 4_800_000, b1.1 + bonus, b1.2, b1.3));
+        assert_eq!(state(&ours, a), (a1.0, a1.1 + bonus, a1.2 + 4.0 + 1.0, a1.3 + 2));
+        // The final at a's the visitor b wins 0:1.
+        let (a2, b2) = (state(&ours, a), state(&ours, b));
+        tie[8] = 0;
+        cl_money(&mut ours, 166, CL_FINAL, &tie, sa, sb);
+        assert_eq!(state(&ours, b), (b2.0 + 12_000_000, b2.1, b2.2 + 6.0, b2.3 + 1));
+        assert_eq!(state(&ours, a), (a2.0 + 7_000_000, a2.1, a2.2, a2.3));
     }
 }

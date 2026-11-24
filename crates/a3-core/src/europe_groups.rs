@@ -24,9 +24,10 @@
 //! its returns 24 later; matchday r's games of group g at r·16 + 2g (r·8
 //! in the second).
 //!
-//! Left to the cups' other parts: the money and the ranking points the
-//! drawn clubs of the played countries gain (`FUN_0041bf88`'s tail with
-//! `DAT_00a3b330`, `DAT_00a3b334`) and the results page itself; the
+//! The first stage's draw gives each drawn club of a played country
+//! 1.8 Mio TV money and its country a ranking point (`FUN_0041bf88`'s
+//! tail, `FUN_00423f47`). Left to the cups' other parts: the clubs'
+//! histories there (`FUN_00640c11`) and the results page itself; the
 //! knock-out rounds' draws are [`crate::europe_rounds`].
 
 use crate::europe_entry::{CHAMPIONS, ENTRANTS};
@@ -79,6 +80,11 @@ const THIRDS: usize = 0x292;
 const THIRDS_COUNT: usize = 0x0a;
 /// The countries `FUN_0041bf88` counts (1 … 0x74).
 const COUNTRIES: usize = 0x75;
+/// What a drawn club takes (`DAT_00a3b330` + `DAT_00a3b334`) into its
+/// TV money (club +0x244), and the bonus it clears (club +0x4cc).
+const GROUP_MONEY: i32 = 1_800_000;
+const TELEVISION: usize = 0x244 + crate::finances::CLUB_TO_TEAM;
+const CUP_BONUS: usize = 0x4cc + crate::finances::CLUB_TO_TEAM;
 
 /// A group's three matchdays of two games, each the pair of slots the
 /// first at home (0x8772d4).
@@ -301,6 +307,23 @@ fn draw_first(records: &mut Records, random: &mut Random) {
     for l in losers {
         crate::europe_entry::clear_drawn(records, l[0], i16::from_le_bytes([l[2], l[3]]));
     }
+    // Each drawn club of a played country (`FUN_00676c03`) takes the
+    // stage's starting money and its country a ranking point; the bonus
+    // at club +0x4cc is cleared.
+    let groups = records.block(CHAMPIONS).map(<[u8]>::to_vec).unwrap_or_default();
+    for g in 0..8 {
+        for slot in 0..4 {
+            let side = id(&groups, FIRST.groups + g * GROUP + slot * GROUP_SLOT);
+            if !records.globals.played(i16::from(side[0])) {
+                continue;
+            }
+            let number = u16::try_from(i16::from_le_bytes([side[2], side[3]])).ok();
+            let Some(t) = number.and_then(|n| records.team_mut(u16::from(side[0]), n)) else { continue };
+            t.put::<i32>(TELEVISION, t.get::<i32>(TELEVISION).wrapping_add(GROUP_MONEY));
+            t.put::<i32>(CUP_BONUS, 0);
+            crate::europe_entry::country_points(records, side[0], 1);
+        }
+    }
     tables(records, FIRST);
     records.globals.set_europe_stage(STAGE_FIRST);
 }
@@ -419,10 +442,31 @@ mod tests {
         let mut random = Random::new(5);
         let losers_before = word(r.block(ENTRANTS).unwrap(), LOSERS_COUNT);
         let draw_day = days.iter().position(|&d| code(d) & 0x3f == 1 && code(d) & KIND_RETURN == EUROPEAN_RETURN).unwrap();
-        for &d in &days[..=draw_day] {
+        for &d in &days[..draw_day] {
             crate::europe_day::play_day(&mut r, &data.calendar, d, &mut random);
         }
+        let tv = |r: &Records, s: [u8; 4]| r.team(u16::from(s[0]), u16::from_le_bytes([s[2], s[3]])).map(|t| t.get::<i32>(TELEVISION));
+        let main = r.globals.main_country() as u8;
+        let season = |r: &Records| {
+            let row = (0..0x25).map(|k| 0xb5d1a8 + k * 0x24).find(|&at| r.globals.get::<i16>(at) == i16::from(main)).unwrap();
+            f32::from_bits(r.globals.get::<u32>(row + 0x20))
+        };
+        let (e, b) = (r.block(ENTRANTS).unwrap(), r.block(CHAMPIONS).unwrap());
+        let candidates: Vec<[u8; 4]> = (0..16).map(|k| id(e, SEEDS + 4 * k)).chain((0..32).map(|k| id(b, (k / 2) * PAIRING + (k % 2) * 4))).collect();
+        let tv_before: Vec<([u8; 4], Option<i32>)> = candidates.iter().map(|&s| (s, tv(&r, s))).collect();
+        let season_before = season(&r);
+        crate::europe_day::play_day(&mut r, &data.calendar, days[draw_day], &mut random);
         assert_eq!(r.globals.europe_stage(), STAGE_FIRST);
+        let b = r.block(CHAMPIONS).unwrap().to_vec();
+        let drawn: Vec<[u8; 4]> = (0..32).map(|k| id(&b, GROUPS_FIRST + (k / 4) * GROUP + (k % 4) * GROUP_SLOT)).collect();
+        for &s in &drawn {
+            let money = if r.globals.played(i16::from(s[0])) { GROUP_MONEY } else { 0 };
+            let before = tv_before.iter().find(|c| c.0 == s).unwrap().1;
+            assert_eq!(tv(&r, s), before.map(|m| m + money), "{s:?}'s starting money");
+        }
+        let ours = drawn.iter().filter(|s| s[0] == main).count() as f32;
+        let entries = f32::from(r.globals.get::<u8>(0xb5cca6 + usize::from(main)));
+        assert!(ours > 0.0 && (season(&r) - season_before - ours / entries).abs() < 1e-4, "the main country's points");
         let e = r.block(ENTRANTS).unwrap().to_vec();
         assert_eq!(word(&e, LOSERS_COUNT), losers_before + 16);
         let b = r.block(CHAMPIONS).unwrap().to_vec();
