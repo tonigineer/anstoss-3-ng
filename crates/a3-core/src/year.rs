@@ -1043,6 +1043,15 @@ fn human_referee(records: &mut Records, calendar: &crate::calendar::Calendar, ow
     })
 }
 
+/// A European final's neutral ground, which the finals' lists write into
+/// the match's +0x28: the champion's cup's (`FUN_0041e051`,
+/// `DAT_00b21ab8`), the UEFA cup's (`FUN_00420382` → `FUN_00790248`,
+/// `DAT_00b21abc`).
+pub(crate) fn european_final_ground(records: &Records, champions: bool) -> (u8, i16) {
+    let at = if champions { CHAMPIONS_FINAL_GROUND } else { SECOND_FINAL_GROUND };
+    records.block(FINALS_BLOCK).and_then(|b| b.get(at..at + 4)).map_or((0, 0), |g| (g[0], i16::from_le_bytes([g[2], g[3]])))
+}
+
 /// The German league's country, whose supercup the finder grounds apart.
 const GERMANY: u8 = 0x0e;
 /// The champion's cup's days whose tie the list builder `FUN_0062cf7f`

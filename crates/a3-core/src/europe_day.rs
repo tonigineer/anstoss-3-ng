@@ -36,9 +36,9 @@
 //! `FUN_004212b0`): the code's number counts the six legs from 1, the
 //! rounds' twelve, twelve and six ties from ties 0, 12 and 24, the
 //! return leg (0x80080000) deciding. `FUN_00422775` writes each game
-//! back by `FUN_004228a9` and books no money; the human clubs' streaks
-//! and the visitor's travel (`FUN_0069e937`, `FUN_00622472`) are left
-//! out. The return days draw the next round
+//! back by `FUN_004228a9` and books no money, only the played clubs'
+//! runs, bans and the visitor's travel ([`intertoto_records`]). The
+//! return days draw the next round
 //! ([`crate::europe_rounds::intertoto_results`]).
 //!
 //! Each game then books its money as `FUN_00421d45` does
@@ -47,9 +47,11 @@
 //! ([`ranking_points`]), a Champions League game its TV money, points
 //! bonus and ranking points ([`cl_money`]), and both cups' finals and
 //! ties what they do to the clubs, their men and the humans running them
-//! ([`uefa_honours`], [`cl_game`], [`final_honours`]). Left to the cups'
-//! other parts: the results page (`FUN_0062dfa3`) but for its groups
-//! ([`crate::europe_groups`]).
+//! ([`uefa_honours`], [`cl_game`], [`final_honours`]). Around them every
+//! game keeps its clubs' runs and its winner's trainers' points
+//! ([`before_money`]), their European record, bans, travel and special
+//! bonus ([`after_honours`]). Left to the cups' other parts: the results
+//! page (`FUN_0062dfa3`) but for its groups ([`crate::europe_groups`]).
 
 use crate::data::Data;
 use crate::mood::MoodTables;
@@ -190,13 +192,25 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, random: &mut Ran
                     .unwrap_or(EVEN)
             };
             play(&mut tie, run.code, strength(0), strength(4), random);
+            let (sides, goals) = game(&tie, run.code);
             // `FUN_00422775`: the Intertoto's games book nothing.
-            if run.block != ENTRANTS {
+            if run.block == ENTRANTS {
+                intertoto_records(records, sides, goals);
+            } else {
+                before_money(records, sides, goals);
                 book_money(records, mood, run.block == CHAMPIONS, k, run.code, &tie, random);
             }
             if run.block == UEFA_CUP {
                 uefa_honours(records, mood, k, run.code, &tie);
                 ranking_points(records, k, run.code, &tie);
+            }
+            if run.block != ENTRANTS {
+                let ground = match run.code {
+                    CL_FINAL => crate::year::european_final_ground(records, true),
+                    UEFA_FINAL => crate::year::european_final_ground(records, false),
+                    _ => club(sides[0]).unwrap_or_default(),
+                };
+                after_honours(records, ground, sides, goals);
             }
             if let Some(p) = records.block_mut(run.block).and_then(|b| b.get_mut(at..at + PAIRING)) {
                 p.copy_from_slice(&tie);
@@ -380,8 +394,7 @@ fn add(records: &mut Records, side: Side, at: usize, money: i32) {
 /// in ten, the human told by his manager's +0xe4 bits 0x8000000 or
 /// 0x4000000, asks of the match record the clock's marks of its goals
 /// (+0xe, +0x10, +0x1a, +0x1b), which the replica's stand-in games leave
-/// unwritten; the club's game bonus at +0xb0, the club object's own and
-/// cleared after every game, is none in the save.)
+/// unwritten.)
 fn cl_money(records: &mut Records, mood: &MoodTables, index: usize, code: u32, tie: &[u8; PAIRING], home: Side, away: Side) {
     let (groups, quarters, semis, last) = (cl_end(records, 0), cl_end(records, 2), cl_end(records, 3), cl_end(records, 4));
     if index < groups {
@@ -644,14 +657,215 @@ fn board(records: &mut Records, side: Side, by: i8) {
 }
 
 /// The squad's bonuses for a game won (`FUN_00713f1c`): each man of it
-/// (club +0xe2) the club's game bonus (+0xb0, none here) and its
-/// European cup bonus into its bonuses paid.
+/// (club +0xe2) the club's special bonus for the game ([`special_bonus`])
+/// and its European cup bonus into its bonuses paid.
 fn bonuses(records: &mut Records, side: Side) {
     let Some((country, number)) = club(side) else { return };
+    let special = special_bonus(records, side);
     if let Some(t) = records.team_mut(u16::from(country), number as u16) {
-        let paid = i32::from(t.player_count() as i16).wrapping_mul(t.get::<i32>(CUP_BONUS));
+        let paid = i32::from(t.player_count() as i16).wrapping_mul(special.wrapping_add(t.get::<i32>(CUP_BONUS)));
         t.put::<i32>(BONUSES_PAID, t.get::<i32>(BONUSES_PAID).wrapping_add(paid));
     }
+}
+
+/// The special bonus a club plays the game for (club +0xb0): a human
+/// club's from its extra data (+0x394, the tactics' "Sonderprämie",
+/// `FUN_00639e63`), a computer club's object none.
+fn special_bonus(records: &Records, side: Side) -> i32 {
+    extra_slot(records, side).and_then(|x| records.extras.get(x)).map_or(0, |x| x.special_bonus())
+}
+
+fn extra_slot(records: &Records, side: Side) -> Option<usize> {
+    let (country, number) = club(side)?;
+    let human = records.team(u16::from(country), number as u16)?.human();
+    usize::from(human).checked_sub(1)
+}
+
+/// A game's sides at home and away and their goals in that order (the
+/// match's +0xe and +0x10): a second leg's home the pairing's second
+/// side, its goals +0xb and +0xa.
+fn game(tie: &[u8; PAIRING], code: u32) -> ([Side; 2], [u8; 2]) {
+    let side = |s: usize| (tie[s], u16::try_from(i16::from_le_bytes([tie[s + 2], tie[s + 3]])).ok());
+    if code & SECOND_LEG != 0 { ([side(4), side(0)], [tie[0xb], tie[0xa]]) } else { ([side(0), side(4)], [tie[8], tie[9]]) }
+}
+
+/// The team's runs (`FUN_0069e937` with its third argument 0, team
+/// +0x948 …): games without a goal, without one conceded, won and lost
+/// in a row, a draw ending the last two; the four words the third
+/// argument also moves (+0x94c, +0x94e, +0x954, +0x956) a European game
+/// leaves.
+const NO_GOAL_RUN: usize = 0x948;
+const CLEAN_RUN: usize = 0x94a;
+const WON_RUN: usize = 0x950;
+const LOST_RUN: usize = 0x952;
+
+fn streaks(records: &mut Records, side: Side, own: u8, other: u8) {
+    let Some((country, number)) = club(side) else { return };
+    let Some(t) = records.team_mut(u16::from(country), number as u16) else { return };
+    for (at, on) in [(NO_GOAL_RUN, own == 0), (CLEAN_RUN, other == 0), (WON_RUN, own > other), (LOST_RUN, own < other)] {
+        t.put::<i16>(at, if on { t.get::<i16>(at).wrapping_add(1) } else { 0 });
+    }
+}
+
+/// The points toward the trainer of the month a game's winner brings
+/// (`FUN_0040b67b` with 2 → `FUN_0040b5a9`): its human trainer's (club
+/// +0x8a) at his record's +0x2132 (`FUN_006a6727`), its trainer's and
+/// its manager-trainer's (club +0x80, +0x7e) at their persons' +0x52
+/// (`FUN_00408f6d`). The month's best is named from them
+/// (`FUN_007489cb`, not built). A draw brings none.
+const MONTH_POINTS_HUMAN: usize = 0x2132;
+const MONTH_POINTS_PERSON: usize = 0x52;
+const GAME_WON_POINTS: i16 = 2;
+
+fn month_points(records: &mut Records, side: Side) {
+    let Some((country, number)) = club(side) else { return };
+    let Some(t) = records.team(u16::from(country), number as u16) else { return };
+    let (trainer, [manager_trainer, coach, _]) = (t.humans()[0], t.staff());
+    if let Some(m) = usize::from(trainer).checked_sub(1).and_then(|i| records.managers.get_mut(i)) {
+        m.put::<i16>(MONTH_POINTS_HUMAN, m.get::<i16>(MONTH_POINTS_HUMAN).wrapping_add(GAME_WON_POINTS));
+    }
+    for id in [coach, manager_trainer] {
+        if id != 0
+            && let Some(p) = records.persons.get_mut(usize::from(id))
+        {
+            p.put::<i16>(MONTH_POINTS_PERSON, p.get::<i16>(MONTH_POINTS_PERSON).wrapping_add(GAME_WON_POINTS));
+        }
+    }
+}
+
+/// What a European game does to its clubs before its money
+/// (`FUN_00421d45`'s head): both teams' runs, the winner's trainers'
+/// points.
+fn before_money(records: &mut Records, [home, away]: [Side; 2], [h, a]: [u8; 2]) {
+    streaks(records, home, h, a);
+    streaks(records, away, a, h);
+    match h.cmp(&a) {
+        std::cmp::Ordering::Greater => month_points(records, home),
+        std::cmp::Ordering::Less => month_points(records, away),
+        std::cmp::Ordering::Equal => {}
+    }
+}
+
+/// And after its honours (`FUN_00421d45`'s tail): each kept club's
+/// European record in its history ([`crate::honours::history_european_game`]),
+/// both squads' bans run down ([`bans_served`]), each side away from
+/// `ground` (the match's +0x28, `FUN_006782aa`) its travel ([`travel`]),
+/// and a human club's special bonus spent (club +0xb0 = 0). The club's
+/// next match, its men's marks for it and a computer side's line-up
+/// (`FUN_00710893`: `FUN_0062bfc9`, `FUN_0062f609`, `FUN_0042a76e`) the
+/// replica reckons where they are asked for, and the club object written
+/// back (`FUN_0063df96`) is the record itself.
+fn after_honours(records: &mut Records, ground: (u8, i16), sides: [Side; 2], [h, a]: [u8; 2]) {
+    for (side, own, other) in [(sides[0], h, a), (sides[1], a, h)] {
+        if let Some((country, number)) = club(side) {
+            crate::honours::history_european_game(records, u16::from(country), number as u16, own, other);
+        }
+    }
+    for side in sides {
+        bans_served(records, side);
+    }
+    for side in sides {
+        if club(side).is_some_and(|c| c != ground) {
+            travel(records, side, ground);
+        }
+    }
+    for side in sides {
+        if let Some(x) = extra_slot(records, side).and_then(|x| records.extras.get_mut(x)) {
+            x.set_special_bonus(0);
+        }
+    }
+}
+
+/// An Intertoto game's (`FUN_00422775`): each side of a played country
+/// its runs and its bans run down, the visitor its travel to the home
+/// ground; no history, no trainers' points, no bonus.
+fn intertoto_records(records: &mut Records, [home, away]: [Side; 2], [h, a]: [u8; 2]) {
+    let played = |r: &Records, side: Side| r.globals.played(i16::from(side.0));
+    if played(records, home) {
+        streaks(records, home, h, a);
+        bans_served(records, home);
+    }
+    if played(records, away) {
+        streaks(records, away, a, h);
+        bans_served(records, away);
+        if let Some(ground) = club(home) {
+            travel(records, away, ground);
+        }
+    }
+}
+
+/// A man's European ban's kind (R+0x239, the club's player object's
+/// +0x3b), cleared with the ban.
+const EUROPE_BAN_KIND: usize = 0x239;
+const BAN_GAMES: u8 = 0x1f;
+
+/// The squad's men after a game (`FUN_00744fe1` → `FUN_00744ffe`,
+/// `FUN_00745049` for each man of club +0xb50): the replica's European
+/// games line nobody up, so each is one who did not play — his European
+/// ban (R+0x238, the object's +0x3a) a game shorter, its kind cleared
+/// when it is served —, and every man's ban of weeks (R+0x22a) one
+/// shorter (`FUN_0070304f`, `FUN_0070302d`). What a man who played
+/// takes — his matches, cards, positions — and the human trainer's count
+/// of young men played (`FUN_006dd3dd`) have none to count.
+fn bans_served(records: &mut Records, side: Side) {
+    let Some((country, number)) = club(side) else { return };
+    let Some(squad) = records.team(u16::from(country), number as u16).map(|t| t.players()) else { return };
+    for id in squad {
+        let Some(p) = records.player_mut(id) else { continue };
+        let ban = p.europe_ban();
+        if ban & BAN_GAMES != 0 {
+            let left = ban.wrapping_sub(1);
+            p.set_europe_ban(left);
+            if left & BAN_GAMES == 0 {
+                p.put::<u8>(EUROPE_BAN_KIND, 0);
+                p.set_europe_ban(0);
+            }
+        }
+        if p.banned_weeks() > 0 {
+            p.set_banned_weeks(p.banned_weeks() - 1);
+        }
+    }
+}
+
+/// A visiting side's travel (`FUN_00622472` with 1, club +0x2a8): to a
+/// ground abroad `DAT_00a3b3dc` for each man of the squad (club +0xe2)
+/// and ten more; to another ground of its own country the distance
+/// (`FUN_0067792f`) times `DAT_00a3b418`.
+const TRAVEL: usize = 0x2a8 + CLUB_TO_TEAM;
+const TRIP_ABROAD: i32 = 2_000;
+const TRIP_ESCORT: i32 = 10;
+const TRIP_PER_UNIT: i32 = 20;
+
+fn travel(records: &mut Records, side: Side, ground: (u8, i16)) {
+    let Some((country, number)) = club(side) else { return };
+    let Some(t) = records.team(u16::from(country), number as u16) else { return };
+    let cost = if ground.0 != country {
+        TRIP_ABROAD.wrapping_mul(i32::from(t.player_count() as i16) + TRIP_ESCORT)
+    } else if ground.1 != number {
+        distance(records, (country, number), ground).wrapping_mul(TRIP_PER_UNIT)
+    } else {
+        return;
+    };
+    if let Some(t) = records.team_mut(u16::from(country), number as u16) {
+        t.put::<i32>(TRAVEL, t.get::<i32>(TRAVEL).wrapping_add(cost));
+    }
+}
+
+/// Two clubs' distance (`FUN_0067792f`): the root of their map places'
+/// squares, truncated; a club of a country not played, or past its
+/// country's clubs, at the map's origin (`FUN_0063e837`).
+fn distance(records: &Records, a: (u8, i16), b: (u8, i16)) -> i32 {
+    let at = |(country, number): (u8, i16)| -> (i32, i32) {
+        if !records.globals.played(i16::from(country)) || number >= records.countries.team_count(usize::from(country)) {
+            return (0, 0);
+        }
+        u16::try_from(number).ok().and_then(|n| records.team(u16::from(country), n)).map_or((0, 0), |t| {
+            let [x, y] = t.map_at();
+            (i32::from(x), i32::from(y))
+        })
+    };
+    let ((x1, y1), (x2, y2)) = (at(a), at(b));
+    f64::from((x1 - x2) * (x1 - x2) + (y1 - y2) * (y1 - y2)).sqrt() as f32 as i32
 }
 
 /// The team's will to win, mood and respect moved (`FUN_0069efe8`,
@@ -995,5 +1209,102 @@ mod tests {
         assert_eq!(paid(&ours), p1 + squad * 1_000, "the tie's bonuses");
         shifted(&ta, &team(&ours, a), TIE_WON);
         shifted(&tb, &team(&ours, b), LOST);
+    }
+
+    /// What every European game keeps: the human's club beaten 2:0 at a
+    /// computer club of its country — the runs, the winner's trainers'
+    /// points, the history's record, the bans run down, the trip by the
+    /// distance, the special bonus paid with a win and then spent —, a
+    /// draw abroad, and the Champions League's qualifiers played on
+    /// `NewSeason000.an3`, every visitor from abroad paying its trip.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_european_games_keep_their_clubs_runs_records_bans_and_travel() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&dir).unwrap();
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut ours = Records::from_save(Save::read(&keeps.join("NewSeason000.an3")).unwrap()).unwrap();
+        let m = ours.human_slot(0).unwrap();
+        let a = (ours.managers[m].country() as u8, ours.managers[m].team());
+        let b = (a.0, (0..40u16).find(|&n| n != a.1 && ours.team(u16::from(a.0), n).is_some_and(|t| t.humans() == [0, 0] && t.staff()[..2].iter().any(|&s| s != 0))).unwrap());
+        let (sa, sb) = ((a.0, Some(a.1)), (b.0, Some(b.1)));
+        let team = |r: &Records, c: (u8, u16)| r.team(u16::from(c.0), c.1).unwrap().clone();
+        let runs = |r: &Records, c: (u8, u16)| [NO_GOAL_RUN, CLEAN_RUN, WON_RUN, LOST_RUN].map(|at| team(r, c).get::<i16>(at));
+        let history = |r: &Records, c: (u8, u16)| {
+            let at = r.team_index(u16::from(c.0), c.1).unwrap() * 0x80 + crate::honours::HISTORY_EUROPEAN_GAMES;
+            let h = &r.block("0xa6d348").unwrap()[at..at + 6];
+            [0, 2, 4].map(|k| i16::from_le_bytes([h[k], h[k + 1]]))
+        };
+        let travelled = |r: &Records, c: (u8, u16)| team(r, c).get::<i32>(TRAVEL);
+        let x = usize::from(team(&ours, a).human()) - 1;
+        let points = |r: &Records| (r.managers[m].get::<i16>(MONTH_POINTS_HUMAN), team(r, b).staff().map(|id| r.persons.get(usize::from(id)).map_or(0, |p| p.get::<i16>(MONTH_POINTS_PERSON))));
+        // A's special bonus, paid with a win.
+        ours.extras[x].set_special_bonus(5_000);
+        let (paid, squad) = (team(&ours, a).get::<i32>(BONUSES_PAID), i32::from(team(&ours, a).player_count()));
+        let cup = team(&ours, a).get::<i32>(CUP_BONUS);
+        bonuses(&mut ours, sa);
+        assert_eq!(team(&ours, a).get::<i32>(BONUSES_PAID), paid + squad * (5_000 + cup));
+        // Two of a's men banned: one for two games, one for its last and
+        // a week in the league.
+        let men = team(&ours, a).players();
+        let (one, two) = (men[0], men[1]);
+        ours.player_mut(one).unwrap().set_europe_ban(2);
+        ours.player_mut(one).unwrap().put::<u8>(EUROPE_BAN_KIND, 0x80);
+        ours.player_mut(two).unwrap().set_europe_ban(1);
+        ours.player_mut(two).unwrap().put::<u8>(EUROPE_BAN_KIND, 0x40);
+        ours.player_mut(two).unwrap().set_banned_weeks(1);
+        // B wins 2:0 at home.
+        let (ra, rb, ha, hb, ta, tb, p) = (runs(&ours, a), runs(&ours, b), history(&ours, a), history(&ours, b), travelled(&ours, a), travelled(&ours, b), points(&ours));
+        before_money(&mut ours, [sb, sa], [2, 0]);
+        after_honours(&mut ours, (b.0, b.1 as i16), [sb, sa], [2, 0]);
+        assert_eq!(runs(&ours, b), [0, rb[1] + 1, rb[2] + 1, 0]);
+        assert_eq!(runs(&ours, a), [ra[0] + 1, 0, 0, ra[3] + 1]);
+        let q = points(&ours);
+        assert_eq!(q.0, p.0, "the loser's trainer none");
+        for k in 0..2 {
+            let id = team(&ours, b).staff()[k];
+            assert_eq!(q.1[k], p.1[k] + if id != 0 { GAME_WON_POINTS } else { 0 }, "the winner's trainers two");
+        }
+        assert_eq!(history(&ours, b), [hb[0] + 1, hb[1], hb[2]]);
+        assert_eq!(history(&ours, a), [ha[0], ha[1], ha[2] + 1]);
+        let r = |id: u16| ours.player(id).unwrap().clone();
+        assert_eq!((r(one).europe_ban(), r(one).get::<u8>(EUROPE_BAN_KIND)), (1, 0x80));
+        assert_eq!((r(two).europe_ban(), r(two).get::<u8>(EUROPE_BAN_KIND), r(two).banned_weeks()), (0, 0, 0));
+        let [xa, ya] = team(&ours, a).map_at().map(i32::from);
+        let [xb, yb] = team(&ours, b).map_at().map(i32::from);
+        let d = f64::from((xa - xb).pow(2) + (ya - yb).pow(2)).sqrt() as i32;
+        assert_eq!(travelled(&ours, a), ta + d * TRIP_PER_UNIT, "the trip by the distance");
+        assert_eq!(travelled(&ours, b), tb, "at home none");
+        assert_eq!(ours.extras[x].special_bonus(), 0, "the bonus spent");
+        // A draw at a club abroad: the runs of wins and defeats end, no
+        // points, a's trip abroad by its squad.
+        let c = (1..=0x40u8).filter(|&k| k != a.0).find_map(|k| ours.team(u16::from(k), 0).map(|_| (k, 0u16))).unwrap();
+        let (ta, p) = (travelled(&ours, a), points(&ours));
+        before_money(&mut ours, [(c.0, Some(c.1)), sa], [1, 1]);
+        after_honours(&mut ours, (c.0, c.1 as i16), [(c.0, Some(c.1)), sa], [1, 1]);
+        assert_eq!(runs(&ours, a), [0, 0, 0, 0]);
+        assert_eq!(points(&ours), p);
+        assert_eq!(travelled(&ours, a), ta + TRIP_ABROAD * (squad + TRIP_ESCORT));
+        assert_eq!(history(&ours, a), [ha[0], ha[1] + 1, ha[2] + 1]);
+        // The qualifiers' first day: every visitor from abroad pays its
+        // trip, no host one.
+        let mut ours = Records::from_save(Save::read(&keeps.join("NewSeason000.an3")).unwrap()).unwrap();
+        let day = (0..364).find(|&d| data.calendar.entry(0, d) & KIND == EUROPEAN && data.calendar.entry(0, d) & 0xff == 0).unwrap();
+        let ties: Vec<[u8; PAIRING]> = (0..16).map(|k| ours.block(CHAMPIONS).unwrap()[k * PAIRING..(k + 1) * PAIRING].try_into().unwrap()).collect();
+        let at = |t: &[u8; PAIRING], s: usize| (t[s], u16::from_le_bytes([t[s + 2], t[s + 3]]));
+        let before: Vec<[i32; 2]> = ties.iter().map(|t| [0, 4].map(|s| travelled(&ours, at(t, s)))).collect();
+        play_day(&mut ours, &data, day, &mut Random::new(5));
+        let mut abroad = 0;
+        for (t, was) in ties.iter().zip(&before) {
+            let (home, away) = (at(t, 0), at(t, 4));
+            assert_eq!(travelled(&ours, home), was[0], "the host travels nowhere");
+            if home.0 != away.0 {
+                let squad = i32::from(team(&ours, away).player_count());
+                assert_eq!(travelled(&ours, away), was[1] + TRIP_ABROAD * (squad + TRIP_ESCORT));
+                abroad += 1;
+            }
+        }
+        assert!(abroad > 0, "a visitor from abroad");
     }
 }

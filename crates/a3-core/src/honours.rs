@@ -155,6 +155,30 @@ pub const HISTORY_CHAMPIONSHIP: usize = 0;
 pub const HISTORY_CHAMPIONS_LEAGUE: usize = 0x44;
 pub const HISTORY_UEFA_CUP: usize = 0x2c;
 
+/// Where a club's history counts its European games won, drawn and lost,
+/// a word each (`FUN_006412b6`).
+pub const HISTORY_EUROPEAN_GAMES: usize = 0x74;
+
+/// A European game into a kept club's history (`FUN_006407f9`, between
+/// `FUN_0064059d` and `FUN_006405f6`): more goals than the other one
+/// more won, as many one more drawn, fewer one more lost.
+pub fn history_european_game(records: &mut Records, country: u16, number: u16, own: u8, other: u8) {
+    if !kept(records, country, number) {
+        return;
+    }
+    let Some(index) = records.team_index(country, number) else { return };
+    let which = match own.cmp(&other) {
+        std::cmp::Ordering::Greater => 0,
+        std::cmp::Ordering::Equal => 1,
+        std::cmp::Ordering::Less => 2,
+    };
+    let at = index * HISTORY_CLUB + HISTORY_EUROPEAN_GAMES + 2 * which;
+    if let Some(w) = records.block_mut(HISTORY).and_then(|b| b.get_mut(at..at + 2)) {
+        let v = i16::from_le_bytes([w[0], w[1]]).wrapping_add(1);
+        w.copy_from_slice(&v.to_le_bytes());
+    }
+}
+
 /// A title into a kept club's history (`FUN_0064059d` …
 /// `FUN_006405f6`, the object `0xa6d348`, 0x80 a club): one more at `at`
 /// and the calendar year (`DAT_00b5cbde`) among the last five after it,
