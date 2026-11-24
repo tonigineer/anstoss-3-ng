@@ -8,18 +8,9 @@
 //! A kind without a counter (the cup's finalist, 0xd) credits nothing. A
 //! club with a human manager instead credits his own career record
 //! ([`crate::career`], `FUN_006b5497` and `FUN_006b583a`). The trainers'
-//! all-time list (`FUN_00725f33`) and the club's trophies beside
-//! (`FUN_0061436f`) are not built; read apart on 9 Nov, the list keeps
-//! itself in the block `0xaf85bc` at the played country's
-//! [`crate::records`] `countries.slot` — twenty
-//! rows of 40 with the person id, his name in thirty bytes, and four
-//! saved counts: the championships, the cups, a word the kept saves hold
-//! as `0xfd00|country`, and a fourth; a fifth count the row builder
-//! computes falls off the row's far end. New rows rank first by the sum
-//! of the first three counts, then by the championships, then by the sum
-//! of all five (`FUN_00725e61`). The counters live in the list: the
-//! kept SeasonEnd364 holds the words at +0x3c nought for every trainer
-//! its rows name.
+//! all-time list beside ([`enter_all_time`]) takes the man's row anew
+//! with every title his counters take; the club's trophies
+//! (`FUN_0061436f`) are not built.
 //!
 //! The championship counts on the champions' day, half week 0x5c
 //! (`FUN_006da3a9` → `FUN_0071d351`): every played country's first league
@@ -147,10 +138,110 @@ pub fn honour(records: &mut Records, country: u16, number: u16, kind: u8) {
     }
     let [manager_trainer, trainer, _] = team.staff();
     let id = if trainer != 0 { trainer } else { manager_trainer };
-    let (Some(at), true) = (counter(kind), id != 0 && id <= LAST_PERSON) else { return };
-    if let Some(p) = records.persons.get_mut(usize::from(id)) {
+    credit(records, id, country, kind);
+}
+
+/// A person's title of `kind` (`FUN_006b53ad`): his counter one more
+/// (`FUN_00408d4e` to `FUN_00408e0a`) and, with the club's country
+/// played (`FUN_00676c03`), his row anew in that country's all-time list
+/// (`FUN_00725f33`). A kind without a counter enters the row as it was.
+pub fn credit(records: &mut Records, id: u16, country: u16, kind: u8) {
+    if id == 0 || id > LAST_PERSON {
+        return;
+    }
+    if let (Some(at), Some(p)) = (counter(kind), records.persons.get_mut(usize::from(id))) {
         p.put::<i16>(at, p.get::<i16>(at).wrapping_add(1));
     }
+    if records.globals.played(country as i16) {
+        let row = person_row(records, id);
+        enter_all_time(records, country, &row);
+    }
+}
+
+/// The trainers' all-time list of a played country (the object
+/// `0xaf7450`, 0x37c a country by its slot, `DAT_00ae5c97`; its list at
+/// +0x368 a `CNormaleAngestelltenListe` over the data from +0x20): twenty
+/// rows of 0x2a — a person's id or a human's number negated, the name in
+/// thirty bytes, the championships, the cups, the European cups, the
+/// promotions and the others.
+const ALL_TIME: u32 = 0xaf7450;
+pub const ALL_TIME_ROW: usize = 0x2a;
+const ALL_TIME_ROWS: usize = 20;
+const ROW_NAME: usize = 30;
+
+fn row_word(row: &[u8], at: usize) -> i32 {
+    i32::from(i16::from_le_bytes([row[at], row[at + 1]]))
+}
+
+/// `FUN_00725e61`: above the other by the championships, cups and
+/// European cups summed (`FUN_00725dc6`), then by the championships, then
+/// by all five summed (`FUN_00725dea`); 1 above, -1 below, 0 even.
+fn rank(a: &[u8], b: &[u8]) -> i32 {
+    let three = |r: &[u8]| (0..3).map(|k| row_word(r, 0x20 + 2 * k)).sum::<i32>();
+    let five = |r: &[u8]| (0..5).map(|k| row_word(r, 0x20 + 2 * k)).sum::<i32>();
+    let order = three(a).cmp(&three(b)).then(row_word(a, 0x20).cmp(&row_word(b, 0x20))).then(five(a).cmp(&five(b)));
+    order as i32
+}
+
+/// A row into a played country's all-time list (the sorted insert of
+/// `FUN_006c5bac`'s kind, keyed by the id at +0): one that does not rank
+/// above the twentieth stays out; else it goes before the first row it
+/// ranks above, a row of the same id giving way to it, or the last row.
+pub fn enter_all_time(records: &mut Records, country: u16, row: &[u8; ALL_TIME_ROW]) {
+    let slot = records.countries.slot(usize::from(country));
+    let Some(b) = records.block_mut(&format!("{ALL_TIME:#x}[{slot}]")) else { return };
+    let Some(b) = b.get_mut(..ALL_TIME_ROWS * ALL_TIME_ROW) else { return };
+    let at = |k: usize| k * ALL_TIME_ROW..(k + 1) * ALL_TIME_ROW;
+    if rank(row, &b[at(ALL_TIME_ROWS - 1)]) <= 0 {
+        return;
+    }
+    let place = (0..ALL_TIME_ROWS).find(|&k| rank(row, &b[at(k)]) > 0).unwrap_or(ALL_TIME_ROWS);
+    let same = (0..ALL_TIME_ROWS).find(|&k| b[at(k)][..2] == row[..2]).unwrap_or(ALL_TIME_ROWS);
+    let end = if same == ALL_TIME_ROWS { ALL_TIME_ROWS - 1 } else { same };
+    if place <= end {
+        b.copy_within(place * ALL_TIME_ROW..end * ALL_TIME_ROW, (place + 1) * ALL_TIME_ROW);
+        b[at(place)].copy_from_slice(row);
+    } else {
+        b[at(same)].copy_from_slice(row);
+    }
+}
+
+/// A person's row (`FUN_00725f33`): his id, "Surname, F." (`FUN_00408caf`,
+/// 29 letters at most) and his counters — the championships (+0x3c), the
+/// cups (+0x3e), the European cups (+0x40), the promotions (+0x44) and
+/// the supercups and the like (+0x42).
+fn person_row(records: &Records, id: u16) -> [u8; ALL_TIME_ROW] {
+    let mut row = [0u8; ALL_TIME_ROW];
+    row[..2].copy_from_slice(&id.to_le_bytes());
+    let Some(p) = records.persons.get(usize::from(id)) else { return row };
+    let [first, last] = p.names();
+    let initial = records.name(first).chars().next().map(String::from).unwrap_or_default();
+    let name = format!("{}, {initial}.", records.name(last));
+    crate::records::put_text(&mut row[2..2 + ROW_NAME], &name.chars().take(ROW_NAME - 1).collect::<String>());
+    for (k, at) in [0x3c, 0x3e, 0x40, 0x44, 0x42].into_iter().enumerate() {
+        row[0x20 + 2 * k..0x22 + 2 * k].copy_from_slice(&p.get::<i16>(at).to_le_bytes());
+    }
+    row
+}
+
+/// A human's row (`FUN_00725fba`): his number negated, "Surname, F"
+/// and his career's counters as they stand before the title counts
+/// (`FUN_006b5497` builds it before `FUN_006b583a` counts): the
+/// championships (+0), the cups (+2), the European cups (+0xc), the
+/// promotions (+0x16) and the others summed (+0x14, +6, +0x1e, +0x1a).
+pub fn manager_row(records: &Records, slot: usize) -> Option<[u8; ALL_TIME_ROW]> {
+    let m = records.managers.get(slot)?;
+    let car = records.career(slot)?;
+    let word = |at: usize| i16::from_le_bytes([car[at], car[at + 1]]);
+    let mut row = [0u8; ALL_TIME_ROW];
+    row[..2].copy_from_slice(&m.human().wrapping_neg().to_le_bytes());
+    let initial = m.first_name().chars().next().map(String::from).unwrap_or_default();
+    crate::records::put_text(&mut row[2..2 + ROW_NAME], &format!("{}, {initial}", m.last_name()));
+    let others = [0x14, 6, 0x1e, 0x1a].into_iter().fold(0i16, |s, at| s.wrapping_add(word(at)));
+    for (k, v) in [word(0), word(2), word(0xc), word(0x16), others].into_iter().enumerate() {
+        row[0x20 + 2 * k..0x22 + 2 * k].copy_from_slice(&v.to_le_bytes());
+    }
+    Some(row)
 }
 
 /// The champions' day (`FUN_0071d351`): every played country's first
@@ -433,6 +524,23 @@ mod tests {
             for at in [0x3c, 0x3e] {
                 assert_eq!(ours.persons[id].get::<i16>(at), end.persons[id].get::<i16>(at), "person {id} +{at:#x}");
             }
+        }
+        // The all-time lists take the rows as the original's, the
+        // European cups and the supercups the replica does not play
+        // credited as the season's end counts them.
+        for country in crate::opponent::played_nations(&new) {
+            for number in 0..end.countries.team_count(usize::from(country)).max(0) as u16 {
+                let [manager_trainer, trainer, _] = end.team(country, number).unwrap().staff();
+                let id = if trainer != 0 { trainer } else { manager_trainer };
+                for (at, kind) in [(0x40, 6), (0x42, SUPERCUP)] {
+                    while id != 0 && ours.persons[usize::from(id)].get::<i16>(at) < end.persons[usize::from(id)].get::<i16>(at) {
+                        credit(&mut ours, id, country, kind);
+                    }
+                }
+            }
+            let rows = crate::statistics::successful_trainers(&end, country);
+            assert!(rows.len() >= 2, "{country}'s list");
+            assert_eq!(crate::statistics::successful_trainers(&ours, country), rows, "{country}'s all-time trainers");
         }
         // The champions' day over the season's end, set back.
         let mut day = read("SeasonEnd364.an3");

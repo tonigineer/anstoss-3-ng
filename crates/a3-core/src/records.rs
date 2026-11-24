@@ -125,7 +125,7 @@ pub(crate) fn text(bytes: &[u8], len: usize) -> String {
 
 /// Writes text into a record's field as Windows-1252, NUL-padded, the
 /// last byte kept for the NUL.
-fn put_text(field: &mut [u8], name: &str) {
+pub(crate) fn put_text(field: &mut [u8], name: &str) {
     let bytes: Vec<u8> = name.chars().map(|c| a3_files::bitmap_font::to_cp1252(c).unwrap_or(b'?')).collect();
     let n = bytes.len().min(field.len().saturating_sub(1));
     field[..n].copy_from_slice(&bytes[..n]);

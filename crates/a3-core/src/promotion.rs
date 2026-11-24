@@ -1691,8 +1691,8 @@ fn offer(list: &mut [u8], new: [u8; MOST_ENTRY]) {
 /// the most promotions and relegations. A promoted club with no human
 /// trainer (club +0x8a) counts the promotion in its staff's careers too:
 /// its trainer's, manager's and manager-trainer's person +0x44 one more
-/// (`FUN_006b53ad` with kind 2, `FUN_00408e0a`). (The trainers' all-time
-/// list beside, `FUN_00725f33`, is not built.)
+/// (`FUN_006b53ad` with kind 2, `FUN_00408e0a`) and its row anew in the
+/// trainers' all-time list ([`crate::honours::credit`]).
 const STAFF_PROMOTIONS: usize = 0x44;
 const LAST_PERSON: u16 = 0x5db;
 
@@ -1710,9 +1710,7 @@ pub fn count(records: &mut Records) {
                     if counter == PROMOTIONS {
                         let staff = records.team(country, number).filter(|t| t.humans()[0] == 0).map_or([0; 3], |t| t.staff());
                         for id in staff.into_iter().filter(|&id| id != 0 && id <= LAST_PERSON) {
-                            if let Some(p) = records.persons.get_mut(usize::from(id)) {
-                                p.put::<i16>(STAFF_PROMOTIONS, p.get::<i16>(STAFF_PROMOTIONS).wrapping_add(1));
-                            }
+                            crate::honours::credit(records, id, country, crate::honours::PROMOTION);
                         }
                     }
                     for &id in &squad {
@@ -2552,6 +2550,10 @@ mod tests {
             moved += i32::from(x != before.persons[id].get::<i16>(STAFF_PROMOTIONS));
         }
         assert!(moved > 20, "{moved} staff promoted");
+        for country in crate::opponent::played_nations(&before) {
+            let rows = crate::statistics::successful_trainers(&theirs, country);
+            assert_eq!(crate::statistics::successful_trainers(&ours, country), rows, "{country}'s all-time trainers");
+        }
         for list in [MOST_PROMOTED, MOST_RELEGATED] {
             let (x, y) = (ours.block(list).unwrap(), theirs.block(list).unwrap());
             for k in 0..MOST * MOST_ENTRY {

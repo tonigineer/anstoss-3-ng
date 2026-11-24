@@ -109,6 +109,15 @@ pub fn title(records: &mut Records, slot: usize, country: u16, number: u16, kind
             }
             mark_station(car, kind);
         }
+    }
+    // `FUN_006b5497`'s last: the played country's all-time list takes his
+    // row by the counters as they stood (`FUN_006b583a` counts after).
+    if records.globals.played(i16::from(country))
+        && let Some(row) = crate::honours::manager_row(records, slot)
+    {
+        crate::honours::enter_all_time(records, u16::from(country), &row);
+    }
+    if let Some(car) = records.career_mut(slot) {
         if let Some(at) = counter(kind) {
             bump(car, at);
         }
