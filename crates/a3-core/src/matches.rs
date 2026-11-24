@@ -96,6 +96,9 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
             }
         }
     }
+    // The relegation days' games the list holds besides the leagues'
+    // (`FUN_0062a325`'s 0x10000000, [`crate::promotion::play_day`]).
+    crate::promotion::play_day(records, calendar, day, &mut season.random);
     crate::training_day::refresh_individual(records, &mut season.clubs, world);
     let reported = faced.iter().map(|f| f.club).collect();
     MatchDay { leagues: played, reported, faced, controls, cups }
@@ -118,9 +121,10 @@ const SPLIT_PAIRS: u32 = 4;
 /// day is a league matchday (1 to 0x3b) lists its pairs and marks one of
 /// them for the doping control (`FUN_00692045` copying the league, no
 /// draw; `FUN_00690a9e`, [`listing_picks`]). The cups' kinds list their
-/// ties without these: the relegation's (0x10000000, `FUN_006d73a3`)
-/// and row 0's world matches (0x02000000, `FUN_00675698`'s shuffle) draw
-/// as well, not here yet. The picks, league by league.
+/// ties without these: the relegation's (0x10000000, `FUN_006d73a3`,
+/// played by [`crate::promotion::play_day`]) and row 0's world matches
+/// (0x02000000, `FUN_00675698`'s shuffle) draw as well, not here yet.
+/// The picks, league by league.
 pub fn list_day(records: &Records, calendar: &Calendar, day: usize, random: &mut Random) -> Vec<Listed> {
     let mut picks = Vec::new();
     if calendar.entry(0, day) & LISTING_KIND != 0 {
@@ -398,6 +402,84 @@ const YEAR_VENUE: usize = 0x16;
 const YEAR_RESULT: u8 = 0x20;
 const YEAR_CUP: u8 = 0x08;
 
+/// One game of a knock-out tie (a national cup's or a relegation's), its
+/// result into the tie as `FUN_006cc255` stores it: both sides' goals
+/// and halves, the home side the tie's away one when `turned` (a second
+/// game, `FUN_006cc1c6`); `how` the code's second game, England's
+/// replay, a first game a replay may follow, and a game that decides.
+/// The goals as played, home first, the halves, the tie's flags and the
+/// winner (+0xd: 0 the tie's home side) where the game decides one.
+pub(crate) fn score_tie(
+    tie: &mut [u8; PAIRING],
+    home: [i16; 4],
+    away: [i16; 4],
+    how: [bool; 4],
+    random: &mut Random,
+) -> (u8, u8, u8, u8, u8, Option<u8>) {
+    let [turned, replay, replayable, decides] = how;
+
+    let (mut hg, hh) = goals(home, away, HOME_EDGE, random);
+    let (mut ag, ah) = goals(away, home, -HOME_EDGE, random);
+    // The result as `FUN_006cc255` stores it, in the tie's own sides:
+    // a first leg only stands, a game that decides names the winner —
+    // two legs by their sum, then the away goals (`FUN_00677ed4`); a
+    // game a replay may follow decides only when it is not level.
+    let own = |hg: u8, ag: u8| if turned { (ag, hg) } else { (hg, ag) };
+    let sum = |f: u8, s2: u8| {
+        if turned && !replay {
+            (u16::from(tie[8]) + u16::from(f), u16::from(tie[9]) + u16::from(s2))
+        } else {
+            (u16::from(f), u16::from(s2))
+        }
+    };
+    let mut flags = CUP_RESULT;
+    let mut winner = None;
+    let (first, second) = own(hg, ag);
+    if replayable && first != second {
+        flags |= CUP_PLAYED;
+        winner = Some(u8::from(first < second));
+    } else if decides {
+        flags |= CUP_PLAYED;
+        let (ta, tb) = sum(first, second);
+        let mut won = ta.cmp(&tb);
+        if won == std::cmp::Ordering::Equal && turned && !replay {
+            // The tie's away side scored its away goals in the first
+            // leg, its home side in this one.
+            won = u16::from(first).cmp(&u16::from(tie[9]));
+        }
+        if won == std::cmp::Ordering::Equal {
+            flags |= CUP_EXTRA;
+            let (et, _) = goals(home, away, 0, random);
+            let (at, _) = goals(away, home, 0, random);
+            hg = hg.saturating_add(et / 2 + u8::from(et % 2 != 0));
+            ag = ag.saturating_add(at / 2 + u8::from(at % 2 != 0));
+            let (f, s2) = own(hg, ag);
+            let (ta, tb) = sum(f, s2);
+            won = ta.cmp(&tb);
+            if won == std::cmp::Ordering::Equal {
+                flags |= CUP_SHOOT;
+                let total = |s: &[i16; 4]| s.iter().map(|&v| i32::from(v)).sum::<i32>().max(1);
+                let (hs, as_) = (total(&home), total(&away));
+                let home_wins = i32::try_from(random.below((hs + as_) as u32)).unwrap_or(0) < hs;
+                won = if home_wins != turned { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less };
+            }
+        }
+        winner = Some(u8::from(won == std::cmp::Ordering::Less));
+    }
+    let (first, second) = own(hg, ag);
+    if turned {
+        tie[0xa] = first;
+        tie[0xb] = second;
+        tie[0xc] |= flags | CUP_SECOND_PLAYED;
+    } else {
+        tie[8] = first;
+        tie[9] = second;
+        tie[0xc] = flags;
+    }
+    tie[0xd] = winner.unwrap_or(0);
+    (hg, ag, hh, ah, flags, winner)
+}
+
 /// Play the country's cup round when the day is one: every drawn and still
 /// open pairing is scored, the home side with its edge — a single game
 /// or a second leg runs a tie to extra time, whose goals join the score,
@@ -461,65 +543,7 @@ fn cup_day(
         // tie's away side at home.
         let (h, a) = if turned { (4, 0) } else { (0, 4) };
         let (home, away) = (held(p[h], h + 2), held(p[a], a + 2));
-        let (mut hg, hh) = goals(home, away, HOME_EDGE, random);
-        let (mut ag, ah) = goals(away, home, -HOME_EDGE, random);
-        // The result as `FUN_006cc255` stores it, in the tie's own sides:
-        // a first leg only stands, a game that decides names the winner —
-        // two legs by their sum, then the away goals (`FUN_00677ed4`); a
-        // game a replay may follow decides only when it is not level.
-        let own = |hg: u8, ag: u8| if turned { (ag, hg) } else { (hg, ag) };
-        let sum = |f: u8, s2: u8| {
-            if turned && !replay {
-                (u16::from(tie[8]) + u16::from(f), u16::from(tie[9]) + u16::from(s2))
-            } else {
-                (u16::from(f), u16::from(s2))
-            }
-        };
-        let mut flags = CUP_RESULT;
-        let mut winner = None;
-        let (first, second) = own(hg, ag);
-        if replayable && first != second {
-            flags |= CUP_PLAYED;
-            winner = Some(u8::from(first < second));
-        } else if decides {
-            flags |= CUP_PLAYED;
-            let (ta, tb) = sum(first, second);
-            let mut won = ta.cmp(&tb);
-            if won == std::cmp::Ordering::Equal && turned && !replay {
-                // The tie's away side scored its away goals in the first
-                // leg, its home side in this one.
-                won = u16::from(first).cmp(&u16::from(tie[9]));
-            }
-            if won == std::cmp::Ordering::Equal {
-                flags |= CUP_EXTRA;
-                let (et, _) = goals(home, away, 0, random);
-                let (at, _) = goals(away, home, 0, random);
-                hg = hg.saturating_add(et / 2 + u8::from(et % 2 != 0));
-                ag = ag.saturating_add(at / 2 + u8::from(at % 2 != 0));
-                let (f, s2) = own(hg, ag);
-                let (ta, tb) = sum(f, s2);
-                won = ta.cmp(&tb);
-                if won == std::cmp::Ordering::Equal {
-                    flags |= CUP_SHOOT;
-                    let total = |s: &[i16; 4]| s.iter().map(|&v| i32::from(v)).sum::<i32>().max(1);
-                    let (hs, as_) = (total(&home), total(&away));
-                    let home_wins = i32::try_from(random.below((hs + as_) as u32)).unwrap_or(0) < hs;
-                    won = if home_wins != turned { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less };
-                }
-            }
-            winner = Some(u8::from(won == std::cmp::Ordering::Less));
-        }
-        let (first, second) = own(hg, ag);
-        if turned {
-            tie[0xa] = first;
-            tie[0xb] = second;
-            tie[0xc] |= flags | CUP_SECOND_PLAYED;
-        } else {
-            tie[8] = first;
-            tie[9] = second;
-            tie[0xc] = flags;
-        }
-        tie[0xd] = winner.unwrap_or(0);
+        let (hg, ag, hh, ah, flags, winner) = score_tie(&mut tie, home, away, [turned, replay, replayable, decides], random);
         scored.push((q, tie));
         marks.push((p[h], u16_at(p, h + 2), p[a], u16_at(p, a + 2), hg, ag));
         if let Some(w) = winner {

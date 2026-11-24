@@ -929,14 +929,194 @@ pub fn set_up(records: &mut Records, calendar: &Calendar, day: usize, random: &m
         let (Some(row), Some(league)) = (calendar.row(country, level), League::of(records, country, level as u8)) else {
             continue;
         };
-        if league.matchdays() == 0 || calendar.entry(row, day) as i32 != league.matchdays() as i32 {
+        let code = calendar.entry(row, day);
+        if league.matchdays() != 0 && code as i32 == league.matchdays() as i32 {
+            match country {
+                GROUPS => set_up_play_off_groups(records, country, random),
+                ENGLAND => set_up_england(records),
+                _ => set_up_final_round(records, country, random),
+            }
+        }
+        // `FUN_0062e9b7` behind `FUN_0062e8fb`, England's lower leagues'.
+        if country == ENGLAND && code & 0x7f08_0000 == RELEGATION_DAY | DAY_DECIDES && code & 3 == 0 {
+            set_up_england_final(records, level as u8);
+        }
+    }
+}
+
+/// A relegation day on a league row (`& 0x7f000000`, `FUN_0062a325`):
+/// its matchday in the low six bits, its second game turned
+/// (0x80000000), with 0x200000 a replay, a first game a replay may
+/// follow (0x100000) or one that decides (0x80000). England's rows
+/// play the semi-finals' first legs on day 324 (0x10000000), their
+/// second on 334 (0x90080000) and the final on 338 (0x10080001).
+const DAY_KIND: u32 = 0x7f00_0000;
+const RELEGATION_DAY: u32 = 0x1000_0000;
+const DAY_MATCHDAY: u32 = 0x3f;
+const DAY_TURNED: u32 = 0x8000_0000;
+const DAY_REPLAY: u32 = 0x0020_0000;
+const DAY_REPLAYABLE: u32 = 0x0010_0000;
+const DAY_DECIDES: u32 = 0x0008_0000;
+/// A round-robin record's matchdays played (+0x1c, `FUN_006d72b6`), its
+/// pairs of places (+0x60, eight bytes a matchday) and its scores
+/// (+0xd0: 0x20 a home side, 4 an away one — the goals and the half's).
+const PLAYOFF_PLAYED: usize = 0x1c;
+const PLAYOFF_SCHEDULE: usize = 0x60;
+const PLAYOFF_SCORES: usize = 0xd0;
+/// A knock-out record's ties of a matchday (`FUN_006d73a3`): their count
+/// from +0x2e and the first one's index from +0x32, a word a matchday.
+const PLAYOFF_TIES: usize = 0x2e;
+const PLAYOFF_FIRST_TIE: usize = 0x32;
+
+/// The records a relegation day plays (`FUN_006d89ba`): England's the
+/// one of the row's level, 0x18's and 0x3b's both groups; each only
+/// where the block holds it (`FUN_006d8956` by `FUN_006d86ce`).
+fn day_records(block: &[u8], country: u16, level: u8) -> Vec<usize> {
+    let word = |at: usize| block.get(at..at + 2).map(|w| i16::from_le_bytes([w[0], w[1]]));
+    let groups: &[i16] = match country {
+        ENGLAND => &[0],
+        GROUPS | FINAL_ROUND => &[0, 1],
+        _ => return Vec::new(),
+    };
+    let count = word(PLAYOFF_COUNT).and_then(|c| usize::try_from(c).ok()).unwrap_or(0).min(10);
+    groups
+        .iter()
+        .map(|&g| if country == ENGLAND { i16::from(level) } else { g })
+        .filter_map(|g| {
+            (0..count).map(|k| k * PLAYOFF).find(|&rec| word(rec) == Some(country as i16) && word(rec + PLAYOFF_LEVEL) == Some(g))
+        })
+        .collect()
+}
+
+/// A record's matchday as the day's match list (`FUN_006d73a3`) lays it
+/// and the settlement writes it back (`FUN_006d9019` → `FUN_006d72b6`).
+/// A round-robin record pairs its places by the matchday's bytes, the
+/// first at home, each score into the home place's row at the away
+/// place's column (`FUN_004a9330`: the goals, then the half's), and
+/// counts the matchday played. A knock-out record plays the matchday's
+/// ties (`FUN_006cc1c6`, the venue turned on a second game) and stores
+/// each as a cup's (`FUN_006cc255`, [`crate::matches::score_tie`]). The
+/// games are scored like the cup's; the match list's doping control and
+/// the gates, crowds and reports of these games are left out.
+fn play_record(rec: &mut [u8], code: u32, strength: &dyn Fn(u8, i16) -> [i16; 4], random: &mut Random) {
+    use crate::matches::{HOME_EDGE, goals, score_tie};
+    use crate::opponent::PAIRING;
+    let word = |rec: &[u8], at: usize| rec.get(at..at + 2).map_or(0, |w| i16::from_le_bytes([w[0], w[1]]));
+    let matchday = (code & DAY_MATCHDAY) as usize;
+    let country = rec[0];
+    if rec[PLAYOFF_KNOCKOUT..PLAYOFF_KNOCKOUT + 4].iter().all(|&b| b == 0) {
+        let teams = usize::try_from(word(rec, PLAYOFF_TEAMS)).unwrap_or(0).min(8);
+        let day = PLAYOFF_SCHEDULE + matchday * 8;
+        if day + 8 > PLAYOFF_SCORES {
+            return;
+        }
+        for k in (0..teams).step_by(2) {
+            let (h, a) = (usize::from(rec[day + k]), usize::from(rec[day + k + 1]));
+            if h >= 8 || a >= 8 {
+                continue;
+            }
+            let home = strength(country, word(rec, PLAYOFF_NUMBERS + h * 2));
+            let away = strength(country, word(rec, PLAYOFF_NUMBERS + a * 2));
+            let (hg, hh) = goals(home, away, HOME_EDGE, random);
+            let (ag, ah) = goals(away, home, -HOME_EDGE, random);
+            let at = PLAYOFF_SCORES + h * 0x20 + a * 4;
+            rec[at..at + 4].copy_from_slice(&[hg, ag, hh, ah]);
+        }
+        rec[PLAYOFF_PLAYED..PLAYOFF_PLAYED + 2].copy_from_slice(&(matchday as i16 + 1).to_le_bytes());
+        return;
+    }
+    let turned = code & DAY_TURNED != 0;
+    let how = [turned, turned && code & DAY_REPLAY != 0, !turned && code & DAY_REPLAYABLE != 0, code & DAY_DECIDES != 0 || turned];
+    let count = usize::try_from(word(rec, PLAYOFF_TIES + matchday * 2)).unwrap_or(0);
+    let first = usize::try_from(word(rec, PLAYOFF_FIRST_TIE + matchday * 2)).unwrap_or(0);
+    for k in first..first + count {
+        let at = PLAYOFF_PAIRINGS + k * PAIRING;
+        let Some(mut tie) = rec.get(at..at + PAIRING).and_then(|t| <[u8; PAIRING]>::try_from(t).ok()) else { continue };
+        let side = |x: usize| strength(tie[x], i16::from_le_bytes([tie[x + 2], tie[x + 3]]));
+        let (h, a) = if turned { (4, 0) } else { (0, 4) };
+        let (home, away) = (side(h), side(a));
+        score_tie(&mut tie, home, away, how, random);
+        rec[at..at + PAIRING].copy_from_slice(&tie);
+    }
+}
+
+/// The relegation days' matches (`FUN_0062a325` on a row whose day is
+/// coded 0x10000000, `FUN_006d89ba`): with nothing on the calendar's
+/// row 0 that day, the main country's leagues by level, then each
+/// further country's first, play the matchday their records hold. A
+/// club's strengths as the cup's ties take them, even where its record
+/// carries none.
+pub fn play_day(records: &mut Records, calendar: &Calendar, day: usize, random: &mut Random) {
+    if calendar.entry(0, day) & DAY_KIND != 0 {
+        return;
+    }
+    for (country, level) in leagues_listed(records) {
+        let Some(row) = calendar.row(country, usize::from(level)) else { continue };
+        let code = calendar.entry(row, day);
+        if code & DAY_KIND != RELEGATION_DAY {
             continue;
         }
-        match country {
-            GROUPS => set_up_play_off_groups(records, country, random),
-            ENGLAND => set_up_england(records),
-            _ => set_up_final_round(records, country, random),
+        let Some(block) = records.block(PLAYOFFS) else { continue };
+        for rec in day_records(block, country, level) {
+            let Some(mut bytes) = records.block(PLAYOFFS).and_then(|b| b.get(rec..rec + PLAYOFF)).map(<[u8]>::to_vec) else {
+                continue;
+            };
+            let strength = |c: u8, number: i16| {
+                u16::try_from(number)
+                    .ok()
+                    .and_then(|n| records.team(u16::from(c), n))
+                    .map(|t| t.strengths())
+                    .filter(|s| *s != [0; 4])
+                    .unwrap_or(crate::matches::EVEN)
+            };
+            play_record(&mut bytes, code, &strength, random);
+            if let Some(b) = records.block_mut(PLAYOFFS) {
+                b[rec..rec + PLAYOFF].copy_from_slice(&bytes);
+            }
         }
+    }
+}
+
+/// The main country's leagues by level, then each further country's
+/// first (`DAT_00b5cbb0`, `DAT_00b5cbb4`), as the day's list and its
+/// end walk them.
+fn leagues_listed(records: &Records) -> Vec<(u16, u8)> {
+    let main = u16::try_from(records.globals.main_country()).unwrap_or(0);
+    let mut leagues: Vec<(u16, u8)> =
+        (0..records.countries.leagues(usize::from(main)).clamp(0, 0xff) as u8).map(|level| (main, level)).collect();
+    let further = records.globals.more_countries();
+    let more = usize::try_from(records.globals.more_count()).unwrap_or(0).min(further.len());
+    leagues.extend(further[..more].iter().filter_map(|&c| u16::try_from(c).ok()).map(|c| (c, 0)));
+    leagues
+}
+
+/// England's final drawn after the semi-finals' second legs
+/// (`FUN_0062e9b7`: a lower league's row coded 0x10080000 in
+/// `& 0x7f080000` with nought in the low two bits; `FUN_006d8fbe`,
+/// `FUN_006d8abc`, `FUN_006d6f59`): the first semi-final's winner the
+/// final's home side, the second's its away side, each side as
+/// `FUN_00422a7c` copies it — the country byte, the byte behind it and
+/// the club's word, the home side where the tie's +0xd is nought. The
+/// day's dialog word beside it (`DAT_00a3b4e6`, 2) belongs to the
+/// relegation dialog the replica has not.
+fn set_up_england_final(records: &mut Records, level: u8) {
+    let Some(block) = records.block_mut(PLAYOFFS) else { return };
+    if let Some(&rec) = day_records(block, ENGLAND, level).first() {
+        lay_england_final(block, rec);
+    }
+}
+
+/// The final's two sides from the semi-finals' winners of the record at
+/// `rec` ([`set_up_england_final`]).
+fn lay_england_final(block: &mut [u8], rec: usize) {
+    use crate::opponent::PAIRING;
+    let tie = |k: usize| rec + PLAYOFF_PAIRINGS + k * PAIRING;
+    for (semi, side) in [(0, 0), (1, 4)] {
+        let t = tie(semi);
+        let from = if block[t + 0xd] == 0 { t } else { t + 4 };
+        let winner: [u8; 4] = [block[from], block[from + 1], block[from + 2], block[from + 3]];
+        let to = tie(PLAYOFF_FINAL) + side;
+        block[to..to + 4].copy_from_slice(&winner);
     }
 }
 
@@ -2171,6 +2351,67 @@ mod tests {
         want1.extend([200, 201, 203]);
         assert_eq!(next[1], want1);
         assert_eq!(next[3].last(), Some(&400));
+    }
+
+    /// England's play-offs played out (`FUN_006d73a3`, `FUN_006d72b6`,
+    /// `FUN_006d6f59`): the semi-finals' first legs only stand, the
+    /// second legs, the venue turned, decide; the final takes their
+    /// winners, the first's at home, and its winner is the rule's; a
+    /// group of four plays its three matchdays into its table.
+    #[test]
+    fn the_play_off_records_play_their_matchdays() {
+        let mut block = vec![0u8; PLAYOFF_COUNT + 4];
+        let table: Vec<i16> = (1..=8).collect();
+        lay_england_record(&mut block, 0, 2, &table);
+        block[PLAYOFF_COUNT..PLAYOFF_COUNT + 2].copy_from_slice(&1i16.to_le_bytes());
+        let even = |_: u8, _: i16| crate::matches::EVEN;
+        let mut random = Random::new(7);
+        let tie = |k: usize| PLAYOFF_PAIRINGS + k * crate::opponent::PAIRING;
+        let mut rec = block[..PLAYOFF].to_vec();
+        play_record(&mut rec, 0x1000_0000, &even, &mut random);
+        for k in 0..2 {
+            assert_eq!(rec[tie(k) + 0xc], 0x20, "a first leg only stands");
+        }
+        assert_eq!(&rec[tie(2)..tie(2) + 0xe], &[0; 0xe], "the final is not played yet");
+        play_record(&mut rec, 0x9008_0000, &even, &mut random);
+        for k in 0..2 {
+            assert_eq!(rec[tie(k) + 0xc] & 0x38, 0x38, "the second leg decides");
+            assert!(rec[tie(k) + 0xd] <= 1);
+        }
+        block[..PLAYOFF].copy_from_slice(&rec);
+        assert_eq!(day_records(&block, ENGLAND, 2), vec![0]);
+        assert!(day_records(&block, ENGLAND, 1).is_empty(), "no record of the level");
+        lay_england_final(&mut block, 0);
+        let winner = |k: usize| {
+            let t = tie(k) + if block[tie(k) + 0xd] == 0 { 2 } else { 6 };
+            i16::from_le_bytes([block[t], block[t + 1]])
+        };
+        let (first, second) = (winner(0), winner(1));
+        assert!([3, 6].contains(&first) && [4, 5].contains(&second), "the third against the sixth, the fourth against the fifth");
+        assert_eq!(block[tie(2)], ENGLAND as u8);
+        assert_eq!(i16::from_le_bytes([block[tie(2) + 2], block[tie(2) + 3]]), first);
+        assert_eq!(i16::from_le_bytes([block[tie(2) + 6], block[tie(2) + 7]]), second);
+        let mut rec = block[..PLAYOFF].to_vec();
+        play_record(&mut rec, 0x1008_0001, &even, &mut random);
+        block[..PLAYOFF].copy_from_slice(&rec);
+        assert_eq!(rec[tie(2) + 0xc] & 0x28, 0x28, "the final stands decided");
+        let (won, lost) = playoff_final(&block, ENGLAND, 2).unwrap();
+        assert!(won != lost && [first, second].contains(&won) && [first, second].contains(&lost));
+
+        let mut group = vec![0u8; PLAYOFF];
+        clear_play_off(&mut group, 0);
+        lay_group_record(&mut group, 0, 0, 16, &[21, 22, 23, 24, 25, 26]);
+        for md in 0..3 {
+            play_record(&mut group, 0x1000_0000 | md, &even, &mut random);
+        }
+        assert_eq!(group[PLAYOFF_PLAYED], 3);
+        let rows = statistics::group_table(&group, |_| 0);
+        assert_eq!(rows.len(), 4);
+        assert!(rows.iter().all(|r| r.games == 3), "each plays the three others");
+        assert_eq!(rows.iter().map(|r| r.goals_for).sum::<i32>(), rows.iter().map(|r| r.goals_against).sum::<i32>());
+        let mut teams: Vec<i16> = rows.iter().map(|r| r.team).collect();
+        teams.sort();
+        assert_eq!(teams, vec![16, 21, 22, 23]);
     }
 
     /// The play-off final's winner and loser by its record (`FUN_006d86ce`,
