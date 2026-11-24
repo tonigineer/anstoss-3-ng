@@ -1338,22 +1338,20 @@ fn minute_play(m: &mut Match, clock: &Clock, mut records: Option<&mut Records>, 
             side.rated[4] = 3;
         }
     }
-    // The chances. When neither side is national — the league's path, as
-    // the week's draw trace shows it under `FUN_006f4744`'s returns
-    // +0x0c4/+0x0d4 — the minute runs the plain chance frame and the
-    // trailing side's talk (`FUN_006f6007`, `FUN_0041321d`). A tie with a
-    // national side instead runs through the clubs' match-day state
-    // (`FUN_00658b30` twice, their state at +0x474 set by the pre-match
-    // walk), the set pieces (`FUN_006f543f`) and, when those come to
-    // nothing, open play (`FUN_006f562b`) — that path is a later piece.
-    if !is_national(m.ids[0]) && !is_national(m.ids[2]) {
+    // The chances. `FUN_00677428` asks whether either side stands in the
+    // saved selection lists — the same answer that marks the match at
+    // +0x474 (`m.nat_bits`); a plain fixture, nothing marked, runs the
+    // plain chance frame and the trailing side's talk (`FUN_006f6007`,
+    // `FUN_0041321d`). A marked match — a national side, or a club whose
+    // men stand in a selection, as the human's club does — instead runs
+    // through the clubs' match-day state (`FUN_00658b30` twice), the set
+    // pieces (`FUN_006f543f`) and, when those come to nothing, open play
+    // (`FUN_006f562b`).
+    if m.nat_bits & 3 == 0 {
         chance_minute(m, clock, records.as_deref_mut(), random);
         morale_talk(m, clock, random);
     } else {
-        // FUN_0063dd1c()/FUN_0063df96() pair the clubs, FUN_00658b30(club,
-        // side, clock) twice, FUN_006fbc5e(m), set pieces by
-        // FUN_006f543f(m, club, club, clock), FUN_0041321d(m, clock) —
-        // and FUN_006f562b(m, clock) open play when no set piece scored.
+        national_minute(m, clock, records, random);
     }
 }
 
@@ -1438,19 +1436,25 @@ const NATIONAL_TABLE: &str = "0x1bdd6b8";
 fn chance_chooser(m: &Match, random: &mut Random) -> u8 {
     let step = random.below(m.chance_slot as u32 + 1) as i32 * 5 + 7;
     for (which, side) in m.sides.iter().enumerate() {
-        let mult = match side.tier {
-            0 => 24 - 2 * side.aggr as i32,
-            1 => 38 - 2 * side.aggr as i32,
-            2 => 56 - 3 * side.aggr as i32,
-            3 => 100 - 4 * side.aggr as i32,
-            4 => 180 - 5 * side.aggr as i32,
-            _ => continue,
-        };
+        let Some(mult) = tier_mult(side) else { continue };
         if random.below((mult * step) as u32) < 10 {
             return which as u8 + 1;
         }
     }
     0
+}
+
+/// The tier's multiplier on the chooser's step, shrinking with the side's
+/// class and its aggression; a tier byte past 4 leaves the side no roll.
+fn tier_mult(side: &Side) -> Option<i32> {
+    Some(match side.tier {
+        0 => 24 - 2 * side.aggr as i32,
+        1 => 38 - 2 * side.aggr as i32,
+        2 => 56 - 3 * side.aggr as i32,
+        3 => 100 - 4 * side.aggr as i32,
+        4 => 180 - 5 * side.aggr as i32,
+        _ => return None,
+    })
 }
 
 /// The kinds a foul is drawn from (`FUN_006746aa`): one table by the
@@ -1969,6 +1973,281 @@ fn chance_for(
         set_piece(m, which, quality, records.and_then(|r| set_taker(m, which, r)));
     } else {
         big_chance(m, which, records.and_then(|r| big_taker(m, which, r)), random);
+    }
+}
+
+/// The marked match's minute tail, the national half of `FUN_006f4744`:
+/// the clubs' pair and their day state (`FUN_00658b30` per side) and block
+/// (`FUN_006fbc5e`) — nothing drawn — then the set pieces
+/// ([`set_pieces`]), the trailing side's talk (`FUN_0041321d`), and open
+/// play ([`open_play`]) when the set piece came to nothing.
+fn national_minute(
+    m: &mut Match,
+    clock: &Clock,
+    mut records: Option<&mut Records>,
+    random: &mut Random,
+) {
+    let scored = set_pieces(m, clock, records.as_deref(), random);
+    morale_talk(m, clock, random);
+    // FUN_0063df96() pair the clubs again — silent.
+    if !scored {
+        open_play(m, clock, records, random);
+    }
+}
+
+/// Whether the set pieces (`FUN_006f543f`) settled the minute. The gates
+/// `FUN_0065cf8d` ask whether a side's block carries its pressed marks at
+/// +0x38 bits 0x40/0x80 — they stand clear, so the set piece goes on. Both
+/// sides then ask for the minute's extra ([`ask_extra_minute`]), the
+/// second's ask only when the first came to nothing; the goal either ask
+/// promises runs through `FUN_0040be05`, gated at a global bit the replay
+/// never set — its eleven throws appear nowhere in the season — so no goal
+/// stands. Past the tenth minute the national chooser's moment runs as a
+/// foul (`FUN_0065b0b5`, `FUN_0065bd27` — `booking`); past the 85th each
+/// keeper stands for the swap's roll (`FUN_0065afe6`).
+fn set_pieces(
+    m: &mut Match,
+    clock: &Clock,
+    records: Option<&Records>,
+    random: &mut Random,
+) -> bool {
+    // FUN_0073f237's pack, the block at DAT_00a35ea8 cleared, FUN_006f51c0
+    // twice — silent.
+    if !ask_extra_minute(m, 1, m.sides[0].style, m.nat_bits & 1 != 0, clock, random) {
+        ask_extra_minute(m, 0, m.sides[1].style, m.nat_bits & 2 != 0, clock, random);
+    }
+    if clock.minute > 10 {
+        let picked = national_chooser(m, random);
+        if let (1 | 2, Some(records)) = (picked, records) {
+            booking(m, picked as usize - 1, records, random);
+        }
+    }
+    if clock.minute > 0x55 {
+        // A throw of three per side, the keeper's swap when zero; the scan
+        // and the substitution it draws touch no generator.
+        for _ in 0..2 {
+            random.below(3);
+        }
+    }
+    false
+}
+
+/// Whether a side asks for the minute's extra set piece (`FUN_0040bc96`):
+/// `which` side the standing ([`standing`]) reads for, the side's style
+/// byte's low two bits — its "Zeitspiel" setting — and whether the side
+/// stands under the match's marker. The gate `DAT_00b5d14d` stands set in
+/// a replay. Unmarked: from the 50th minute, a throw of 50 once the side
+/// stands ahead. Marked: setting 1 throws below 10 in the 81..89 or
+/// past-115 window and below 30 otherwise, 2 throws below 25 only from
+/// ahead in 76..89, 3 throws below 30 when level and the kind word's high
+/// byte under 63, and 0 throws nothing — the season's marked sides carried
+/// 0, its marked sites drew nowhere.
+fn ask_extra_minute(
+    m: &Match,
+    which: usize,
+    style: u16,
+    marked: bool,
+    clock: &Clock,
+    random: &mut Random,
+) -> bool {
+    if !marked {
+        return clock.minute >= 0x32
+            && standing(m, which) == 1
+            && random.below(0x32) == 0;
+    }
+    match style & 3 {
+        0 => false,
+        1 => {
+            let window = (clock.minute < 0x5a && 0x50 < clock.minute) || 0x73 < clock.minute;
+            if window && random.below(10) == 0 {
+                true
+            } else {
+                random.below(0x1e) == 0
+            }
+        }
+        2 => {
+            standing(m, which) == 1
+                && 0x4b < clock.minute
+                && clock.minute < 0x5a
+                && random.below(0x19) == 0
+        }
+        _ => lead(m) == 0 && (m.kind & 0x7f00_0000) < 0x3f && random.below(0x1e) == 0,
+    }
+}
+
+/// `FUN_00677f3c`'s standing over both legs (its `FUN_00677ed4`): each
+/// side's first-leg byte summed with the foe's minute goals — 1 ahead, 2
+/// behind, 0 level.
+fn standing(m: &Match, which: usize) -> u8 {
+    let (p1, p2, p3, p4) = if which == 0 {
+        (m.leg[0] as i32, m.goals[1] as i32, m.leg[1] as i32, m.goals[0] as i32)
+    } else {
+        (m.leg[1] as i32, m.goals[0] as i32, m.leg[0] as i32, m.goals[1] as i32)
+    };
+    let a = p1 + p2;
+    let b = p3 + p4;
+    if b < a {
+        1
+    } else if a < b {
+        2
+    } else if p2 < p3 {
+        2
+    } else if p3 < p2 {
+        1
+    } else {
+        0
+    }
+}
+
+/// Which side has the national minute's set moment, `FUN_006f64c7`: the
+/// chance slot at +0x450 gives the header, `below(11 - slot)·5+7` the step
+/// both sides throw from. The tie's number block at +0x454 can lift the
+/// first side's step 5 or set the second's to 5h+12, and the club's block
+/// flag (`FUN_0069c817`), the referee's own club level at +0x103 against
+/// the fixture's referee slot (a plain fixture carries none) and the
+/// fixture word under 63 wait with the club objects — the replica leaves
+/// them unset. The tier's multiplier times the step then throws, under 9
+/// claiming the moment — narrower than the plain chooser's ten. 1 is the
+/// first side, 2 the second, 0 nobody.
+fn national_chooser(m: &Match, random: &mut Random) -> u8 {
+    let step = random.below(0xb - u32::from(m.chance_slot)) as i32 * 5 + 7;
+    for (which, side) in m.sides.iter().enumerate() {
+        let Some(mult) = tier_mult(side) else { continue };
+        if random.below((mult * step) as u32) < 9 {
+            return which as u8 + 1;
+        }
+    }
+    0
+}
+
+/// Open play's minute, `FUN_006f562b`: the attack pairs scaled to 150
+/// together against their own sum, the pair times ten a side as its
+/// weight, the hold and the support pair summed whole in the minute's
+/// totals, the ground's owner lifting the first side's weight a twelfth,
+/// and a side ahead of the other's total by 60, 40 or 20 lifting its own
+/// weight 1.2, 1.15 or 1.1. Then both sides' formation men throw
+/// ([`formation_throws`]), and each side's gate: a throw of ten thousand —
+/// doubled past six goals for the side — against its weight. A miss runs
+/// the red's window (6990..6994, `straight_red`) and the injury's
+/// (8999..9004, `injury` — the weighted lists' count at +0x462/+0x463
+/// which opens it stands at 3, as the plain frame reads); a hit draws the
+/// chance's kind out of 201 and hands it to `FUN_0073ae43`, the chance
+/// engine: its own throws, its goal and its marks wait there, and the
+/// replica stops at the kind's throw.
+fn open_play(
+    m: &mut Match,
+    clock: &Clock,
+    mut records: Option<&mut Records>,
+    random: &mut Random,
+) {
+    // FUN_0073f237's pack, the clubs' pair (`FUN_0063dd1c`) and their
+    // formation counts (`FUN_006f6bd0`), `FUN_0070c23c` — nothing drawn.
+    let mut w = [
+        [m.sides[0].rated[3] as f32, m.sides[0].rated[2] as f32],
+        [m.sides[1].rated[3] as f32, m.sides[1].rated[2] as f32],
+    ];
+    let pair = [w[0][0] + w[0][1], w[1][0] + w[1][1]];
+    let sum = pair[0] + pair[1];
+    if 2.0 < sum {
+        let f = 150.0 / sum;
+        for side in w.iter_mut() {
+            for x in side.iter_mut() {
+                *x *= f;
+            }
+        }
+    }
+    let t = [
+        m.sides[0].rated[4] as f32
+            + (m.sides[0].rated[0] as i32 + m.sides[0].rated[1] as i32) as f32
+            + pair[0],
+        m.sides[1].rated[4] as f32
+            + (m.sides[1].rated[0] as i32 + m.sides[1].rated[1] as i32) as f32
+            + pair[1],
+    ];
+    let mut weight = [
+        (w[0][0] + w[0][1]) * 10.0,
+        (w[1][0] + w[1][1]) * 10.0,
+    ];
+    if m.ids[1] == 200 {
+        if m.home_nation == m.ids[0] as u8 {
+            weight[0] += weight[0] / 12.5;
+        }
+    } else if m.home_nation == m.ids[0] as u8 && m.home_id == m.ids[1] {
+        weight[0] += weight[0] / 12.5;
+    }
+    // `FUN_006f6bd0`'s counts stand at eleven a side — the walk's eleven —
+    // so the 1.15-per-man difference finds nothing; the sent-off man's
+    // empty slot waits with the sending-off event. The attitude bytes'
+    // five percent (+0x14e/+0x342 delta clamped to ±4) multiplies by a
+    // denormal constant in the original and finds nothing — not ported.
+    if t[0] >= t[1] + 60.0 {
+        weight[0] *= 1.2;
+    } else if t[0] >= t[1] + 40.0 {
+        weight[0] *= 1.15;
+    } else if t[0] >= t[1] + 20.0 {
+        weight[0] *= 1.1;
+    } else if t[1] >= t[0] + 60.0 {
+        weight[1] *= 1.2;
+    } else if t[1] >= t[0] + 40.0 {
+        weight[1] *= 1.15;
+    } else if t[1] >= t[0] + 20.0 {
+        weight[1] *= 1.1;
+    }
+    formation_throws(m, 0, records.as_deref(), random);
+    formation_throws(m, 1, records.as_deref(), random);
+    let limit: i16 = if clock.minute > 0x2d { 10 } else { 6 };
+    let mut roll = random.below(10000) as i16;
+    if 6 < m.goals[0] {
+        roll <<= 1;
+    }
+    if (roll as i32) < weight[0] as i32 && m.goals[0] < limit {
+        // FUN_0065c3e0 silent; the kind out of 201, then FUN_0073ae43 —
+        // the seam.
+        random.below(0xc9);
+    } else if roll < 0x1b4e || 0x1b52 < roll {
+        if (8999..=9003).contains(&i32::from(roll)) {
+            if let Some(records) = records.as_deref_mut() {
+                injury(m, 0, records, random);
+            }
+        }
+    } else if let Some(records) = records.as_deref() {
+        straight_red(m, 0, records, clock.minute, random);
+    }
+    // What the last minute's booking left (`m.cards`, `FUN_00413115`):
+    // no card mark stands on this path, and `FUN_0065d044`'s six throws
+    // drew nowhere in the season.
+    let mut roll = random.below(10000) as i16;
+    if 6 < m.goals[1] {
+        roll <<= 1;
+    }
+    if weight[1] <= roll as f32 || limit <= m.goals[1] {
+        if roll < 0x1b4e || 0x1b52 < roll {
+            if (8999..=9003).contains(&i32::from(roll)) {
+                if let Some(records) = records.as_deref_mut() {
+                    injury(m, 1, records, random);
+                }
+            }
+        } else if let Some(records) = records.as_deref() {
+            straight_red(m, 1, records, clock.minute, random);
+        }
+    } else {
+        random.below(0xc9);
+    }
+    // FUN_0065d771's six throws drew nowhere, FUN_00614c82 draws nothing,
+    // FUN_00614e69's throw and the gate at +0x400 wait with marks the
+    // replay never raised; the clubs' pair closes — silent.
+}
+
+/// The side's formation men, `FUN_006f529d`: each man on the pitch throws
+/// below 75, the throw nudging his byte at +0x142 and the side's at +0x1d2
+/// — the marks themselves are not modeled.
+fn formation_throws(m: &Match, which: usize, records: Option<&Records>, random: &mut Random) {
+    if let Some(records) = records {
+        for id in pitch_eleven(m, which, records) {
+            if id != 0 {
+                random.below(0x4b);
+            }
+        }
     }
 }
 
@@ -6056,6 +6335,13 @@ mod tests {
             if theirs.len() != row.len() {
                 continue;
             }
+            let bulk: usize = theirs.iter().filter(|t| t.0).map(|t| t.3.end - t.3.start).sum();
+            eprintln!(
+                "day {day}: window {} per-man, {} branch, {bulk} bulk draws, {} human matches",
+                draws[start..end].iter().filter(|d| d.0 == 0x6f5308).count(),
+                draws[start..end].iter().filter(|d| (0x6fc8c6..0x6fc9dc).contains(&d.0)).count(),
+                theirs.iter().filter(|t| t.0).count()
+            );
             let (mut records, mut row) = (records, row);
             for m in row.iter_mut() {
                 m.home_nation = m.ids[0] as u8;
@@ -6106,7 +6392,9 @@ mod tests {
             }
             let today = records.globals.date_of(records.globals.day() as i16).unwrap();
             crate::random::record(true);
-            play_matches(&mut row, false, Some(&mut records), None, today, &mut ours);
+            // the trace's walk is a watched one (`FUN_006f352e(count, row,
+            // 1)`), so the marked match plays its minutes too
+            play_matches(&mut row, true, Some(&mut records), None, today, &mut ours);
             let mine = crate::random::recorded();
             crate::random::record(false);
             let part = mine.iter().zip(&draws[minutes..]).position(|(a, d)| (a.range, a.result) != (d.1, d.2));
