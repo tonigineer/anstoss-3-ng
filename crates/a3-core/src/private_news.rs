@@ -642,8 +642,13 @@ fn out_of_the_cup(team: &crate::records::Team) -> bool {
 /// the will under 111); 6, 22 and 49 telling nothing; 18, the
 /// co-trainer learning from a better human trainer; 19, the co-trainer
 /// forgetting; 50, the co-trainer quarrelling (on a roll of 30 under
-/// code 0x60). The units booked (2, 3, 7, 21, 25) and the single men's
-/// (27, 43 to 48) take their draw and tell nothing yet. Whether it told.
+/// code 0x60). The units: 2, in winter (month over 11 or under 3) with
+/// no match tomorrow, tomorrow's three units free (text 5); 3, with a
+/// match tomorrow, today's free (6); 7, with a human trainer, the squad
+/// fresher (10, [`fresher`]); 21, without one and no match tomorrow, a
+/// note (0x1f); 25, out of a camp with tomorrow's units planned, those
+/// free (0x27). The single men's (27, 43 to 48) take their draw and tell
+/// nothing yet. Whether it told.
 const TRAINING_FAMILY: u16 = 1;
 const TRAININGS: [(u32, u16); 20] = [
     (30, 1),
@@ -688,6 +693,19 @@ const FORGOT_TEXT: u16 = 0x1d;
 const QUARREL_ODDS: u32 = 0x1e;
 const QUARREL_TEXT: u16 = 0x771;
 const QUARREL_EVENT: u16 = 0x60;
+/// Winter (`_DAT_00b5cbdc`, the month, over 11 or under 3) frees
+/// tomorrow's units (5); a match tomorrow frees today's (6).
+const MONTH_AT: usize = 0xb5cbdc;
+const WINTER_AFTER: i16 = 0xb;
+const WINTER_BEFORE: i16 = 3;
+const WINTER_TEXT: u16 = 5;
+const MATCH_TEXT: u16 = 6;
+const FRESHER_TEXT: u16 = 0xa;
+const NOTE_TEXT: u16 = 0x1f;
+const FREED_TEXT: u16 = 0x27;
+/// `FUN_005ee85a(club, 1)`: one man in ten fit gains a point of condition.
+const FRESHER_ODDS: u32 = 10;
+const FRESHER_GAIN: i16 = 100;
 
 fn training(records: &mut Records, club: (u16, u16), today: i32, posted: &mut Vec<Posted>, random: &mut Random) -> bool {
     if WEEKEND.contains(&(today % 7)) {
@@ -701,7 +719,52 @@ fn training(records: &mut Records, club: (u16, u16), today: i32, posted: &mut Ve
     let human_trainer = team.humans()[0];
     let co = u16::try_from(team.co_trainer()).unwrap_or(0);
     let post = |posted: &mut Vec<Posted>, text, fill| posted.push(Posted { club, code: TRAINING_EVENT, text, fill });
+    let weekday = (today % 7) as usize;
+    // `FUN_0060bf0a`: a match tomorrow (`FUN_0062ae6a` on day + 1), read
+    // off the club's next match day.
+    let match_tomorrow = i32::from(team.next_day()) == today + 1;
     match code {
+        2 => {
+            let month = records.globals.get::<i16>(MONTH_AT);
+            if (month > WINTER_AFTER || month < WINTER_BEFORE) && !match_tomorrow {
+                post(posted, WINTER_TEXT, Fill::Plain);
+                free_units(records, club, weekday + 1);
+            }
+            true
+        }
+        3 => {
+            if !match_tomorrow {
+                return false;
+            }
+            post(posted, MATCH_TEXT, Fill::Plain);
+            free_units(records, club, weekday);
+            true
+        }
+        7 => {
+            if human_trainer == 0 {
+                return false;
+            }
+            post(posted, FRESHER_TEXT, Fill::Plain);
+            fresher(records, club, random);
+            true
+        }
+        0x15 => {
+            if human_trainer != 0 || match_tomorrow {
+                return false;
+            }
+            post(posted, NOTE_TEXT, Fill::Plain);
+            true
+        }
+        0x19 => {
+            // `FUN_005eab71` (in a camp) or `FUN_005ea9e8` (tomorrow all
+            // free) end it told, nothing freed.
+            if crate::news::in_camp(records, club, today) || !units_planned(records, club, weekday + 1) {
+                return true;
+            }
+            post(posted, FREED_TEXT, Fill::Plain);
+            free_units(records, club, weekday + 1);
+            true
+        }
         1 => {
             if team.training_flags() & TRAINING_ANSWERED != 0 || crate::league::matchdays(records, team) >= ASKED_UNDER {
                 return false;
@@ -741,6 +804,51 @@ fn training(records: &mut Records, club: (u16, u16), today: i32, posted: &mut Ve
             true
         }
         _ => false,
+    }
+}
+
+/// The club's plan row of a day (+0xc0a + day * 3), in the extra data
+/// of its human ([`crate::records::Extra::plan`]); none for the others.
+fn plan_row(records: &mut Records, club: (u16, u16)) -> Option<&mut crate::records::Extra> {
+    let slot = records.team(club.0, club.1).and_then(|t| usize::from(t.human()).checked_sub(1))?;
+    records.extras.get_mut(slot)
+}
+
+/// A day's three units free (`FUN_0074d5a6`: 0xb into each).
+fn free_units(records: &mut Records, club: (u16, u16), day: usize) {
+    let Some(extra) = plan_row(records, club) else { return };
+    let mut plan = extra.plan();
+    if let Some(row) = plan.get_mut(day * crate::training::SESSIONS..(day + 1) * crate::training::SESSIONS) {
+        row.fill(crate::training::FREE);
+    }
+    extra.set_plan(plan);
+}
+
+/// Whether a day has a unit planned (`FUN_005ea9e8`: any of its three
+/// not 0xb).
+fn units_planned(records: &mut Records, club: (u16, u16), day: usize) -> bool {
+    plan_row(records, club).is_some_and(|extra| {
+        extra.plan()[day * crate::training::SESSIONS..][..crate::training::SESSIONS]
+            .iter()
+            .any(|&unit| unit != crate::training::FREE)
+    })
+}
+
+/// `FUN_005ee85a(club, 1)`: over the squad in its order every man no
+/// injury keeps out (the handle's +0x2c at 0) is rolled at a tenth and on
+/// its 0 gains a point of condition (`FUN_00411130`, the record's +0x1ce
+/// in hundredths, wrapped, then held within 0 and 10000).
+fn fresher(records: &mut Records, club: (u16, u16), random: &mut Random) {
+    let squad = records.team(club.0, club.1).map_or_else(Vec::new, |t| t.players());
+    for id in squad {
+        if !records.player(id).is_some_and(|p| crate::training_day::days_out(records, p) < 1) {
+            continue;
+        }
+        if random.below(FRESHER_ODDS) == 0
+            && let Some(p) = records.player_mut(id)
+        {
+            p.set_condition(p.condition().wrapping_add(FRESHER_GAIN).clamp(0, 10_000));
+        }
     }
 }
 
@@ -1185,6 +1293,54 @@ mod tests {
         assert_eq!(day(&mut r, club, 7 * 40 + 2, (&league, false), &mut Vec::new(), &mut posted, &mut Random::new(s)), 1);
         assert_eq!(posted, [Posted { club, code: TRAINING_EVENT, text: FORGOT_TEXT, fill: Fill::Staff(co) }]);
         assert_eq!(r.persons[usize::from(co)].get::<i8>(PERSON_KIND), 2);
+    }
+
+    /// A's human club on the training's units, a Tuesday: in December with
+    /// no match tomorrow the happening 2 (30 to 149 of 1230) frees
+    /// Wednesday's three units (text 5); with a match tomorrow 3 (150 to
+    /// 269) frees Tuesday's (text 6), and without one tells nothing.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_training_family_frees_the_units_by_winter_and_match() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut r = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let league = LeagueTables::load(&a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap();
+        let (hc, hn) = crate::statistics::human_clubs(&r)[0];
+        let club = (u16::from(hc), hn as u16);
+        let slot = usize::from(r.team(club.0, club.1).unwrap().humans()[1]) - 1;
+        r.managers[slot].set_confidence(100);
+        let extra = usize::from(r.team(club.0, club.1).unwrap().human()) - 1;
+        let today = 7 * 40 + 2;
+        let set_plan = |r: &mut Records| r.extras[extra].set_plan([1; 126]);
+        let row = |r: &Records, d: usize| r.extras[extra].plan()[d * 3..][..3].to_vec();
+        let seed = |range: std::ops::Range<u32>| {
+            (0..200_000u64)
+                .find(|&s| {
+                    let mut random = Random::new(s);
+                    random.below(100) >= 50 && random.below(FAMILIES_CAP) < 300 && range.contains(&random.below(1230))
+                })
+                .unwrap()
+        };
+        let (winter, matchday) = (seed(30..150), seed(150..270));
+
+        set_plan(&mut r);
+        r.globals.put::<i16>(MONTH_AT, 12);
+        r.team_mut(club.0, club.1).unwrap().set_next_day(today as i16 + 3);
+        let mut posted = Vec::new();
+        day(&mut r, club, today, (&league, false), &mut Vec::new(), &mut posted, &mut Random::new(winter));
+        assert_eq!(posted, [Posted { club, code: TRAINING_EVENT, text: WINTER_TEXT, fill: Fill::Plain }]);
+        assert_eq!((row(&r, 2), row(&r, 3)), (vec![1; 3], vec![crate::training::FREE; 3]));
+
+        set_plan(&mut r);
+        let mut posted = Vec::new();
+        day(&mut r, club, today, (&league, false), &mut Vec::new(), &mut posted, &mut Random::new(matchday));
+        assert!(posted.is_empty() && row(&r, 2) == [1; 3], "no match tomorrow, nothing freed");
+        r.team_mut(club.0, club.1).unwrap().set_next_day(today as i16 + 1);
+        day(&mut r, club, today, (&league, false), &mut Vec::new(), &mut posted, &mut Random::new(matchday));
+        assert_eq!(posted, [Posted { club, code: TRAINING_EVENT, text: MATCH_TEXT, fill: Fill::Plain }]);
+        assert_eq!((row(&r, 2), row(&r, 3)), (vec![crate::training::FREE; 3], vec![1; 3]));
     }
 
     /// A's stadium on the ground's family (cumulative 1520 to 1549 of the

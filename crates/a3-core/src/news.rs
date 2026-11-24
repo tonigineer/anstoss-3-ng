@@ -4792,7 +4792,7 @@ fn row_end(records: &mut Records, id: u16, random: &mut Random) -> bool {
 
 /// Whether the club stands in a camp of its trainer's calendar (the
 /// club's +0x8a, `FUN_005eab71`): never from day 0x16b on.
-fn in_camp(records: &Records, club: (u16, u16), today: i32) -> bool {
+pub(crate) fn in_camp(records: &Records, club: (u16, u16), today: i32) -> bool {
     records
         .team(club.0, club.1)
         .and_then(|team| usize::from(team.humans()[0]).checked_sub(1))

@@ -1905,7 +1905,7 @@ fn band_after(starts: &[i32], roll: i32) -> usize {
 
 /// A man's days out as the training's handle holds them (+0x2c, which
 /// `FUN_00636638` reckons out of `injured_to`).
-fn days_out(records: &Records, p: &Player) -> i32 {
+pub(crate) fn days_out(records: &Records, p: &Player) -> i32 {
     crate::load::days_to(&records.globals, p.injured_to())
 }
 
