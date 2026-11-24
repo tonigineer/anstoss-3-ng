@@ -21,7 +21,7 @@ use bevy::shader::ShaderRef;
 use bevy::ui_render::UiMaterialPlugin;
 use bevy::ui_render::ui_material::{MaterialNode, UiMaterial};
 use bevy::window::PrimaryWindow;
-use image::imageops;
+use image::imageops::{self, FilterType};
 use image::{DynamicImage, RgbaImage};
 
 use crate::Screen;
@@ -380,6 +380,30 @@ pub fn smooth_image(pixels: RgbaImage) -> Image {
         Image::from_dynamic(DynamicImage::ImageRgba8(pixels), true, RenderAssetUsages::default());
     image.sampler = ImageSampler::linear();
     image
+}
+
+/// Soft edges of a remastered video picture, in video pixels.
+const FEATHER: u32 = 8;
+const AMBIENT_SIZE: (u32, u32) = (16, 9);
+pub const AMBIENT_TINT: Color = Color::srgb(0.55, 0.55, 0.55);
+
+/// The three pictures a video frame is shown as, all scaled up on the GPU:
+/// as it is for the classic look, with soft edges for the remastered one,
+/// and shrunk to a few pixels for the ambient light around it.
+pub struct VideoFrame {
+    pub classic: RgbaImage,
+    pub remastered: RgbaImage,
+    pub ambient: RgbaImage,
+}
+
+impl VideoFrame {
+    pub fn new(pixels: RgbaImage) -> Self {
+        let mut remastered = pixels.clone();
+        feather_sides(&mut remastered, FEATHER);
+        let (w, h) = AMBIENT_SIZE;
+        let ambient = imageops::resize(&pixels, w, h, FilterType::Triangle);
+        Self { classic: pixels, remastered, ambient }
+    }
 }
 
 #[cfg(test)]
