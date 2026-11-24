@@ -178,6 +178,9 @@ pub enum Fill {
     /// the reason, an event text by its id (`FUN_0060229f`'s delayed
     /// building).
     Delay(u8, u16),
+    /// Its `%s` the club's president, first and last name from the name
+    /// pool (`FUN_0069b558`'s "%s %s" over the team's +0x8f0 and +0x8f2).
+    President,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,6 +222,15 @@ impl Posted {
         Self { club, code, text, fill: Fill::Plain }
     }
 }
+
+/// The club's president by name (`FUN_0069b558`): his first and last
+/// name's places in the name pool at the team's +0x8f0 and +0x8f2.
+pub fn president(records: &Records, (country, number): (u16, u16)) -> String {
+    records.team(country, number).map_or(String::new(), |t| {
+        format!("{} {}", records.name(t.get::<u16>(PRESIDENT_NAMES)), records.name(t.get::<u16>(PRESIDENT_NAMES + 2)))
+    })
+}
+const PRESIDENT_NAMES: usize = 0x8f0;
 
 /// An event ready for its window, its text filled in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -354,6 +366,7 @@ pub fn make(
         Fill::Delay(stand, reason) => {
             body.replacen("%c", &char::from(b'A'.wrapping_add(stand)).to_string(), 1).replacen("%s", saq(reason), 1)
         }
+        Fill::President => body.replacen("%s", &president(records, posted.club), 1),
     };
     // The second part of the two-part events (`DAT_00a2f8f4`).
     let second = match posted.fill {

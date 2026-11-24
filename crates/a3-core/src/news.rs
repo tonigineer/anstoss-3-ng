@@ -3820,11 +3820,17 @@ fn meet(recent: &mut Vec<i32>, key: i32) -> bool {
     if recent.contains(&key) {
         return false;
     }
+    add_recent(recent, key);
+    true
+}
+
+/// An event put in among the recent ones, the oldest of twenty out
+/// (`FUN_005e5ee0`).
+pub(crate) fn add_recent(recent: &mut Vec<i32>, key: i32) {
     if recent.len() == RECENT {
         recent.remove(0);
     }
     recent.push(key);
-    true
 }
 
 /// The picked category 2 (`case 2` with `FUN_005f9a2d`): the club's own

@@ -342,18 +342,7 @@ impl Tables {
     /// (`FUN_006a115b`): his strength and form as far as his morale lets
     /// him, a doping's lift, no knock and no position.
     pub fn strength(&self, player: &Player, fitness: Fitness, doping: u8) -> i32 {
-        let base = (i32::from(player.strength) - 1) * 10 + form(fitness);
-        let morale = fitness.morale;
-        let mut value = if morale <= MORALE_TOP {
-            base * morale / 100
-        } else {
-            base * (2 * MORALE_TOP - morale) / 100
-        };
-        // A doping of the third stage.
-        if doping & 3 != 0 && (doping >> 2) & 3 == 3 {
-            value += if doping & 2 != 0 { 4 } else { 2 };
-        }
-        value.clamp(0, MOST_STRENGTH)
+        strength(player, fitness, doping)
     }
 
     /// The strongest eleven of a squad on the spots of a formation, the
@@ -626,6 +615,23 @@ pub fn average(club: &ClubState, of: fn(Fitness) -> i32) -> i32 {
 
 pub fn fitness_of(fitness: &[Fitness], player: usize) -> Fitness {
     fitness.get(player).copied().unwrap_or(Fitness::new(5000, 5000))
+}
+
+/// What a player counts for wherever he plays, in tenths of strength
+/// (`FUN_006a115b`), as [`Tables::strength`] gives it.
+pub(crate) fn strength(player: &Player, fitness: Fitness, doping: u8) -> i32 {
+    let base = (i32::from(player.strength) - 1) * 10 + form(fitness);
+    let morale = fitness.morale;
+    let mut value = if morale <= MORALE_TOP {
+        base * morale / 100
+    } else {
+        base * (2 * MORALE_TOP - morale) / 100
+    };
+    // A doping of the third stage.
+    if doping & 3 != 0 && (doping >> 2) & 3 == 3 {
+        value += if doping & 2 != 0 { 4 } else { 2 };
+    }
+    value.clamp(0, MOST_STRENGTH)
 }
 
 #[cfg(test)]

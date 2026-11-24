@@ -737,7 +737,7 @@ pub fn news(
         };
         // (Else the town's share in the stadium's building is not built.)
         if !told && records.team(club.0, club.1).is_some_and(|t| t.humans()[1] != 0) {
-            crate::private_news::day(records, club, today, league, &mut posted, random);
+            crate::private_news::day(records, club, today, (league, planned), recent, &mut posted, random);
         }
     }
     posted

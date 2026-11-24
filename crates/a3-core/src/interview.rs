@@ -1525,7 +1525,7 @@ impl Interview {
 
 /// The club's league's matchdays (`FUN_00692997`): 18 where the level has
 /// no league of its own, 34 past the country's leagues.
-fn matchdays(records: &Records, team: &Team) -> i32 {
+pub(crate) fn matchdays(records: &Records, team: &Team) -> i32 {
     if team.level() >= 6 || !records.globals.played(i16::from(team.country())) {
         return 0x12;
     }
