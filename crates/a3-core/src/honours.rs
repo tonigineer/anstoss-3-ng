@@ -173,7 +173,9 @@ pub fn honour(records: &mut Records, country: u16, number: u16, kind: u8) {
 /// - and it takes the title ([`title`]).
 ///
 /// (The party itself when it falls due, `FUN_006a700a` case 0x6a, and
-/// country 0x3b's play-off, `FUN_006d8bb0`, are not built.)
+/// country 0x3b's champion from its final round, `FUN_006d8bb0`, are
+/// not taken: the final and relegation round stand up now, but their
+/// fourteen rounds are not played.)
 const CHAMPION_MARK: u8 = 0x80;
 const HISTORY: &str = "0xa6d348";
 const HISTORY_CLUB: usize = 0x80;
