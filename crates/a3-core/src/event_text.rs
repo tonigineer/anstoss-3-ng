@@ -181,6 +181,9 @@ pub enum Fill {
     /// Its `%s` the club's president, first and last name from the name
     /// pool (`FUN_0069b558`'s "%s %s" over the team's +0x8f0 and +0x8f2).
     President,
+    /// Its `%d` a number alone (`sprintf`, as `FUN_005f6eaf` tells the
+    /// shirts thrown away).
+    Number(i32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -367,6 +370,7 @@ pub fn make(
             body.replacen("%c", &char::from(b'A'.wrapping_add(stand)).to_string(), 1).replacen("%s", saq(reason), 1)
         }
         Fill::President => body.replacen("%s", &president(records, posted.club), 1),
+        Fill::Number(n) => body.replacen("%d", &n.to_string(), 1),
     };
     // The second part of the two-part events (`DAT_00a2f8f4`).
     let second = match posted.fill {

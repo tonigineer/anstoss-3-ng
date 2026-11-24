@@ -141,6 +141,34 @@ const DELAY_REASONS: [u16; 10] = [0x36e, 0x36f, 0x370, 0x371, 0x372, 0x373, 0x37
 /// The sub-record the stadium is stored back to (team +0x879).
 const STORED_SUB: usize = 0x879;
 
+/// The fans' family (7, `FUN_005f72f0`), drawn as the trainer's: one of
+/// six alike, met lately as its code + 20000, drawn again when it was,
+/// twice met none; one not met takes the day, told or not.
+const FAN_FAMILY: u16 = 7;
+const FANS: [(u32, u16); 6] = [(1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6)];
+const FAN_MET: i32 = 20_000;
+const FAN_DRAWS: usize = 2;
+const MERCHANDISE_EVENT: u16 = 0x59;
+/// The store's losses (`FUN_005f6eaf`), by the article kind they strike
+/// (the range's first of it, `FUN_0061201f`): 500 scarves (kind 2) stolen
+/// from 500 on (0x232); the toilet paper (6) stolen whenever there is
+/// any (0x233); the flags (1, 0x234), the provocative scarves (4, 0x235)
+/// and the shirts (0, 0x236, their pieces in its `%d`) all gone from 100
+/// on.
+const SCARVES_STOLEN: (i16, i32, u16) = (2, 500, 0x232);
+const PAPER_STOLEN: (i16, u16) = (6, 0x233);
+const ALL_GONE: [(i16, u16); 3] = [(1, 0x234), (4, 0x235), (0, 0x236)];
+const ALL_GONE_FROM: i32 = 100;
+/// The cheap lot of scarves (case 6): while the club has no shirt
+/// contract running (club +0x5a9), the manufacturer offers 1000 scarves
+/// for 6000 (`DAT_00a3b3c8`, 60 × `DAT_00a3b3fc`) in the question 0x17
+/// (`FUN_005f2813`, text 0x237, "Ja, klar" / "Natürlich nicht"); the
+/// first row would book the money on club +0x30c and the pieces on the
+/// stock of the range's first scarves (kind 2). The question's window is
+/// not built for it, so it is taken as refused: nothing booked and
+/// nothing drawn, told all the same.
+const SHIRT_YEARS_AT: usize = 0x5a9;
+
 /// The trainer's family and its sixteen happenings, alike in weight
 /// (`FUN_005f4bab`): one met lately stands among the recent events as
 /// its code plus 18000; a second draw after one, none after two.
@@ -236,8 +264,9 @@ const PRESIDENT_EVENT: u16 = 99;
 /// events lately met. What it tells
 /// goes to `posted`; the family drawn last is handed back, 0 for none or
 /// for a day ended before the draw. Of the families' happenings the
-/// trainer's ([`trainer`]) and the ground's ([`ground`]) are built; the
-/// others take their draw of the day all the same.
+/// trainer's ([`trainer`]), the fans' ([`fans`]) and the ground's
+/// ([`ground`]) are built; the others take their draw of the day all the
+/// same.
 pub fn day(
     records: &mut Records,
     club: (u16, u16),
@@ -267,6 +296,8 @@ pub fn day(
     let family = crate::news::weighed_within(&FAMILIES, FAMILIES_CAP, random);
     if family == TRAINER_FAMILY {
         trainer(records, (slot, club), (league, planned), recent, posted, random);
+    } else if family == FAN_FAMILY {
+        fans(records, club, recent, posted, random);
     } else if family == GROUND_FAMILY {
         ground(records, club, posted, random);
     }
@@ -491,6 +522,69 @@ pub fn ground(records: &mut Records, club: (u16, u16), posted: &mut Vec<Posted>,
         crate::stadium::store(records, country, club.1, &subs);
     }
     posted.push(Posted { club, code: OWN_EVENT, text, fill: Fill::Delay(stand as u8, reason) });
+    true
+}
+
+/// The fans' family (7, `FUN_005f72f0`): a happening drawn, and drawn
+/// again when it was met lately; one not met has its turn
+/// ([`fan_happening`]) and goes among the recent ones when it told.
+/// Whether one had its turn.
+pub fn fans(records: &mut Records, club: (u16, u16), recent: &mut Vec<i32>, posted: &mut Vec<Posted>, random: &mut Random) -> bool {
+    for _ in 0..FAN_DRAWS {
+        let code = crate::news::weighed_within(&FANS, 0, random);
+        if code == 0 {
+            return false;
+        }
+        let key = i32::from(code) + FAN_MET;
+        if !recent.contains(&key) {
+            if fan_happening(records, club, code, posted) {
+                crate::news::add_recent(recent, key);
+            }
+            return true;
+        }
+    }
+    false
+}
+
+/// One of the fans' happenings by its code (`FUN_005f6eaf`), over the
+/// club's merchandise range (`FUN_00614089`, written back by
+/// `FUN_0061412d` when a stock changed), told under 0x59. Whether it
+/// told: every case does, an article missing or short of stock as well,
+/// but the offer while a shirt contract runs. No happening draws.
+fn fan_happening(records: &mut Records, club: (u16, u16), code: u16, posted: &mut Vec<Posted>) -> bool {
+    let Some(team) = records.team(club.0, club.1) else { return true };
+    let shirt_years = team.get::<u8>(SHIRT_YEARS_AT + crate::finances::CLUB_TO_TEAM);
+    let slot = usize::from(team.human()).checked_sub(1);
+    let Some((mut range, slot)) = Range::of(records, team).zip(slot) else { return code != 6 || shirt_years == 0 };
+    let hit = |range: &Range, kind: i16| range.place_of(kind).map(|place| (place, range.stock(place)));
+    let (place, left, text, fill) = match code {
+        1 => {
+            let (kind, from, text) = SCARVES_STOLEN;
+            match hit(&range, kind) {
+                Some((place, stock)) if stock >= from => (place, stock - from, text, Fill::Plain),
+                _ => return true,
+            }
+        }
+        2 => match hit(&range, PAPER_STOLEN.0) {
+            Some((place, stock)) if stock != 0 => (place, 0, PAPER_STOLEN.1, Fill::Plain),
+            _ => return true,
+        },
+        3..=5 => {
+            let (kind, text) = ALL_GONE[usize::from(code) - 3];
+            match hit(&range, kind) {
+                Some((place, stock)) if stock >= ALL_GONE_FROM => {
+                    (place, 0, text, if code == 5 { Fill::Number(stock) } else { Fill::Plain })
+                }
+                _ => return true,
+            }
+        }
+        // The offer, refused.
+        6 => return shirt_years == 0,
+        _ => return true,
+    };
+    posted.push(Posted { club, code: MERCHANDISE_EVENT, text, fill });
+    range.set_stock(place, left);
+    range.write(records, slot);
     true
 }
 
@@ -840,6 +934,81 @@ mod tests {
             let letter = if stand == 1 { "Block B" } else { "Block D" };
             let words = if reason == 9 { "eines Bombenfundes" } else { "Krankheit des Architekten" };
             assert!(shown.contains(letter) && shown.contains(words), "{shown}");
+        }
+    }
+
+    /// A's human manager on the fans' family (cumulative 1300 to 1329 of
+    /// the ten thousand): 500 scarves stolen from 700, and among the
+    /// recent events; drawn again it is met and the second draw has its
+    /// turn, the shirts thrown away with their pieces in the text; the
+    /// flags short of a hundred untouched but the day told; the offer
+    /// refused, told only without a shirt contract.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_fans_family_takes_the_stock_off_the_store() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut r = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let league = LeagueTables::load(&a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap();
+        let texts = a3_files::saq::EventTexts::load(&dir).unwrap();
+        let (hc, hn) = crate::statistics::human_clubs(&r)[0];
+        let club = (u16::from(hc), hn as u16);
+        let slot = usize::from(r.team(club.0, club.1).unwrap().humans()[1]) - 1;
+        let store = usize::from(r.team(club.0, club.1).unwrap().human()) - 1;
+        let today = i32::from(r.globals.day());
+        r.managers[slot].set_confidence(100);
+        r.globals.put::<u16>(0xb5cbdc, 8);
+        let seed = |keep: &dyn Fn(&mut Random) -> bool| (0..200_000u64).find(|&s| keep(&mut Random::new(s))).unwrap();
+        let fan_day = |random: &mut Random| random.below(100) >= 50 && (1300..1330).contains(&random.below(FAMILIES_CAP));
+        let range = |r: &Records| Range::of(r, r.team(club.0, club.1).unwrap()).unwrap();
+        let place = |kind: i16| range(&r).place_of(kind).unwrap_or_else(|| panic!("no article of kind {kind}"));
+        let (scarves, shirts, flags) = (place(2), place(0), place(1));
+        let mut stocked = range(&r);
+        stocked.set_stock(scarves, 700);
+        stocked.set_stock(shirts, 150);
+        stocked.set_stock(flags, 99);
+        stocked.write(&mut r, store);
+        let mut recent = Vec::new();
+
+        let s = seed(&|random| fan_day(random) && random.below(6) == 0);
+        let mut posted = Vec::new();
+        assert_eq!(day(&mut r, club, today, (&league, false), &mut recent, &mut posted, &mut Random::new(s)), FAN_FAMILY);
+        assert_eq!(posted, [Posted::plain(club, MERCHANDISE_EVENT, 0x232)]);
+        assert_eq!(range(&r).stock(scarves), 200);
+        assert_eq!(recent, [20_001]);
+
+        let s = seed(&|random| fan_day(random) && random.below(6) == 0 && random.below(6) == 4);
+        let mut random = Random::new(s);
+        let mut posted = Vec::new();
+        day(&mut r, club, today, (&league, false), &mut recent, &mut posted, &mut random);
+        let mut expected = Random::new(s);
+        assert!(fan_day(&mut expected) && expected.below(6) == 0 && expected.below(6) == 4);
+        assert!(random == expected, "two draws, nothing past them");
+        assert_eq!(posted, [Posted { club, code: MERCHANDISE_EVENT, text: 0x236, fill: Fill::Number(150) }]);
+        assert_eq!((range(&r).stock(shirts), range(&r).stock(scarves)), (0, 200));
+        assert_eq!(recent, [20_001, 20_005]);
+        let shown = crate::event_text::make(&r, &texts, &|id| format!("<{id}>"), &[], &posted[0]).text;
+        assert!(shown.contains("(150 Stück)"), "{shown}");
+
+        let s = seed(&|random| fan_day(random) && random.below(6) == 2);
+        let mut posted = Vec::new();
+        day(&mut r, club, today, (&league, false), &mut recent, &mut posted, &mut Random::new(s));
+        assert!(posted.is_empty());
+        assert_eq!(range(&r).stock(flags), 99);
+        assert_eq!(recent, [20_001, 20_005, 20_003], "short of stock, told all the same");
+
+        let s = seed(&|random| fan_day(random) && random.below(6) == 5);
+        for (years, told) in [(1u8, false), (0, true)] {
+            r.team_mut(club.0, club.1).unwrap().put::<u8>(SHIRT_YEARS_AT + crate::finances::CLUB_TO_TEAM, years);
+            let money = r.team(club.0, club.1).unwrap().get::<i32>(0x30c + crate::finances::CLUB_TO_TEAM);
+            let mut recent = Vec::new();
+            let mut posted = Vec::new();
+            day(&mut r, club, today, (&league, false), &mut recent, &mut posted, &mut Random::new(s));
+            assert!(posted.is_empty());
+            assert_eq!(recent.contains(&20_006), told);
+            assert_eq!(r.team(club.0, club.1).unwrap().get::<i32>(0x30c + crate::finances::CLUB_TO_TEAM), money);
+            assert_eq!(range(&r).stock(scarves), 200, "the offer refused");
         }
     }
 

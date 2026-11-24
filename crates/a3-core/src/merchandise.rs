@@ -208,6 +208,20 @@ impl Range {
         })
     }
 
+    /// The place of the range's first article of a kind (`FUN_0061201f`).
+    pub fn place_of(&self, kind: i16) -> Option<usize> {
+        (0..ARTICLES).find(|&p| self.0.get(p * ARTICLE + ACTIVE).is_some_and(|&b| b != 0) && self.i16_(p * ARTICLE + KIND) == kind)
+    }
+
+    /// The pieces of a place in stock (its +0xc).
+    pub fn stock(&self, place: usize) -> i32 {
+        self.i32_(place * ARTICLE + STOCK)
+    }
+
+    pub fn set_stock(&mut self, place: usize, pieces: i32) {
+        self.put_i32(place * ARTICLE + STOCK, pieces);
+    }
+
     /// Every place's stock gone, in the range or not (the fire of
     /// `FUN_006571ff`); what it held, summed as the original does.
     pub fn burn(&mut self) -> i32 {
