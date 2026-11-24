@@ -156,6 +156,10 @@ impl Sub {
         self.0[WEEKS + stand]
     }
 
+    pub fn set_weeks(&mut self, stand: usize, weeks: u8) {
+        self.0[WEEKS + stand] = weeks;
+    }
+
     /// A stand's condition, 0 new to 6 a ruin.
     pub fn condition(&self, stand: usize) -> usize {
         usize::from((self.0[AGE + stand] / AGE_STEP).min(WORST))

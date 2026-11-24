@@ -174,6 +174,10 @@ pub enum Fill {
     /// block (`FUN_00406917`'s news of an entry pushed to the floor of
     /// five euros, the name at `DAT_008be43c`).
     Market(usize),
+    /// Its `%c` a stand's letter, 'A' for the stand 0 on, and its `%s`
+    /// the reason, an event text by its id (`FUN_0060229f`'s delayed
+    /// building).
+    Delay(u8, u16),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -346,6 +350,9 @@ pub fn make(
                 a3_files::sav::cp1252(field.split(|&c| c == 0).next().unwrap_or_default())
             });
             body.replacen("%s", &name, 1)
+        }
+        Fill::Delay(stand, reason) => {
+            body.replacen("%c", &char::from(b'A'.wrapping_add(stand)).to_string(), 1).replacen("%s", saq(reason), 1)
         }
     };
     // The second part of the two-part events (`DAT_00a2f8f4`).

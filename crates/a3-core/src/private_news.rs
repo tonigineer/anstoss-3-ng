@@ -132,12 +132,22 @@ const FAMILIES: [(u32, u16); 16] = [
 ];
 const FAMILIES_CAP: u32 = 10_000;
 
+/// The ground's family and its texts: the delay by one week and by two,
+/// the reasons ("Krankheit des Architekten" to "eines Bombenfundes").
+const GROUND_FAMILY: u16 = 13;
+const DELAY_ONE: (u16, u8) = (0x36c, 1);
+const DELAY_TWO: (u16, u8) = (0x36d, 2);
+const DELAY_REASONS: [u16; 10] = [0x36e, 0x36f, 0x370, 0x371, 0x372, 0x373, 0x374, 0x375, 0x376, 0x377];
+/// The sub-record the stadium is stored back to (team +0x879).
+const STORED_SUB: usize = 0x879;
+
 /// One human club's own news of the day (`FUN_005ef842`'s second part):
 /// for the club's human manager, if it has one. `today` is the day counter,
 /// `league` the goal classes his board weighs the club by. What it tells
 /// goes to `posted`; the family drawn last is handed back, 0 for none or
-/// for a day ended before the draw (the families' happenings are not
-/// built; each takes its draw of the day all the same).
+/// for a day ended before the draw. Of the families' happenings the
+/// ground's ([`ground`]) is built; the others take their draw of the day
+/// all the same.
 pub fn day(
     records: &mut Records,
     club: (u16, u16),
@@ -163,7 +173,41 @@ pub fn day(
     {
         return 0;
     }
-    crate::news::weighed_within(&FAMILIES, FAMILIES_CAP, random)
+    let family = crate::news::weighed_within(&FAMILIES, FAMILIES_CAP, random);
+    if family == GROUND_FAMILY {
+        ground(records, club, posted, random);
+    }
+    family
+}
+
+/// The ground's family (13): a stand being built is held up
+/// (`FUN_0060229f`). The stadium played in (`FUN_00638335` with -1, the
+/// club +0x104/+0x103) with weeks of building left on its stands: one of
+/// those drawn, one of the ten reasons (`DAT_0088ec8c`, texts 0x36e to
+/// 0x377), and on a coin's 0 two weeks more (0x36d), else one (0x36c);
+/// stored back to the sub-record the team names (`FUN_0063865c` with -1,
+/// team +0x879) and told under 0x5d (the poster's last value, 2, is read
+/// by nothing, `FUN_004962e7`). Whether it told; nothing drawn when no
+/// stand is building.
+pub fn ground(records: &mut Records, club: (u16, u16), posted: &mut Vec<Posted>, random: &mut Random) -> bool {
+    let Ok(country) = u8::try_from(club.0) else { return false };
+    let Some(mut subs) = crate::stadium::subs(records, country, club.1) else { return false };
+    let Some(mut sub) = subs.first().cloned() else { return false };
+    let building: Vec<usize> = (0..crate::stadium::STANDS).filter(|&s| sub.weeks(s) != 0).collect();
+    if building.is_empty() {
+        return false;
+    }
+    let stand = building[random.below(building.len() as u32) as usize];
+    let reason = DELAY_REASONS[random.below(DELAY_REASONS.len() as u32) as usize];
+    let (text, weeks) = if random.below(2) == 0 { DELAY_TWO } else { DELAY_ONE };
+    sub.set_weeks(stand, sub.weeks(stand).wrapping_add(weeks));
+    let stored = records.team(club.0, club.1).map_or(0, |t| usize::from(t.get::<u8>(STORED_SUB)));
+    if let Some(at) = subs.get_mut(stored) {
+        *at = sub;
+        crate::stadium::store(records, country, club.1, &subs);
+    }
+    posted.push(Posted { club, code: OWN_EVENT, text, fill: Fill::Delay(stand as u8, reason) });
+    true
 }
 
 /// The board's patience (`FUN_00770267`): content from 62 of confidence
@@ -458,4 +502,61 @@ mod tests {
         assert!(Range::of(&r, team).unwrap().articles().iter().all(|a| a.stock == 0));
         assert_eq!(posted.len(), usize::from(before > 0));
     }
+
+    /// A's stadium on the ground's family (cumulative 1520 to 1549 of the
+    /// ten thousand): no stand building, nothing told and no further
+    /// draw; the stands B and D building, one of them drawn and held up
+    /// a week or two, stored and told with its letter and the reason.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_ground_family_holds_up_a_stand_being_built() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut r = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let league = LeagueTables::load(&a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap();
+        let (hc, hn) = crate::statistics::human_clubs(&r)[0];
+        let club = (u16::from(hc), hn as u16);
+        let slot = usize::from(r.team(club.0, club.1).unwrap().humans()[1]) - 1;
+        let today = i32::from(r.globals.day());
+        r.managers[slot].set_confidence(100);
+        r.globals.put::<u16>(0xb5cbdc, 8);
+        let seed = |keep: &dyn Fn(&mut Random) -> bool| (0..100_000u64).find(|&s| keep(&mut Random::new(s))).unwrap();
+        let stands = |r: &Records| crate::stadium::subs(r, hc, club.1).unwrap()[0].clone();
+        let mut subs = crate::stadium::subs(&r, hc, club.1).unwrap();
+        for s in 0..crate::stadium::STANDS {
+            subs[0].set_weeks(s, 0);
+        }
+        crate::stadium::store(&mut r, hc, club.1, &subs);
+        assert_eq!(r.team(club.0, club.1).unwrap().get::<u8>(STORED_SUB), 0);
+
+        let ground_day = |random: &mut Random| random.below(100) >= 50 && (1520..1550).contains(&random.below(FAMILIES_CAP));
+        let s = seed(&ground_day);
+        let mut random = Random::new(s);
+        let mut posted = Vec::new();
+        assert_eq!(day(&mut r, club, today, &league, &mut posted, &mut random), GROUND_FAMILY);
+        assert!(posted.is_empty());
+        let mut expected = Random::new(s);
+        ground_day(&mut expected);
+        assert!(random == expected, "nothing drawn without a stand building");
+
+        subs[0].set_weeks(1, 4);
+        subs[0].set_weeks(3, 7);
+        let texts = a3_files::saq::EventTexts::load(&dir).unwrap();
+        for (pick, reason, coin) in [(0, 9, 0), (1, 0, 1)] {
+            crate::stadium::store(&mut r, hc, club.1, &subs);
+            let s = seed(&|random| ground_day(random) && random.below(2) == pick && random.below(10) == reason && random.below(2) == coin);
+            let mut posted = Vec::new();
+            day(&mut r, club, today, &league, &mut posted, &mut Random::new(s));
+            let (stand, weeks) = if pick == 0 { (1, 4) } else { (3, 7) };
+            let (text, by) = if coin == 0 { (0x36d, 2) } else { (0x36c, 1) };
+            assert_eq!(posted, [Posted { club, code: OWN_EVENT, text, fill: Fill::Delay(stand as u8, 0x36e + reason as u16) }]);
+            assert_eq!(stands(&r).weeks(stand), weeks + by);
+            let shown = crate::event_text::make(&r, &texts, &|id| format!("<{id}>"), &[], &posted[0]).text;
+            let letter = if stand == 1 { "Block B" } else { "Block D" };
+            let words = if reason == 9 { "eines Bombenfundes" } else { "Krankheit des Architekten" };
+            assert!(shown.contains(letter) && shown.contains(words), "{shown}");
+        }
+    }
+
 }
