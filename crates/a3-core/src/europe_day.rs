@@ -33,8 +33,9 @@
 //!
 //! Each game then books its money as `FUN_00421d45` does
 //! ([`book_money`]): the home club's gate and, in the UEFA cup, its TV
-//! money. Left to the cups' other parts: the Champions League's TV money
-//! (`FUN_0041ef40`), the finals' prizes and the ranking points, and the
+//! money; a UEFA cup game then its clubs' ranking points
+//! ([`ranking_points`]). Left to the cups' other parts: the Champions
+//! League's TV money (`FUN_0041ef40`), the finals' prizes, and the
 //! results page (`FUN_0062dfa3`) but for its groups
 //! ([`crate::europe_groups`]).
 
@@ -160,6 +161,9 @@ pub fn play_day(records: &mut Records, calendar: &Calendar, day: usize, random: 
             };
             play(&mut tie, run.code, strength(0), strength(4), random);
             book_money(records, run.block == CHAMPIONS, k, run.code, &tie, random);
+            if run.block == UEFA_CUP {
+                ranking_points(records, k, run.code, &tie);
+            }
             if let Some(p) = records.block_mut(run.block).and_then(|b| b.get_mut(at..at + PAIRING)) {
                 p.copy_from_slice(&tie);
             }
@@ -230,6 +234,62 @@ fn book_money(records: &mut Records, cl: bool, index: usize, code: u32, tie: &[u
         && let Some(t) = records.team_mut(u16::from(country), number)
     {
         t.put::<i32>(TELEVISION, t.get::<i32>(TELEVISION).wrapping_add(per_game));
+    }
+}
+
+/// A team's ranking points of the season by competition (+0x930, four
+/// floats) and its games counted for them (+0x940, four shorts), both
+/// cleared at the season's end; the UEFA cup books into slot 3.
+const RANK_POINTS: usize = 0x930;
+const RANK_GAMES: usize = 0x940;
+const UEFA_SLOT: usize = 3;
+/// The UEFA cup's rounds by their first pairing: the qualifiers before
+/// 0x32 score half a point, the rounds from 0x92 (the quarter-finals)
+/// two, the others one; a win three times that, the final's winner six.
+const FIRST_ROUND: usize = 0x32;
+const QUARTER_FINALS: usize = 0x92;
+const WIN: f32 = 3.0;
+const FINAL_WIN: f32 = 6.0;
+
+/// One club's ranking points and game (`FUN_0069e453`(3, points, 1) on
+/// the club object; a club whose id has the top bits 0xe000 books none).
+fn rank(records: &mut Records, side: (u8, Option<u16>), points: f32) {
+    let (country, Some(number)) = side else { return };
+    if let Some(t) = records.team_mut(u16::from(country), number) {
+        let (p, g) = (RANK_POINTS + 4 * UEFA_SLOT, RANK_GAMES + 2 * UEFA_SLOT);
+        t.put::<f32>(p, t.get::<f32>(p) + points);
+        t.put::<i16>(g, t.get::<i16>(g).wrapping_add(1));
+    }
+}
+
+/// A UEFA cup game's ranking points as `FUN_00421d45` books them (code
+/// & 0x700 = 0x100; the Champions League's none here): the final's winner
+/// by the game's goals (+8 > +9, else the second side) six; any other
+/// game's winner by its goals — a second leg's +0xa/+0xb, a first leg's
+/// +8/+9, both in the pairing's order — three times the round's points,
+/// a draw the round's points to both.
+fn ranking_points(records: &mut Records, index: usize, code: u32, tie: &[u8; PAIRING]) {
+    let side = |s: usize| (tie[s], u16::try_from(i16::from_le_bytes([tie[s + 2], tie[s + 3]])).ok());
+    if index == UEFA_FINAL_TIE {
+        let winner = if tie[8] > tie[9] { side(0) } else { side(4) };
+        rank(records, winner, FINAL_WIN);
+        return;
+    }
+    let points = if index < FIRST_ROUND {
+        0.5
+    } else if index < QUARTER_FINALS {
+        1.0
+    } else {
+        2.0
+    };
+    let (first, second) = if code & SECOND_LEG != 0 { (tie[0xa], tie[0xb]) } else { (tie[8], tie[9]) };
+    match first.cmp(&second) {
+        std::cmp::Ordering::Greater => rank(records, side(0), points * WIN),
+        std::cmp::Ordering::Less => rank(records, side(4), points * WIN),
+        std::cmp::Ordering::Equal => {
+            rank(records, side(4), points);
+            rank(records, side(0), points);
+        }
     }
 }
 
@@ -380,5 +440,45 @@ mod tests {
         assert_eq!(a[1], b[1] + 350_000, "the TV money");
         assert_eq!(a[2], 0, "the signing sum paid once");
         assert_eq!(money(&ours, aways[k]), after[16 + k], "the visitor books nothing");
+    }
+
+    /// A UEFA cup game's ranking points: the round's points three times
+    /// to the winner, once to both on a draw, six to the final's winner.
+    #[test]
+    #[ignore]
+    fn the_uefa_cups_games_score_their_clubs_ranking_points() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut ours = Records::from_save(Save::read(&keeps.join("NewSeason000.an3")).unwrap()).unwrap();
+        let clubs: Vec<(u8, u16)> = (1..=40u16).filter(|&n| ours.team(u16::from(GERMANY), n).is_some()).take(2).map(|n| (GERMANY, n)).collect();
+        let [a, b] = clubs[..] else { panic!("two German clubs") };
+        let mut tie = [0u8; PAIRING];
+        tie[0] = a.0;
+        tie[2..4].copy_from_slice(&(a.1 as i16).to_le_bytes());
+        tie[4] = b.0;
+        tie[6..8].copy_from_slice(&(b.1 as i16).to_le_bytes());
+        let score = |r: &Records, c: (u8, u16)| {
+            let t = r.team(u16::from(c.0), c.1).unwrap();
+            (t.get::<f32>(RANK_POINTS + 12), t.get::<i16>(RANK_GAMES + 6))
+        };
+        let (pa, pb) = (score(&ours, a), score(&ours, b));
+        // A qualifier's first leg the first side wins: 1.5 to it.
+        tie[8] = 2;
+        ranking_points(&mut ours, 0, 0, &tie);
+        assert_eq!(score(&ours, a), (pa.0 + 1.5, pa.1 + 1));
+        assert_eq!(score(&ours, b), pb);
+        // A quarter-final's second leg drawn: two to both.
+        tie[0xa] = 1;
+        tie[0xb] = 1;
+        ranking_points(&mut ours, 0x92, SECOND_LEG, &tie);
+        assert_eq!(score(&ours, a), (pa.0 + 3.5, pa.1 + 2));
+        assert_eq!(score(&ours, b), (pb.0 + 2.0, pb.1 + 1));
+        // The final the second side wins: six to it.
+        tie[8] = 0;
+        tie[9] = 1;
+        ranking_points(&mut ours, UEFA_FINAL_TIE, UEFA_FINAL, &tie);
+        assert_eq!(score(&ours, b), (pb.0 + 8.0, pb.1 + 2));
+        assert_eq!(score(&ours, a), (pa.0 + 3.5, pa.1 + 2));
     }
 }
