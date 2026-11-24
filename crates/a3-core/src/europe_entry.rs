@@ -718,7 +718,7 @@ const COUNTRY_ENTRIES: usize = 0xb5cca6;
 pub(crate) const INTERTOTO_TIES: usize = 0x4ca;
 /// The season flags the cups give a club (team +0x110): in Europe, and
 /// the Champions League's seed, the UEFA cup, the Intertoto.
-const IN_EUROPE: u16 = 0x4000;
+pub(crate) const IN_EUROPE: u16 = 0x4000;
 const SEEDED: u16 = 0x40;
 const IN_UEFA: u16 = 0x10;
 const IN_INTERTOTO: u16 = 0x20;
@@ -862,24 +862,7 @@ pub fn draw_uefa_qualifiers(records: &mut Records, random: &mut Random) {
         let at = UEFA_QUALIFIERS.at + 4 * order[k];
         side.copy_from_slice(&entrants[at..at + 4]);
     }
-    let mut perm: Vec<usize> = (0..sides).collect();
-    for k in 0..sides {
-        let j = random.below(sides as u32) as usize;
-        perm.swap(k, j);
-    }
-    for _ in 0..0x100 {
-        // The other list's two draws, of none (`FUN_0078a810(0)`).
-        let _ = (random.below(0), random.below(0));
-        let (a, b) = (random.below(sides as u32) as usize, random.below(sides as u32) as usize);
-        perm.swap(a, b);
-    }
-    for e in 0..sides - 1 {
-        let p = perm[e];
-        ties.swap(e, p);
-        if let Some(j) = (e..sides).find(|&j| perm[j] == e) {
-            perm[j] = p;
-        }
-    }
+    let perm = spread(sides, random);
     if let Some(b) = records.block_mut(UEFA_CUP) {
         for (k, side) in ties.iter().enumerate() {
             let at = UEFA_TIES + (k / 2) * PAIRING + 4 * (k % 2);
@@ -887,6 +870,7 @@ pub fn draw_uefa_qualifiers(records: &mut Records, random: &mut Random) {
                 s.copy_from_slice(side);
             }
         }
+        shuffle_sides(b, UEFA_TIES, sides, perm);
     }
     if records.globals.seasons() > 1 {
         let tie = |k: usize| -> [u8; PAIRING] {
@@ -931,9 +915,46 @@ pub fn draw_uefa_qualifiers(records: &mut Records, random: &mut Random) {
     records.globals.set_uefa_round(0);
 }
 
+/// The drawn places of `sides` sides (`FUN_0041198e`'s, its two lists
+/// split by `FUN_0063f428`, which says 0 for every club: the one list
+/// shuffled `sides` times and swapped 256 times more).
+pub(crate) fn spread(sides: usize, random: &mut Random) -> Vec<usize> {
+    let mut perm: Vec<usize> = (0..sides).collect();
+    for k in 0..sides {
+        let j = random.below(sides as u32) as usize;
+        perm.swap(k, j);
+    }
+    for _ in 0..0x100 {
+        // The other list's two draws, of none (`FUN_0078a810(0)`).
+        let _ = (random.below(0), random.below(0));
+        let (a, b) = (random.below(sides as u32) as usize, random.below(sides as u32) as usize);
+        perm.swap(a, b);
+    }
+    perm
+}
+
+/// The `sides` sides of the ties from `at` on moved to their drawn places
+/// (`FUN_00411fc0` without the home rule): side e swapped with side
+/// `perm[e]`, the one that pointed at e then pointing where e did.
+pub(crate) fn shuffle_sides(b: &mut [u8], at: usize, sides: usize, mut perm: Vec<usize>) {
+    let side = |s: usize| at + (s / 2) * PAIRING + 4 * (s % 2);
+    for e in 0..sides.saturating_sub(1) {
+        let p = perm[e];
+        let (x, y) = (side(e), side(p));
+        if x != y && y + 4 <= b.len() && x + 4 <= b.len() {
+            let tmp: [u8; 4] = b[x..x + 4].try_into().unwrap();
+            b.copy_within(y..y + 4, x);
+            b[y..y + 4].copy_from_slice(&tmp);
+        }
+        if let Some(j) = (e..sides).find(|&j| perm[j] == e) {
+            perm[j] = p;
+        }
+    }
+}
+
 /// A played country's club's season flags, `clear` off and `set` on
 /// (`FUN_0063e0d1`).
-fn set_club_flags(records: &mut Records, country: u8, team: i16, set: u16, clear: u16) {
+pub(crate) fn set_club_flags(records: &mut Records, country: u8, team: i16, set: u16, clear: u16) {
     if team == 200 || records.countries.kind(usize::from(country)) != 1 || team >= records.countries.team_count(usize::from(country)) {
         return;
     }

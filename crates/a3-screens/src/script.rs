@@ -11835,23 +11835,33 @@ mod tests {
         // one before the match.
         let dosed = day - (day - 2).rem_euclid(7);
         let week = handlers.replace("until dialog 41", &format!("until day {dosed}"));
-        let Some(mut runner) = on_save(&game, "A", &week) else { return };
-        {
-            let mut state = runner.host.state();
-            let records = state.records.as_mut().unwrap();
-            for &id in &union {
-                records.player_mut(id).unwrap().set_doping(0x80 | 1 << 2 | 2);
+        // A traced dose is still missed one time in five (`MISSED`): the
+        // game's numbers moved on by a few draws after the dose until the
+        // control finds one out.
+        let found = (0..8).find_map(|shift| {
+            let mut runner = on_save(&game, "A", &week)?;
+            {
+                let mut state = runner.host.state();
+                let records = state.records.as_mut().unwrap();
+                for &id in &union {
+                    records.player_mut(id).unwrap().set_doping(0x80 | 1 << 2 | 2);
+                }
+                let season = state.season.as_mut().unwrap();
+                for _ in 0..shift {
+                    season.random.below(100);
+                }
             }
-        }
-        let result = runner.run(&Script::parse("until dialog 41").unwrap());
-        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
-        let state = runner.host.state();
-        assert_eq!(state.season.as_ref().unwrap().day, day, "the same control");
-        let records = state.records.as_ref().unwrap();
-        let rows = [(1380, 1382, 1383, 1384), (1381, 1386, 1387, 1388)].map(|(n, a, b, v)| {
-            [n, a, b, v].map(|id| runner.host.view().text(control(dialog, id).unwrap()).to_owned())
+            let result = runner.run(&Script::parse("until dialog 41").unwrap());
+            result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+            assert_eq!(runner.host.state().season.as_ref().unwrap().day, day, "the same control");
+            let rows = [(1380, 1382, 1383, 1384), (1381, 1386, 1387, 1388)].map(|(n, a, b, v)| {
+                [n, a, b, v].map(|id| runner.host.view().text(control(dialog, id).unwrap()).to_owned())
+            });
+            rows.iter().any(|r| r[1] == game.text(1945)).then_some((runner, rows))
         });
-        assert!(rows.iter().any(|r| r[1] == game.text(1945)), "{rows:?}");
+        let Some((runner, rows)) = found else { panic!("no control found a dose out") };
+        let state = runner.host.state();
+        let records = state.records.as_ref().unwrap();
         let mut banned = 0;
         for [name, a, b, verdict] in &rows {
             let id = union.iter().copied().find(|&id| records.known_as(id).as_ref() == Some(name)).unwrap();

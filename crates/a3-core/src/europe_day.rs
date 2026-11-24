@@ -164,6 +164,7 @@ pub fn play_day(records: &mut Records, calendar: &Calendar, day: usize, random: 
     // Then the day's results page: the group tables and the draws
     // (`FUN_0062dfa3`, [`crate::europe_groups::results_day`]).
     crate::europe_groups::results_day(records, calendar.entry(0, day), random);
+    crate::europe_rounds::results_day(records, calendar.entry(0, day), random);
 }
 
 /// One game of a pairing as `FUN_004228a9` writes it: `first` and

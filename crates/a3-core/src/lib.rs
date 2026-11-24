@@ -26,6 +26,7 @@ pub mod development;
 pub mod europe_day;
 pub mod europe_entry;
 pub mod europe_groups;
+pub mod europe_rounds;
 pub mod discipline;
 pub mod duties;
 pub mod evaluation;

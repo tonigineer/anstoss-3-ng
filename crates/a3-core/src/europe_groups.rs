@@ -26,8 +26,8 @@
 //!
 //! Left to the cups' other parts: the money and the ranking points the
 //! drawn clubs of the played countries gain (`FUN_0041bf88`'s tail with
-//! `DAT_00a3b330`, `DAT_00a3b334`), the quarter-finals' draw and the
-//! results page itself.
+//! `DAT_00a3b330`, `DAT_00a3b334`) and the results page itself; the
+//! knock-out rounds' draws are [`crate::europe_rounds`].
 
 use crate::europe_entry::{CHAMPIONS, ENTRANTS};
 use crate::opponent::PAIRING;
@@ -159,6 +159,11 @@ pub fn results_day(records: &mut Records, code: u32, random: &mut Random) {
             _ => {}
         }
     }
+}
+
+/// The second stage's tables rebuilt (`FUN_0041d7f8`).
+pub(crate) fn rank_second(records: &mut Records) {
+    tables(records, SECOND);
 }
 
 /// A stage's tables rebuilt from its played games and sorted
