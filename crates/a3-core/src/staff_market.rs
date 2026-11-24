@@ -14,10 +14,10 @@ use crate::records::{Person, Records};
 use crate::random::Random;
 
 pub(crate) const CO_POOL: &str = "0xbe3920";
-const CO_LAST: i16 = 1499;
+pub(crate) const CO_LAST: i16 = 1499;
 pub(crate) const KEEPER_POOL: &str = "0xbe17f8";
 const KEEPER_LAST: i16 = 100;
-const CO_MARKET: &str = "0x8e27a0";
+pub(crate) const CO_MARKET: &str = "0x8e27a0";
 const KEEPER_MARKET: &str = "0x8e2490";
 
 /// A pool block's fields (the 0x24-byte buffer's +6, +7, +0xe, +0x10,
@@ -54,6 +54,7 @@ const PAY: [i32; 32] = [
 const KEEPER_PAY: usize = 16;
 const PAY_DIE: u32 = 21;
 const PAY_LEAST: i32 = 90;
+const MANAGER_PAY_LEAST: i32 = 70;
 /// `DAT_00a3b3fc`.
 const HUNDRED: i32 = 100;
 /// The years a free man asks for when he asks none: one to three.
@@ -87,18 +88,18 @@ fn slots(records: &Records) -> Vec<(usize, u16)> {
     (0..count).map(|k| (k, records.countries.get::<i16>(SLOT_COUNTRY + 2 * k) as u16)).collect()
 }
 
-fn market_name(market: &str, records: &Records, country: u16) -> String {
+pub(crate) fn market_name(market: &str, records: &Records, country: u16) -> String {
     format!("{market}[{}]", records.countries.slot(usize::from(country)))
 }
 
-fn read_market(records: &Records, name: &str) -> Vec<(i16, i16)> {
+pub(crate) fn read_market(records: &Records, name: &str) -> Vec<(i16, i16)> {
     let Some(b) = records.block(name) else { return Vec::new() };
     let i16_at = |at: usize| b.get(at..at + 2).map_or(0, |x| i16::from_le_bytes([x[0], x[1]]));
     let count = usize::try_from(i16_at(0)).unwrap_or(0).min(MARKET_MOST);
     (0..count).map(|k| (i16_at(2 + 4 * k), i16_at(4 + 4 * k))).collect()
 }
 
-fn write_market(records: &mut Records, name: &str, entries: &[(i16, i16)]) {
+pub(crate) fn write_market(records: &mut Records, name: &str, entries: &[(i16, i16)]) {
     let Some(b) = records.block_mut(name) else { return };
     if b.len() < 2 + 4 * MARKET_MOST {
         return;
@@ -113,7 +114,7 @@ fn write_market(records: &mut Records, name: &str, entries: &[(i16, i16)]) {
 
 /// A newcomer to a market (`FUN_0040ae73`, the keepers' `FUN_0040b35f`):
 /// none twice; a full one draws an entry of 60 for him.
-fn enter(market: &mut Vec<(i16, i16)>, id: i16, comp: i16, random: &mut Random) {
+pub(crate) fn enter(market: &mut Vec<(i16, i16)>, id: i16, comp: i16, random: &mut Random) {
     if market.iter().any(|&(k, _)| k == id) {
         return;
     }
@@ -128,8 +129,23 @@ fn enter(market: &mut Vec<(i16, i16)>, id: i16, comp: i16, random: &mut Random) 
 }
 
 fn pay(table: usize, comp: i8, random: &mut Random) -> i32 {
-    let base = usize::try_from(comp).ok().and_then(|c| PAY.get(table + c)).copied().unwrap_or(0);
-    base * (random.below(PAY_DIE) as i32 + PAY_LEAST) * HUNDRED
+    pay_from(table, comp, PAY_LEAST, random)
+}
+
+fn pay_from(table: usize, rating: i8, least: i32, random: &mut Random) -> i32 {
+    let base = usize::try_from(rating).ok().and_then(|c| PAY.get(table + c)).copied().unwrap_or(0);
+    base * (random.below(PAY_DIE) as i32 + least) * HUNDRED
+}
+
+/// The salary a trainer signs for by his competence (`FUN_00409015`).
+pub(crate) fn trainer_pay(comp: i8, random: &mut Random) -> i32 {
+    pay(0, comp, random)
+}
+
+/// The salary a manager signs for by his second rating, at 70 to 90 per
+/// cent of the same table (`FUN_00409040`).
+pub(crate) fn manager_pay(second: i8, random: &mut Random) -> i32 {
+    pay_from(0, second, MANAGER_PAY_LEAST, random)
 }
 
 /// Writes a co-trainers' person as the records keep him into his pool
@@ -154,7 +170,7 @@ pub(crate) fn edit(records: &mut Records, pool: &str, id: i16, f: impl FnOnce(&m
     }
 }
 
-fn ask_terms(b: &mut [u8], random: &mut Random) {
+pub(crate) fn ask_terms(b: &mut [u8], random: &mut Random) {
     if b[YEARS_ASKED] == 0 {
         b[YEARS_ASKED] = random.below(YEARS_DIE) as u8 + 1;
     }
@@ -220,7 +236,7 @@ fn top_up_keeper_markets(records: &mut Records, random: &mut Random) {
 /// A man of a market by competence (`FUN_0040af0c`, the keepers'
 /// `FUN_0040b3f8`): one of those between the least and the most, else of
 /// those below, else of those above, drawn evenly; 0 none.
-fn pick(market: &[(i16, i16)], least: i16, most: i16, random: &mut Random) -> i16 {
+pub(crate) fn pick(market: &[(i16, i16)], least: i16, most: i16, random: &mut Random) -> i16 {
     let (mut below, mut above, mut between) = (Vec::new(), Vec::new(), Vec::new());
     for &(id, comp) in market {
         if id == 0 {

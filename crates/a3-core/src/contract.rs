@@ -642,6 +642,12 @@ fn talk_slot(index: usize) -> i16 {
     i16::try_from(index + 1).unwrap_or(0)
 }
 
+/// Whether any manager has a talk booked with the club (`FUN_006a8ad6`
+/// on the list itself).
+pub fn club_in_talks(records: &Records, club: (u8, i16)) -> bool {
+    talks(records).iter().any(|t| t.club == club)
+}
+
 /// Whether the club's talk is booked with this manager, whenever it is
 /// (`FUN_006a8ce2`).
 pub fn talk_booked(records: &Records, index: usize, club: (u8, i16)) -> bool {

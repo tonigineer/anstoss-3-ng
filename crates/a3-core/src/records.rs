@@ -1862,6 +1862,13 @@ pub struct Records {
     /// `DAT_00ae3550`, outside the save, and `to_save` writes nothing
     /// back.
     pub abilities_week: Vec<Vec<WeekAbility>>,
+    /// The free men each played country's computer clubs take their
+    /// managers from, by country slot ([`crate::staff_hires`]; fifty a
+    /// slot at `DAT_008e0b58`, their counts at `DAT_008e0b40`). Runtime
+    /// only: no save keeps them, and the original builds them anew where
+    /// it reads them (`FUN_0040a31f`) — but for the new season's hiring,
+    /// which takes them as the season's end left them.
+    pub manager_lists: HashMap<u8, Vec<i16>>,
     pub luck: Luck,
     /// The pool of names the players' names point into.
     pub names: Vec<String>,
@@ -1941,6 +1948,7 @@ impl Records {
             individual,
             notes,
             abilities_week: (0..MANAGERS).map(|_| Vec::new()).collect(),
+            manager_lists: HashMap::new(),
             luck,
             names,
             persons,

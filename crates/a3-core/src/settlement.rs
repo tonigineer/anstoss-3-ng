@@ -2351,6 +2351,10 @@ pub fn open_season_with(records: &mut Records, random: &mut Random, rules: Optio
     // (`FUN_0077655c`'s `FUN_007776c9`, `FUN_007771ae`).
     crate::season_odds::open_lists(records, random);
     crate::rollover::open_kept(records, tables, random);
+    // The computer clubs fill the posts still empty, twice behind the
+    // co-trainers' markets made anew (`FUN_00409130`, `FUN_00409a3f`,
+    // `FUN_006c26e5`).
+    crate::staff_hires::open_season(records, random);
     crate::statistics::open_lists(records, random);
     open_managers(records, random);
     crate::europe_entry::open_season(records, random);

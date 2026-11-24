@@ -3,8 +3,8 @@
 //! band of the pool grow or fade with their age, the old free ones retire
 //! for a new man, and the band's ratings are balanced (`FUN_006b5a95`,
 //! `FUN_006b6000`); then each country's twenty goalkeeper trainers grow,
-//! fade and retire alike (`FUN_006b676c`, `FUN_006b6663`). (The clubs'
-//! hiring behind it, `FUN_0040925d`, is not built.)
+//! fade and retire alike (`FUN_006b676c`, `FUN_006b6663`). The clubs'
+//! hiring behind it, `FUN_0040925d`, is [`crate::staff_hires`].
 //!
 //! The legends a retiring man would hand his place to (`0x8e0f78`,
 //! `0x8e1d88`) stand empty in the original — [`crate::rollover`] notes
