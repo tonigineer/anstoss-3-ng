@@ -213,6 +213,14 @@ pub(crate) fn class_in(records: &Records, id: u16, year: i32) -> usize {
     }
 }
 
+/// A club's youth stored again as the new season opens, its classes
+/// counted by the new year (`FUN_00772bee` with a club, for the played
+/// countries' clubs from `FUN_00774088`: `FUN_0063ff46` then `FUN_0063ffb4`).
+pub(crate) fn recount(records: &mut Records, country: u8, number: u16) {
+    let ids = youths(records, country, number).0;
+    store(records, country, number, &ids);
+}
+
 /// Stores a club's youths: the classes counted anew (`FUN_0063937e`).
 fn store(records: &mut Records, country: u8, number: u16, ids: &[u16]) {
     let classes = ids.iter().fold([0i16; 3], |mut c, &id| {
@@ -292,6 +300,19 @@ pub(crate) fn leave_youth(records: &mut Records, (country, number): (u8, u16), i
     store(records, country, number, &ids);
     if let Some(r) = records.players.get_mut(usize::from(id)) {
         r.put(YOUTH_GOALS, 0u8);
+    }
+}
+
+/// Several out of a club's youth team at once, the team stored once
+/// (`FUN_006b4230`'s `FUN_0066aea3` per youth, then `FUN_0063ffb4`).
+pub(crate) fn leave_youth_all(records: &mut Records, (country, number): (u8, u16), gone: &[u16]) {
+    let (mut ids, _) = youths(records, country, number);
+    ids.retain(|y| !gone.contains(y));
+    store(records, country, number, &ids);
+    for &id in gone {
+        if let Some(r) = records.players.get_mut(usize::from(id)) {
+            r.put(YOUTH_GOALS, 0u8);
+        }
     }
 }
 

@@ -1053,6 +1053,32 @@ mod tests {
 mod season_tests {
     use super::*;
 
+    /// The replica's season end run on a kept save, as the original turns it.
+    fn turn(b: &mut Records, dir: &std::path::Path) {
+        let data = crate::data::Data::load(dir).unwrap();
+        let mut r = Random::new(3);
+        let drawn = crate::promotion::draw(b, &mut r);
+        crate::promotion::count(b);
+        crate::statistics::archive_strengths(b);
+        crate::development::develop_played(b, false, &mut r);
+        crate::rollover::retire_announced(b, &mut r);
+        crate::statistics::archive_leagues(b);
+        crate::statistics::fold_eternal(b);
+        crate::promotion::flag(b, &data.rules.forecast.tickets);
+        crate::europe_entry::qualify(b, &mut r);
+        crate::rollover::count_first_seasons(b);
+        let agents = crate::free_agents::release(b, &mut r);
+        crate::deals::execute(b, &mut r);
+        crate::rollover::close_played(b, &mut r);
+        crate::rollover::close_kept(b, &mut r);
+        crate::free_agents::place(b, &agents, (&data.rules.contract, &data.rules.value), &mut r);
+        crate::settlement::settle_season(b, &data.rules.league);
+        crate::settlement::close_managers(b, &mut r);
+        crate::statistics::roll_ranking(b);
+        close_season(b, &mut r);
+        crate::promotion::take(b, &drawn);
+    }
+
     /// The original's turn (SeasonEnd364 → NewSeason000) run by the
     /// replica's season end: its transfer list comes out byte for byte as
     /// the original's — the stale listings off (a kept country's three of
@@ -1066,33 +1092,39 @@ mod season_tests {
         let keeps = dir.parent().unwrap().join("saves-kept");
         let load = |name: &str| Records::from_save(Save::read(&keeps.join(name)).unwrap()).unwrap();
         let (mut b, n) = (load("SeasonEnd364.an3"), load("NewSeason000.an3"));
-        let data = crate::data::Data::load(&dir).unwrap();
-        let mut r = Random::new(3);
-        let drawn = crate::promotion::draw(&mut b, &mut r);
-        crate::promotion::count(&mut b);
-        crate::statistics::archive_strengths(&mut b);
-        crate::development::develop_played(&mut b, false, &mut r);
-        crate::rollover::retire_announced(&mut b, &mut r);
-        crate::statistics::archive_leagues(&mut b);
-        crate::statistics::fold_eternal(&mut b);
-        crate::promotion::flag(&mut b, &data.rules.forecast.tickets);
-        crate::europe_entry::qualify(&mut b, &mut r);
-        crate::rollover::count_first_seasons(&mut b);
-        let agents = crate::free_agents::release(&mut b, &mut r);
-        crate::deals::execute(&mut b, &mut r);
-        crate::rollover::close_played(&mut b, &mut r);
-        crate::rollover::close_kept(&mut b, &mut r);
-        crate::free_agents::place(&mut b, &agents, (&data.rules.contract, &data.rules.value), &mut r);
-        crate::settlement::settle_season(&mut b, &data.rules.league);
-        crate::settlement::close_managers(&mut b, &mut r);
-        crate::statistics::roll_ranking(&mut b);
-        close_season(&mut b, &mut r);
-        crate::promotion::take(&mut b, &drawn);
+        turn(&mut b, &dir);
         let name = "0x1c49278";
         let (x, y) = (b.block(name).unwrap(), n.block(name).unwrap());
         assert_eq!(crate::transfers::listings(&b).len(), 66);
         assert!(x == y, "{} bytes differ", (0..x.len()).filter(|&k| x[k] != y[k]).count());
     }
+
+    /// The original's turn makes no youths (`FUN_0066bb26` runs for a new
+    /// game only): every club's youth team after the replica's season end
+    /// is the original's byte for byte, the 67 aged-out nineteen-year-olds
+    /// gone (`FUN_006b4230`), nobody joining and the classes counted by
+    /// the new year (`FUN_00774088`).
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_turn_brings_youth_teams_as_the_original() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let load = |name: &str| Records::from_save(Save::read(&keeps.join(name)).unwrap()).unwrap();
+        let (mut b, n) = (load("SeasonEnd364.an3"), load("NewSeason000.an3"));
+        let before: usize = (0..268).filter_map(|t| b.block(&format!("0xb71b48[{t}]")).map(|p| usize::from(p[7]))).sum();
+        turn(&mut b, &dir);
+        crate::settlement::open_season(&mut b, &mut Random::new(5));
+        let (mut total, mut off) = (0, Vec::new());
+        for t in 0..268 {
+            let name = format!("0xb71b48[{t}]");
+            let (Some(x), Some(y)) = (b.block(&name), n.block(&name)) else { continue };
+            total += usize::from(y[7]);
+            if x != y {
+                off.push((t, (0..x.len()).filter(|&k| x[k] != y[k]).collect::<Vec<_>>()));
+            }
+        }
+        assert_eq!((before, total), (628, 561));
+        assert!(off.is_empty(), "{} youth teams differ: {:?}", off.len(), &off[..off.len().min(5)]);
+    }
 }
-
-

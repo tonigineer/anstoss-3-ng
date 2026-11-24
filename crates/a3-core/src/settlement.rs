@@ -1867,6 +1867,13 @@ pub fn open_season(records: &mut Records, random: &mut Random) {
 pub fn open_season_with(records: &mut Records, random: &mut Random, rules: Option<&crate::season::Rules>) {
     let tables = rules.map(|r| (&r.contract, &r.value));
     roll_globals(&mut records.globals, random);
+    // Every played club's youth counts its classes by the new year
+    // (`FUN_00774088`'s walk, `FUN_00772bee`'s youth store).
+    for country in crate::opponent::played_nations(records) {
+        for number in 0..records.countries.team_count(usize::from(country)).max(0) as u16 {
+            crate::youth::recount(records, country as u8, number);
+        }
+    }
     // The season's first day lays the day table down (`FUN_00675c1c`'s
     // `FUN_00675eb3`) and copies today's pair of it to 0xb5cca0.
     crate::world_day::fill_day_table(records);

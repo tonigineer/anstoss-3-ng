@@ -151,8 +151,11 @@ pub fn release(records: &mut Records, random: &mut Random) -> Vec<FreeAgent> {
             }
             // The youths too old for the youth go too (`FUN_006b4230`):
             // their station closed, onto the list, off the youth list and
-            // out of the club's youth.
-            for id in aged_out(records, country as u8, number) {
+            // out of the club's youth — the team loaded once, each taken
+            // out in turn (`FUN_0066aea3`) and stored once, so the slots
+            // past the new count keep what stood there (`FUN_0063ffb4`).
+            let old = aged_out(records, country as u8, number);
+            for &id in &old {
                 if let Some(p) = records.player_mut(id) {
                     p.set_retiring(p.retiring() & YOUTH_BITS_KEPT);
                 }
@@ -161,7 +164,9 @@ pub fn release(records: &mut Records, random: &mut Random) -> Vec<FreeAgent> {
                     agents.push(FreeAgent { id, country: country as u8, team: number as i16 });
                 }
                 crate::youth::drop_prospect(records, id);
-                crate::youth::leave_youth(records, (country as u8, number), id);
+            }
+            if !old.is_empty() {
+                crate::youth::leave_youth_all(records, (country as u8, number), &old);
             }
         }
     }
