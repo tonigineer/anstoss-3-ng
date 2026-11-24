@@ -112,6 +112,27 @@ pub fn merchandise_value(records: &Records, team: &Team, tables: &ForecastTables
         })
 }
 
+/// What perimeter advertising brings the club at `index` a month, by its
+/// stadium's level and the gates so far, or the attendance plan (club
+/// +0x120) before the first home game (`FUN_0061ffe4`).
+pub fn perimeter(records: &Records, index: usize, tables: &ForecastTables) -> i32 {
+    let Some(team) = records.teams.get(index) else { return 0 };
+    let level = records
+        .block(&format!("{STADIUM_AT:#x}[{index}]"))
+        .and_then(|b| b.get(PERIMETER_LEVEL).copied())
+        .unwrap_or(0);
+    let per = i32::from(tables.perimeter.get(usize::from(level)).copied().unwrap_or(0));
+    let season = (per * PERIMETER_UNIT) as f32;
+    let games = team.home_games();
+    let average = if games != 0 {
+        let gates: i32 = team.gates().iter().take(usize::from(games)).fold(0, |s, &g| s.wrapping_add(g));
+        (f64::from(gates) / f64::from(games)) as f32
+    } else {
+        team.get::<i32>(0x120 + finances::CLUB_TO_TEAM) as f32
+    };
+    (f64::from(season) * f64::from(average) / 25000.0 / 12.0) as i32
+}
+
 /// A club's forecast: its records, the month and the day, and what its
 /// tickets will bring as each way reckons it.
 pub struct Forecast<'a> {
@@ -203,29 +224,9 @@ impl<'a> Forecast<'a> {
         r / ROUND * ROUND
     }
 
-    /// What perimeter advertising brings a month, by the stadium's level
-    /// and the gates so far (`FUN_0061ffe4`).
+    /// What perimeter advertising brings a month ([`perimeter`]).
     fn perimeter(&self, tables: &ForecastTables) -> i32 {
-        let level = self
-            .records
-            .block(&format!("{STADIUM_AT:#x}[{}]", self.index))
-            .and_then(|b| b.get(PERIMETER_LEVEL).copied())
-            .unwrap_or(0);
-        let per = i32::from(tables.perimeter.get(usize::from(level)).copied().unwrap_or(0));
-        let season = (per * PERIMETER_UNIT) as f32;
-        let games = self.team.home_games();
-        let average = if games != 0 {
-            let gates: i32 = self
-                .team
-                .gates()
-                .iter()
-                .take(usize::from(games))
-                .fold(0, |s, &g| s.wrapping_add(g));
-            (f64::from(gates) / f64::from(games)) as f32
-        } else {
-            self.i32_(0x120) as f32
-        };
-        (f64::from(season) * f64::from(average) / 25000.0 / 12.0) as i32
+        perimeter(self.records, self.index, tables)
     }
 
     fn sponsors(&self) -> i32 {

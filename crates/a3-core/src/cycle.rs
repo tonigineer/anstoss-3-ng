@@ -2004,6 +2004,9 @@ impl Cycle {
         };
         for manager in humans {
             self.season(|s| s.current = manager);
+            // His club cleared and planned before the talks
+            // (`FUN_006720d8`).
+            self.plan_human_season(manager, false);
             let ticks = match self.ask(Request::new(SEASON_START_TALKS))? {
                 Reply::Choice(ticks) => ticks,
                 _ => 0,
@@ -2016,6 +2019,8 @@ impl Cycle {
             if !quick {
                 self.ask(Request::new(SEASON_PREPARATION))?;
             }
+            // The plan's rest over what they set (`FUN_00673566`).
+            self.plan_human_season(manager, true);
         }
         if !quick {
             self.ask(Request::new(SEASON_OVERVIEWS))?;
@@ -2657,6 +2662,26 @@ impl Cycle {
         let records = state.records.as_mut()?;
         let i = records.team_index(nation, u16::try_from(number).ok()?)?;
         Some(work(records, i))
+    }
+
+    /// A human club's season start on its records: cleared and planned
+    /// before the talks ([`crate::settlement::start_human_season`]), its
+    /// plan's rest after the preparation
+    /// ([`crate::settlement::finish_human_season`]).
+    fn plan_human_season(&self, manager: usize, finish: bool) {
+        let mut state = self.state();
+        let state = &mut *state;
+        let Some(season) = state.season.as_mut() else { return };
+        let Some((slot, number)) = season.managers.get(manager).and_then(|m| m.club) else { return };
+        let Some(nation) = self.data.world.country(slot).map(|c| c.nation) else { return };
+        let Some(records) = state.records.as_mut() else { return };
+        let Some(i) = u16::try_from(number).ok().and_then(|n| records.team_index(nation, n)) else { return };
+        if finish {
+            let tables = &self.data.rules.forecast;
+            crate::settlement::finish_human_season(records, i, &mut season.random, Some(tables));
+        } else {
+            crate::settlement::start_human_season(records, i, &mut season.random);
+        }
     }
 
     /// The season start's talks a manager left unticked, signed by the

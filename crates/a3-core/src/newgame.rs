@@ -267,6 +267,16 @@ pub fn start(data: &Data, setup: &Setup, seed: u64) -> io::Result<(Records, Rand
     managers_as_players(&mut records, nation(setup.main), i16::try_from(setup.career).unwrap_or(0));
     apply(&mut records, &Settings::default(), &mut random);
     open_season_with(&mut records, &mut random, Some(&data.rules));
+    // Each human club's season start after the walk (`CMyStartDialog::
+    // FUN_00671d57`): cleared and planned, then the plan's rest — its
+    // talks and preparation between them not built for a new game.
+    for i in 0..records.teams.len() {
+        let team = &records.teams[i];
+        if team.humans()[1] != 0 && records.globals.played(i16::from(team.country())) {
+            crate::settlement::start_human_season(&mut records, i, &mut random);
+            crate::settlement::finish_human_season(&mut records, i, &mut random, Some(&data.rules.forecast));
+        }
+    }
     Ok((records, random))
 }
 

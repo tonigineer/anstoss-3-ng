@@ -885,6 +885,14 @@ impl Extra {
     /// `most` rows already stand the oldest makes room by the rest sliding
     /// down onto its place — the original's `memmove` over all of them at
     /// once.
+    /// Appends a figure to the Kassenstand page's curve ([`Extra::cash_weeks`],
+    /// `FUN_00633c9b`): behind the count while there is room, and when the
+    /// fifty are full the older slide a place down for it.
+    pub fn add_cash_week(&mut self, cash: i32) {
+        let at = self.make_room(0x2264, 0x2268, 4, 50);
+        self.put(at, cash);
+    }
+
     fn make_room(&mut self, count: usize, rows: usize, width: usize, most: usize) -> usize {
         let mut held = self.get::<i16>(count).clamp(0, most as i16) as usize;
         if held == most {

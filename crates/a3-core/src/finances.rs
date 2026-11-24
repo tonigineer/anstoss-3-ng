@@ -425,7 +425,7 @@ const LAST_PURCHASES: usize = 0x718;
 const TURN_SALES: usize = 0x1720;
 const TURN_PURCHASES: usize = 0x1728;
 /// Whether the club has a last season (in the extra data).
-const HAS_LAST_SEASON: usize = 0x898;
+pub const HAS_LAST_SEASON: usize = 0x898;
 
 /// The sums the finance screen's columns are made of (FINANZUEBERSICHT.md
 /// §3.1).
@@ -589,7 +589,7 @@ pub fn this_week(team: &Team, manager: &Manager) -> [i64; SLOTS] {
 /// (the club object's +0x5f8).
 const SEASON_BLOCK: usize = 0x210;
 const SEASON_BLOCK_LEN: usize = 0x3e8;
-const LAST_SEASON_BLOCK: usize = 0x4b0;
+pub const LAST_SEASON_BLOCK: usize = 0x4b0;
 /// The kept accounts' field the copy overwrites with the season plan's
 /// other costs and the departments (club +0x6a8, `FUN_006743db` on the
 /// plan).
@@ -605,22 +605,29 @@ const PLAN_OTHER_COSTS: [usize; 5] = [0x90, 0x98, 0xa0, 0xe8, 0x8c];
 /// for, the talks left unticked signed by
 /// [`crate::settlement::sign_left_talks`].
 pub fn keep_last_season(records: &mut Records) {
-    let second = records.globals.seasons() > 1;
     for n in 0..usize::from(records.globals.humans()) {
-        let Some(slot) = records.human_slot(n) else { continue };
-        let (country, number) = (records.managers[slot].country(), records.managers[slot].team());
-        let Some(team) = records.team(country, number) else { continue };
-        let block = team.bytes()[at(SEASON_BLOCK) - TEAM_BASE..at(SEASON_BLOCK) - TEAM_BASE + SEASON_BLOCK_LEN].to_vec();
-        let plan = Accounts::plan(team);
-        let other = PLAN_OTHER_COSTS.iter().fold(0i32, |s, &f| s.wrapping_add(plan.i32_(f))).wrapping_add(departments(team));
-        let Some(extra) = records.extras.get_mut(slot) else { continue };
-        for (k, &b) in block.iter().enumerate() {
-            extra.put::<u8>(LAST_SEASON_BLOCK + k, b);
+        if let Some(slot) = records.human_slot(n) {
+            keep_last_season_of(records, slot);
         }
-        extra.put::<i32>(LAST_OTHER_COSTS, other);
-        if second {
-            extra.put::<i16>(HAS_LAST_SEASON, 1);
-        }
+    }
+}
+
+/// The same for the club of the manager in `slot`, as his season start
+/// keeps it ([`crate::settlement::start_human_season`]).
+pub fn keep_last_season_of(records: &mut Records, slot: usize) {
+    let second = records.globals.seasons() > 1;
+    let Some(manager) = records.managers.get(slot) else { return };
+    let Some(team) = records.team(manager.country(), manager.team()) else { return };
+    let block = team.bytes()[at(SEASON_BLOCK) - TEAM_BASE..at(SEASON_BLOCK) - TEAM_BASE + SEASON_BLOCK_LEN].to_vec();
+    let plan = Accounts::plan(team);
+    let other = PLAN_OTHER_COSTS.iter().fold(0i32, |s, &f| s.wrapping_add(plan.i32_(f))).wrapping_add(departments(team));
+    let Some(extra) = records.extras.get_mut(slot) else { return };
+    for (k, &b) in block.iter().enumerate() {
+        extra.put::<u8>(LAST_SEASON_BLOCK + k, b);
+    }
+    extra.put::<i32>(LAST_OTHER_COSTS, other);
+    if second {
+        extra.put::<i16>(HAS_LAST_SEASON, 1);
     }
 }
 

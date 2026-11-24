@@ -150,6 +150,12 @@ pub fn watched(records: &Records, slot: usize) -> Vec<u16> {
         .collect()
 }
 
+/// How many players a human club's watch list counts (its first word,
+/// `FUN_0069904c`'s copy read by `FUN_00418915`).
+pub fn watch_count(records: &Records, slot: usize) -> i16 {
+    records.block(&watch_name(slot)).map_or(0, |b| word(b, 0))
+}
+
 /// What putting a player on the watch list came to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Watch {
