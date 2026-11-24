@@ -222,7 +222,7 @@ pub fn left_club(records: &mut Records, slot: usize, reason: u8) {
 /// (`FUN_00677d72`): a club of a followed country (not the list's end,
 /// `;`) in one of its leagues, placed below the league's size less its
 /// relegations (the league's G+0 and G+0x20).
-fn going_down(records: &Records, club: (u8, u16)) -> bool {
+pub(crate) fn going_down(records: &Records, club: (u8, u16)) -> bool {
     const NO_COUNTRY: u8 = b';';
     let Some(team) = records.team(club.0.into(), club.1) else { return false };
     let (country, level) = (team.country(), team.level());

@@ -181,6 +181,13 @@ pub enum Fill {
     /// Its `%s` the club's president, first and last name from the name
     /// pool (`FUN_0069b558`'s "%s %s" over the team's +0x8f0 and +0x8f2).
     President,
+    /// `%1` the leader of the club's opposition, first and last name
+    /// from the name pool (`FUN_0069b6e7`'s "%s %s" over the team's
+    /// +0x8f8 and +0x8fa, through `FUN_00610071`).
+    Opposition,
+    /// `%1` the club's president and `%2` its opposition's leader
+    /// (`FUN_00610071` with `FUN_0069b558` and `FUN_0069b6e7`).
+    PresidentAndOpposition,
     /// Its `%d` a number alone (`sprintf`, as `FUN_005f6eaf` tells the
     /// shirts thrown away).
     Number(i32),
@@ -234,6 +241,16 @@ pub fn president(records: &Records, (country, number): (u16, u16)) -> String {
     })
 }
 const PRESIDENT_NAMES: usize = 0x8f0;
+
+/// The leader of the club's opposition by name (`FUN_0069b6e7`): his
+/// first and last name's places in the name pool at the team's +0x8f8
+/// and +0x8fa.
+pub fn opposition(records: &Records, (country, number): (u16, u16)) -> String {
+    records.team(country, number).map_or(String::new(), |t| {
+        format!("{} {}", records.name(t.get::<u16>(OPPOSITION_NAMES)), records.name(t.get::<u16>(OPPOSITION_NAMES + 2)))
+    })
+}
+const OPPOSITION_NAMES: usize = 0x8f8;
 
 /// An event ready for its window, its text filled in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -370,6 +387,10 @@ pub fn make(
             body.replacen("%c", &char::from(b'A'.wrapping_add(stand)).to_string(), 1).replacen("%s", saq(reason), 1)
         }
         Fill::President => body.replacen("%s", &president(records, posted.club), 1),
+        Fill::Opposition => numbered(body, &[opposition(records, posted.club)]),
+        Fill::PresidentAndOpposition => {
+            numbered(body, &[president(records, posted.club), opposition(records, posted.club)])
+        }
         Fill::Number(n) => body.replacen("%d", &n.to_string(), 1),
     };
     // The second part of the two-part events (`DAT_00a2f8f4`).

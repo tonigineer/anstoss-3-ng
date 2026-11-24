@@ -257,6 +257,55 @@ const BIRTHDAY_AT: usize = 0x8f4;
 const BIRTHDAY_TEXT: u16 = 0x750;
 const PRESIDENT_EVENT: u16 = 99;
 
+/// The board's family (16, `FUN_00610192`): one of eleven alike, drawn
+/// once; met lately (its code + 21000) it is the day's none, else it
+/// takes the day, told or not.
+const BOARDROOM_FAMILY: u16 = 16;
+const BOARDROOM: [(u32, u16); 11] =
+    [(1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6), (1, 7), (1, 8), (1, 9), (1, 10), (1, 11)];
+const BOARDROOM_MET: i32 = 21_000;
+/// The opposition's liking of him (the object's +0xa2, the record's
+/// +0x198; `FUN_006c6149`, moved by `FUN_006c6158` through
+/// `FUN_00418597`, held to 0..100) and five it moves by.
+const OPPOSITION_LIKING_AT: usize = 0x198;
+const OPPOSITION_MOVE: i16 = 5;
+/// The opposition's strength (club +0xfc, the team's +0x871), 0 to 6
+/// (`FUN_006c6221`).
+const OPPOSITION_AT: usize = 0x871;
+const OPPOSITION_MOST: u8 = 6;
+/// Before the annual meeting the opposition blames the board for its
+/// mismanagement, the club's money under minus three million (0x718,
+/// `DAT_00a3b308`), or for its failure, the club four places or more
+/// short of its season's goal (0x719).
+const MISMANAGEMENT_UNDER: i64 = -3_000_000;
+const MISMANAGEMENT_TEXT: u16 = 0x718;
+const FAILURE_SHORT_FROM: i32 = 4;
+const FAILURE_TEXT: u16 = 0x719;
+/// The opposition's leader against him (0x71a: short of the goal, the
+/// board's confidence not under the opposition's liking) or for him
+/// (0x71b: not short, the confidence under it), the liking five down or
+/// up.
+const AGAINST_TEXT: u16 = 0x71a;
+const FOR_TEXT: u16 = 0x71b;
+/// The president and the opposition's leader in a television duel, the
+/// leader the winner (0x71c, `FUN_00610071`): the opposition one
+/// stronger.
+const DUEL_TEXT: u16 = 0x71c;
+/// The chairman stands by him (0x71d): confidence from 81 and the club
+/// short of its goal; five onto the confidence (`FUN_0041857b`).
+const BACKING_FROM: i32 = 0x51;
+const BACKING_GAIN: i32 = 5;
+const BACKING_TEXT: u16 = 0x71d;
+/// He took the opposition's leader for the car park's man (0x71e): an
+/// opposition under three strong; its liking five down.
+const KEYS_UNDER: u8 = 3;
+const KEYS_TEXT: u16 = 0x71e;
+/// Fans call on the opposition's leader to save the club (0x71f): an
+/// opposition five strong or more, the club in its league's relegation
+/// places (`FUN_00677d72`).
+const PROTEST_FROM: u8 = 5;
+const PROTEST_TEXT: u16 = 0x71f;
+
 /// One human club's own news of the day (`FUN_005ef842`'s second part):
 /// for the club's human manager, if it has one. `today` is the day counter,
 /// `league` the goal classes his board weighs the club by, `planned`
@@ -264,9 +313,9 @@ const PRESIDENT_EVENT: u16 = 99;
 /// events lately met. What it tells
 /// goes to `posted`; the family drawn last is handed back, 0 for none or
 /// for a day ended before the draw. Of the families' happenings the
-/// trainer's ([`trainer`]), the fans' ([`fans`]) and the ground's
-/// ([`ground`]) are built; the others take their draw of the day all the
-/// same.
+/// trainer's ([`trainer`]), the fans' ([`fans`]), the ground's
+/// ([`ground`]) and the board's ([`boardroom`]) are built; the others
+/// take their draw of the day all the same.
 pub fn day(
     records: &mut Records,
     club: (u16, u16),
@@ -300,8 +349,94 @@ pub fn day(
         fans(records, club, recent, posted, random);
     } else if family == GROUND_FAMILY {
         ground(records, club, posted, random);
+    } else if family == BOARDROOM_FAMILY {
+        boardroom(records, (slot, club), league, recent, posted, random);
     }
     family
+}
+
+/// The board's family (16, `FUN_00610192`): a happening drawn once; one
+/// met lately draws nothing more, one not met has its turn
+/// ([`boardroom_happening`]) and goes among the recent ones when it
+/// told. Whether one had its turn.
+pub fn boardroom(
+    records: &mut Records,
+    (slot, club): (usize, (u16, u16)),
+    league: &LeagueTables,
+    recent: &mut Vec<i32>,
+    posted: &mut Vec<Posted>,
+    random: &mut Random,
+) -> bool {
+    let code = crate::news::weighed_within(&BOARDROOM, 0, random);
+    if code == 0 {
+        return false;
+    }
+    let key = i32::from(code) + BOARDROOM_MET;
+    if recent.contains(&key) {
+        return false;
+    }
+    if boardroom_happening(records, (slot, club), league, code, posted) {
+        crate::news::add_recent(recent, key);
+    }
+    true
+}
+
+/// One of the board's happenings by its code (`FUN_00610207`), told
+/// under 0x5f over the club's money (`FUN_00621eac`), the places it is
+/// short of its goal (`FUN_00775f0a`), the board's confidence
+/// (`FUN_007701b2`) against the opposition's liking and the relegation
+/// places (`FUN_00677d72`); whether it told. 9 to 11 tell nothing but
+/// count as told. No happening draws.
+fn boardroom_happening(
+    records: &mut Records,
+    (slot, club): (usize, (u16, u16)),
+    league: &LeagueTables,
+    code: u16,
+    posted: &mut Vec<Posted>,
+) -> bool {
+    let Some(team) = records.team(club.0, club.1) else { return false };
+    let money = crate::finances::figure(team, records.globals.fund_prices());
+    let short = crate::league::goal_missing(records, league, team);
+    let strength = team.get::<u8>(OPPOSITION_AT);
+    let confidence = crate::stock::confidence(records, slot);
+    let liking = records.managers[slot].get::<i16>(OPPOSITION_LIKING_AT);
+    let against = confidence - i32::from(liking);
+    let going_down = crate::career::going_down(records, (club.0 as u8, club.1));
+    let like = |records: &mut Records, by: i16| {
+        records.managers[slot].put::<i16>(OPPOSITION_LIKING_AT, liking.wrapping_add(by).clamp(0, 100));
+    };
+    let (text, fill) = match code {
+        1 if money < MISMANAGEMENT_UNDER => (MISMANAGEMENT_TEXT, Fill::Plain),
+        2 if short >= FAILURE_SHORT_FROM => (FAILURE_TEXT, Fill::Plain),
+        3 if short >= 1 && against >= 0 => {
+            like(records, -OPPOSITION_MOVE);
+            (AGAINST_TEXT, Fill::Plain)
+        }
+        4 if short < 1 && against < 0 => {
+            like(records, OPPOSITION_MOVE);
+            (FOR_TEXT, Fill::Plain)
+        }
+        5 => {
+            if let Some(team) = records.team_mut(club.0, club.1) {
+                team.put::<u8>(OPPOSITION_AT, strength.saturating_add(1).min(OPPOSITION_MOST));
+            }
+            (DUEL_TEXT, Fill::PresidentAndOpposition)
+        }
+        6 if confidence >= BACKING_FROM && short >= 1 => {
+            let m = &mut records.managers[slot];
+            m.set_confidence((i32::from(m.confidence()) + BACKING_GAIN).clamp(0, 100) as i16);
+            (BACKING_TEXT, Fill::Plain)
+        }
+        7 if strength < KEYS_UNDER => {
+            like(records, -OPPOSITION_MOVE);
+            (KEYS_TEXT, Fill::Plain)
+        }
+        8 if strength >= PROTEST_FROM && going_down => (PROTEST_TEXT, Fill::Opposition),
+        9..=11 => return true,
+        _ => return false,
+    };
+    posted.push(Posted { club, code: BOARD_EVENT, text, fill });
+    true
 }
 
 /// The trainer's family (5, `FUN_005f4bab`): a happening drawn, and
@@ -1118,5 +1253,87 @@ mod tests {
         let president = crate::event_text::president(&r, club);
         let shown = crate::event_text::make(&r, &texts, &|id| format!("<{id}>"), &[], &posted[0]).text;
         assert!(president.trim().len() > 2 && shown.contains(&format!("Chef {president} ein")), "{shown}");
+    }
+
+    /// A's human manager on the board's family (cumulative 1751 to 1760
+    /// of ten thousand): the duel told with both names and the opposition
+    /// one stronger, met lately the day's none with nothing drawn past
+    /// the code; the car keys while it is weak, the liking five down; the
+    /// three that tell nothing counted as told; the protest only in the
+    /// relegation places.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_board_family_sets_the_opposition_on_him() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut r = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let league = LeagueTables::load(&a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap();
+        let texts = a3_files::saq::EventTexts::load(&dir).unwrap();
+        let (hc, hn) = crate::statistics::human_clubs(&r)[0];
+        let club = (u16::from(hc), hn as u16);
+        let slot = usize::from(r.team(club.0, club.1).unwrap().humans()[1]) - 1;
+        let today = i32::from(r.globals.day());
+        r.managers[slot].set_confidence(100);
+        r.globals.put::<u16>(0xb5cbdc, 8);
+        let seed = |keep: &dyn Fn(&mut Random) -> bool| (0..400_000u64).find(|&s| keep(&mut Random::new(s))).unwrap();
+        let board_day = |random: &mut Random| random.below(100) >= 50 && (1751..1761).contains(&random.below(FAMILIES_CAP));
+        let strength = |r: &Records| r.team(club.0, club.1).unwrap().get::<u8>(OPPOSITION_AT);
+        let mut recent = Vec::new();
+
+        r.team_mut(club.0, club.1).unwrap().put::<u8>(OPPOSITION_AT, 5);
+        let s = seed(&|random| board_day(random) && random.below(11) == 4);
+        let mut posted = Vec::new();
+        assert_eq!(day(&mut r, club, today, (&league, false), &mut recent, &mut posted, &mut Random::new(s)), BOARDROOM_FAMILY);
+        assert_eq!(posted, [Posted { club, code: BOARD_EVENT, text: DUEL_TEXT, fill: Fill::PresidentAndOpposition }]);
+        assert_eq!(strength(&r), 6);
+        assert_eq!(recent, [21_005]);
+        let (president, leader) = (crate::event_text::president(&r, club), crate::event_text::opposition(&r, club));
+        let shown = crate::event_text::make(&r, &texts, &|id| format!("<{id}>"), &[], &posted[0]).text;
+        assert!(leader.trim().len() > 2 && shown.contains(&format!("Chef {president} und {leader}, der Chef")), "{shown}");
+        assert!(shown.contains(&format!("{leader} geht dabei")), "{shown}");
+
+        let mut random = Random::new(s);
+        let mut posted = Vec::new();
+        day(&mut r, club, today, (&league, false), &mut recent, &mut posted, &mut random);
+        let mut expected = Random::new(s);
+        assert!(board_day(&mut expected) && expected.below(11) == 4);
+        assert!(random == expected, "one draw, met lately: nothing past it");
+        assert!(posted.is_empty());
+        assert_eq!(strength(&r), 6, "held to six");
+
+        // The car keys: only while the opposition is under three strong.
+        let s = seed(&|random| board_day(random) && random.below(11) == 6);
+        r.managers[slot].put::<i16>(OPPOSITION_LIKING_AT, 50);
+        let mut posted = Vec::new();
+        day(&mut r, club, today, (&league, false), &mut Vec::new(), &mut posted, &mut Random::new(s));
+        assert!(posted.is_empty());
+        r.team_mut(club.0, club.1).unwrap().put::<u8>(OPPOSITION_AT, 2);
+        let mut recent = Vec::new();
+        day(&mut r, club, today, (&league, false), &mut recent, &mut posted, &mut Random::new(s));
+        assert_eq!(posted, [Posted::plain(club, BOARD_EVENT, KEYS_TEXT)]);
+        assert_eq!(r.managers[slot].get::<i16>(OPPOSITION_LIKING_AT), 45);
+        assert_eq!(recent, [21_007]);
+
+        // The three silent ones count as told.
+        let s = seed(&|random| board_day(random) && random.below(11) == 9);
+        let mut posted = Vec::new();
+        let mut recent = Vec::new();
+        day(&mut r, club, today, (&league, false), &mut recent, &mut posted, &mut Random::new(s));
+        assert!(posted.is_empty());
+        assert_eq!(recent, [21_010]);
+
+        // The protest: five strong and in the relegation places.
+        r.team_mut(club.0, club.1).unwrap().put::<u8>(OPPOSITION_AT, 5);
+        let s = seed(&|random| board_day(random) && random.below(11) == 7);
+        let mut posted = Vec::new();
+        day(&mut r, club, today, (&league, false), &mut Vec::new(), &mut posted, &mut Random::new(s));
+        if crate::career::going_down(&r, (hc, club.1)) {
+            assert_eq!(posted, [Posted { club, code: BOARD_EVENT, text: PROTEST_TEXT, fill: Fill::Opposition }]);
+            let shown = crate::event_text::make(&r, &texts, &|id| format!("<{id}>"), &[], &posted[0]).text;
+            assert!(shown.contains(&format!("\"{leader} - rette")), "{shown}");
+        } else {
+            assert!(posted.is_empty(), "not going down");
+        }
     }
 }
