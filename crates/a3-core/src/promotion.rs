@@ -64,7 +64,11 @@
 //! relegation round of its bottom four with four clubs drawn from
 //! below. Without the records — 0x18 in a season without its set-up,
 //! 0x3b without a closed league of twelve places — both fall back to
-//! the plain rule.
+//! the plain rule. England, as the main country only, lays on any of
+//! its lower leagues' last matchdays a knock-out record for each of the
+//! three (`FUN_006d656c`): the third against the sixth and the fourth
+//! against the fifth, in the fourth league the fourth against the
+//! seventh and the fifth against the sixth, the final left free.
 //!
 //! Left out: Germany's rules before 2000 (`FUN_006915f1`); what the
 //! booked moves set off besides — the news (`FUN_006143d2`); the
@@ -877,9 +881,8 @@ fn set_up_final_round(records: &mut Records, country: u16, random: &mut Random) 
 /// Country 0x18's play-off set-up on its own: seven clubs drawn from
 /// those who may come up (`FUN_00680706`, `FUN_00675630`), the riser
 /// into the country block's +0x256 and the six with the first league's
-/// sixteenth and seventeenth places into the two group records. England's
-/// set-up (`FUN_006d656c`) is not ported; its rule draws plain without
-/// records. The day's dialog word the
+/// sixteenth and seventeenth places into the two group records. The day's
+/// dialog word the
 /// original clears beside it (`DAT_00a3b4e6`) belongs to the relegation
 /// dialog the replica has not.
 pub fn set_up_play_off_groups(records: &mut Records, country: u16, random: &mut Random) {
@@ -908,8 +911,10 @@ pub fn set_up_play_off_groups(records: &mut Records, country: u16, random: &mut 
 /// played country's first): on the day whose entry on the league's
 /// calendar row (`FUN_00698f51`) is the league's last matchday
 /// (`FUN_00692a30`'s word at +2), the country's play-offs stand up. Of
-/// `FUN_006d645f`'s three countries 0x18's and 0x3b's are
-/// ([`set_up_play_off_groups`], [`set_up_final_round`]); England's is not.
+/// `FUN_006d645f`'s three countries 0x18 and 0x3b ask it of any of their
+/// leagues ([`set_up_play_off_groups`], [`set_up_final_round`]), England
+/// of its lower ones only (`FUN_0062e8bc`), which never meets it as a
+/// further country ([`set_up_england`]).
 pub fn set_up(records: &mut Records, calendar: &Calendar, day: usize, random: &mut Random) {
     let main = u16::try_from(records.globals.main_country()).unwrap_or(0);
     let mut countries: Vec<(u16, usize)> =
@@ -918,7 +923,7 @@ pub fn set_up(records: &mut Records, calendar: &Calendar, day: usize, random: &m
     let more = usize::try_from(records.globals.more_count()).unwrap_or(0).min(further.len());
     countries.extend(further[..more].iter().filter_map(|&c| u16::try_from(c).ok()).map(|c| (c, 0)));
     for (country, level) in countries {
-        if country != GROUPS && country != FINAL_ROUND {
+        if country != GROUPS && country != FINAL_ROUND && (country != ENGLAND || level == 0) {
             continue;
         }
         let (Some(row), Some(league)) = (calendar.row(country, level), League::of(records, country, level as u8)) else {
@@ -929,14 +934,76 @@ pub fn set_up(records: &mut Records, calendar: &Calendar, day: usize, random: &m
         }
         match country {
             GROUPS => set_up_play_off_groups(records, country, random),
+            ENGLAND => set_up_england(records),
             _ => set_up_final_round(records, country, random),
         }
     }
 }
 
-/// Country 0x10's four leagues as the main country (`FUN_006af8fd`). A
-/// season the replica played has no play-offs yet: their best placed then
-/// goes up as the winner, the next as the loser.
+/// Country 0x10's play-off record for a lower league as `FUN_006d656c`
+/// lays it on the cleared record: the country and the level, a knock-out
+/// (+8 one), the words at +0x2e to +0x34 at 2, 1, 0 and 2 as the original
+/// sets them (no reader in the replica yet), and the two semi-finals from
+/// the league's closed table (`FUN_00692045`, `FUN_007293ea`), each side
+/// the country's byte and the club's word, the home side first: the third
+/// against the sixth and the fourth against the fifth, in the fourth
+/// league (`level` 3) the fourth against the seventh and the fifth
+/// against the sixth. The final, the third tie, stays free.
+fn lay_england_record(block: &mut [u8], rec: usize, level: i16, table: &[i16]) {
+    clear_play_off(block, rec);
+    let b = &mut block[rec..rec + PLAYOFF];
+    let put = |b: &mut [u8], at: usize, v: i16| b[at..at + 2].copy_from_slice(&v.to_le_bytes());
+    put(b, 0, ENGLAND as i16);
+    put(b, PLAYOFF_LEVEL, level);
+    b[PLAYOFF_KNOCKOUT..PLAYOFF_KNOCKOUT + 4].copy_from_slice(&1i32.to_le_bytes());
+    for (at, v) in [(0x2e, 2), (0x30, 1), (0x32, 0), (0x34, 2)] {
+        put(b, at, v);
+    }
+    let place = |p: usize| table.get(p).copied().unwrap_or(0);
+    let semis = if level == 3 { [(3, 6), (4, 5)] } else { [(2, 5), (3, 4)] };
+    for (k, (home, away)) in semis.into_iter().enumerate() {
+        let tie = PLAYOFF_PAIRINGS + k * crate::opponent::PAIRING;
+        b[tie] = ENGLAND as u8;
+        put(b, tie + 2, place(home));
+        b[tie + 4] = ENGLAND as u8;
+        put(b, tie + 6, place(away));
+    }
+}
+
+/// The three records `FUN_006d8ea5` adds for 0x10, its second, third and
+/// fourth league's, each by `FUN_006d8658` with `FUN_006d656c`: none past
+/// the tenth, the record at the block's count and the count on.
+fn lay_england_records(block: &mut [u8], tables: &[Vec<i16>; 3]) {
+    for (level, table) in (1..=3i16).zip(tables) {
+        let count = i16::from_le_bytes([block[PLAYOFF_COUNT], block[PLAYOFF_COUNT + 1]]);
+        if count >= 10 {
+            break;
+        }
+        let rec = usize::try_from(count).unwrap_or(0) * PLAYOFF;
+        lay_england_record(block, rec, level, table);
+        block[PLAYOFF_COUNT..PLAYOFF_COUNT + 2].copy_from_slice(&(count + 1).to_le_bytes());
+    }
+}
+
+/// England's play-off set-up as the main country: its three lower
+/// leagues' knock-out records from their closed tables. Each of those
+/// leagues' last matchdays brings one, a day they share three. The
+/// original then has the semi-finals' four clubs of each note their
+/// next matches (`FUN_006d8b15`'s `FUN_006d6f9f`, `FUN_006d649f`), as
+/// the day's end does for every club after the set-up.
+fn set_up_england(records: &mut Records) {
+    let tables = [1u8, 2, 3].map(|level| {
+        closed(records, ENGLAND, level).map(|c| c.rows.iter().map(|r| r.team).collect()).unwrap_or_default()
+    });
+    if let Some(block) = records.block_mut(PLAYOFFS) {
+        lay_england_records(block, &tables);
+    }
+}
+
+/// Country 0x10's four leagues as the main country (`FUN_006af8fd`). The
+/// replica plays no relegation days yet, so a final stands free (both
+/// sides the same) or its record is missing: the league's best placed
+/// beyond the risers then goes up as the winner, the next as the loser.
 fn england(records: &Records, moves: &mut Moves, order_of: &mut Orders) -> Option<[Vec<i16>; 4]> {
     let mut leagues = Vec::new();
     for level in 0..4 {
@@ -944,7 +1011,8 @@ fn england(records: &Records, moves: &mut Moves, order_of: &mut Orders) -> Optio
     }
     let leagues: [Standing; 4] = leagues.try_into().ok()?;
     let finals = [1u8, 2, 3].map(|level| {
-        records.block(PLAYOFFS).and_then(|b| playoff_final(b, ENGLAND, level)).unwrap_or_else(|| {
+        let played = records.block(PLAYOFFS).and_then(|b| playoff_final(b, ENGLAND, level));
+        played.filter(|(winner, loser)| winner != loser).unwrap_or_else(|| {
             let first = if level == 3 { 3 } else { 2 };
             let club = |k: usize| leagues[usize::from(level)].clubs.get(k).map_or(0, |c| c.0);
             (club(first), club(first + 1))
@@ -2009,6 +2077,43 @@ mod tests {
         let count = |at: usize| i16::from_le_bytes([block[at], block[at + 1]]);
         assert_eq!(count(PLAYOFF_COUNT), 4);
         assert_eq!(count(2 * PLAYOFF + 2), 0, "the second pair stands behind the first");
+    }
+
+    /// England's set-up (`FUN_006d8ea5` for 0x10, three times
+    /// `FUN_006d8658` with `FUN_006d656c`): a knock-out record for each
+    /// lower league, the third against the sixth and the fourth against
+    /// the fifth, the fourth league's fourth against its seventh and
+    /// fifth against its sixth, the final free and read as unplayed; a
+    /// second set-up stops at the tenth record.
+    #[test]
+    fn england_lays_its_three_knock_out_records() {
+        let mut block = vec![0u8; PLAYOFF_COUNT + 2];
+        let tables = [1i16, 2, 3].map(|level| (0..24).map(|p| level * 100 + p).collect::<Vec<i16>>());
+        lay_england_records(&mut block, &tables);
+        let word = |at: usize| i16::from_le_bytes([block[at], block[at + 1]]);
+        assert_eq!(word(PLAYOFF_COUNT), 3);
+        for (k, level) in [1i16, 2, 3].into_iter().enumerate() {
+            let rec = k * PLAYOFF;
+            assert_eq!((word(rec), word(rec + 2), word(rec + 4)), (0x10, level, 0));
+            assert_eq!(&block[rec + 8..rec + 0xc], &[1, 0, 0, 0], "a knock-out");
+            assert_eq!([0x2e, 0x30, 0x32, 0x34].map(|at| word(rec + at)), [2, 1, 0, 2]);
+            let first = if level == 3 { 3 } else { 2 };
+            let semis = [(first, first + 3), (first + 1, first + 2)];
+            for (t, (home, away)) in semis.into_iter().enumerate() {
+                let tie = rec + 0x36 + t * 0xe;
+                assert_eq!((block[tie], word(tie + 2)), (0x10, level * 100 + home), "level {level} tie {t} home");
+                assert_eq!((block[tie + 4], word(tie + 6)), (0x10, level * 100 + away), "level {level} tie {t} away");
+            }
+            assert!(block[rec + 0x52..rec + 0x60].iter().all(|&b| b == 0), "the final stands free");
+            assert!(block[rec + 0xd0..rec + PLAYOFF].iter().all(|&b| b == 0xff));
+            assert_eq!(playoff_final(&block, ENGLAND, level as u8), Some((0, 0)), "read as both sides the same");
+        }
+        for _ in 0..3 {
+            lay_england_records(&mut block, &tables);
+        }
+        let word = |at: usize| i16::from_le_bytes([block[at], block[at + 1]]);
+        assert_eq!(word(PLAYOFF_COUNT), 10, "none past the tenth");
+        assert_eq!(word(9 * PLAYOFF + 2), 1);
     }
 
     /// Country 0x10's four leagues as the main country (`FUN_006af8fd`):
