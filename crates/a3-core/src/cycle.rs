@@ -2228,12 +2228,13 @@ impl Cycle {
         }
         // The day's last loop: the loan talks leave the list and a loan no
         // human bids for goes to its computer club at once (`FUN_00682814`,
-        // `FUN_0070d5ef`); the bargaining with a human bidder (0x9b) is not
-        // built. A human club out of a talk is told why at once (message
-        // 0x11f).
+        // `FUN_0070d5ef`); against a human bidder the computer ones bid in
+        // rounds, his own turn (0x9b) not built. A human club out of a talk
+        // is told why at once (message 0x11f).
         let mut told = Vec::new();
         if let Ok(day) = i16::try_from(season.day) {
-            crate::transfers::loan_day(records, &mut season.random, day, &mut told);
+            let rules = &self.data.rules;
+            crate::transfers::loan_day(records, &mut season.random, (&rules.contract, &rules.value), day, &mut told);
         }
         drop(guard);
         self.purchase_talks(&mut told)?;

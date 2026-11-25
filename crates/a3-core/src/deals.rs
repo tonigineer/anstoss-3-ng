@@ -1090,7 +1090,9 @@ mod tests {
         let (mut ours, theirs) = (load("A.an3"), load("SeasonEnd364.an3"));
         const MAN: u16 = 3272;
         const UNION: (u8, i16) = (14, 84);
-        let talks = crate::transfers::loan_day(&mut ours, &mut Random::new(1), 65, &mut Vec::new());
+        let rules = crate::season::Rules::load(&a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap();
+        let tables = (&rules.contract, &rules.value);
+        let talks = crate::transfers::loan_day(&mut ours, &mut Random::new(1), tables, 65, &mut Vec::new());
         assert_eq!(talks.iter().find(|t| t.player == MAN).and_then(|t| t.winner), Some((14, 13)));
         let entry = |r: &Records| read(r).into_iter().find(|d| d.player() == MAN && d.loan()).map(|d| d.bytes);
         assert_eq!(entry(&ours), entry(&theirs));

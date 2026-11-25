@@ -853,14 +853,17 @@ pub fn after_poaching(
 pub const POACHED: u8 = 3;
 
 /// A loan talk on its day: the player, the lending club, the clubs still
-/// bidding, in the appointment's order, and, when none of them has a
-/// human manager, the computer club that gets him.
+/// bidding, in the appointment's order, the computer club that gets him,
+/// and the frames as the talk left them: the lender's (`0x1c5bf60`) and
+/// each bidder's, in the bidders' order.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct LoanTalk {
     pub player: u16,
     pub lender: Side,
     pub bidders: Vec<Side>,
     pub winner: Option<Side>,
+    pub asking: Asking,
+    pub offers: Vec<Asking>,
 }
 
 /// Who gets a loan no human bids for (`FUN_00682814`): of the bidders
@@ -868,13 +871,7 @@ pub struct LoanTalk {
 /// the appointment (+0x11 + 6k), the first on a tie. He moves on the
 /// contract he holds ([`crate::deals::lend`]); a human lender's news
 /// (`FUN_00681a52`) is not built.
-fn loan_winner(records: &Records, t: &Appointment, bidders: &[Side]) -> Option<Side> {
-    let human = |&(country, number): &Side| {
-        records.team(u16::from(country), number as u16).is_some_and(|team| team.human() != 0)
-    };
-    if bidders.iter().any(human) {
-        return None;
-    }
+fn loan_winner(t: &Appointment, bidders: &[Side]) -> Option<Side> {
     let mut best: Option<(u8, Side)> = None;
     for (k, &club) in t.clubs.iter().enumerate().skip(1) {
         let weight = t.weights.get(k).copied().unwrap_or(0);
@@ -912,12 +909,16 @@ const FULL_SQUAD: u16 = 34;
 /// `FUN_0076851f`), and with nobody left (asm 0x681e64) nothing more
 /// happens. A computer club that wins the loan takes him at once, on the
 /// listing's fee E+0x10, option E+0x14 and kind E+0xc (`FUN_0070d5ef`).
-/// Past day 216 the original counts the squad with next season's
-/// comings and goings (`FUN_0070ffef`), not ported: the squad as it
-/// stands.
+/// Each club in the talk has its frame ([`club_asking`] for a loan), the
+/// lender's first. With a human manager among the bidders the computer
+/// ones bid against him in rounds ([`loan_rounds`]) and the last the
+/// player took lends him on its terms. Past day 216 the original counts
+/// the squad with next season's comings and goings (`FUN_0070ffef`), not
+/// ported: the squad as it stands.
 pub fn loan_day(
     records: &mut Records,
     random: &mut crate::random::Random,
+    tables: (&crate::contract::ContractTables, &crate::value::ValueTables),
     day: i16,
     told: &mut Vec<Dropout>,
 ) -> Vec<LoanTalk> {
@@ -936,10 +937,12 @@ pub fn loan_day(
         if !with_lender {
             continue;
         }
+        let Some(asking) = club_asking(records, random, tables, &t, 0, 0, day, true) else { continue };
         let prices = records.globals.fund_prices();
         let agreed = records.agreed();
         let mut bidders = Vec::new();
-        for &club in t.clubs.iter().filter(|&&c| c != lender) {
+        let mut offers = Vec::new();
+        for (k, &club) in t.clubs.iter().enumerate().filter(|&(_, &c)| c != lender) {
             let Some(team) = records.team(u16::from(club.0), club.1 as u16) else { continue };
             let investable = crate::finances::Balance::of(team, prices, &agreed).investable();
             let squad_full = team.player_count() >= FULL_SQUAD;
@@ -951,30 +954,92 @@ pub fn loan_day(
                         squad_full: investable >= i64::from(listing.fee as u32),
                     });
                 }
-            } else {
+            } else if let Some(offer) = club_asking(records, random, tables, &t, k, 0, day, true) {
                 bidders.push(club);
+                offers.push(offer);
             }
         }
-        if !bidders.is_empty() {
-            let winner = loan_winner(records, &t, &bidders);
-            if let Some(borrower) = winner {
-                let held = terms(records, t.player);
-                crate::deals::lend(
-                    records,
-                    random,
-                    t.player,
-                    lender,
-                    borrower,
-                    listing.fee as u32,
-                    listing.option,
-                    &held,
-                    listing.kind,
-                );
-            }
-            talks.push(LoanTalk { player: t.player, lender, bidders, winner });
+        if bidders.is_empty() {
+            continue;
         }
+        let mut talk = LoanTalk { player: t.player, lender, bidders, winner: None, asking, offers };
+        let won = if talk.offers.iter().all(|f| f.manager == 0) {
+            loan_winner(&t, &talk.bidders).map(|club| (club, terms(records, t.player)))
+        } else {
+            loan_rounds(records, random, tables, &mut talk).map(|k| (talk.bidders[k], talk.offers[k].terms))
+        };
+        if let Some((borrower, terms)) = won {
+            crate::deals::lend(
+                records,
+                random,
+                t.player,
+                lender,
+                borrower,
+                listing.fee as u32,
+                listing.option,
+                &terms,
+                listing.kind,
+            );
+            talk.winner = Some(borrower);
+        }
+        talks.push(talk);
     }
     talks
+}
+
+/// The share a loan talk opens on (`DAT_01c5c254`, asm 0x681c49).
+const LOAN_SHARE: i32 = 100;
+
+/// A loan talk's rounds with a human bidder (`FUN_00681ae6` asm
+/// 0x681ecd–0x682120): pass after pass over the bidders still in, a
+/// computer club bidding by `FUN_00682386` — [`bid_until_taken`] with
+/// raises by its own league level (slot +0x27), never to a signing fee,
+/// against the best worth so far (1 at first) — and a human one only told
+/// of the round (`FUN_0068221a`, message 0x9b, not built), staying in on
+/// his opening offer. After each bidder, from the second pass on or at
+/// the last bidder, fewer than two in ends the rounds; so does no
+/// computer bidder left in, where the original would wait on the humans.
+/// The bidder whose terms the player took last (`DAT_01c5c1ec`, by index
+/// into the offers) gets him, on its frame's terms as they stand — raised
+/// on past what it would pay when it went out later (asm 0x6821a4);
+/// telling the humans (`FUN_00682592`, message 0x9b code 6) is not built. The original counts the appointment's
+/// clubs (`DAT_01c5bf5c`), past a dropped bidder into frames a former
+/// talk left: the frames filled here.
+fn loan_rounds(
+    records: &Records,
+    random: &mut crate::random::Random,
+    tables: (&crate::contract::ContractTables, &crate::value::ValueTables),
+    talk: &mut LoanTalk,
+) -> Option<usize> {
+    let n = talk.offers.len();
+    let mut best = 1;
+    let mut winner = None;
+    let mut first = true;
+    loop {
+        let mut left = n;
+        for k in 0..n {
+            let side = talk.bidders[k];
+            let frame = &mut talk.offers[k];
+            if !frame.out && frame.manager == 0 {
+                let level = records.team(u16::from(side.0), side.1 as u16).map_or(0, |t| t.level());
+                let bid = Bid { level, signing_too: false, share: LOAN_SHARE, best };
+                if let Some(at) = bid_until_taken(records, random, tables, talk.player, side, bid, frame) {
+                    winner = Some(k);
+                    best = at;
+                }
+            }
+            if !first || k == n - 1 {
+                left = talk.offers.iter().filter(|f| !f.out).count();
+                if left < 2 {
+                    break;
+                }
+            }
+        }
+        first = false;
+        if left < 2 || talk.offers.iter().all(|f| f.out || f.manager != 0) {
+            return winner;
+        }
+    }
 }
 
 /// A purchase talk on its day, as far as it gets before the clubs
@@ -1173,7 +1238,11 @@ fn bargain_factor(
 /// (`FUN_0076d3ac`), the even draw, "ab sofort". The first bidder of
 /// the appointment opens on the terms booked with it, unless their
 /// salary is 0. (A human bidder also counts at the seller's club
-/// +0xe04[manager], whose place in the save is not traced.)
+/// +0xe04[manager], whose place in the save is not traced.) A loan talk's
+/// frames (`FUN_00681ae6` asm 0x681c53 for the lender, 0x681d93 for a
+/// bidder) take every club's level up to 2, no mood, no status (+0x44
+/// left as the last talk had it) and always `FUN_0076d44d`'s terms.
+#[allow(clippy::too_many_arguments)]
 fn club_asking(
     records: &Records,
     random: &mut crate::random::Random,
@@ -1182,6 +1251,7 @@ fn club_asking(
     k: usize,
     remarks: u8,
     day: i16,
+    loan: bool,
 ) -> Option<Asking> {
     let seller = t.clubs[0];
     let side = *t.clubs.get(k)?;
@@ -1189,7 +1259,7 @@ fn club_asking(
     let team = records.team(u16::from(side.0), side.1 as u16)?;
     let p = records.player(t.player)?;
     let manager = team.humans()[1];
-    let level = if k == 0 {
+    let level = if k == 0 || loan {
         team.level().min(2)
     } else {
         // FUN_006755b8: the main country's leagues, the rest as its first.
@@ -1215,7 +1285,7 @@ fn club_asking(
     let v = f64::from((demand / SALARY_UNIT) as f32);
     let least = if factor < 1.0 { v * f64::from(factor) * LEAST_SHARE } else { v * LEAST_SHARE } as i32;
     let most = (v * MOST_SHARE[usize::from(team.level() > 0)]) as i32;
-    let mood = if k == 0 {
+    let mood = if k == 0 && !loan {
         let content = if t.player < 0x4269 {
             crate::mood::content_level(crate::mood::parts(p))
         } else {
@@ -1225,7 +1295,7 @@ fn club_asking(
     } else {
         0
     };
-    let status = if k == 0 { 0 } else { t.statuses.get(k).copied().unwrap_or(0) };
+    let status = if k == 0 || loan { 0 } else { t.statuses.get(k).copied().unwrap_or(0) };
     let mut asking = Asking {
         manager,
         level,
@@ -1238,10 +1308,10 @@ fn club_asking(
         out: false,
         remark: 0,
     };
-    if k == 1 {
+    if k == 1 && !loan {
         asking.terms = t.terms;
     }
-    if k != 1 || asking.salary() == 0 {
+    if k != 1 || loan || asking.salary() == 0 {
         asking.terms = opening_terms(records, random, p, age, demand, seller_team, &asking, day);
     }
     Some(asking)
@@ -1580,7 +1650,7 @@ fn purchase_bidders(
         return None;
     }
     let opening = purchase_opening(records, random, t, nation_kinds)?;
-    let asking = club_asking(records, random, tables, t, 0, 0, day)?;
+    let asking = club_asking(records, random, tables, t, 0, 0, day, false)?;
     let player = records.player(t.player)?;
     let fee = i64::from(player.fixed_fee()) * RELEASE_UNIT;
     let prices = records.globals.fund_prices();
@@ -1597,7 +1667,7 @@ fn purchase_bidders(
             if team.human() != 0 {
                 told.push(Dropout { player: t.player, club, squad_full: affords });
             }
-        } else if let Some(mut offer) = club_asking(records, random, tables, t, k, opening.flags, day) {
+        } else if let Some(mut offer) = club_asking(records, random, tables, t, k, opening.flags, day, false) {
             bidder_mood(records, t.player, seller, club, &mut offer);
             bidders.push(club);
             offers.push(offer);
@@ -1914,11 +1984,40 @@ fn computer_bid(
     frame: &mut Asking,
 ) -> Option<i32> {
     let p = records.player(talk.player)?;
-    let team = records.team(u16::from(side.0), side.1 as u16)?;
     let years = i32::from(p.contract() & 0xfff) - i32::from(records.globals.start_year());
     let signing_too = frame.flags() & ASKING_AT_ONCE == 0 && years == 1;
+    let bid = Bid { level: talk.asking.level, signing_too, share: i32::from(talk.opening.share), best: talk.best };
+    bid_until_taken(records, random, tables, talk.player, side, bid, frame)
+}
+
+/// What a computer club's bid weighs: the level its raises read, whether
+/// they may go to a signing fee, the share and the best worth to beat.
+#[derive(Clone, Copy)]
+struct Bid {
+    level: u8,
+    signing_too: bool,
+    share: i32,
+    best: i32,
+}
+
+/// The loop of `FUN_0076a307` and `FUN_00682386`: raise the frame's
+/// terms (`FUN_0076efbb`) until they cost more than the club would pay
+/// (out) or the player takes them (`FUN_0076f32a`: worth more than the
+/// share, and more than the best — at his own club as much); then their
+/// worth to him with the frame's mood.
+fn bid_until_taken(
+    records: &Records,
+    random: &mut crate::random::Random,
+    tables: (&crate::contract::ContractTables, &crate::value::ValueTables),
+    player: u16,
+    side: Side,
+    bid: Bid,
+    frame: &mut Asking,
+) -> Option<i32> {
+    let p = records.player(player)?;
+    let team = records.team(u16::from(side.0), side.1 as u16)?;
     loop {
-        raise_bid(records, random, tables.0, p, team, talk.asking.level, signing_too, &mut frame.terms);
+        raise_bid(records, random, tables.0, p, team, bid.level, bid.signing_too, &mut frame.terms);
         if frame.most < i32::from(frame.salary()) {
             frame.out = true;
             return None;
@@ -1927,8 +2026,8 @@ fn computer_bid(
         // At his own club he takes the equal of the best; elsewhere only
         // more.
         let own = (p.club()[0], p.club()[1]) == (team.country(), team.number());
-        let beats = if own { worth >= talk.best } else { worth > talk.best };
-        if worth > i32::from(talk.opening.share) && beats {
+        let beats = if own { worth >= bid.best } else { worth > bid.best };
+        if worth > bid.share && beats {
             return Some(worth);
         }
     }
@@ -2185,7 +2284,7 @@ mod tests {
         let mut managers = Vec::new();
         for t in &talks {
             let mut random = crate::random::Random::from_state(12345, 67890);
-            let a = club_asking(&records, &mut random, tables, t, 0, 0, 64).unwrap();
+            let a = club_asking(&records, &mut random, tables, t, 0, 0, 64, false).unwrap();
             let p = records.player(t.player).unwrap();
             let age = crate::free_agents::age(&records, p);
             let star = records.globals.stars().get(usize::from(p.positions()[0])) == Some(&t.player);
@@ -2385,6 +2484,8 @@ mod tests {
             let t = records.teams.iter().find(|t| t.human() != 0).unwrap();
             (t.country(), i16::from(t.number()))
         };
+        let rules = crate::season::Rules::load(&a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap();
+        let tables = (&rules.contract, &rules.value);
         let run = |fee: i32, computer: bool| {
             let mut records = Records::from_save(Save::read(&save).unwrap()).unwrap();
             let l = listings(&records)
@@ -2421,7 +2522,7 @@ mod tests {
             let before = appointments(&records);
             let today = before.iter().filter(|t| t.day == day && t.kind == LOAN_TALK).count();
             let mut told = Vec::new();
-            let talks = loan_day(&mut records, &mut crate::random::Random::new(1), day, &mut told);
+            let talks = loan_day(&mut records, &mut crate::random::Random::new(1), tables, day, &mut told);
             let after = appointments(&records);
             assert_eq!(after.len(), before.len() - today);
             assert!(!after.iter().any(|t| t.day == day && t.kind == LOAN_TALK));
@@ -2474,7 +2575,8 @@ mod tests {
         let day = records.globals.day() as i16 + 1;
         assert!(book(&mut records, LOAN_TALK, day, l.id, lender, borrower, [0; TERMS]));
         let mut random = crate::random::Random::new(1);
-        let talks = loan_day(&mut records, &mut random, day, &mut Vec::new());
+        let rules = crate::season::Rules::load(&a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap();
+        let talks = loan_day(&mut records, &mut random, (&rules.contract, &rules.value), day, &mut Vec::new());
         assert_eq!(talks.iter().find(|t| t.player == l.id).and_then(|t| t.winner), Some(borrower));
         let squad = |r: &Records, c: Side| r.team(u16::from(c.0), c.1 as u16).unwrap().players();
         assert!(squad(&records, borrower).contains(&l.id));
@@ -2495,6 +2597,75 @@ mod tests {
         assert!(squad(&records, lender).contains(&l.id));
         assert!(!squad(&records, borrower).contains(&l.id));
         assert_eq!(records.player(l.id).unwrap().salary(), u16::from_le_bytes([held[0], held[1]]));
+    }
+
+    /// A loan on save A sought by the human club and a computer club
+    /// (`FUN_00681ae6` asm 0x681ecd): the human stays in on his opening
+    /// offer, the computer club raises its terms until it can pay no more,
+    /// and having been taken once it lends him on the terms it went out on
+    /// (slot +0x2c, asm 0x6821a4); the lender's frame and the human's are
+    /// left as they opened.
+    #[test]
+    #[ignore = "reads the kept saves next to $ANSTOSS3_DIR"]
+    fn computer_bidders_raise_their_terms_against_a_human_bidder() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let save = dir.parent().unwrap().join("saves-kept").join("A.an3");
+        let mut records = Records::from_save(Save::read(&save).unwrap()).unwrap();
+        let rules = crate::season::Rules::load(&a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap();
+        let tables = (&rules.contract, &rules.value);
+        let human = records.teams.iter().find(|t| t.human() != 0).map(|t| (t.country(), i16::from(t.number()))).unwrap();
+        let l = listings(&records)
+            .into_iter()
+            .find(|l| {
+                records.team(u16::from(l.country), l.number).is_some_and(|t| t.human() == 0)
+                    && !appointments(&records).iter().any(|t| t.player == l.id)
+            })
+            .unwrap();
+        let lender = (l.country, l.number as i16);
+        let fee: i32 = 1000;
+        let prices = records.globals.fund_prices();
+        let agreed = records.agreed();
+        let computer = records
+            .teams
+            .iter()
+            .find(|t| {
+                t.human() == 0
+                    && (t.country(), i16::from(t.number())) != lender
+                    && t.player_count() < FULL_SQUAD
+                    && crate::finances::Balance::of(t, prices, &agreed).investable() >= i64::from(fee)
+            })
+            .map(|t| (t.country(), i16::from(t.number())))
+            .unwrap();
+        let k = listings(&records).iter().position(|x| x.id == l.id).unwrap();
+        let b = records.block_mut(&list_name()).unwrap();
+        b[LIST_FIRST + k * LIST_ENTRY + 0x10..][..4].copy_from_slice(&fee.to_le_bytes());
+        let day = records.globals.day() as i16 + 1;
+        assert!(book(&mut records, LOAN_TALK, day, l.id, lender, human, [0; TERMS]));
+        assert!(join(&mut records, l.id, computer));
+        // The frames as they open: the same draws without the rounds.
+        let t = appointments(&records).into_iter().find(|t| t.player == l.id).unwrap();
+        let mut random = crate::random::Random::new(1);
+        let opened: Vec<_> =
+            [0, 1, 2].map(|k| club_asking(&records, &mut random, tables, &t, k, 0, day, true).unwrap()).to_vec();
+        assert!(opened.iter().all(|f| f.mood == 0 && f.status == 0 && f.level <= 2));
+        let mut random = crate::random::Random::new(1);
+        let talks = loan_day(&mut records, &mut random, tables, day, &mut Vec::new());
+        let talk = talks.into_iter().find(|t| t.player == l.id).expect("no loan talk");
+        assert_eq!(talk.bidders, vec![human, computer]);
+        assert_eq!((talk.asking, talk.offers[0]), (opened[0], opened[1]));
+        let bid = talk.offers[1];
+        assert!(bid.out && bid.salary() as i32 > bid.most);
+        assert!(bid.salary() > opened[2].salary() || bid.appearance() > opened[2].appearance());
+        let p = records.player(l.id).unwrap();
+        match talk.winner {
+            Some(club) => {
+                assert_eq!(club, computer);
+                assert_eq!(p.club(), [computer.0, computer.1 as u8]);
+                assert_eq!(p.salary(), bid.salary());
+            }
+            None => assert_eq!(p.club(), [lender.0, lender.1 as u8]),
+        }
     }
     /// A purchase booked on save A for the human club with a listed player
     /// of another: on its day it leaves the list; the human club bids with
