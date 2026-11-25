@@ -13,12 +13,13 @@
 //! ([`steps`]), the set pieces' states naming their blocks ([`texts`])
 //! from the tree of text blocks (`texte/textmodus.bin`), and the descent
 //! through a block's children (`FUN_00739635`) up to the first step that
-//! chooses one. The chosen blocks' effects on the match
-//! (`FUN_00739a37`), the turn to the next state, the shot and its goal
-//! (`FUN_0040b8c9`, `FUN_00659311`) and the pass's tail (`FUN_0073ebb6`,
-//! `FUN_0076704f`, `FUN_0070c334`) wait: the duel stops there and books
-//! nothing.
+//! chooses one, with the chosen blocks' effects on the match
+//! (`FUN_00739a37`, [`effects`]). The turn to the next state, the shot
+//! and its goal (`FUN_0040b8c9`, `FUN_00659311`) and the pass's tail
+//! (`FUN_0073ebb6`, `FUN_0076704f`, `FUN_0070c334`) wait: the duel stops
+//! there.
 
+mod effects;
 mod steps;
 mod texts;
 mod weights;
@@ -370,6 +371,36 @@ pub struct Duel {
     /// The text block the last step hands the texts, by its id in
     /// `texte/textmodus.bin` (`FUN_00737061`), and the cell it plays in.
     pub handed: Option<(u16, i16)>,
+    /// +0x3bc: the kind the chosen blocks name (their +0x27, standing
+    /// while a block names none), the red card's.
+    pub incident: u16,
+    /// +0x3c4: a chosen block's duel won by an attacker of the scene,
+    /// the tackle's cue (`FUN_00736b4f` returns it).
+    pub cue: bool,
+    /// +0x400, +0x402: the man on the ball and the one before him.
+    pub holder: u16,
+    pub last_holder: u16,
+    /// +0x404..+0x408: the attackers — their keeper too — who had the
+    /// ball, the latest first; +0x40a..+0x40e the others who had it.
+    pub carriers: [u16; 3],
+    pub others: [u16; 3],
+    /// +0x3cc: a chosen block puts the ball in the net (the second
+    /// flags' 0x2000).
+    pub goal: bool,
+    /// +0x428, +0x42c: the man who fouls and the man fouled, the
+    /// blocks' player objects (`FUN_0073ab1b`, `FUN_0073abe6`), nought
+    /// for none.
+    pub fouler: u16,
+    pub fouled: u16,
+    /// +0x3d0: the men hurt, each with his hurt's kind (+0x3d4, +0x3da),
+    /// at most three.
+    pub hurt: Vec<(u16, u8)>,
+    /// +0x3e0: the men a card sent off, each with the foul's kind
+    /// (+0x3e8, +0x3ee), at most three.
+    pub carded_off: Vec<(u16, u8)>,
+    /// +0x3e4: the men shown red, each with the blocks' kind (+0x3f4,
+    /// +0x3fa), at most three.
+    pub shown_red: Vec<(u16, u16)>,
 }
 
 /// A cell of the scene (+0x84 + cell × 0x40).
@@ -1012,6 +1043,11 @@ fn pass_head(d: &mut Duel, m: &Match, records: Option<&Records>, random: &mut Ra
     // +0x554, +0x3b4, +0x3c0 and +0x430
     (d.moved, d.marks, d.steps, d.block_flags, d.chosen) = (-1, 0, 0, 0, None);
     (d.begun, d.ends, d.foul, d.whistled) = (false, false, 0, false);
+    // +0x428, +0x42c, +0x3d0, +0x3cc, +0x3bc, +0x3e0, +0x3e4, +0x400 to
+    // +0x40e
+    (d.fouler, d.fouled, d.goal, d.incident) = (0, 0, false, 0);
+    (d.hurt, d.carded_off, d.shown_red) = (Vec::new(), Vec::new(), Vec::new());
+    (d.holder, d.last_holder, d.carriers, d.others) = (0, 0, [0; 3], [0; 3]);
     // FUN_007cff4b clears the pass's object — silent
     d.setting = u16::from(
         records

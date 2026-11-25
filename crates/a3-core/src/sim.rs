@@ -114,6 +114,16 @@ const LEDGER_SLOTS: usize = 0x12;
 /// at +0xc3; bits 0 and 1 its `FUN_00658583` reads as "entered, no shot
 /// taken" have no writer found in the corpus.
 const LEDGER_SHOT: u8 = 2;
+/// The men's tallies the duel's blocks lift ([`Side::tallies`]): the
+/// ball's touches (`FUN_006583b0`), the shots (`FUN_006583f5`), the
+/// duels won and lost (`FUN_00658326`, `FUN_0065836b`) and the fouls
+/// (`FUN_0065843a`).
+pub const TALLIES: usize = 5;
+pub const TOUCHES: usize = 0;
+pub const SHOTS: usize = 1;
+pub const DUELS_WON: usize = 2;
+pub const DUELS_LOST: usize = 3;
+pub const FOULS_MADE: usize = 4;
 const LEDGER_OWN: u8 = 4;
 /// The post-match wear multipliers (`DAT_008a6f4c`, peeked from the .bss
 /// table block beside `MENTAL`), indexed by the side's pressure band.
@@ -219,6 +229,11 @@ pub struct Side {
     /// +0x4e (+0xaa/+0x29e): bit 0x10 stands once a man went off for a
     /// foul of the kinds 4 and 12.
     pub foul_marks: u16,
+    /// +0x4c, +0x4d (+0xa8,+0xa9/+0x29c,+0x29d): the side's shots off the
+    /// post and the bar, one for each duel block of the flags 0x10000
+    /// and 0x20000 (`FUN_00658609`, `FUN_00658640`).
+    pub posts: u8,
+    pub bars: u8,
     /// +0xd4,+0xd6 (+0x130,+0x132/+0x324,+0x326): the side's first cards,
     /// both counters lifted together.
     pub cautions: [i16; 2],
@@ -335,6 +350,16 @@ pub struct Side {
     /// midfield and its defence, each a tenth of the strengths it sums
     /// (`FUN_006f6fc7`).
     pub day: [i16; 4],
+    /// +0xd0 (+0x12c/+0x320): the side's shots at goal, one for each
+    /// duel block of the second flags' 0x200 (`FUN_00658677` with its
+    /// third parameter two, which leaves +0xce and +0xcf be), and +0xd2's
+    /// bit 1 it raises.
+    pub goal_shots: i16,
+    pub goal_shot_bits: u16,
+    /// +0x154, +0x166, +0x178, +0x18a, +0x1ae (+0x1b0../+0x3a4..): one
+    /// byte per entered man for each of [`TALLIES`], beside `entries` as
+    /// the ledger is — the duel's blocks lift them (`FUN_00657eaf`).
+    pub tallies: [[u8; LEDGER_SLOTS]; TALLIES],
     /// +0x1ee (+0x24a/+0x43e): the man of the other side the human
     /// manager bribed (his +0x1b2, with +0x1a8's bit 4), laid by the
     /// walk's sixth loop on a marked match.
@@ -3081,6 +3106,17 @@ fn score(m: &mut Match, which: usize) {
 /// (`FUN_00740996`, in both sides' events), the quality-one event the
 /// own-goal man (`FUN_00740d68`); the plain event of qualities two and
 /// three (`FUN_00659311`, not ported) books shots the same way.
+/// A man's tally (`FUN_00657eaf`): the first slot of each side's
+/// entered list naming him — nought too, an empty place — lifts its
+/// byte.
+fn tally(m: &mut Match, id: u16, which: usize) {
+    for side in &mut m.sides {
+        if let Some(i) = side.entries.iter().position(|&e| e == id) {
+            side.tallies[which][i] = side.tallies[which][i].wrapping_add(1);
+        }
+    }
+}
+
 fn book_event(m: &mut Match, id: u16, bits: u8) {
     for i in 0..LEDGER_SLOTS {
         if m.sides[0].entries[i] == id {

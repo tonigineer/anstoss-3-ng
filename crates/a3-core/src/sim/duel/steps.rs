@@ -316,6 +316,8 @@ pub(super) fn steps(d: &mut Duel, a: &mut Attack, random: &mut Random) {
     // local_230: the last move a header or tackle, which leaves the
     // first five moves to pick
     let mut five = false;
+    // local_234: the tackle's cue, what the last step's tackle returned
+    let mut cue = false;
     let mut over = false;
     let start = texts::key(d, a);
     let chose = |d: &Duel, a: &Attack| a.texts.is_none() || texts::key(d, a) != start;
@@ -347,12 +349,18 @@ pub(super) fn steps(d: &mut Duel, a: &mut Attack, random: &mut Random) {
                 RUN_PASS | RUN | TACKLE => 1,
                 _ => 0,
             };
+        } else if cue {
+            d.marks = 1;
         }
+        cue = false;
         five = d.moved >= HEADERS.0;
         let handed = match d.moved {
             PASS => pass(d, a, random),
             SHOT => Some((SHOT_BLOCKS[scene], d.scene)),
-            TACKLE => tackle(&d.cells[scene]).map(|block| (block, d.scene)),
+            TACKLE => tackle(&d.cells[scene]).map(|block| {
+                d.cue = false;
+                (block, d.scene)
+            }),
             mv if (HEADERS.0..=HEADERS.1).contains(&mv) => header(d, a, mv, random),
             mv => run(d, a.m, mv, random),
         };
@@ -363,6 +371,8 @@ pub(super) fn steps(d: &mut Duel, a: &mut Attack, random: &mut Random) {
             if d.moved == TACKLE && d.cells[scene].guards() > 0 {
                 drop_first_foe(&mut d.cells[scene]);
             }
+            // FUN_00736b4f returns +0x3c4 once its descent chose a block
+            cue = d.moved == TACKLE && d.cue;
             if chose(d, a) {
                 d.handed = handed;
                 return;

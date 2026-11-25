@@ -114,7 +114,7 @@ pub(super) fn nibble(field: u16, i: usize) -> u8 {
 /// The man in a slot of the scene (`FUN_0073aa86`): 1 to 5 the cell's
 /// attackers, 6 to 10 its defenders, 11 and 12 the attacker's and the
 /// defender's keeper (their formation's first place, club +0xa9a).
-fn man(cell: &Cell, a: &Attack, slot: u8) -> i16 {
+pub(super) fn man(cell: &Cell, a: &Attack, slot: u8) -> i16 {
     let keeper = |t: Option<&crate::records::Team>| t.map_or(0, |t| t.lineup()[0] as i16);
     match slot {
         1..=5 => cell.men[usize::from(slot) - 1] as i16,

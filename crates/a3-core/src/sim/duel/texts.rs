@@ -5,14 +5,14 @@
 //! `local_218`), and the descent through a block's children
 //! (`FUN_00739635`, [`descend`]): one throw among their weights
 //! ([`weights::weight`]), the chosen child's length, the way it puts its
-//! text, its copy, its men going to their cells and the foul that may end
-//! the pass, then on into its own children. The chosen blocks' effects on
-//! the match (`FUN_00739a37`) wait.
+//! text, its copy, its effects on the match ([`effects`]), its men going
+//! to their cells and the foul that may end the pass, then on into its
+//! own children.
 
 use a3_files::textmodus::Block;
 
 use super::steps::Attack;
-use super::{weights, Cell, Duel, CELLS, COUNTED, PLACES, SCENE_LENGTH};
+use super::{effects, weights, Cell, Duel, CELLS, COUNTED, PLACES, SCENE_LENGTH};
 use crate::random::Random;
 use crate::sim::Match;
 
@@ -209,7 +209,8 @@ pub(super) fn key(d: &Duel, a: &Attack) -> u32 {
 /// under the sum of their weights (a short); the child it falls in —
 /// none past them, nor below a block without children — sets the duel's
 /// length ([`length`]), throws for the way it puts its text ([`tell`]),
-/// is copied to the duel (+0x324, `FUN_0073fff0`), sends its men to their
+/// is copied to the duel (+0x324, `FUN_0073fff0`), books its effects
+/// ([`effects::effects`]), sends its men to their
 /// cells ([`go`]) and, a foul the referee whistles ([`foul`]), ends the
 /// pass (+0x3b4); else the descent goes on below it. Returns the block
 /// chosen last.
@@ -235,10 +236,10 @@ pub(super) fn descend(d: &mut Duel, a: &mut Attack, from: usize, cell: i16, rand
         length(d, b, random);
         tell(d, b, random);
         chosen = Some(child);
-        // FUN_00739a03: the copy, the effects (FUN_00739a37, waiting),
-        // the men
+        // FUN_00739a03: the copy, the effects (FUN_00739a37), the men
         d.chosen = chosen;
         d.block_flags = b.flags();
+        effects::effects(d, a, b);
         go(d, b, cell);
         if foul(d, a.m, b, random) {
             d.ends = true;
