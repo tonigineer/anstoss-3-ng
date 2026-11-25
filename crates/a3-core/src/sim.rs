@@ -409,6 +409,9 @@ pub struct Match {
     pub referee: i16,
     /// +0x45a: the bookings both sides took in the match (`FUN_0065a6b0`).
     pub bookings: i16,
+    /// +0x466: the match's weather, which the kick-off asks of the day
+    /// (`FUN_006f6fc7`'s `FUN_00783b2a(0xe, 0)`, not ported): nought.
+    pub weather: u8,
     /// +0x468: this match's place in the day's row, set by the pre-match
     /// walk.
     pub index: u16,
@@ -1980,6 +1983,13 @@ fn cautioned(side: &Side, p: &Player) -> bool {
 /// four reads `DAT_00a58408`); a computer club names nobody, and a
 /// national side's own block (`DAT_00a559f2`) the replica does not read.
 fn foul_pick(m: &Match, which: usize, records: &Records) -> u16 {
+    tactics_pick(m, which, records, tactics::PROVOKE)
+}
+
+/// The man the manager of the side `which` names in his tactics at
+/// `pick` ([`tactics::PICKS`]: `FUN_0069c313` the man to provoke,
+/// `FUN_0069c1a2` the one to foul), as [`foul_pick`] reads it.
+fn tactics_pick(m: &Match, which: usize, records: &Records, pick: usize) -> u16 {
     let at = which * 2;
     if national_side(m.ids[at + 1]) {
         return 0;
@@ -1987,7 +1997,7 @@ fn foul_pick(m: &Match, which: usize, records: &Records) -> u16 {
     records
         .team(m.ids[at], m.ids[at + 1])
         .and_then(|t| records.extras.get(usize::from(t.human()).checked_sub(1)?))
-        .map_or(0, |extra| extra.picks()[tactics::PROVOKE])
+        .map_or(0, |extra| extra.picks()[pick])
 }
 
 /// The foul's candidates (`FUN_00674c12`): every man of the eleven by his

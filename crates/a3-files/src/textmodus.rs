@@ -128,9 +128,25 @@ impl Block {
         self.word(0x78)
     }
 
+    /// +0x7c: the block's second flags.
+    pub fn second_flags(&self) -> u16 {
+        self.short(0x7c) as u16
+    }
+
     /// The text in a language.
     pub fn text(&self, language: usize) -> &str {
         self.texts.get(language).and_then(|t| t.first()).map_or("", String::as_str)
+    }
+
+    /// A block under no parent telling `text` in every language, its
+    /// bytes laid at the game's offsets: what a test weighs.
+    pub fn with(text: &str, fields: &[(usize, &[u8])]) -> Block {
+        let mut bytes = [0; BLOCK];
+        for &(at, value) in fields {
+            bytes[at..at + value.len()].copy_from_slice(value);
+        }
+        let texts = std::array::from_fn(|_| vec![text.to_owned()]);
+        Block { depth: 1, bytes, texts, parent: None, children: Vec::new() }
     }
 }
 

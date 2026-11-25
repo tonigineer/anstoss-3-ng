@@ -19,6 +19,7 @@
 
 mod steps;
 mod texts;
+mod weights;
 
 use a3_files::textmodus::Tree;
 
@@ -489,7 +490,7 @@ pub(super) fn duel(
     let team = |which: usize| records.and_then(|r| r.team(m.ids[which * 2], m.ids[which * 2 + 1]));
     let (ours, foe) = (team(us), team(them));
     let flags = ours.map_or(m.sides[us].style, |t| t.tactic_flags());
-    let mut attack = steps::Attack { m, team: ours, foe, records, texts, special: special(flags) };
+    let mut attack = steps::Attack { m, clock: *clock, team: ours, foe, records, texts, special: special(flags) };
     steps::steps(&mut d, &mut attack, random);
     d
 }

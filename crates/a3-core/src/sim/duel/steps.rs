@@ -21,7 +21,7 @@ use a3_files::textmodus::Tree;
 use super::{texts, Cell, Duel, CELLS, COUNTED, SCENE_LANE};
 use crate::random::Random;
 use crate::records::{Records, Team};
-use crate::sim::Match;
+use crate::sim::{Clock, Match};
 
 /// The steps a pass takes past its first (`local_224` past 0x14 ends it
 /// after the step).
@@ -279,12 +279,13 @@ const SHOT_BLOCKS: [u16; CELLS] = [6010, 3040, 3040, 4040, 5040, 4040, 1040, 203
 /// faces two, two against one — read as `FUN_00736b4f` reads the cell.
 const TACKLE_BLOCKS: [u16; 3] = [9010, 9020, 9030];
 
-/// What the steps read of the attack: the match, the attacker's club and
-/// the defender's, the records, the tree of text blocks (none: every id
-/// stands), and the attacker's special tactic (the tactic flags' bits 7
-/// to 9, the club object's +0xac).
+/// What the steps read of the attack: the match, the clock (+0x318),
+/// the attacker's club and the defender's, the records, the tree of text
+/// blocks (none: every id stands), and the attacker's special tactic (the
+/// tactic flags' bits 7 to 9, the club object's +0xac).
 pub(super) struct Attack<'a> {
     pub m: &'a mut Match,
+    pub clock: Clock,
     pub team: Option<&'a Team>,
     pub foe: Option<&'a Team>,
     pub records: Option<&'a Records>,
@@ -662,7 +663,7 @@ mod tests {
                 d.cells[4].take(2, 6);
             }
             crate::random::record(true);
-            let mut a = Attack { m: &mut m, team: None, foe: None, records: None, texts: None, special: 0 };
+            let mut a = Attack { m: &mut m, clock: Clock::default(), team: None, foe: None, records: None, texts: None, special: 0 };
             steps(&mut d, &mut a, &mut Random::new(seed));
             let drawn: Vec<(u32, u32)> = crate::random::recorded().iter().map(|x| (x.range, x.result)).collect();
             crate::random::record(false);
@@ -705,7 +706,7 @@ mod tests {
         assert_eq!(missing, vec![2044]);
         assert_eq!(block(7, HEADERS.0, 5), 2044);
         let mut m = Match::default();
-        let a = Attack { m: &mut m, team: None, foe: None, records: None, texts: Some(&tree), special: 0 };
+        let a = Attack { m: &mut m, clock: Clock::default(), team: None, foe: None, records: None, texts: Some(&tree), special: 0 };
         assert!(!a.holds(2044) && a.holds(2043) && a.holds(0));
     }
 }
