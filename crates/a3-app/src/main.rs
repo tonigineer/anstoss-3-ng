@@ -266,8 +266,10 @@ fn play(
         }
         if let Some(shot) = shot {
             // The screen, and every popup over it on what is under it.
+            // A window the cycle asked for stands over the full screen
+            // it came over.
             let mut frame: Option<image::RgbaImage> = None;
-            for view in runner.host.views() {
+            for view in runner.host.backdrop().into_iter().chain(runner.host.views()) {
                 let Some(dialog) = game.dialogs.get(&view.id) else {
                     eprintln!("no dialog {} to draw", view.id);
                     return AppExit::error();

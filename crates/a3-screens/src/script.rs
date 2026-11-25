@@ -13350,4 +13350,22 @@ mod tests {
         drop(state);
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// The whistle on A's line-up walks the week, as on the original: its
+    /// screen stands, and the open day the walk asks for comes up over it
+    /// (the original's dialog 270 modal over dialog 2), the week beneath.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_whistle_walks_the_week_with_its_open_day_over_it() {
+        let game = game();
+        let then = "now random 12345 67890\non 2 wait\non 381 wait\non 147 click bar 18\nuntil dialog 270";
+        let Some(runner) = on_save(&game, "A", then) else { return };
+        assert_eq!(runner.host.view().id, 270);
+        let below = runner.host.backdrop().map(|v| v.id);
+        assert!(below.is_some_and(|id| a3_core::cycle::dialogs::WEEKS.contains(&id)), "{below:?}");
+        drop(runner);
+        // Its OK walks on: the week again, a full screen, with nothing beneath.
+        let Some(runner) = on_save(&game, "A", &format!("{then}\nnow ok\nuntil dialog 2")) else { return };
+        assert!(runner.host.backdrop().is_none());
+    }
 }

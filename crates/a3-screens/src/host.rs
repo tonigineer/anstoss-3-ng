@@ -36,6 +36,10 @@ pub struct Host {
     by_dialog: HashMap<u16, usize>,
     /// The open screens with their views, popups on top.
     open: Vec<(usize, View)>,
+    /// The full screen a window the cycle asked for stands over: the
+    /// original opens its modal windows (the open day 270 the week's walk
+    /// asks for) over the screen that was up, which stays drawn beneath.
+    backdrop: Option<View>,
     /// Whether the screen the cycle asked for has replied, and stays until
     /// the next request.
     answered: bool,
@@ -61,7 +65,7 @@ impl Host {
         let state = Arc::new(Mutex::new(first));
         let cycle = cycle::spawn(game.data.clone(), state.clone(), seed);
         let (requests, replies) = (Mutex::new(cycle.requests), cycle.replies);
-        Self { screens, by_dialog, open: Vec::new(), answered: false, state, requests, replies }
+        Self { screens, by_dialog, open: Vec::new(), backdrop: None, answered: false, state, requests, replies }
     }
 
     /// Every dialog a screen runs.
@@ -88,6 +92,12 @@ impl Host {
     /// popups over it after.
     pub fn views(&self) -> impl Iterator<Item = &View> {
         self.open.iter().map(|(_, view)| view)
+    }
+
+    /// The full screen drawn beneath a window the cycle asked for, if one
+    /// stands under it.
+    pub fn backdrop(&self) -> Option<&View> {
+        self.backdrop.as_ref()
     }
 
     pub fn view_mut(&mut self) -> &mut View {
@@ -168,9 +178,18 @@ impl Host {
                 return Change::Same;
             }
         }
+        let window = game.dialogs.get(&request.screen).is_some_and(|d| d.frame.is_some());
         match self.opened(game, request) {
             Some(opened) => {
-                self.open.clear();
+                // A window keeps the full screen it came over beneath it
+                // (or the one that screen kept); a full screen drops it.
+                let bottom = self.open.drain(..).next().map(|(_, view)| view);
+                let full = |v: &View| game.dialogs.get(&v.id).is_some_and(|d| d.frame.is_none());
+                if !window {
+                    self.backdrop = None;
+                } else if let Some(bottom) = bottom.filter(full) {
+                    self.backdrop = Some(bottom);
+                }
                 self.open.push(opened);
                 self.answered = false;
                 Change::Screen
