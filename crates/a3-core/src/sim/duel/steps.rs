@@ -10,16 +10,17 @@
 //!
 //! A block the tree lacks (`FUN_00739599` finds none), or whose descent
 //! ([`texts::descend`]) chooses nothing, leaves the chosen block's key
-//! (+0x328) as the pass began it (`local_22c`), and the step is drawn
+//! (+0x328) as the last step left it (`local_22c`), and the step is drawn
 //! again too. The states from 9 on open with a block of their own
-//! ([`texts::state`]) and step again the same way. The turn of the state
-//! (the tables at 0x8a8dd4, 0x8a8eac, 0x8a8e44, 0x8a8da0 and 0x8a8e08,
-//! `FUN_0073a823` at scene 0) waits: the duel stops at the first step
-//! whose descent chooses a block, and keeps the id it descended from.
+//! ([`texts::state`]) and step again the same way. A step whose descent
+//! chooses a block turns the duel to the state and scene the block names
+//! ([`turn::turn`]), and its tail ([`turn::tail`]) goes on to the next
+//! step or ends the steps; a state whose blocks wait ([`turn::WAITING`])
+//! stops them before its step.
 
 use a3_files::textmodus::Tree;
 
-use super::{texts, Cell, Duel, CELLS, COUNTED, PLACES, SCENE_LANE};
+use super::{texts, turn, Cell, Duel, CELLS, COUNTED, PLACES, SCENE_LANE};
 use crate::random::Random;
 use crate::records::{Records, Team};
 use crate::sim::{Clock, Match};
@@ -303,7 +304,7 @@ impl Attack<'_> {
 
 /// The pass's steps, from its scene's men: each step's move by the
 /// state's weights, the cell it plays to, the block it hands the texts
-/// and their descent — where the duel stops once it chose a block — or,
+/// and their descent — the duel turning once it chose a block — or,
 /// finding no cell, no block of the id or nothing to choose, the move
 /// back and the step drawn again. A state past 8 hands its own block.
 /// The tackle's block, found, takes the scene's first defender off
@@ -319,9 +320,12 @@ pub(super) fn steps(d: &mut Duel, a: &mut Attack, random: &mut Random) {
     // local_234: the tackle's cue, what the last step's tackle returned
     let mut cue = false;
     let mut over = false;
-    let start = texts::key(d, a);
-    let chose = |d: &Duel, a: &Attack| a.texts.is_none() || texts::key(d, a) != start;
+    // local_22c: the chosen block's key as the last turn left it
+    let mut last = texts::key(d, a);
     while !over {
+        if turn::WAITING.contains(&d.state) {
+            return;
+        }
         d.steps += 1;
         over = d.steps > MOST_STEPS;
         d.turned = match d.state {
@@ -330,56 +334,73 @@ pub(super) fn steps(d: &mut Duel, a: &mut Attack, random: &mut Random) {
             _ => false,
         };
         d.marks = 0;
-        let Some(&table) = usize::from(d.state).checked_sub(1).and_then(|s| STATE_WEIGHTS.get(s)) else {
-            let handed = texts::state(d, a, random).map(|id| (id, d.scene));
-            if handed.is_some() && chose(d, a) {
-                d.handed = handed;
-                return;
+        // local_242: the cell the step's pass or run played to, -1 none
+        let (handed, target) = match usize::from(d.state).checked_sub(1).and_then(|s| STATE_WEIGHTS.get(s)) {
+            None => (texts::state(d, a, random).map(|id| (id, d.scene)), -1),
+            Some(&table) => {
+                let Some(scene) = usize::try_from(d.scene).ok().filter(|&s| s < CELLS) else { return };
+                step(d, a, table, scene, (&mut five, &mut cue), random)
             }
+        };
+        let key = texts::key(d, a);
+        if handed.is_none() || a.texts.is_some() && key == last {
             d.moved = d.last_move;
             continue;
-        };
-        let Some(scene) = usize::try_from(d.scene).ok().filter(|&s| s < CELLS) else { return };
-        let wide = matches!(d.moved, RUN | RUN_WITH);
-        d.last_move = d.moved;
-        d.moved = pick_move(d, a.m, &MOVE_WEIGHTS[table], five, random);
-        if wide {
-            d.marks = match d.moved {
-                PASS | SHOT => 2,
-                RUN_PASS | RUN | TACKLE => 1,
-                _ => 0,
-            };
-        } else if cue {
-            d.marks = 1;
         }
-        cue = false;
-        five = d.moved >= HEADERS.0;
-        let handed = match d.moved {
-            PASS => pass(d, a, random),
-            SHOT => Some((SHOT_BLOCKS[scene], d.scene)),
-            TACKLE => tackle(&d.cells[scene]).map(|block| {
+        d.handed = handed;
+        let Some(b) = a.texts.zip(d.chosen).and_then(|(t, at)| t.get(at)) else { return };
+        last = key;
+        turn::turn(d, b, target);
+        if !turn::tail(d, a.m, b, random) {
+            return;
+        }
+    }
+}
+
+/// A step of the open attack's states 1 to 8 by the state's weights
+/// `table` from the `scene`'s cell: its move, the block it hands (the
+/// tree holding it) after its descent, and the cell a pass or run played
+/// to; `five` and `cue` the moves' marks the next step reads.
+fn step(d: &mut Duel, a: &mut Attack, table: usize, scene: usize, (five, cue): (&mut bool, &mut bool), random: &mut Random) -> (Option<(u16, i16)>, i16) {
+    let wide = matches!(d.moved, RUN | RUN_WITH);
+    d.last_move = d.moved;
+    d.moved = pick_move(d, a.m, &MOVE_WEIGHTS[table], *five, random);
+    if wide {
+        d.marks = match d.moved {
+            PASS | SHOT => 2,
+            RUN_PASS | RUN | TACKLE => 1,
+            _ => 0,
+        };
+    } else if *cue {
+        d.marks = 1;
+    }
+    *cue = false;
+    *five = d.moved >= HEADERS.0;
+    let (handed, target) = match d.moved {
+        PASS => pass(d, a, random).map_or((None, -1), |h| (Some(h), h.1)),
+        SHOT => (Some((SHOT_BLOCKS[scene], d.scene)), -1),
+        TACKLE => {
+            let handed = tackle(&d.cells[scene]).map(|block| {
                 d.cue = false;
                 (block, d.scene)
-            }),
-            mv if (HEADERS.0..=HEADERS.1).contains(&mv) => header(d, a, mv, random),
-            mv => run(d, a.m, mv, random),
-        };
-        if let Some((id, cell)) = handed.filter(|&(id, _)| a.holds(id)) {
-            if let Some(at) = a.texts.and_then(|t| t.find(id)) {
-                texts::descend(d, a, at, cell, random);
-            }
-            if d.moved == TACKLE && d.cells[scene].guards() > 0 {
-                drop_first_foe(&mut d.cells[scene]);
-            }
-            // FUN_00736b4f returns +0x3c4 once its descent chose a block
-            cue = d.moved == TACKLE && d.cue;
-            if chose(d, a) {
-                d.handed = handed;
-                return;
-            }
+            });
+            (handed, -1)
         }
-        d.moved = d.last_move;
+        mv if (HEADERS.0..=HEADERS.1).contains(&mv) => (header(d, a, mv, random), -1),
+        mv => run(d, a.m, mv, random).map_or((None, -1), |(h, target)| (Some(h), target)),
+    };
+    let handed = handed.filter(|&(id, _)| a.holds(id));
+    if let Some((id, cell)) = handed {
+        if let Some(at) = a.texts.and_then(|t| t.find(id)) {
+            texts::descend(d, a, at, cell, random);
+        }
+        if d.moved == TACKLE && d.cells[scene].guards() > 0 {
+            drop_first_foe(&mut d.cells[scene]);
+        }
+        // FUN_00736b4f returns +0x3c4 once its descent chose a block
+        *cue = d.moved == TACKLE && d.cue;
     }
+    (handed, target)
 }
 
 /// The step's move (`FUN_00736dab`): every move's weight at the column
@@ -598,8 +619,10 @@ fn header_target(d: &Duel, a: &Attack, random: &mut Random) -> Option<usize> {
 
 /// A run (`FUN_0073661c`): the run that passes on to a cell of its row
 /// ([`RUN_PASS_TO`]), else — none in it, or none to throw — a run to a
-/// cell of the runs' row ([`RUN_TO`]); the cell and the lane it shows.
-fn run(d: &mut Duel, m: &Match, mv: i16, random: &mut Random) -> Option<(u16, i16)> {
+/// cell of the runs' row ([`RUN_TO`]); the cell and the lane it shows,
+/// and the cell the duel turns to — the run's, none for the run that
+/// passes on.
+fn run(d: &mut Duel, m: &Match, mv: i16, random: &mut Random) -> Option<((u16, i16), i16)> {
     let scene = usize::try_from(d.scene).ok()?;
     let mut kind = mv;
     if kind == RUN_PASS && targets(&RUN_PASS_TO, d.scene).is_empty() {
@@ -617,7 +640,7 @@ fn run(d: &mut Duel, m: &Match, mv: i16, random: &mut Random) -> Option<(u16, i1
     }
     let t = t.filter(|&t| t != usize::from(END))?;
     d.shown = lane(t);
-    Some((block(scene, kind, t), t as i16))
+    Some(((block(scene, kind, t), t as i16), if kind == RUN_PASS { -1 } else { t as i16 }))
 }
 
 /// The cell a run goes to (`FUN_007363a7`): each cell of the row in

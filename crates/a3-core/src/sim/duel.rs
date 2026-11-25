@@ -14,14 +14,17 @@
 //! from the tree of text blocks (`texte/textmodus.bin`), and the descent
 //! through a block's children (`FUN_00739635`) up to the first step that
 //! chooses one, with the chosen blocks' effects on the match
-//! (`FUN_00739a37`, [`effects`]). The turn to the next state, the shot
-//! and its goal (`FUN_0040b8c9`, `FUN_00659311`) and the pass's tail
-//! (`FUN_0073ebb6`, `FUN_0076704f`, `FUN_0070c334`) wait: the duel stops
-//! there.
+//! (`FUN_00739a37`, [`effects`]), and the turn to the state and scene
+//! the chosen block names ([`turn`]), step after step. The shot and its
+//! goal (`FUN_0040b8c9`, `FUN_00659311`), the foul's decision
+//! (`FUN_00737f96`), the pass's tail (`FUN_0073ebb6`, `FUN_0076704f`,
+//! `FUN_0070c334`) and the new pass a set piece opens wait: the duel
+//! stops there.
 
 mod effects;
 mod steps;
 mod texts;
+mod turn;
 mod weights;
 
 use a3_files::textmodus::Tree;
@@ -371,6 +374,9 @@ pub struct Duel {
     /// The text block the last step hands the texts, by its id in
     /// `texte/textmodus.bin` (`FUN_00737061`), and the cell it plays in.
     pub handed: Option<(u16, i16)>,
+    /// `local_214`: the turn's state ends the pass for a new one of its
+    /// own ([`turn::turn`]).
+    pub next_pass: bool,
     /// +0x3bc: the kind the chosen blocks name (their +0x27, standing
     /// while a block names none), the red card's.
     pub incident: u16,
@@ -520,8 +526,9 @@ pub fn kind_of(roll: u32) -> Option<u16> {
 /// match's `first` side or the second — has at the `clock`'s minute.
 /// Returns the duel as its first scene's steps leave it: a scene whose
 /// cell holds no attacker ends it (`FUN_0073f5da`), else the steps run
-/// up to the block they hand the texts, which `texts`, the tree of text
-/// blocks, must hold — without a tree the tables' ids stand unchecked.
+/// from block to block of `texts`, the tree of text blocks, turning to
+/// the states they name, up to what waits — without a tree the first
+/// block a step hands stands unchecked.
 pub(super) fn duel(
     m: &mut Match,
     clock: &Clock,

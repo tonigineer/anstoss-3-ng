@@ -6599,15 +6599,19 @@ mod tests {
     /// of the eleven, their hundreds, the orders of five and ten, the
     /// neighbours' throws and the empty scene cell's pick, then the
     /// defender's order of eleven, their hundreds and the spare men's
-    /// throws, and the open attack's first step — its move's throw and
-    /// its cell's, the men's parts entered by the throws the walk's sixth
-    /// loop drew for the human's match: 119 of 181, 84 of them through
-    /// the step's block, the match day's computer passing and the
+    /// throws, and the open attack's steps — each move's throw and its
+    /// cell's, the blocks its descent chose and the turn to the state and
+    /// scene they name, up to what waits (the shot, the foul's decision,
+    /// a new pass) —, the men's parts entered by the throws the walk's
+    /// sixth loop drew for the human's match: 102 of 181, 57 of them past
+    /// their first step, the match day's computer passing and the
     /// human's eleven taken from the dump after it, his marks from the
-    /// dump before (the match clears them). 7 more place their men as
-    /// the original and throw their step's cell over another sum — a
-    /// cell's score a thousand of a part apart, the parts reckoned from
-    /// the dump before the day. 27 throw the lanes over another sum —
+    /// dump before (the match clears them). 21 more place their men as
+    /// the original and part in their steps: 13 throw their first step's
+    /// cell or block over another sum — a cell's score a thousand of a
+    /// part apart, the parts reckoned from the dump before the day —, 8
+    /// a later step's after a tackle or a run moved the men otherwise
+    /// than the original (not decoded). 27 throw the lanes over another sum —
     /// the original reckons the line shorts again at half time, the
     /// talks and the substitutions (`FUN_006f6c20`'s callers), the
     /// replica keeps the kick-off's — and 22 lack a man, of either side,
@@ -6643,7 +6647,7 @@ mod tests {
             Some((ids, league.played()))
         };
         let (mut chances, mut agreed, mut drifted, mut short, mut defended, mut from) = (0, 0, 0, 0, 0, 0);
-        let (mut stepped, mut scored) = (0, 0);
+        let (mut stepped, mut onward, mut scored) = (0, 0, 0);
         let mut last: Option<(usize, (i64, i64), Records)> = None;
         for day in 63..=139u16 {
             let Ok(dump) = Save::read(&runs.join(format!("season/day-{day:03}.an3"))) else { break };
@@ -6757,6 +6761,7 @@ mod tests {
                 } else if ours == theirs {
                     agreed += 1;
                     stepped += usize::from(d.handed.is_some() && d.chosen.is_some());
+                    onward += usize::from(d.steps > 1);
                 } else if ours[..placed] == theirs[..placed] && ours.get(placed).map(|x| x.0) == theirs.get(placed).map(|x| x.0) {
                     scored += 1;
                 } else if taken_off.contains(&true) {
@@ -6769,11 +6774,12 @@ mod tests {
                 }
             }
         }
-        eprintln!("{agreed} of {chances} marked chances open as the original's, {stepped} of them through their first step's move, cell and the blocks its descent chose; {scored} step to another cell's weights, {drifted} on line shorts the match moved, {short} a man short, {defended} parting against the human's defence");
+        eprintln!("{agreed} of {chances} marked chances open as the original's, {stepped} of them through their steps' moves, cells, the blocks their descents chose and their turns, {onward} past their first step; {scored} part in their steps, {drifted} on line shorts the match moved, {short} a man short, {defended} parting against the human's defence");
         assert!(chances >= 150, "only {chances} marked chances in the trace");
         assert_eq!(agreed + scored + drifted + short + defended, chances);
         assert!(stepped * 2 >= agreed, "only {stepped} of {agreed} chances step as the original's");
-        assert!(scored * 10 <= chances, "{scored} chances step to other weights");
+        assert!(onward * 2 >= agreed, "only {onward} of {agreed} chances turn on past their first step");
+        assert!(scored * 8 <= chances, "{scored} chances part in their steps");
         assert!(defended * 20 <= chances, "{defended} chances against the human's defence part");
         assert!((agreed + scored) * 4 >= (chances - short) * 3);
     }
