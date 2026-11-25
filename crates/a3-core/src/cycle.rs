@@ -219,6 +219,9 @@ pub mod dialogs {
     /// A transfer's fee talked over with its human seller,
     /// `CVerhandlungUeberAbloese` (`IDD_VERHANDLUNG_UEBER_ABLOESE`).
     pub const FEE_TALK: u16 = 308;
+    /// A human bidder's turn in a loan talk, `CSpielerVertragLeihe`
+    /// ("Vertragsverhandlung", resource 0xce).
+    pub const LOAN_CONTRACT: u16 = 206;
     /// The year calendar's open day, `IDD_TAG_DER_OFFENEN_TUER`.
     pub const OPEN_DAY: u16 = 270;
     /// The tables after the matchday, `CTabelleNachDemSpiel`
@@ -2226,17 +2229,11 @@ impl Cycle {
                 crate::transfers::after_poaching(records, &mut season.random, &talk, buyer);
             }
         }
-        // The day's last loop: the loan talks leave the list and a loan no
-        // human bids for goes to its computer club at once (`FUN_00682814`,
-        // `FUN_0070d5ef`); against a human bidder the computer ones bid in
-        // rounds, his own turn (0x9b) not built. A human club out of a talk
-        // is told why at once (message 0x11f).
+        // The day's last loop: the loan talks, then the purchase talks. A
+        // human club out of a talk is told why at once (message 0x11f).
         let mut told = Vec::new();
-        if let Ok(day) = i16::try_from(season.day) {
-            let rules = &self.data.rules;
-            crate::transfers::loan_day(records, &mut season.random, (&rules.contract, &rules.value), day, &mut told);
-        }
         drop(guard);
+        self.loan_talks(&mut told)?;
         self.purchase_talks(&mut told)?;
         for d in told {
             let text = if d.squad_full { SQUAD_FULL } else { BANK_NO_CREDIT };
@@ -2244,6 +2241,61 @@ impl Cycle {
             self.ask(Request::with(NOTICE, args))?;
         }
         Ok(())
+    }
+
+    /// The day's loan talks one by one (`FUN_0076cb3e`'s last loop, kind
+    /// 4 → `FUN_00681ae6`): they leave the list, a loan no human bids for
+    /// goes to its computer club at once (`FUN_00682814`, `FUN_0070d5ef`),
+    /// and against a human bidder the computer ones bid in rounds, his own
+    /// turn his dialog 206 on the talk (`FUN_0068221a`: message 0x9b code
+    /// 3 to his manager, the window writing the talk back by
+    /// `FUN_0076fddd`).
+    fn loan_talks(&self, told: &mut Vec<crate::transfers::Dropout>) -> Result<(), Gone> {
+        let rules = &self.data.rules;
+        let tables = (&rules.contract, &rules.value);
+        loop {
+            let next = {
+                let mut guard = self.state();
+                let state = &mut *guard;
+                let (Some(season), Some(records)) = (state.season.as_mut(), state.records.as_mut()) else {
+                    return Ok(());
+                };
+                let Ok(day) = i16::try_from(season.day) else { return Ok(()) };
+                crate::transfers::next_loan_talk(records, &mut season.random, tables, day, told)
+            };
+            let Some(mut talk) = next else { return Ok(()) };
+            loop {
+                let turn = {
+                    let mut guard = self.state();
+                    let state = &mut *guard;
+                    let (Some(season), Some(records)) = (state.season.as_mut(), state.records.as_ref()) else {
+                        return Ok(());
+                    };
+                    let k = crate::transfers::loan_turn(records, &mut season.random, tables, &mut talk);
+                    // The bidder's manager, by his club's human slot.
+                    k.map(|k| {
+                        let slot = usize::from(talk.offers[k].manager).checked_sub(1);
+                        (0..season.managers.len()).find(|&n| slot.is_some() && records.human_slot(n) == slot)
+                    })
+                };
+                let Some(manager) = turn else { break };
+                let Some(n) = manager else { continue };
+                self.season(|s| {
+                    s.current = n;
+                    s.loan_talk = Some(talk.clone());
+                });
+                self.ask(Request::with(LOAN_CONTRACT, Args::None))?;
+                if let Some(back) = self.season(|s| s.loan_talk.take()).flatten() {
+                    talk = back;
+                }
+                self.season(|s| s.current = 0);
+            }
+            let mut guard = self.state();
+            let state = &mut *guard;
+            if let (Some(season), Some(records)) = (state.season.as_mut(), state.records.as_mut()) {
+                crate::transfers::end_loan_talk(records, &mut season.random, &mut talk);
+            }
+        }
     }
 
     /// The day's purchase talks one by one (`FUN_0076cb3e`'s last loop),

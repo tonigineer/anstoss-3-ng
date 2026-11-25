@@ -13369,4 +13369,74 @@ mod tests {
         let Some(runner) = on_save(&game, "A", &format!("{then}\nnow ok\nuntil dialog 2")) else { return };
         assert!(runner.host.backdrop().is_none());
     }
+
+    /// A loan of a computer club's player booked on Probe1 for the human
+    /// club, a computer club joining: on its day the human's turn comes
+    /// first, dialog 206 with his own frame as "Ihr Angebot" and nothing
+    /// taken yet; "Abbrechen" takes him out, and the computer club bids on
+    /// alone — the player never comes to the human club.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_human_bidder_leaves_a_loan_talk_in_dialog_206() {
+        use a3_core::transfers;
+        let game = game();
+        let dialog = &game.dialogs[&206];
+        let Some(mut runner) = on_save(&game, "Probe1", "") else { return };
+        let (player, own) = {
+            let mut state = runner.host.state();
+            let records = state.records.as_mut().unwrap();
+            let manager = records.humans().next().unwrap();
+            let own = (manager.country() as u8, manager.team() as i16);
+            let prices = records.globals.fund_prices();
+            let agreed = records.agreed();
+            let can = |records: &a3_core::records::Records, c: (u8, i16), fee: i32| {
+                records.team(u16::from(c.0), c.1 as u16).is_some_and(|t| {
+                    t.player_count() < 34
+                        && a3_core::finances::Balance::of(t, prices, &agreed).investable() >= i64::from(fee)
+                })
+            };
+            let l = transfers::listings(records)
+                .into_iter()
+                .find(|l| {
+                    records.team(u16::from(l.country), l.number).is_some_and(|t| t.human() == 0)
+                        && can(records, own, l.fee)
+                        && transfers::talk_day(records, l.id).is_none()
+                })
+                .expect("no listing the human club can bid for");
+            let lender = (l.country, l.number as i16);
+            let computer = records
+                .teams
+                .iter()
+                .map(|t| (t.country(), i16::from(t.number())))
+                .find(|&c| c != lender && c != own && records.team(u16::from(c.0), c.1 as u16).is_some_and(|t| t.human() == 0) && can(records, c, l.fee))
+                .unwrap();
+            let day = records.globals.day() as i16 + 1;
+            assert!(transfers::book(records, transfers::LOAN_TALK, day, l.id, lender, own, [0; transfers::TERMS]));
+            assert!(transfers::join(records, l.id, computer));
+            (l.id, own)
+        };
+        let then = "on 302 click bar 18\non 384 press 4741\non 2 wait\nnow click bar 18\nuntil dialog 206";
+        runner.run(&Script::parse(then).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let text = |runner: &Runner, id: u16| runner.host.view().text(crate::screens::control(dialog, id).unwrap()).to_owned();
+        let (name, club, salary) = {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let talk = state.season.as_ref().unwrap().loan_talk.clone().expect("no loan talk");
+            assert_eq!((talk.player, talk.rounds.turn, talk.rounds.taken), (player, Some(0), None));
+            let salary = crate::screens::playerinfo::money(&game, i64::from(talk.offers[0].salary()) * 1000);
+            (records.known_as(player).unwrap(), game.club_name(Some(records), own.0, own.1), salary)
+        };
+        assert!(text(&runner, 3039).starts_with("Leihverhandlung"), "{}", text(&runner, 3039));
+        assert!(text(&runner, 3039).contains(&name), "{}", text(&runner, 3039));
+        assert_eq!(text(&runner, 3037), club);
+        assert_eq!(text(&runner, 3029), salary);
+        assert_eq!(text(&runner, 3026), "");
+        let on = "now press 3043\nuntil dialog 381";
+        runner.run(&Script::parse(on).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let state = runner.host.state();
+        assert!(state.season.as_ref().unwrap().loan_talk.is_none());
+        let records = state.records.as_ref().unwrap();
+        assert_ne!(records.player(player).map(|r| r.club()), Some([own.0, own.1 as u8]));
+        assert!(!transfers::listings(records).iter().any(|l| l.id == player) || transfers::talk_day(records, player).is_none());
+    }
 }

@@ -1,0 +1,140 @@
+//! A human bidder's turn in a loan talk (dialog 206, `CSpielerVertragLeihe`,
+//! "Vertragsverhandlung"): the player's header, the terms the player took
+//! last ("Bisher", none yet: empty) beside the manager's own frame ("Ihr
+//! Angebot") with his club, its league and crest (`FUN_0056a236`).
+//! "Abbrechen" takes him out of the talk (`FUN_0056b1e6`: slot +2) and
+//! writes it back (`FUN_0076fddd`). Still to come: "Verhandeln" and
+//! "Spielerinfo" (3042), the three spins and the Stammplatz toggle.
+
+use a3_core::cycle::dialogs::LOAN_CONTRACT;
+use a3_core::transfers::{Asking, LoanTalk};
+
+use super::{Args, Cx, Outcome, Reply, Screen, control, mark_inert, set};
+use crate::controls::bitmap::Picture;
+use crate::pointer::Target;
+use crate::view::View;
+
+/// The crest, the club, its league and the header (`this+0x520`,
+/// `+0x5f4`, `+0x6b8`, `+0x77c`).
+const CREST: u16 = 3025;
+const CLUB: u16 = 3037;
+const LEAGUE: u16 = 3038;
+const HEADER: u16 = 3039;
+/// The face (`+0x1328`, frames `DAT_0089f7d0`).
+const FACE: u16 = 3040;
+/// "Abbrechen" (`OnClicked_IDC_SP_VER_LEIHE_ABBRECHEN_0056ac9f`).
+const CANCEL: u16 = 3043;
+/// The columns' salary, appearance bonus, goal bonus and Stammplatz
+/// (`DAT_00889198` "Bisher", `DAT_008891a8` "Ihr Angebot").
+const BEFORE: [u16; 4] = [3026, 3027, 3028, 3035];
+const OFFER: [u16; 4] = [3029, 3030, 3031, 3036];
+/// "Leihverhandlung %s %s, Stärke %d, Liga %d, Hpt: %s, %s" (0xc74).
+const HEADER_TEXT: u16 = 3188;
+/// "ja" / "nein" (0x404, 0x405).
+const YES: u16 = 1028;
+const NO: u16 = 1029;
+/// The salary in thousands, the bonuses in hundreds (`DAT_00a3b3e4`,
+/// `DAT_00a3b3fc`).
+const THOUSAND: i64 = 1000;
+const HUNDRED: i64 = 100;
+/// The Stammplatz flag in the terms' flags (+0xe).
+const REGULAR: u16 = 0x4000;
+
+#[derive(Default)]
+pub struct LoanContract;
+
+impl Screen for LoanContract {
+    fn ids(&self) -> &[u16] {
+        &[LOAN_CONTRACT]
+    }
+
+    /// `OnInitDialog` (`FUN_0056a106`) and the turn's fill
+    /// (`FUN_0056a236`) on the talk's copy.
+    fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
+        let (game, dialog) = (cx.game, cx.dialog);
+        mark_inert(view, dialog, |t| matches!(t, Target::Button(c) if dialog.controls[c].id == Some(CANCEL)));
+        if let Some(face) = control(dialog, FACE).and_then(|f| view.anim_mut(f)) {
+            face.frames = super::poaching::FACE_FRAMES.collect();
+            face.frame = 0;
+        }
+        let (Some(records), Some(season)) = (cx.state.records.as_ref(), cx.state.season.as_ref()) else { return };
+        let Some(talk) = season.loan_talk.as_ref() else { return };
+        // The header: his name, his strength, his club's league (1 to 3),
+        // his main position and his contract (`FUN_00732b5c`).
+        if let Some(r) = records.player(talk.player) {
+            let club = r.club();
+            let league = records
+                .team(u16::from(club[0]), u16::from(club[1]))
+                .map_or(1, |t| i32::from(t.level()) + 1)
+                .clamp(1, 3);
+            let position = super::poaching::POSITIONS.get(usize::from(r.positions()[0])).map_or("", |&p| game.text(p));
+            let years = a3_core::transfers::terms(records, talk.player)[12] as i8;
+            let contract = super::poaching::contract_text(cx, years, season.date());
+            let name = records.known_as(talk.player).unwrap_or_default();
+            let header = super::finances::printf(
+                game.text(HEADER_TEXT),
+                &[&name, &"", &i32::from(r.strength()), &league, &position, &contract],
+            );
+            set(view, dialog, HEADER, header);
+        }
+        // "Bisher": the frame the player took last, else empty
+        // (`FUN_0056a86f`).
+        let before = talk.rounds.taken.and_then(|k| talk.offers.get(k));
+        match before {
+            Some(frame) => fill_column(cx, view, &BEFORE, frame),
+            None => BEFORE.iter().for_each(|&id| set(view, dialog, id, String::new())),
+        }
+        // His own frame, his club's name, league and crest.
+        let Some(k) = talk.rounds.turn else { return };
+        if let Some(frame) = talk.offers.get(k) {
+            fill_column(cx, view, &OFFER, frame);
+        }
+        let Some(&(country, number)) = talk.bidders.get(k) else { return };
+        set(view, dialog, CLUB, game.club_name(Some(records), country, number));
+        if let Some(team) = records.team(country.into(), number as u16) {
+            let place = super::search::league_place(records, team);
+            set(view, dialog, LEAGUE, records.countries.league_name(country.into(), place));
+        }
+        let crest = game.world.slot_of(country.into()).and_then(|slot| {
+            game.rules.crest(&game.world, Some(records), (slot, usize::try_from(number).ok()?))
+        });
+        if let Some(c) = control(dialog, CREST) {
+            view.set_picture(c, crest.map(Picture::file));
+        }
+    }
+
+    fn input(&mut self, cx: &mut Cx, _: &mut View, target: Target, _double: bool) -> Outcome {
+        let id = |c: usize| cx.dialog.controls[c].id.unwrap_or(0);
+        match target {
+            Target::Button(c) if id(c) == CANCEL => {
+                if let Some(talk) = cx.state.season.as_mut().and_then(|s| s.loan_talk.as_mut()) {
+                    leave(talk);
+                }
+                Outcome::Close(Reply::Cancel)
+            }
+            _ => Outcome::Stay,
+        }
+    }
+}
+
+/// "Abbrechen": the bidder in turn is out of the talk (`FUN_0056b1e6`).
+fn leave(talk: &mut LoanTalk) {
+    if let Some(frame) = talk.rounds.turn.and_then(|k| talk.offers.get_mut(k)) {
+        frame.out = true;
+    }
+}
+
+/// A column from a frame's terms (`FUN_0056a8f9` 0..3).
+fn fill_column(cx: &Cx, view: &mut View, ids: &[u16; 4], frame: &Asking) {
+    let game = cx.game;
+    let money = |v: i64| super::playerinfo::money(game, v);
+    let texts = [
+        money(i64::from(frame.salary()) * THOUSAND),
+        money(i64::from(frame.appearance()) * HUNDRED),
+        money(i64::from(u16::from_le_bytes([frame.terms[4], frame.terms[5]])) * HUNDRED),
+        game.text(if frame.flags() & REGULAR != 0 { YES } else { NO }).to_owned(),
+    ];
+    for (&id, text) in ids.iter().zip(texts) {
+        set(view, cx.dialog, id, text);
+    }
+}

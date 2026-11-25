@@ -57,6 +57,7 @@ pub mod opponent;
 pub mod planner;
 pub mod playerinfo;
 pub mod poaching;
+pub mod loan_contract;
 pub mod render;
 pub mod fee;
 pub mod popups;
@@ -297,6 +298,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(talk::PlayerChoice::default()),
         Box::new(poaching::PoachingTalk::default()),
         Box::new(fee::FeeTalkScreen::default()),
+        Box::new(loan_contract::LoanContract),
         Box::new(tactics::TacticsScreen::default()),
         Box::new(tables_after::TablesAfter::default()),
         Box::new(interview::InterviewScreen::default()),

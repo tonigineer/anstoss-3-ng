@@ -425,6 +425,9 @@ pub struct Season {
     /// The fee talk a human seller is answering (`0x1c5bf38`), while it
     /// runs.
     pub fee_talk: Option<crate::fee_talk::FeeTalk>,
+    /// The loan talk a human bidder takes his turn in (`0x1c5bf58`), while
+    /// his dialog is up.
+    pub loan_talk: Option<crate::transfers::LoanTalk>,
     /// The interview after the match while it runs (`FUN_00660895`), and
     /// the last thirty questions asked in this run of the game, which no
     /// save keeps (`DAT_00b621d8`).

@@ -75,6 +75,7 @@ pub fn season(records: &Records, data: &Data, random: Random) -> Season {
         planner_message: None,
         day_talks: Default::default(),
         fee_talk: None,
+        loan_talk: None,
         interview: None,
         interview_recent: Default::default(),
         prematch: Vec::new(),

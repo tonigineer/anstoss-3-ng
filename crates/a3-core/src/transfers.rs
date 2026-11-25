@@ -864,6 +864,29 @@ pub struct LoanTalk {
     pub winner: Option<Side>,
     pub asking: Asking,
     pub offers: Vec<Asking>,
+    /// The listing he moves on: its fee E+0x10, option E+0x14, kind E+0xc.
+    pub listing: Listing,
+    pub rounds: LoanRounds,
+}
+
+/// Where a loan talk's rounds stand (`FUN_00681ae6`): the bidder in turn
+/// (`DAT_01c5c1e4`, by index into the offers), whether the first pass
+/// runs, the best worth so far (`DAT_01c5c1e8`, 1 at first), the frame
+/// whose terms the player took last (`DAT_01c5c1ec`) and the human
+/// bidder whose turn [`loan_turn`] handed out.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LoanRounds {
+    pub at: usize,
+    pub first: bool,
+    pub best: i32,
+    pub taken: Option<usize>,
+    pub turn: Option<usize>,
+}
+
+impl Default for LoanRounds {
+    fn default() -> Self {
+        LoanRounds { at: 0, first: true, best: 1, taken: None, turn: None }
+    }
 }
 
 /// Who gets a loan no human bids for (`FUN_00682814`): of the bidders
@@ -900,21 +923,9 @@ pub struct Dropout {
 const FULL_SQUAD: u16 = 34;
 
 /// The day's loan talks (`FUN_0076cb3e`'s last loop: kind 4 →
-/// `FUN_00681ae6`, the entry removed either way). The talk ends at once
-/// when the player has left the lending club (`FUN_006968c4`) or the
-/// transfer list (`FUN_007597a4`); else each other club of the
-/// appointment (`FUN_006782aa` skips the lender) drops out when it can
-/// invest less than the loan's fee E+0x10 (`FUN_00681a9f`, a human told
-/// by `FUN_00768497`) or its squad is full (`FUN_00767c78`, told by
-/// `FUN_0076851f`), and with nobody left (asm 0x681e64) nothing more
-/// happens. A computer club that wins the loan takes him at once, on the
-/// listing's fee E+0x10, option E+0x14 and kind E+0xc (`FUN_0070d5ef`).
-/// Each club in the talk has its frame ([`club_asking`] for a loan), the
-/// lender's first. With a human manager among the bidders the computer
-/// ones bid against him in rounds ([`loan_rounds`]) and the last the
-/// player took lends him on its terms. Past day 216 the original counts
-/// the squad with next season's comings and goings (`FUN_0070ffef`), not
-/// ported: the squad as it stands.
+/// `FUN_00681ae6`, the entry removed either way), each run through with
+/// a human bidder's turns passed by: [`next_loan_talk`], [`loan_turn`]
+/// and [`end_loan_talk`], as the day cycle runs them with his dialog.
 pub fn loan_day(
     records: &mut Records,
     random: &mut crate::random::Random,
@@ -923,6 +934,34 @@ pub fn loan_day(
     told: &mut Vec<Dropout>,
 ) -> Vec<LoanTalk> {
     let mut talks = Vec::new();
+    while let Some(mut talk) = next_loan_talk(records, random, tables, day, told) {
+        while loan_turn(records, random, tables, &mut talk).is_some() {}
+        end_loan_talk(records, random, &mut talk);
+        talks.push(talk);
+    }
+    talks
+}
+
+/// The day's next loan talk with a bidder left. The talk ends at once
+/// when the player has left the lending club (`FUN_006968c4`) or the
+/// transfer list (`FUN_007597a4`); else each other club of the
+/// appointment (`FUN_006782aa` skips the lender) drops out when it can
+/// invest less than the loan's fee E+0x10 (`FUN_00681a9f`, a human told
+/// by `FUN_00768497`) or its squad is full (`FUN_00767c78`, told by
+/// `FUN_0076851f`), and with nobody left (asm 0x681e64) nothing more
+/// happens. Each club in the talk has its frame ([`club_asking`] for a
+/// loan), the lender's first. Of computer clubs alone the winner is
+/// chosen at once ([`loan_winner`]); with a human manager among the
+/// bidders the computer ones bid against him in rounds ([`loan_turn`]).
+/// Past day 216 the original counts the squad with next season's comings
+/// and goings (`FUN_0070ffef`), not ported: the squad as it stands.
+pub fn next_loan_talk(
+    records: &mut Records,
+    random: &mut crate::random::Random,
+    tables: (&crate::contract::ContractTables, &crate::value::ValueTables),
+    day: i16,
+    told: &mut Vec<Dropout>,
+) -> Option<LoanTalk> {
     while let Some(t) =
         appointments(records).into_iter().find(|t| t.day == day && t.kind == LOAN_TALK)
     {
@@ -962,82 +1001,88 @@ pub fn loan_day(
         if bidders.is_empty() {
             continue;
         }
-        let mut talk = LoanTalk { player: t.player, lender, bidders, winner: None, asking, offers };
-        let won = if talk.offers.iter().all(|f| f.manager == 0) {
-            loan_winner(&t, &talk.bidders).map(|club| (club, terms(records, t.player)))
-        } else {
-            loan_rounds(records, random, tables, &mut talk).map(|k| (talk.bidders[k], talk.offers[k].terms))
-        };
-        if let Some((borrower, terms)) = won {
-            crate::deals::lend(
-                records,
-                random,
-                t.player,
-                lender,
-                borrower,
-                listing.fee as u32,
-                listing.option,
-                &terms,
-                listing.kind,
-            );
-            talk.winner = Some(borrower);
-        }
-        talks.push(talk);
+        let winner = if offers.iter().all(|f| f.manager == 0) { loan_winner(&t, &bidders) } else { None };
+        let rounds = LoanRounds::default();
+        return Some(LoanTalk { player: t.player, lender, bidders, winner, asking, offers, listing, rounds });
     }
-    talks
+    None
+}
+
+/// The loan as the talk ends: the bidder whose terms the player took last
+/// lends him on them, else a computer club chosen at once on the contract
+/// he holds — on the listing's fee, option and kind (`FUN_0070d5ef`).
+pub fn end_loan_talk(records: &mut Records, random: &mut crate::random::Random, talk: &mut LoanTalk) {
+    let won = match talk.rounds.taken {
+        Some(k) => Some((talk.bidders[k], talk.offers[k].terms)),
+        None => talk.winner.map(|club| (club, terms(records, talk.player))),
+    };
+    let Some((borrower, terms)) = won else { return };
+    let l = talk.listing;
+    crate::deals::lend(records, random, talk.player, talk.lender, borrower, l.fee as u32, l.option, &terms, l.kind);
+    talk.winner = Some(borrower);
 }
 
 /// The share a loan talk opens on (`DAT_01c5c254`, asm 0x681c49).
-const LOAN_SHARE: i32 = 100;
+pub const LOAN_SHARE: i32 = 100;
 
 /// A loan talk's rounds with a human bidder (`FUN_00681ae6` asm
-/// 0x681ecd–0x682120): pass after pass over the bidders still in, a
-/// computer club bidding by `FUN_00682386` — [`bid_until_taken`] with
-/// raises by its own league level (slot +0x27), never to a signing fee,
-/// against the best worth so far (1 at first) — and a human one only told
-/// of the round (`FUN_0068221a`, message 0x9b, not built), staying in on
-/// his opening offer. After each bidder, from the second pass on or at
+/// 0x681ecd–0x682120) up to the next human bidder's turn: pass after
+/// pass over the bidders still in, a computer club bidding by
+/// `FUN_00682386` — [`bid_until_taken`] with raises by its own league
+/// level (slot +0x27), never to a signing fee, against the best worth so
+/// far — and a human one handed his turn (`FUN_0068221a`, message 0x9b
+/// code 3 to his own manager: dialog 206), the rounds standing till they
+/// are called again. After each bidder, from the second pass on or at
 /// the last bidder, fewer than two in ends the rounds; so does no
 /// computer bidder left in, where the original would wait on the humans.
-/// The bidder whose terms the player took last (`DAT_01c5c1ec`, by index
-/// into the offers) gets him, on its frame's terms as they stand — raised
-/// on past what it would pay when it went out later (asm 0x6821a4);
-/// telling the humans (`FUN_00682592`, message 0x9b code 6) is not built. The original counts the appointment's
-/// clubs (`DAT_01c5bf5c`), past a dropped bidder into frames a former
-/// talk left: the frames filled here.
-fn loan_rounds(
+/// `None`: the rounds are through, the winner the bidder taken last
+/// (`DAT_01c5c1ec`) on his frame's terms as they stand — raised on past
+/// what it would pay when it went out later (asm 0x6821a4); telling the
+/// humans (`FUN_00682592`, message 0x9b code 6) is not built. The
+/// original counts the appointment's clubs (`DAT_01c5bf5c`), past a
+/// dropped bidder into frames a former talk left: the frames filled here.
+pub fn loan_turn(
     records: &Records,
     random: &mut crate::random::Random,
     tables: (&crate::contract::ContractTables, &crate::value::ValueTables),
     talk: &mut LoanTalk,
 ) -> Option<usize> {
     let n = talk.offers.len();
-    let mut best = 1;
-    let mut winner = None;
-    let mut first = true;
+    if talk.offers.iter().all(|f| f.manager == 0) {
+        return None;
+    }
     loop {
         let mut left = n;
-        for k in 0..n {
+        while talk.rounds.at < n {
+            let k = talk.rounds.at;
+            let had_turn = talk.rounds.turn.take() == Some(k);
             let side = talk.bidders[k];
             let frame = &mut talk.offers[k];
-            if !frame.out && frame.manager == 0 {
-                let level = records.team(u16::from(side.0), side.1 as u16).map_or(0, |t| t.level());
-                let bid = Bid { level, signing_too: false, share: LOAN_SHARE, best };
-                if let Some(at) = bid_until_taken(records, random, tables, talk.player, side, bid, frame) {
-                    winner = Some(k);
-                    best = at;
+            if !frame.out {
+                if frame.manager == 0 {
+                    let level = records.team(u16::from(side.0), side.1 as u16).map_or(0, |t| t.level());
+                    let bid = Bid { level, signing_too: false, share: LOAN_SHARE, best: talk.rounds.best };
+                    if let Some(at) = bid_until_taken(records, random, tables, talk.player, side, bid, frame) {
+                        talk.rounds.taken = Some(k);
+                        talk.rounds.best = at;
+                    }
+                } else if !had_turn {
+                    talk.rounds.turn = Some(k);
+                    return Some(k);
                 }
             }
-            if !first || k == n - 1 {
+            if !talk.rounds.first || k == n - 1 {
                 left = talk.offers.iter().filter(|f| !f.out).count();
                 if left < 2 {
                     break;
                 }
             }
+            talk.rounds.at += 1;
         }
-        first = false;
+        talk.rounds.first = false;
+        talk.rounds.at = 0;
         if left < 2 || talk.offers.iter().all(|f| f.out || f.manager != 0) {
-            return winner;
+            return None;
         }
     }
 }

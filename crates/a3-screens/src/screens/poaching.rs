@@ -31,7 +31,7 @@ const CANCEL: u16 = 4153;
 /// patience left (`DAT_0088c56c`, the last also his agreement's).
 const HAGGLE: u16 = 4154;
 const FACE: u16 = 4152;
-const FACE_FRAMES: std::ops::RangeInclusive<u16> = 1680..=1739;
+pub(crate) const FACE_FRAMES: std::ops::RangeInclusive<u16> = 1680..=1739;
 const FACE_BY_PATIENCE: [usize; 8] = [59, 50, 41, 33, 25, 17, 8, 0];
 /// The notices' title ("ANSTOSS 3 - Spielerwechsel"), his breaking off
 /// (`FUN_005b7469`), his agreement to come at once or next season.
@@ -99,7 +99,7 @@ const YEARS_LEFT: u16 = 1594;
 const UNTIL: u16 = 1596;
 const NEXT_SEASON_END: u16 = 3266;
 /// The positions' names by main position (`DAT_008a8490`, `FUN_007312e4`).
-const POSITIONS: [u16; 6] = [1090, 1134, 1135, 1138, 1136, 1137];
+pub(crate) const POSITIONS: [u16; 6] = [1090, 1134, 1135, 1138, 1136, 1137];
 
 /// The terms' units (`DAT_00a3b3e4`, `DAT_00a3b3fc`, `DAT_00a3b3bc`).
 const THOUSAND: i64 = 1000;
