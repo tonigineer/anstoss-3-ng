@@ -6479,11 +6479,16 @@ mod tests {
     /// first dump's records, the human's game kicked off, throws what the
     /// trace throws next — the text's hundred, the variant's three, the
     /// offside trap's thousand, the lanes' sum out of the kick-off's line
-    /// shorts, the second lane's coin and the scene's length: 154 of 181.
-    /// The other 27 throw the lanes over another sum — the original
-    /// reckons the line shorts again at half time, the talks and the
-    /// substitutions (`FUN_006f6c20`'s callers), the replica keeps the
-    /// kick-off's — and are counted apart.
+    /// shorts, the second lane's coin and the scene's length, and for the
+    /// open attack its men taking their places in the scene — the order
+    /// of the eleven, their hundreds, the orders of five and ten, the
+    /// neighbours' throws and the empty scene cell's pick: 148 of 181,
+    /// the match day's computer passing and the human's eleven taken
+    /// from the dump after it. 27 throw the lanes over another sum — the
+    /// original reckons the line shorts again at half time, the talks and
+    /// the substitutions (`FUN_006f6c20`'s callers), the replica keeps the
+    /// kick-off's — and 6 lack a man the match sent off or hurt; both are
+    /// counted apart.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season run from $ANSTOSS3_ORACLE"]
     fn the_marked_chances_open_their_duels_as_the_original() {
@@ -6514,7 +6519,7 @@ mod tests {
             let ids = league.open_games().into_iter().map(|(h, a, _)| [c, league.team(h) as u16, c, league.team(a) as u16]).find(|ids| ids[1] == n || ids[3] == n)?;
             Some((ids, league.played()))
         };
-        let (mut chances, mut agreed, mut drifted, mut from) = (0, 0, 0, 0);
+        let (mut chances, mut agreed, mut drifted, mut short, mut from) = (0, 0, 0, 0, 0);
         let mut last: Option<(usize, (i64, i64), Records)> = None;
         for day in 63..=139u16 {
             let Ok(dump) = Save::read(&runs.join(format!("season/day-{day:03}.an3"))) else { break };
@@ -6536,8 +6541,45 @@ mod tests {
             row[0].ids = ids;
             (row[0].home_nation, row[0].home_id) = (ids[0] as u8, ids[1]);
             line_up_row(&row, &mut before, &data);
+            // what the match day set before the kick-off and the dump
+            // after it keeps: the computer clubs' passing their tactics
+            // threw (FUN_0042c1aa), the human's eleven and their spots
+            // his co-trainer lined up — the harness runs neither
+            let after = &last.as_ref().unwrap().2;
+            for w in 0..2 {
+                let (c, n) = (ids[w * 2], ids[w * 2 + 1]);
+                let Some(kept) = after.team(c, n) else { continue };
+                let (passing, eleven, spots) = (kept.passing(), kept.lineup(), kept.spots());
+                let human = kept.humans()[0] != 0;
+                let team = before.team_mut(c, n).unwrap();
+                if human {
+                    team.set_lineup(eleven);
+                    team.set_spots(spots);
+                } else {
+                    team.set_passing(passing);
+                }
+            }
+            // a man of the eleven the match sent off or hurt, whom the
+            // frame keeps on the pitch
+            let taken_off = |which: usize| {
+                let (c, n) = (ids[which * 2], ids[which * 2 + 1]);
+                let eleven = [&before, after].map(|r| r.team(c, n).map_or([0; 11], |t| t.lineup()));
+                eleven.as_flattened().iter().filter(|&&id| id != 0).any(|&id| {
+                    let (was, now) = (before.player(id), after.player(id));
+                    was.zip(now).is_some_and(|(was, now)| {
+                        (was.sent_off_on(), was.injured_on()) != (now.sent_off_on(), now.injured_on())
+                    })
+                })
+            };
+            let taken_off = [taken_off(0), taken_off(1)];
             let mut m = row[0];
             kick_off_strengths(&mut m, &before, &data, &mut Random::new(1));
+            for w in 0..2 {
+                let Some(t) = before.team(ids[w * 2], ids[w * 2 + 1]) else { continue };
+                for spot in t.spots() {
+                    assert_eq!(duel::position(spot), usize::from(data.rules.pitch.position((spot[0], spot[1]))));
+                }
+            }
             let mut r = Random::from_state(state.0, state.1);
             for i in at..start {
                 let d = draws[i];
@@ -6557,14 +6599,17 @@ mod tests {
                     drifted += 1;
                 } else if ours == theirs {
                     agreed += 1;
+                } else if taken_off[usize::from(!first)] {
+                    short += 1;
                 } else {
-                    eprintln!("day {} draw {i} kind {kind:#x} first {first}: ours {ours:?}, theirs {theirs:?}", day - 1);
+                    let at = ours.iter().zip(&theirs).position(|(a, b)| a != b).unwrap_or(0);
+                    eprintln!("day {} draw {i} kind {kind:#x} first {first} ids {ids:?}: from {at} ours {:?}, theirs {:?}", day - 1, &ours[at..], &theirs[at..]);
                 }
             }
         }
-        eprintln!("{agreed} of {chances} marked chances open as the original's, {drifted} on line shorts the match moved");
+        eprintln!("{agreed} of {chances} marked chances open as the original's, {drifted} on line shorts the match moved, {short} a man short");
         assert!(chances >= 150, "only {chances} marked chances in the trace");
-        assert_eq!(agreed + drifted, chances);
+        assert_eq!(agreed + drifted + short, chances);
         assert!(agreed * 4 >= chances * 3);
     }
 

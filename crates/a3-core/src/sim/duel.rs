@@ -7,8 +7,10 @@
 //! Ported so far: the duel's opening and its pass's head — whether the
 //! live text tells the chance, the kinds 0x11/0x12's variant, the
 //! defender's offside trap, the lane the attack takes, the scene that
-//! lane leads to and the duel's length. Where the pass goes on, the scene
-//! setting its men (`FUN_00734c9b`), the steps (`FUN_00736dab`), the text
+//! lane leads to and the duel's length — and for the open attack the
+//! scene's attackers taking their places (`FUN_00734c9b`'s first half).
+//! Where the pass goes on, the set pieces' takers and the defenders in
+//! the scene (`FUN_00734c9b`'s rest), the steps (`FUN_00736dab`), the text
 //! blocks (`FUN_00739635`), the shot and its goal (`FUN_0040b8c9`,
 //! `FUN_00659311`) and the pass's tail (`FUN_0073ebb6`, `FUN_0076704f`,
 //! `FUN_0070c334`) wait: the duel stops there and books nothing.
@@ -43,6 +45,129 @@ const LANE_LEAST: i16 = 2;
 const SPECIAL_WIDE: u16 = 2;
 /// The pace a step starts with (+0x422).
 const STEP_PACE: i16 = 6;
+
+/// The scene's cells, the stretches of the pitch its men stand in
+/// (+0x84, 0x40 bytes each).
+pub const CELLS: usize = 10;
+/// The places a cell holds men in, of a side.
+const PLACES: usize = 6;
+/// The places a cell's count reads (`FUN_0073f5da`, `FUN_007384d3`).
+const COUNTED: usize = 5;
+/// The kinds of position (`DAT_0089e23c`'s values).
+const KINDS: usize = 11;
+/// The pitch's grid (`DAT_008a4e40`, `DAT_008a4e68`): its lines across
+/// every 22 pitch pixels, down every 18, an area reaching 21 and 17
+/// beyond its last lines.
+const GRID: (i16, i16) = (22, 18);
+const REACH: (i16, i16) = (21, 17);
+/// The areas of the pitch (`DAT_008a4dc8`): first and last line across,
+/// first and last line down, and the position they make; a spot in none
+/// is the goal's ([`KEEPER`]). Checked in order, as `FUN_00696c00` does.
+const AREAS: [[u8; 5]; 20] = [
+    [0, 2, 6, 2, 18],
+    [6, 2, 12, 2, 17],
+    [12, 2, 18, 2, 19],
+    [0, 0, 4, 2, 12],
+    [5, 0, 13, 2, 10],
+    [14, 0, 18, 2, 11],
+    [0, 3, 4, 6, 7],
+    [5, 5, 13, 5, 14],
+    [5, 3, 13, 5, 9],
+    [14, 3, 18, 6, 6],
+    [5, 6, 13, 7, 8],
+    [8, 10, 10, 11, 20],
+    [8, 8, 10, 8, 13],
+    [8, 9, 10, 9, 2],
+    [2, 8, 16, 11, 3],
+    [0, 7, 4, 7, 15],
+    [0, 7, 4, 11, 4],
+    [14, 7, 18, 7, 16],
+    [14, 7, 18, 11, 5],
+    [0, 12, 18, 12, 1],
+];
+/// The goal's position, whose man stays out of the scene.
+const KEEPER: usize = 1;
+/// The kind of each position (`DAT_0089e23c`).
+const KIND_OF: [u8; 21] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 10, 2, 9, 4, 5, 10, 10, 10, 2];
+/// Where the open attack sends a man of each position from 2 on
+/// (`DAT_008a9258`, four bytes a position): his first cell, the cell he
+/// goes to instead, and the share of a hundred under which he tries the
+/// first.
+const ATTACK_ROWS: [[u8; 3]; 19] = [
+    [9, 0, 100],
+    [9, 0, 100],
+    [6, 0, 100],
+    [8, 0, 100],
+    [5, 8, 80],
+    [3, 6, 80],
+    [7, 3, 90],
+    [4, 7, 80],
+    [0, 0, 100],
+    [2, 0, 75],
+    [1, 0, 75],
+    [9, 4, 75],
+    [4, 0, 100],
+    [6, 0, 100],
+    [8, 0, 100],
+    [4, 0, 80],
+    [3, 4, 70],
+    [5, 4, 70],
+    [9, 0, 100],
+];
+/// How many men of a position's kind a cell takes, by position from 1
+/// and cell (`DAT_008a90a8`).
+const ATTACK_CAPS: [[u8; CELLS]; 20] = [
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+    [1, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+    [1, 0, 0, 0, 0, 0, 0, 0, 0, 2],
+    [1, 0, 0, 0, 0, 0, 2, 0, 0, 0],
+    [1, 0, 0, 0, 0, 0, 0, 0, 2, 0],
+    [1, 0, 0, 0, 0, 2, 0, 0, 0, 0],
+    [1, 0, 0, 2, 0, 0, 0, 0, 0, 0],
+    [1, 0, 0, 0, 0, 0, 0, 2, 0, 0],
+    [1, 0, 0, 0, 2, 0, 0, 0, 0, 0],
+    [6, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [4, 0, 2, 0, 0, 0, 0, 0, 0, 0],
+    [4, 2, 0, 0, 0, 0, 0, 0, 0, 0],
+    [1, 0, 0, 0, 0, 0, 0, 1, 0, 1],
+    [1, 0, 0, 0, 2, 0, 0, 0, 0, 0],
+    [1, 0, 0, 0, 0, 0, 0, 2, 0, 0],
+    [1, 0, 0, 0, 0, 2, 0, 0, 0, 0],
+    [6, 0, 0, 0, 4, 0, 0, 0, 0, 0],
+    [1, 0, 0, 4, 0, 4, 0, 0, 0, 0],
+    [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [1, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+];
+/// Each cell's neighbours a man may trade places with (`DAT_008a9344`:
+/// their count, then the cells).
+const NEIGHBOURS: [[u8; 6]; CELLS] = [
+    [5, 6, 3, 4, 5, 2],
+    [3, 0, 3, 8, 0, 0],
+    [3, 0, 5, 8, 0, 0],
+    [3, 1, 4, 6, 0, 0],
+    [4, 0, 3, 5, 7, 0],
+    [3, 2, 4, 8, 0, 0],
+    [3, 1, 3, 7, 0, 0],
+    [3, 4, 6, 8, 0, 0],
+    [3, 2, 5, 7, 0, 0],
+    [3, 6, 7, 8, 0, 0],
+];
+/// The cells an empty scene's cell takes its man from, by scene below 9
+/// (`DAT_008a8fa0`).
+const FILL_FROM: [[u8; CELLS]; 9] = [
+    [0, 1, 1, 1, 1, 1, 0, 0, 0, 0],
+    [1, 0, 0, 1, 1, 0, 1, 0, 0, 0],
+    [1, 0, 0, 0, 1, 1, 0, 0, 1, 0],
+    [1, 1, 0, 0, 1, 0, 1, 1, 0, 0],
+    [1, 1, 1, 1, 0, 1, 1, 1, 1, 0],
+    [1, 0, 1, 0, 1, 0, 0, 1, 1, 0],
+    [0, 1, 0, 1, 1, 0, 0, 0, 1, 1],
+    [0, 0, 0, 1, 1, 1, 0, 0, 1, 1],
+    [0, 0, 1, 0, 1, 1, 1, 1, 0, 1],
+];
+/// The passing word's field of keeping position (bits 6 to 8): as many
+/// cells trade a man with a neighbour (`FUN_0069bd21`).
+const KEEPING: (u16, u16) = (0x1c0, 6);
 
 /// The live text's settings of a human (the four objects at `0x1bdd618`,
 /// 0x28 apart, their bytes from +0x20): the first goes to the duel's
@@ -81,6 +206,72 @@ pub struct Duel {
     pub pace: i16,
     /// The pass's state (`local_218`), the kind to begin with.
     pub state: u16,
+    /// +0x84: the scene's cells.
+    pub cells: [Cell; CELLS],
+}
+
+/// A cell of the scene (+0x84 + cell × 0x40).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Cell {
+    /// +0x00: the attackers in it, by id; past the sixth place a man
+    /// spills into the defenders' places, as the original's row does.
+    pub men: [u16; PLACES],
+    /// +0x0c: the defenders in it.
+    pub foes: [u16; PLACES],
+    /// +0x18: the defenders marking a man, a bit by place.
+    pub marking: u16,
+    /// +0x1a: the attackers' count.
+    pub count: i16,
+    /// +0x1c: the attackers by kind of position.
+    pub kinds: [u8; KINDS],
+    /// +0x27: the defenders by kind of position.
+    pub foe_kinds: [u8; KINDS],
+}
+
+impl Cell {
+    /// The man in the attackers' row at `at`, read on into the
+    /// defenders'.
+    fn man(&self, at: usize) -> u16 {
+        if at < PLACES { self.men[at] } else { self.foes.get(at - PLACES).copied().unwrap_or(0) }
+    }
+
+    fn set_man(&mut self, at: usize, id: u16) {
+        if at < PLACES {
+            self.men[at] = id;
+        } else if let Some(foe) = self.foes.get_mut(at - PLACES) {
+            *foe = id;
+        }
+    }
+
+    /// The last attacker by the count, none for an empty cell.
+    fn last(&self) -> Option<usize> {
+        usize::try_from(self.count).ok().filter(|&c| c > 0).map(|c| c - 1)
+    }
+
+    /// A man joins the cell's attackers, counted by his kind.
+    fn take(&mut self, id: u16, kind: usize) {
+        self.set_man(self.count.max(0) as usize, id);
+        self.count += 1;
+        self.kinds[kind] = self.kinds[kind].wrapping_add(1);
+    }
+
+    /// The attackers the first five places hold (`FUN_0073f5da`).
+    pub fn present(&self) -> usize {
+        self.men[..COUNTED].iter().filter(|&&id| id as i16 > 0).count()
+    }
+
+    /// Closes up both rows over their first five places, counting the
+    /// attackers anew (`FUN_007384d3`).
+    fn close_up(&mut self) {
+        let close = |row: &mut [u16; PLACES]| {
+            let kept: Vec<u16> = row[..COUNTED].iter().copied().filter(|&id| id as i16 > 0).collect();
+            *row = [0; PLACES];
+            row[..kept.len()].copy_from_slice(&kept);
+            kept.len()
+        };
+        self.count = close(&mut self.men) as i16;
+        close(&mut self.foes);
+    }
 }
 
 /// The kind open play's throw of 201 hands over, none at 200.
@@ -94,9 +285,107 @@ pub fn kind_of(roll: u32) -> Option<u16> {
 pub(super) fn duel(m: &mut Match, first: bool, kind: u16, records: Option<&Records>, random: &mut Random) -> Duel {
     let mut d = open(first, kind, records, random);
     pass_head(&mut d, m, records, random);
-    // FUN_00734c9b sets the scene's men; FUN_0073f5da's count of them
-    // ends the duel when nought, else the steps run — they wait.
+    if kind == OPEN {
+        let team = records.and_then(|r| {
+            let us = usize::from(!first);
+            r.team(m.ids[us * 2], m.ids[us * 2 + 1])
+        });
+        let (eleven, spots) = team.map_or(([0; 11], [[0; 2]; 11]), |t| (t.lineup(), t.spots()));
+        let keeping = team.map_or(0, |t| (t.passing() & KEEPING.0) >> KEEPING.1);
+        attackers(&mut d, eleven, spots, keeping, random);
+    }
+    // the set pieces' takers (FUN_006dcb62 …, FUN_00734b5f) and the
+    // defenders wait, and with them FUN_0073f5da's count of the scene's
+    // cell, which ends the duel when nought, and the steps
     d
+}
+
+/// The position a spot on the pitch makes (`FUN_00696c00`): the first
+/// area that holds it, the goal's when none.
+pub fn position([x, y]: [i16; 2]) -> usize {
+    let line = |at: u8, grid: i16| i16::from(at) * grid;
+    AREAS
+        .iter()
+        .find(|&&[x0, y0, x1, y1, _]| {
+            (line(x0, GRID.0)..=line(x1, GRID.0) + REACH.0).contains(&x)
+                && (line(y0, GRID.1)..=line(y1, GRID.1) + REACH.1).contains(&y)
+        })
+        .map_or(KEEPER, |a| usize::from(a[4]))
+}
+
+/// The open attack's men take their places in the scene (`FUN_00734c9b`
+/// up to the defenders): the attacker's eleven in a drawn order
+/// (`FUN_00675630`), each but the man in goal — by his spot's position —
+/// throwing a hundred: under his position's share he goes to its first
+/// cell while it holds fewer of his kind than the position allows, else
+/// to the other cell, while that holds fewer. A drawn order of five
+/// follows, whose cells give the set pieces' cell its men up to their
+/// number (nought for the open attack). The first nine cells close up
+/// (`FUN_007384d3`); then as many of the cells, in a drawn order of ten
+/// (`FUN_00675698`), as the passing keeps position less throw for a
+/// neighbour and trade their last men with it, both standing. Last, a
+/// scene's cell below 9 left empty takes the last man of a cell its row
+/// names, thrown among those holding men — or among all of them.
+fn attackers(d: &mut Duel, eleven: [u16; 11], spots: [[i16; 2]; 11], keeping: u16, random: &mut Random) {
+    let cells = &mut d.cells;
+    for i in random.shuffle(eleven.len()) {
+        let i = i as usize;
+        if eleven[i] == 0 {
+            continue;
+        }
+        let zone = position(spots[i]);
+        if zone == KEEPER {
+            continue;
+        }
+        let roll = random.below(100);
+        let kind = usize::from(KIND_OF[zone]);
+        let [first, second, share] = ATTACK_ROWS[zone - 2].map(usize::from);
+        let caps = ATTACK_CAPS[zone - 1];
+        let room = |cells: &[Cell; CELLS], cell: usize| cells[cell].kinds[kind] < caps[cell];
+        if (roll as usize) < share && room(cells, first) {
+            cells[first].take(eleven[i], kind);
+        } else if room(cells, second) {
+            cells[second].take(eleven[i], kind);
+        }
+    }
+    // FUN_0073f789 moves men of the cells 0x8a9380 names into cell 0
+    // while it holds fewer than the set piece's number — none for the
+    // open attack, whose number is nought; the order is drawn all the same
+    random.shuffle(5);
+    for cell in &mut cells[..CELLS - 1] {
+        cell.close_up();
+    }
+    let order = crate::cup_draw::choose(CELLS, 5, random);
+    for &c in order.iter().take(usize::from(keeping)) {
+        let [count, near @ ..] = NEIGHBOURS[c];
+        let n = usize::from(near[random.below(u32::from(count)) as usize]);
+        if let (Some(a), Some(b)) = (cells[c].last(), cells[n].last()) {
+            let (x, y) = (cells[c].man(a), cells[n].man(b));
+            if x != 0 && y != 0 {
+                cells[c].set_man(a, y);
+                cells[n].set_man(b, x);
+            }
+        }
+    }
+    let Some(scene) = usize::try_from(d.scene).ok().filter(|&s| s < FILL_FROM.len()) else { return };
+    if cells[scene].present() != 0 {
+        return;
+    }
+    let mut from: Vec<usize> = (0..CELLS).filter(|&c| FILL_FROM[scene][c] != 0 && cells[c].present() != 0).collect();
+    if from.is_empty() {
+        from = (0..CELLS).rev().filter(|&c| cells[c].present() != 0).collect();
+    }
+    if from.is_empty() {
+        return;
+    }
+    let c = from[random.below(from.len() as u32) as usize];
+    if let Some(last) = cells[c].last() {
+        let man = cells[c].man(last);
+        if man != 0 {
+            cells[scene].men[0] = man;
+            cells[c].set_man(last, 0);
+        }
+    }
 }
 
 /// The duel's opening, before its passes: the attacker's side, the text
@@ -275,7 +564,17 @@ mod tests {
             }
             let (base, range) = SCENE_LENGTH[d.scene as usize];
             want.push(range as u32);
-            assert_eq!(ranges, want, "kind {kind:#x}");
+            assert_eq!(ranges[..want.len()], want, "kind {kind:#x}");
+            // the open attack's scene: an empty eleven's orders of eleven,
+            // five and ten
+            let rest = &ranges[want.len()..];
+            if kind == OPEN {
+                let runs: Vec<u32> = rest.chunk_by(|a, b| a == b).map(|run| run[0]).collect();
+                assert_eq!(runs, [11, 5, 10]);
+                assert!(rest.len() >= 26);
+            } else {
+                assert!(rest.is_empty(), "kind {kind:#x}");
+            }
             assert!((base..base + range).contains(&d.length));
             assert_eq!(d.pace, STEP_PACE);
             match kind {
@@ -283,6 +582,54 @@ mod tests {
                 0x11 => assert!(matches!((d.state, d.scene), (0x11, 5) | (0x11, 3) | (0x12, 4))),
                 _ => assert_eq!(d.scene, 0),
             }
+        }
+    }
+
+    /// The open attack's men by their spots: the keeper stays out, the
+    /// men whose position always takes its first cell stand there — the
+    /// back three in cell 9, the wing backs in 6 and 8, the midfielder
+    /// in 4, the four forwards in 0 — and the empty scene's cell 7 takes
+    /// the last man of one of the cells its row names that hold men (4,
+    /// 8, 9), the cells' counts as they were.
+    #[test]
+    fn the_open_attacks_men_take_their_cells() {
+        let eleven = std::array::from_fn(|i| i as u16 + 1);
+        let spots = [
+            [198, 216],
+            [198, 170],
+            [80, 180],
+            [316, 180],
+            [0, 152],
+            [396, 152],
+            [198, 100],
+            [150, 20],
+            [250, 20],
+            [198, 20],
+            [180, 10],
+        ];
+        assert_eq!(spots.map(position), [1, 2, 3, 3, 4, 5, 14, 10, 10, 10, 10]);
+        for seed in 0..20 {
+            let mut d = Duel { scene: 7, ..Duel::default() };
+            crate::random::record(true);
+            attackers(&mut d, eleven, spots, 0, &mut Random::new(seed));
+            let ranges: Vec<u32> = crate::random::recorded().iter().map(|d| d.range).collect();
+            crate::random::record(false);
+            assert_eq!(ranges.iter().filter(|&&r| r == 100).count(), 10, "the keeper throws nothing");
+            assert_eq!(ranges.last(), Some(&3), "cell 7 picks among three");
+            let held = |c: usize| {
+                let mut men: Vec<u16> = d.cells[c].men.iter().copied().filter(|&id| id != 0).collect();
+                men.sort();
+                men
+            };
+            assert_eq!(held(0), [8, 9, 10, 11]);
+            assert_eq!(held(6), [5]);
+            assert_eq!(d.cells[7].count, 0);
+            let moved = d.cells[7].men[0];
+            let mut rest: Vec<u16> = [4, 8, 9].into_iter().flat_map(held).collect();
+            rest.push(moved);
+            rest.sort();
+            assert_eq!(rest, [2, 3, 4, 6, 7], "seed {seed}");
+            assert_eq!(d.cells.iter().map(|c| c.count).collect::<Vec<_>>(), [4, 0, 0, 0, 1, 0, 1, 0, 1, 3]);
         }
     }
 }
