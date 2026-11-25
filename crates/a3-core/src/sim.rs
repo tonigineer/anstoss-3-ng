@@ -125,6 +125,28 @@ pub const DUELS_WON: usize = 2;
 pub const DUELS_LOST: usize = 3;
 pub const FOULS_MADE: usize = 4;
 const LEDGER_OWN: u8 = 4;
+/// A man's grade byte ([`Side::grades`]): its low six bits the grade in
+/// tenths, held to a one (10) and a six (60) by every shift
+/// (`FUN_00657e01`), entered at three and a half (`FUN_00658cfb`); its
+/// top two the marks a graded man carries — 0x80 that he stood past
+/// twenty minutes (`FUN_006f529d`).
+const GRADE_BITS: u8 = 0x3f;
+const GRADE_HELD: (i16, i16) = (10, 60);
+const GRADE_ENTERED: u8 = 0x23;
+const GRADE_MARKS: u8 = 0xc0;
+const GRADE_STOOD: u8 = 0x80;
+/// The minutes a man stands past the minute he came on (+0x1d2) before
+/// the formation's throw marks him graded.
+const GRADE_AFTER: i16 = 0x14;
+/// What the formation's throw of 75 takes off a man's grade
+/// (`FUN_006f529d`'s switch): 0 to 5 one better, one worse, two better,
+/// two worse, three better, three worse; any other throw leaves it.
+const FORM_SHIFTS: [i16; 6] = [1, -1, 2, -2, 3, -3];
+/// A marked match's grade in the graded pass (`FUN_006f7f6f` with
+/// +0x474 set): the grade byte's tenths over five, the half steps 2 to
+/// 12.
+const MARKED_STEP: u8 = 5;
+const MARKED_HELD: (u8, u8) = (2, 12);
 /// The post-match wear multipliers (`DAT_008a6f4c`, peeked from the .bss
 /// table block beside `MENTAL`), indexed by the side's pressure band.
 const WEAR_MULT: [i32; 5] = [8, 9, 10, 11, 12];
@@ -360,6 +382,14 @@ pub struct Side {
     /// byte per entered man for each of [`TALLIES`], beside `entries` as
     /// the ledger is — the duel's blocks lift them (`FUN_00657eaf`).
     pub tallies: [[u8; LEDGER_SLOTS]; TALLIES],
+    /// +0x142 (+0x19e/+0x392): one grade byte per entered man, beside
+    /// `entries` ([`GRADE_BITS`], [`GRADE_MARKS`]): entered at 0x23
+    /// ([`enter_sides`]), shifted by the open play's formation throws
+    /// ([`formation_throws`]) and by the duel's blocks ([`shift_grades`]),
+    /// read by a marked match's graded pass ([`marked_grade`]). The byte
+    /// at +0x1d2 beside it, the minute the man came on, stands nought for
+    /// the eleven; the substitution that writes it waits.
+    pub grades: [u8; LEDGER_SLOTS],
     /// +0x1ee (+0x24a/+0x43e): the man of the other side the human
     /// manager bribed (his +0x1b2, with +0x1a8's bit 4), laid by the
     /// walk's sixth loop on a marked match.
@@ -1187,8 +1217,8 @@ fn at_home(m: &Match, which: usize) -> bool {
 /// he has an off day: past his live +0x09 (record +0x27d) five times and
 /// fifty the part is seventy times his strength, and a second side's man
 /// with the first trait word's 0x800 (live +0x10) not on an off day
-/// stands at eighty. His condition at +0x1f8 and the ledger bytes at
-/// 0x23 wait with the live man.
+/// stands at eighty. Each place's grade byte enters at 0x23
+/// ([`Side::grades`]); his condition at +0x1f8 waits with the live man.
 fn enter_sides(m: &mut Match, records: &Records, data: &crate::data::Data, random: &mut Random) {
     enter_men(m, records, data, &mut || random.below(100));
 }
@@ -1211,6 +1241,7 @@ fn enter_men(m: &mut Match, records: &Records, data: &crate::data::Data, throw: 
         for which in 0..2 {
             let id = listed[which][slot];
             m.sides[which].entries[slot] = id;
+            m.sides[which].grades[slot] = GRADE_ENTERED;
             m.sides[which].parts[slot] = 0;
             let Some(p) = (id != 0).then(|| records.player(id)).flatten() else { continue };
             let kind = match spots[which].get(slot) {
@@ -2691,8 +2722,8 @@ fn open_play(
     } else if t[1] >= t[0] + 20.0 {
         weight[1] *= 1.1;
     }
-    formation_throws(m, 0, records.as_deref(), random);
-    formation_throws(m, 1, records.as_deref(), random);
+    formation_throws(m, 0, clock.minute, records.as_deref(), random);
+    formation_throws(m, 1, clock.minute, records.as_deref(), random);
     let limit: i16 = if clock.minute > 0x2d { 10 } else { 6 };
     let mut roll = random.below(10000) as i16;
     if 6 < m.goals[0] {
@@ -2737,16 +2768,56 @@ fn open_play(
     // replay never raised; the clubs' pair closes — silent.
 }
 
-/// The side's formation men, `FUN_006f529d`: each man on the pitch throws
-/// below 75, the throw nudging his byte at +0x142 and the side's at +0x1d2
-/// — the marks themselves are not modeled.
-fn formation_throws(m: &Match, which: usize, records: Option<&Records>, random: &mut Random) {
-    if let Some(records) = records {
-        for id in pitch_eleven(m, which, records) {
-            if id != 0 {
-                random.below(0x4b);
-            }
+/// The side's formation men, `FUN_006f529d`: each man on the pitch whom
+/// the side's entered list names throws below 75, the throw shifting his
+/// grade ([`FORM_SHIFTS`], [`shift_grade`]); a man not yet graded who
+/// came on (+0x1d2, nought for the eleven) more than twenty minutes
+/// before the clock's minute takes the mark 0x80.
+fn formation_throws(m: &mut Match, which: usize, minute: i16, records: Option<&Records>, random: &mut Random) {
+    let Some(records) = records else { return };
+    for id in pitch_eleven(m, which, records) {
+        if id == 0 {
+            continue;
         }
+        let side = &mut m.sides[which];
+        let Some(i) = side.entries.iter().position(|&e| e == id) else { continue };
+        if let Some(&by) = FORM_SHIFTS.get(random.below(0x4b) as usize) {
+            shift_grade(&mut side.grades[i], by);
+        }
+        let came_on = 0;
+        if side.grades[i] & GRADE_MARKS == 0 && came_on + GRADE_AFTER < minute {
+            side.grades[i] |= GRADE_STOOD;
+        }
+    }
+}
+
+/// A grade byte shifted (`FUN_00657e01`): its tenths less `by`, held to
+/// [`GRADE_HELD`], its marks kept.
+fn shift_grade(grade: &mut u8, by: i16) {
+    let tenths = (i16::from(*grade & GRADE_BITS) - by).clamp(GRADE_HELD.0, GRADE_HELD.1);
+    *grade = tenths as u8 | *grade & GRADE_MARKS;
+}
+
+/// A man's grade shifted on both sides (`FUN_00657ef8`): the first slot
+/// of each side's entered list naming him (`FUN_00657e65`).
+fn shift_grades(m: &mut Match, id: u16, by: i16) {
+    for side in &mut m.sides {
+        if let Some(i) = side.entries.iter().position(|&e| e == id) {
+            shift_grade(&mut side.grades[i], by);
+        }
+    }
+}
+
+/// A marked match's grade of a man (`FUN_006f7f6f` with +0x474 set, no
+/// throw): his side's grade byte over [`MARKED_STEP`], held to
+/// [`MARKED_HELD`]; a man the side did not enter, or one unmarked, a
+/// nought.
+fn marked_grade(side: &Side, id: u16) -> u8 {
+    match side.entries.iter().position(|&e| e == id) {
+        Some(i) if side.grades[i] & GRADE_MARKS != 0 => {
+            ((side.grades[i] & GRADE_BITS) / MARKED_STEP).clamp(MARKED_HELD.0, MARKED_HELD.1)
+        }
+        _ => 0,
     }
 }
 
@@ -3218,6 +3289,7 @@ fn fill_entries(m: &mut Match, which: usize, records: &Records) {
     for (slot, id) in m.sides[which].entries.iter_mut().zip(ids) {
         *slot = id;
     }
+    m.sides[which].grades = [GRADE_ENTERED; LEDGER_SLOTS];
 }
 
 /// The designated man for a duty, as the original picks him at a human
@@ -3694,7 +3766,9 @@ pub fn match_grade(kickoff_form: i32, form_now: i32, own: i16, against: i16, ran
 /// ([`match_grade`], kept at the record's +0x273), one of fewer a
 /// nought; the side's mean in tenths goes to the match side's +0x3a, and
 /// the best grade among the men of more than forty-four minutes names
-/// the match's best men, all its ties. The replica's eleven stand the
+/// the match's best men, all its ties. A marked match (+0x474) whose
+/// minutes ran the duel ([`DUEL_ENGINE`]) takes the grades its minutes
+/// left ([`marked_grade`]) and throws nothing. The replica's eleven stand the
 /// whole match. The best man's talks (`FUN_0069e008` and its kin) and the
 /// clubs' ledgers (`FUN_00714236`, `FUN_00744d02`) wait with the club
 /// objects. Returns the mean and the best men.
@@ -3717,7 +3791,11 @@ pub fn post_match_grades(
             p.set_grade(0);
             continue;
         }
-        let g = match_grade(form, statistics::form_today(p), own, against, random);
+        let g = if m.nat_bits != 0 && DUEL_ENGINE {
+            marked_grade(&m.sides[which], id)
+        } else {
+            match_grade(form, statistics::form_today(p), own, against, random)
+        };
         p.set_grade(g);
         sum += i32::from(g);
         count += 1;
@@ -5103,6 +5181,36 @@ mod tests {
         assert!(!best.is_empty() && best.iter().all(|id| records.player(*id).unwrap().grade() == low));
         let sum: i32 = grades.iter().map(|&g| i32::from(g)).sum();
         assert_eq!(i32::from(mean), sum * 10 / 11);
+    }
+
+    /// Open play's formation throws shift each man's grade from the
+    /// three and a half he entered at, and mark him graded once the
+    /// clock passes twenty minutes.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_formation_throws_shift_and_mark_the_grades() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let mut m = Match::default();
+        m.ids = [0, 0, 0, 500];
+        fill_entries(&mut m, 0, &records);
+        let (mut random, mut replay) = (Random::new(5), Random::new(5));
+        formation_throws(&mut m, 0, GRADE_AFTER, Some(&records), &mut random);
+        let eleven: Vec<u16> = pitch_eleven(&m, 0, &records).into_iter().filter(|&id| id != 0).collect();
+        assert!(!eleven.is_empty());
+        for &id in &eleven {
+            let by = FORM_SHIFTS.get(replay.below(0x4b) as usize).copied().unwrap_or(0);
+            let i = m.sides[0].entries.iter().position(|&e| e == id).unwrap();
+            assert_eq!(i16::from(m.sides[0].grades[i]), i16::from(GRADE_ENTERED) - by, "man {id}");
+        }
+        assert_eq!(random, replay);
+        formation_throws(&mut m, 0, GRADE_AFTER + 1, Some(&records), &mut random);
+        for &id in &eleven {
+            let i = m.sides[0].entries.iter().position(|&e| e == id).unwrap();
+            assert_eq!(m.sides[0].grades[i] & GRADE_MARKS, GRADE_STOOD, "man {id}");
+            assert!((2..=12).contains(&marked_grade(&m.sides[0], id)));
+        }
     }
 
     #[test]

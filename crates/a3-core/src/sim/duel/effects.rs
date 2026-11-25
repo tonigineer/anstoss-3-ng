@@ -5,20 +5,18 @@
 //! is taken, the goal, the post and the bar, the keeper holding it, the
 //! man who fouls and the one fouled and the men hurt. The blocks read
 //! the man of a slot as the scene's cell holds him before the block's
-//! men move ([`weights::man`]). No effect throws.
-//!
-//! The men's grades the conditions shift (`FUN_00657ef8`, their bytes
-//! at the side's +0x142 bent by `DAT_008a9fa0` and held to 10..60) wait
-//! with their start (`FUN_006f529d`'s throws, whose marks are not
-//! modeled).
+//! men move ([`weights::man`]). The conditions shift the men's grades
+//! (`FUN_00657ef8`, [`shift_grades`]): the duel won a tenth better, the
+//! duel lost a tenth worse, the conditions 0x20..0x3d by [`SHIFTS`]. No
+//! effect throws.
 
 use a3_files::textmodus::Block;
 
 use super::steps::Attack;
 use super::{weights, Duel, CELLS};
 use crate::sim::{
-    book_card, book_event, book_in, book_keeper, book_shot, pitch_eleven, tally, Match, DUELS_LOST, DUELS_WON,
-    FOULS_MADE, LEDGER_SHOT, SHOTS, TOUCHES,
+    book_card, book_event, book_in, book_keeper, book_shot, pitch_eleven, shift_grades, tally, Match, DUELS_LOST,
+    DUELS_WON, FOULS_MADE, LEDGER_SHOT, SHOTS, TOUCHES,
 };
 
 /// The conditions of a block's five men (+0x2f on, `FUN_0073fc40`):
@@ -26,6 +24,12 @@ use crate::sim::{
 /// an attacker of the scene cues the tackle —, 0x1f he loses it, 0x43
 /// the card, 0x44 the red card.
 const GRADES: (u8, u8) = (0x20, 0x3d);
+/// What those conditions take off the man's grade, in tenths
+/// (`DAT_008a9fa0` from 0x20 on): 0x20 two grades worse, 0x3d two
+/// better; the duel won takes one, the duel lost gives one.
+const SHIFTS: [i16; 30] =
+    [-20, -18, -16, -14, -12, -10, -9, -8, -7, -6, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 18, 20];
+const WON_SHIFT: i16 = 1;
 const WINS: u8 = 0x1e;
 const LOSES: u8 = 0x1f;
 const CARD: u8 = 0x43;
@@ -84,14 +88,18 @@ pub(super) fn effects(d: &mut Duel, a: &mut Attack, b: &Block) {
             continue;
         }
         match b.byte(0x2f + i) {
-            c if (GRADES.0..=GRADES.1).contains(&c) => {}
+            c if (GRADES.0..=GRADES.1).contains(&c) => shift_grades(a.m, id, SHIFTS[usize::from(c - GRADES.0)]),
             WINS => {
+                shift_grades(a.m, id, WON_SHIFT);
                 tally(a.m, id, DUELS_WON);
                 if (ATTACKERS.0..=ATTACKERS.1).contains(&slot) {
                     d.cue = true;
                 }
             }
-            LOSES => tally(a.m, id, DUELS_LOST),
+            LOSES => {
+                shift_grades(a.m, id, -WON_SHIFT);
+                tally(a.m, id, DUELS_LOST);
+            }
             CARD => card(d, a, id),
             RED => red(d, a, id),
             _ => {}
@@ -304,6 +312,34 @@ mod tests {
         assert_eq!(m.sides[1].tallies[SHOTS][0], 1);
         assert_eq!(d.pace, PACES.3);
         assert_eq!((m.sides[0].chances, m.sides[0].goal_shots, m.sides[0].posts), (1, 1, 1));
+    }
+
+    /// The conditions shift the men's grades, held to a one and a six,
+    /// and a marked match grades the men by them once they stood twenty
+    /// minutes.
+    #[test]
+    fn the_conditions_shift_the_mens_grades() {
+        use crate::sim::{marked_grade, GRADE_ENTERED, GRADE_STOOD};
+        let mut m = Match::default();
+        m.sides[0].entries[..2].copy_from_slice(&[7, 8]);
+        m.sides[1].entries[0] = 9;
+        for side in &mut m.sides {
+            side.grades = [GRADE_ENTERED; 18];
+        }
+        let mut d = Duel { first: true, scene: 2, ..Duel::default() };
+        d.cells[2].men[..2].copy_from_slice(&[7, 8]);
+        d.cells[2].foes[0] = 9;
+        // slot 1 two grades worse, slot 2 two better, slot 6 wins, and
+        // slot 1 again two worse, held to the six
+        let b = Block::with("x", &[(0x2c, &[0x21, 0x16]), (0x2f, &[0x20, 0x3d, WINS, 0x20])]);
+        effects(&mut d, &mut attack(&mut m), &b);
+        assert_eq!(&m.sides[0].grades[..2], &[60, 15]);
+        assert_eq!(m.sides[1].grades[0], 34);
+        assert_eq!(marked_grade(&m.sides[0], 7), 0, "unmarked");
+        m.sides[0].grades[0] |= GRADE_STOOD;
+        m.sides[1].grades[0] |= GRADE_STOOD;
+        assert_eq!((marked_grade(&m.sides[0], 7), marked_grade(&m.sides[1], 9)), (12, 6));
+        assert_eq!(marked_grade(&m.sides[1], 3), 0, "not entered");
     }
 
     /// The red card sends the man in the eleven off and lifts his
