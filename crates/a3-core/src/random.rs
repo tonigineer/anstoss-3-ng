@@ -8,6 +8,7 @@
 //! order of draws leaves the original's.
 
 use std::panic::Location;
+#[cfg(not(test))]
 use std::sync::Mutex;
 
 const M1: i64 = 2_147_483_563;
@@ -30,11 +31,11 @@ impl Random {
     /// recording starts afresh here: the run to compare starts where both
     /// generators were set alike.
     pub fn from_state(s1: i64, s2: i64) -> Self {
-        if let Ok(mut draws) = DRAWS.lock()
-            && let Some(draws) = draws.as_mut()
-        {
-            draws.clear();
-        }
+        with_draws(|draws| {
+            if let Some(draws) = draws.as_mut() {
+                draws.clear();
+            }
+        });
         Self { s1, s2 }
     }
 
@@ -55,11 +56,12 @@ impl Random {
             return 0;
         }
         let result = (self.next() >> 16) as u32 % n;
-        if let Ok(mut draws) = DRAWS.lock()
-            && let Some(draws) = draws.as_mut()
-        {
-            draws.push(Draw { range: n, result, at: Location::caller() });
-        }
+        let at = Location::caller();
+        with_draws(|draws| {
+            if let Some(draws) = draws.as_mut() {
+                draws.push(Draw { range: n, result, at });
+            }
+        });
         result
     }
 
@@ -92,18 +94,34 @@ pub struct Draw {
 }
 
 /// The draws recorded, while a recording runs.
+#[cfg(not(test))]
 static DRAWS: Mutex<Option<Vec<Draw>>> = Mutex::new(None);
+
+#[cfg(not(test))]
+fn with_draws<R>(f: impl FnOnce(&mut Option<Vec<Draw>>) -> R) -> Option<R> {
+    DRAWS.lock().ok().map(|mut draws| f(&mut draws))
+}
+
+// The crate's own tests run side by side, each recording on its thread
+// only.
+#[cfg(test)]
+thread_local! {
+    static DRAWS: std::cell::RefCell<Option<Vec<Draw>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn with_draws<R>(f: impl FnOnce(&mut Option<Vec<Draw>>) -> R) -> Option<R> {
+    Some(DRAWS.with(|draws| f(&mut draws.borrow_mut())))
+}
 
 /// Starts recording every draw, or stops and forgets them.
 pub fn record(on: bool) {
-    if let Ok(mut draws) = DRAWS.lock() {
-        *draws = on.then(Vec::new);
-    }
+    with_draws(|draws| *draws = on.then(Vec::new));
 }
 
 /// The draws recorded so far, the recording going on.
 pub fn recorded() -> Vec<Draw> {
-    DRAWS.lock().ok().and_then(|d| d.clone()).unwrap_or_default()
+    with_draws(|draws| draws.clone()).flatten().unwrap_or_default()
 }
 
 /// The recorded draws as text, a line each: range, result and the line

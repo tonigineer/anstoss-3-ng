@@ -1497,7 +1497,8 @@ impl Cycle {
                                 );
                             }
                         }
-                        let played = crate::matches::play_day(records, &self.data, season, &listed);
+                        let mut played = crate::matches::play_day(records, &self.data, season, &listed);
+                        news.append(&mut played.posted);
                         crate::prematch::crowds(&mut pages, &played.faced);
                         season.prematch = pages;
                         crate::halftime::scores(&mut breaks, &played.faced);

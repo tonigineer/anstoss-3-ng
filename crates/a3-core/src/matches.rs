@@ -56,13 +56,14 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     let (world, calendar, individual) = (&data.world, &data.calendar, &data.rules.individual);
     let day = season.day;
     let (mut day_row, spans) = walk_row(records, calendar, day, listed);
+    let mut posted = Vec::new();
     if !day_row.is_empty() {
         // The watched day (`FUN_006f38b0`'s `FUN_006f352e(count, row,
         // 1)`, unless dialog 0x74 picks its modes 0x1a or 0x21, which
         // wait): the human's marked match plays its minutes with the
         // rest. The walk's lessons wait: the settlement's scorers teach
         // theirs.
-        sim::pre_match_walk(&mut day_row, records, data, &mut season.random);
+        posted = sim::pre_match_walk(&mut day_row, records, data, &mut season.random);
         sim::play_matches(&mut day_row, true, Some(records), None, season.date(), &mut season.random);
     }
     let mut played = Vec::new();
@@ -105,7 +106,7 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     crate::europe_day::play_day(records, data, day, &mut season.random);
     crate::training_day::refresh_individual(records, &mut season.clubs, world);
     let reported = faced.iter().map(|f| f.club).collect();
-    MatchDay { leagues: played, reported, faced, controls, cups }
+    MatchDay { leagues: played, reported, faced, controls, cups, posted }
 }
 
 /// A calendar entry's competition, its top bits (`& 0x7f000000`); none
@@ -228,6 +229,9 @@ pub struct MatchDay {
     pub controls: Vec<crate::doping_control::Control>,
     /// The humans' national cup ties, as the interview reads them.
     pub cups: Vec<crate::interview::Fixture>,
+    /// What the pre-match walk told the human clubs (a bench-warmer's
+    /// complaint, [`sim::ready_row`]).
+    pub posted: Vec<crate::event_text::Posted>,
 }
 
 /// A match a human's club played: the club its report is shown for, both
@@ -587,6 +591,7 @@ fn cup_day(
             attendance: crowd,
             gate: takings,
             scorers: Default::default(),
+            stations: None,
         });
     }
     if let Some(cup) = records.block_mut(&name) {
@@ -1599,6 +1604,8 @@ fn settle(
                 attendance,
                 gate,
                 scorers,
+                // the walk drew the reports' stations before the match
+                stations: worn.and_then(|m| m.stations),
                 ..Default::default()
             };
             report::write(records, &played, random);
@@ -2505,7 +2512,7 @@ mod listing_tests {
                     m
                 })
                 .collect();
-            sim::ready_row(&mut row, &mut records, &mut random);
+            sim::ready_row(&mut row, &mut records, &data, &mut random);
             let walked = picks.map(|_| &row[..]);
             settle(&mut records, nation, level, 69, &data.rules.individual, walked, &mut random, &mut controls);
             controls.iter().map(|c| c.club).collect::<Vec<_>>()

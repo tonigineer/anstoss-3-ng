@@ -325,6 +325,17 @@ pub struct Side {
     /// midfield and its defence, each a tenth of the strengths it sums
     /// (`FUN_006f6fc7`).
     pub day: [i16; 4],
+    /// +0x1ee (+0x24a/+0x43e): the man of the other side the human
+    /// manager bribed (his +0x1b2, with +0x1a8's bit 4), laid by the
+    /// walk's sixth loop on a marked match.
+    pub bribed: u16,
+    /// +0x1f0 (+0x24c/+0x440): the places of the eleven whose surname an
+    /// earlier man of the side carries (`FUN_0070c334`), so the live
+    /// display names them in full.
+    pub twin_names: u16,
+    /// +0x1f2 (+0x24e/+0x442): the men promised a regular place who may
+    /// play and stand outside the eleven (`FUN_006f6e86`).
+    pub idle_regulars: i16,
 }
 
 /// A match as the original keeps it: the 0x498-byte record, one of the
@@ -396,10 +407,18 @@ pub struct Match {
     /// team, raises bit 1 or 2 (`FUN_00677428`), its entry's +4 short bit
     /// 4 or 8 (`FUN_0067764c`); the entries' +6 shorts sit in the upper
     /// bytes (`FUN_00677574`, read three bits each), and the walk's sixth
-    /// loop numbers the day's marked matches from bit 4 up, which waits.
-    /// A plain fixture stays at nought; a marked one walks its minutes
-    /// only on a watched day.
+    /// loop numbers the day's marked matches from bit 4 up (the live
+    /// display's slot, [`ready_row`]). A plain fixture stays at nought; a
+    /// marked one walks its minutes only on a watched day.
     pub nat_bits: u16,
+    /// The stations the human sides' reports name (their +0x60f), drawn
+    /// in the walk's sixth loop for a marked match
+    /// ([`crate::report::stations`]); none for a plain fixture.
+    pub stations: Option<[u8; 2]>,
+    /// +0x478: the perimeter boards' sponsors the stadium shows
+    /// (`FUN_006fa813`, [`boards`]), two rows of seven, each closed by
+    /// 999; a plain fixture's stay nought.
+    pub boards: [i16; BOARDS],
     /// +0x244,+0x438: the bonus each side plays for, the club's +0xb0,
     /// which the pre-match walk lays only after the kick-off strengths
     /// (its sixth loop); the row is cleared before (`FUN_0062a325`), so
@@ -1146,26 +1165,41 @@ const TALLY_STEPS: [(i16, usize, i16); 4] = [(8, 1, 96), (5, 1, 98), (-6, 0, 96)
 const FLOWN_IN: i16 = 95;
 
 /// The pre-match walk's sixth loop (`FUN_006ef296`), match by match:
-/// the men entered ([`enter_sides`]); the base percents at +0x78/+0x26c
-/// bent by the first club's record against the second
+/// a marked match (+0x474) first draws the stations its human sides'
+/// reports name ([`crate::report::stations`], `FUN_006fc8c6`, the home
+/// side first); the men entered ([`enter_sides`]); the base percents at
+/// +0x78/+0x26c bent by the first club's record against the second
 /// ([`crate::opponent::home_tally`], [`TALLY_STEPS`]) and by a visitor's
 /// airfield ([`has_airfield`]: a side away from its ground that has one
-/// takes the other side's to [`FLOWN_IN`]); then the first half's added
-/// time (`FUN_0040bc1b`) on the 45th minute as the half's end, the
-/// minute-up flag cleared. On the match the listing marked for the
-/// doping control (+0x460) both sides have their men picked between the
-/// tally and the added time, the first side first
-/// ([`crate::doping_control::pick`], `FUN_005dad80`). Before the tally, a club a human manager's
-/// flag +0xf8 bit 1 names starts at 120 (`FUN_006782aa` over
-/// `FUN_006a421a`'s list), which waits with the manager objects; the national
-/// tie's bulk run (`FUN_0070c334`), the home club's gate
-/// (`FUN_00678021`), the human manager's man at +0x74/+0x268
-/// (`FUN_0069c1a2`), the weighted lists' counts at +0x462/+0x463
-/// (`FUN_00767686`), `FUN_006fb1d1` and the bonus at +0x244/+0x438 —
-/// club +0xb0, a word the team record does not keep — draw nothing and
-/// wait.
-pub fn ready_row(row: &mut [Match], records: &mut Records, random: &mut Random) {
+/// takes the other side's to [`FLOWN_IN`]); on the match the listing
+/// marked for the doping control (+0x460) both sides have their men
+/// picked, the first side first ([`crate::doping_control::pick`],
+/// `FUN_005dad80`); a marked match's extras ([`marked_extras`]); then
+/// the first half's added time (`FUN_0040bc1b`) on the 45th minute as the
+/// half's end, the minute-up flag cleared. Before the tally, a club a
+/// human manager's flag +0xf8 bit 1 names starts at 120 (`FUN_006782aa`
+/// over `FUN_006a421a`'s list), which waits with the manager objects;
+/// the home club's gate (`FUN_00678021`), the human manager's man at
+/// +0x74/+0x268 (`FUN_0069c1a2`), the weighted lists' counts at
+/// +0x462/+0x463 (`FUN_00767686`), `FUN_006fb1d1` and the bonus at
+/// +0x244/+0x438 — club +0xb0, a word the team record does not keep —
+/// draw nothing and wait. What the marked matches tell the human clubs
+/// comes back.
+pub fn ready_row(
+    row: &mut [Match],
+    records: &mut Records,
+    data: &crate::data::Data,
+    random: &mut Random,
+) -> Vec<crate::event_text::Posted> {
+    let mut posted = Vec::new();
+    // the marked matches so far (`local_108`)
+    let mut ties = 0u16;
     for m in row.iter_mut() {
+        if m.nat_bits != 0 {
+            let sides = [0, 1].map(|w| (m.ids[w * 2] as u8, m.ids[w * 2 + 1] as i16));
+            let drawn = [m.nat_bits & 1 != 0, m.nat_bits & 2 != 0];
+            m.stations = Some(crate::report::stations(records, sides, drawn, random));
+        }
         enter_sides(m, records, random);
         let teams = [0, 1].map(|w| records.team(m.ids[w * 2], m.ids[w * 2 + 1]));
         let tally = match teams {
@@ -1193,23 +1227,287 @@ pub fn ready_row(row: &mut [Match], records: &mut Records, random: &mut Random) 
                 }
             }
         }
+        if m.nat_bits != 0 {
+            m.nat_bits |= ties << 4;
+            ties += 1;
+            marked_extras(m, records, data, random, &mut posted);
+        }
         m.ends_at = added_time(m, random) + 45;
         m.flags &= !MINUTE_UP;
     }
+    posted
+}
+
+/// The perimeter boards a match record keeps (+0x478), two rows of
+/// eight whose last place closes the row.
+const BOARDS: usize = 16;
+const BOARD_ROW: usize = 8;
+const BOARD_END: i16 = 999;
+/// The sponsors who took a club's boards (club +0x530, fourteen entries
+/// of eight bytes: the sponsor, whether he took any, how many).
+const BOARD_SPONSORS: usize = 0x530 + crate::finances::CLUB_TO_TEAM;
+const BOARD_SPONSOR: usize = 8;
+const BOARD_SPONSOR_COUNT: usize = 14;
+/// The sponsors of a country, a board drawn among them.
+const SPONSORS: u32 = 40;
+
+/// The perimeter boards the stadium shows (`FUN_006fa813` on +0x478 with
+/// the home club): a club of a country the game does not follow
+/// (`FUN_00676c03`) shows seven sponsors drawn from forty, the second row
+/// the same; else its sponsors in their order, each as often as the
+/// boards he took, stepping over the rows' ends, and every place of the
+/// first fourteen still empty a sponsor of its country drawn (the
+/// country's slot times forty, one on). Both rows end at 999.
+fn boards(records: &Records, (country, number): (u16, u16), random: &mut Random) -> [i16; BOARDS] {
+    let mut boards = [0i16; BOARDS];
+    if !records.globals.played(country as i16) {
+        for k in 0..BOARD_ROW - 1 {
+            boards[k] = random.below(SPONSORS) as i16 + 1;
+            boards[k + BOARD_ROW] = boards[k];
+        }
+    } else {
+        let mut at = 0;
+        if let Some(team) = records.team(country, number) {
+            'sponsors: for e in 0..BOARD_SPONSOR_COUNT {
+                let entry = BOARD_SPONSORS + e * BOARD_SPONSOR;
+                if team.get::<u8>(entry + 1) == 0 {
+                    continue;
+                }
+                for _ in 0..team.get::<u8>(entry + 2) {
+                    boards[at] = i16::from(team.get::<u8>(entry));
+                    at += if (at + 1) % BOARD_ROW == BOARD_ROW - 1 { 2 } else { 1 };
+                    if at >= BOARDS {
+                        break 'sponsors;
+                    }
+                }
+            }
+        }
+        let first = i16::from(records.countries.slot(usize::from(country))) * SPONSORS as i16 + 1;
+        for board in &mut boards[..BOARDS - 2] {
+            if *board == 0 {
+                *board = first + random.below(SPONSORS) as i16;
+            }
+        }
+    }
+    boards[BOARD_ROW - 1] = BOARD_END;
+    boards[BOARDS - 1] = BOARD_END;
+    boards
+}
+
+/// The attitude a computer club's side goes into a marked match with.
+const COMPUTER_ATTITUDE: i16 = 2;
+/// The low bits of a human's difficulty (`FUN_006a64c7`).
+const DIFFICULTY: u16 = 0x7f;
+/// The goals a forfeited match gives the full side, the popularity and
+/// the board's confidence the short side's staff lose (`FUN_00418065`
+/// with -10 four times).
+const FORFEIT_GOALS: i16 = 3;
+const FORFEIT_STANDING: i32 = -10;
+/// The flags a forfeit raises beside its end: the home side short, the
+/// away side short.
+const SHORT_HOME: u8 = 4;
+const SHORT_AWAY: u8 = 2;
+/// Fewer men than this in a formation forfeit the match
+/// (`FUN_006f6bd0`).
+const FEWEST_MEN: usize = 7;
+/// What a man promised a regular place costs his club each match he may
+/// play and stands outside the eleven (`DAT_00a3b37c`), booked with the
+/// players' salaries (club +0x284).
+const IDLE_REGULAR_FEE: i32 = 100_000;
+const PLAYER_SALARIES: usize = 0x284 + crate::finances::CLUB_TO_TEAM;
+/// From this league matchday on a bench man who has not played a league
+/// match yet may complain (`FUN_0060f6a0`, the kind above 10), one in
+/// five hundred; a man with the second trait's bit 0x100 never does.
+const BENCH_FROM: u32 = 10;
+const BENCH_COMPLAINS: u32 = 500;
+const BENCH_CONTENT: u16 = 0x100;
+const BENCH_EVENT: u16 = 0x60;
+const BENCH_TEXT: u16 = 0x39f;
+
+/// A marked match's extras in the walk's sixth loop (`FUN_006ef296`
+/// on +0x474 nonzero, after the doping control): its number among the
+/// day's marked ones in +0x474's bits 4 to 7 ([`ready_row`]); both
+/// sides' surnames for the live display ([`twin_names`],
+/// `FUN_0070c334`); the regular places ([`idle_regulars`],
+/// `FUN_006f6e86`, the first club then the second); both human clubs'
+/// men of the match emptied ([`crate::interview::clear_men`],
+/// `FUN_006faba0`, a club with a human trainer or manager); a side whose
+/// formation stands fewer than seven men forfeits ([`forfeit`],
+/// `FUN_006f6bd0`); the perimeter boards ([`boards`], `FUN_006fa813`,
+/// the first club); each side's attitude — a computer club's two, a
+/// human's his difficulty's low bits (`FUN_006a64c7`), and the man he
+/// bribed of the other side where his flags hold the bribe
+/// ([`crate::illegal::PLAYER_BRIBED`]); and after the bonus each marked
+/// side's bench ([`bench_warmers`], `FUN_0060f6a0`). The national
+/// call-ups of the walk's third loop (`FUN_0062fdc9`, which fills a
+/// computer club's squad under sixteen, and `FUN_0062f5d9` for a club of
+/// a country not followed) and the live display's names and marks
+/// (0x1bdd7d8 on) wait.
+fn marked_extras(
+    m: &mut Match,
+    records: &mut Records,
+    data: &crate::data::Data,
+    random: &mut Random,
+    posted: &mut Vec<crate::event_text::Posted>,
+) {
+    let clubs = [0, 1].map(|w| (m.ids[w * 2], m.ids[w * 2 + 1]));
+    for which in 0..2 {
+        m.sides[which].twin_names = twin_names(records, clubs[which]);
+    }
+    for which in 0..2 {
+        idle_regulars(m, which, records, data);
+    }
+    for (country, number) in clubs {
+        let humans = records.team(country, number).map_or([0; 2], |t| t.humans());
+        if humans != [0; 2] {
+            crate::interview::clear_men(records, (country as u8, number as i16));
+        }
+    }
+    forfeit(m, records);
+    m.boards = boards(records, clubs[0], random);
+    for which in 0..2 {
+        let trainer = records.team(clubs[which].0, clubs[which].1).map_or(0, |t| t.humans()[0]);
+        let side = &mut m.sides[which];
+        match usize::from(trainer).checked_sub(1).and_then(|i| records.managers.get(i)) {
+            None => side.attitude = COMPUTER_ATTITUDE,
+            Some(manager) => {
+                side.attitude = (manager.difficulty() & DIFFICULTY) as i16;
+                if manager.illegal_closed() & crate::illegal::PLAYER_BRIBED != 0 {
+                    side.bribed = manager.bribe_target();
+                }
+            }
+        }
+    }
+    for which in 0..2 {
+        if m.nat_bits & (1 << which) != 0 {
+            posted.extend(bench_warmers(m, records, clubs[which], random));
+        }
+    }
+}
+
+/// The places of a club's eleven whose man's surname an earlier man of
+/// the eleven carries (`FUN_0070c334`, by the names' text).
+fn twin_names(records: &Records, (country, number): (u16, u16)) -> u16 {
+    let Some(team) = records.team(country, number) else { return 0 };
+    let mut seen: Vec<&str> = Vec::new();
+    let mut twins = 0;
+    for (place, id) in team.lineup().into_iter().enumerate() {
+        let Some(p) = (id != 0).then(|| records.player(id)).flatten() else { continue };
+        let surname = records.name(p.last_name());
+        if seen.contains(&surname) {
+            twins |= 1 << place;
+        }
+        seen.push(surname);
+    }
+    twins
+}
+
+/// The men of a human club's squad promised a regular place
+/// ([`crate::contract::REGULAR_PLACE`]) who stand outside the eleven and
+/// may play ([`crate::autolineup::may_play`], `FUN_0069692b`): each costs
+/// the club [`IDLE_REGULAR_FEE`] and counts at the side's +0x1f2
+/// (`FUN_006f6e86`; a national side's, club +0x103 at 200, none).
+fn idle_regulars(m: &mut Match, which: usize, records: &mut Records, data: &crate::data::Data) {
+    let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
+    let Some(team) = records.team(country, number) else { return };
+    if team.humans()[0] == 0 || national_side(number) {
+        return;
+    }
+    let eleven = team.lineup();
+    let idle = team
+        .players()
+        .into_iter()
+        .filter_map(|id| records.player(id))
+        .filter(|p| {
+            p.terms() & crate::contract::REGULAR_PLACE != 0
+                && !eleven.contains(&p.id())
+                && crate::autolineup::may_play(&crate::load::status(records, &data.rules.medical, p))
+        })
+        .count() as i32;
+    if idle == 0 {
+        return;
+    }
+    m.sides[which].idle_regulars += idle as i16;
+    if let Some(team) = records.team_mut(country, number) {
+        team.put::<i32>(PLAYER_SALARIES, team.get::<i32>(PLAYER_SALARIES).wrapping_add(idle * IDLE_REGULAR_FEE));
+    }
+}
+
+/// A marked match a side's formation cannot stand (`FUN_006f6bd0`, fewer
+/// than seven of the eleven's places filled) ends before its first
+/// minute, three to nought for the other side — nought to nought when
+/// both stand short —, its flags raising the end and the short sides,
+/// and the short side's trainer and manager lose ten with the public,
+/// the fans and the media and ten of the board's confidence
+/// (`FUN_00418065`, [`crate::exhibition::move_standing`]).
+fn forfeit(m: &mut Match, records: &mut Records) {
+    let sides = [0, 1].map(|w| (m.ids[w * 2] as u8, m.ids[w * 2 + 1] as i16));
+    let short = [0, 1].map(|w| {
+        records
+            .team(m.ids[w * 2], m.ids[w * 2 + 1])
+            .map_or(0, |t| t.lineup().iter().filter(|&&id| id != 0).count())
+            < FEWEST_MEN
+    });
+    let (flags, goals) = match short {
+        [true, true] => (SHORT_HOME | SHORT_AWAY, [0, 0]),
+        [true, false] => (SHORT_HOME, [0, FORFEIT_GOALS]),
+        [false, true] => (SHORT_AWAY, [FORFEIT_GOALS, 0]),
+        [false, false] => return,
+    };
+    m.flags |= FINISHED | flags;
+    m.goals = goals;
+    for (club, _) in sides.into_iter().zip(short).filter(|&(_, s)| s) {
+        crate::exhibition::move_standing(records, club, [FORFEIT_STANDING; 3], FORFEIT_STANDING);
+    }
+}
+
+/// A marked side's bench before a league match from the eleventh
+/// matchday on (`FUN_0060f6a0`): each of its seven bench men in turn
+/// (club +0xab0) who has played no league match this season (live +0x54,
+/// record +0x253) and lacks the second trait's 0x100 throws five hundred;
+/// the first to throw nought complains to his club, which ends the bench.
+fn bench_warmers(
+    m: &Match,
+    records: &Records,
+    (country, number): (u16, u16),
+    random: &mut Random,
+) -> Option<crate::event_text::Posted> {
+    if m.kind & 0x7f00_0000 != 0 || m.kind <= BENCH_FROM {
+        return None;
+    }
+    let team = records.team(country, number)?;
+    for id in team.bench() {
+        let Some(p) = (id != 0).then(|| records.player(id)).flatten() else { continue };
+        if p.league_matches() == 0 && p.traits()[1] & BENCH_CONTENT == 0 && random.below(BENCH_COMPLAINS) == 0 {
+            return Some(crate::event_text::Posted {
+                club: (country, number),
+                code: BENCH_EVENT,
+                text: BENCH_TEXT,
+                fill: crate::event_text::Fill::Named(id),
+            });
+        }
+    }
+    None
 }
 
 /// The day's whole pre-match walk (`FUN_006ef296`) over a row the day
 /// lists: [`pre_match`]'s loops, the line-ups ([`line_up_row`]), the
 /// kick-off and tactics ([`kick_off_row`]) and the men and added time
-/// ([`ready_row`]).
-pub fn pre_match_walk(row: &mut [Match], records: &mut Records, data: &crate::data::Data, random: &mut Random) {
+/// ([`ready_row`]), and what it told the human clubs.
+pub fn pre_match_walk(
+    row: &mut [Match],
+    records: &mut Records,
+    data: &crate::data::Data,
+    random: &mut Random,
+) -> Vec<crate::event_text::Posted> {
     pre_match(row, Some(records), random);
     crowd_row(row, records, data);
     line_up_row(row, records, data);
     kick_off_row(row, records, data, random);
-    ready_row(row, records, random);
+    let posted = ready_row(row, records, data, random);
     // the info page's tip reads it; the replica's page waits
     let _tip = celebrity_tip(row, records, random);
+    posted
 }
 
 /// The celebrity's tip on the humans' matches, drawn as the walk's last
@@ -4261,6 +4559,67 @@ mod tests {
         assert_eq!((row[2].added_draw, row[2].chance_slot, row[2].referee), (5, 5, -1));
     }
 
+    /// On A the walk's sixth loop on the human's two marked matches: the
+    /// home report's station first (a throw of three, Germany's slot
+    /// times eight), the men, the perimeter boards of a followed country
+    /// whose club let none (fourteen throws of forty, the rows closed at
+    /// 999), then the added time; the second marked match carries tie
+    /// number one in +0x474's bits 4 to 7. The human side goes in with
+    /// his difficulty's low bits, the computer side with two; a computer
+    /// side of six men forfeits three to nought.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_walk_readies_the_humans_marked_match() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&game).unwrap();
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let (country, number) = statistics::human_clubs(&records)[0];
+        let (c, n) = (u16::from(country), number as u16);
+        let mut row = [Match::default(), Match::default(), Match::default()];
+        row[0].ids = [c, n, c, 2];
+        row[1].ids = [c, 2, c, 3];
+        row[2].ids = [c, 4, c, n];
+        for m in &mut row {
+            (m.home_nation, m.home_id) = (m.ids[0] as u8, m.ids[1]);
+        }
+        pre_match(&mut row, Some(&mut records), &mut Random::new(1));
+        line_up_row(&row, &mut records, &data);
+        kick_off_row(&mut row, &mut records, &data, &mut Random::new(2));
+        // the computer side of the second marked match stands six men
+        let mut six = records.team(c, 4).unwrap().lineup();
+        six[6..].fill(0);
+        records.team_mut(c, 4).unwrap().set_lineup(six);
+        crate::random::record(true);
+        let posted = ready_row(&mut row, &mut records, &data, &mut Random::new(3));
+        let drawn = crate::random::recorded();
+        crate::random::record(false);
+        assert!(posted.is_empty(), "no bench complains before the eleventh matchday");
+        let ranges: Vec<u32> = drawn.iter().map(|d| d.range).collect();
+        assert_eq!(ranges[0], 3, "the station before the men");
+        let from = &ranges[..];
+        let men = from[1..].iter().take_while(|&&r| r == 100).count();
+        assert!(men > 22, "{men}");
+        assert_eq!(&from[1 + men..1 + men + 14], &[40; 14], "the boards");
+        assert!((3..=5).contains(&from[1 + men + 14]), "the added time");
+        let slot = i16::from(records.countries.slot(usize::from(c)));
+        let station = row[0].stations.unwrap();
+        assert_eq!((station[0] >> 3, station[1]), (slot as u8, 99));
+        assert_eq!(row[1].stations, None);
+        assert_eq!([row[0].nat_bits & 0xf0, row[2].nat_bits & 0xf0], [0, 0x10]);
+        for m in [&row[0], &row[2]] {
+            assert_eq!((m.boards[7], m.boards[15]), (999, 999));
+            assert!(m.boards[..7].iter().chain(&m.boards[8..14]).all(|b| (slot * 40 + 1..=slot * 40 + 40).contains(b)));
+        }
+        assert_eq!(row[1].boards, [0; 16]);
+        let manager = &records.managers[usize::from(records.team(c, n).unwrap().humans()[0]) - 1];
+        assert_eq!(row[0].sides[0].attitude, (manager.difficulty() & 0x7f) as i16);
+        assert_eq!(row[0].sides[1].attitude, 2);
+        assert_eq!([row[1].sides[0].attitude, row[1].sides[1].attitude], [0, 0], "a plain fixture's");
+        assert_eq!((row[2].flags & 7, row[2].goals), (FINISHED | SHORT_HOME, [0, 3]));
+        assert_eq!(row[0].flags & FINISHED, 0);
+    }
+
     #[test]
     fn the_pre_match_walk_draws_nothing() {
         // the league day's stream of draws starts at its first minute
@@ -4304,7 +4663,7 @@ mod tests {
             assert_eq!(side.tilt, t.style());
         }
         let before = random.clone();
-        ready_row(&mut row, &mut records, &mut random);
+        ready_row(&mut row, &mut records, &data, &mut random);
         let mut step = before;
         for _ in 0..=listed {
             step.below(2);
@@ -6260,6 +6619,9 @@ mod tests {
                 for (home, away, at) in league.open_games() {
                     let mut m = Match::default();
                     m.ids = [country, league.team(home) as u16, country, league.team(away) as u16];
+                    // the league's matchday from nought, as the day's list
+                    // keeps it (`walk_row`)
+                    m.kind = matchday.saturating_sub(1) as u32;
                     row.push(m);
                     slots.push((name.clone(), at));
                 }
@@ -6282,16 +6644,18 @@ mod tests {
     /// `FUN_0040bc1b`), the doping control's picks between on the match
     /// the listing marked, match by match as the original does, and ends
     /// each half where the original's throw puts it: 585 of 585 matches
-    /// over ten days. The human's own match takes the marked branch
-    /// there (`FUN_006fc8c6`, the walk's marked steps), which waits; the
-    /// test steps over it on the original's throws, but the replica's walk
-    /// marks it as the original does (`FUN_00677428` on the humans'
-    /// lists, +0x474) and its referee's added-time byte names the range
-    /// of its half's throw — three or four on the season's seven.
+    /// over ten days. The human's own match, marked as the original marks
+    /// it (`FUN_00677428` on the humans' lists, +0x474), throws as the
+    /// original's throughout: its report's station (`FUN_006fc8c6`), its
+    /// men, the perimeter boards (`FUN_006fa813`), the bench from the
+    /// eleventh matchday (`FUN_0060f6a0`), and its half's added time in
+    /// the range its referee's byte names — three or four on the
+    /// season's eight.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season run from $ANSTOSS3_ORACLE"]
     fn the_walk_throws_as_the_originals_league_days() {
         let Some((data, draws, traced)) = traced_days() else { return };
+        let season = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_ORACLE").unwrap()).join("runs/season");
         let kick = |c: u32| (0x6f6fc7..0x6f791a).contains(&c);
         let tactic = |above: u32| above == 0x6f007e || above == 0x6f009d;
         let press = |c: u32| (0x6f9656..0x6f9788).contains(&c);
@@ -6369,23 +6733,45 @@ mod tests {
                 // the listing's mark, which the day's list draws before
                 // the walk, as the original's picks show it
                 m.doping = picked;
+                if human {
+                    // the eleven and the bench the human fielded, which
+                    // his turn before the match may set anew after the
+                    // day's dump: the next dump keeps them
+                    let next = Records::from_save(a3_files::an3::Save::read(&season.join(format!("day-{:03}.an3", day + 1))).unwrap()).unwrap();
+                    for w in 0..2 {
+                        let (country, number) = (m.ids[w * 2], m.ids[w * 2 + 1]);
+                        let Some(fielded) = next.team(country, number).filter(|t| t.humans()[0] != 0) else { continue };
+                        let (lineup, bench) = (fielded.lineup(), fielded.bench());
+                        let team = records.team_mut(country, number).unwrap();
+                        team.set_lineup(lineup);
+                        team.set_bench(bench);
+                    }
+                }
                 let mut ours = original.clone();
-                ready_row(std::slice::from_mut(m), &mut records, &mut ours);
+                crate::random::record(true);
+                ready_row(std::slice::from_mut(m), &mut records, &data, &mut ours);
+                let mine = crate::random::recorded();
+                crate::random::record(false);
                 for d in span {
                     assert_eq!(original.below(d.1), d.2);
                 }
                 let throw = span[span.len() - 1];
                 if human {
-                    // the human's match: marked at +0x474, and its
-                    // referee's added-time byte names the range of its
-                    // half's throw; the marked branch's draws before it
-                    // wait
+                    // the human's match: marked at +0x474, its reports'
+                    // stations, the men, the boards and the bench throw
+                    // as the original's, and its referee's added-time
+                    // byte names the range of its half's throw
                     humans += 1;
                     let range = [3, 3, 4, 5][usize::from(m.added_draw >> 2).min(3)];
-                    if m.nat_bits & 3 != 0 && throw.1 == range {
+                    let same = mine.len() == span.len() && mine.iter().zip(span).all(|(a, d)| (a.range, a.result) == (d.1, d.2));
+                    if m.nat_bits & 3 != 0 && throw.1 == range && same && ours == original {
                         marked += 1;
                     } else {
-                        eprintln!("day {day} match {k} {:?}: marked {:#x}, added byte {}, the original's {throw:?}", m.ids, m.nat_bits, m.added_draw);
+                        let part = mine.iter().zip(span).position(|(a, d)| (a.range, a.result) != (d.1, d.2));
+                        eprintln!(
+                            "day {day} match {k} {:?}: marked {:#x}, added byte {}, {} throws of the original's {}, parting at {part:?}",
+                            m.ids, m.nat_bits, m.added_draw, mine.len(), span.len()
+                        );
                     }
                     continue;
                 }
@@ -6499,7 +6885,7 @@ mod tests {
             for (m, (human, _, picked, span)) in row.iter_mut().zip(&theirs) {
                 m.doping = *picked;
                 let mut ours = original.clone();
-                ready_row(std::slice::from_mut(m), &mut records, &mut ours);
+                ready_row(std::slice::from_mut(m), &mut records, &data, &mut ours);
                 for d in &draws[span.clone()] {
                     original.below(d.1);
                 }

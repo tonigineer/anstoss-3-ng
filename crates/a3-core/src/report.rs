@@ -75,6 +75,11 @@ pub struct Played {
     pub gate: i32,
     /// Each side's scorers, a man once for every goal.
     pub scorers: [Vec<u16>; 2],
+    /// The reports' stations (+0x60f) the pre-match walk drew for a
+    /// match it walked ([`stations`]), which also emptied the clubs' men
+    /// of the match; none for a match it did not, whose stations are
+    /// drawn as the report is written.
+    pub stations: Option<[u8; 2]>,
 }
 
 /// The human manager whose report a side's club keeps (`FUN_0063f525`:
@@ -123,27 +128,23 @@ pub fn human_side(records: &Records, sides: [(u8, i16); 2]) -> Option<(u8, i16)>
     sides.into_iter().find(|&(c, n)| crate::statistics::is_human(records, c, n))
 }
 
-/// Write the reports of a match's human sides: emptied, the station
-/// drawn, the match laid over the head, the scorers listed, the marks
-/// reckoned. Whether a side kept one.
-pub fn write(records: &mut Records, played: &Played, random: &mut Random) -> bool {
-    let keepers = played.sides.map(|side| keeper(records, side));
-    if keepers.iter().all(Option::is_none) {
-        return false;
-    }
-    // Before the match (`FUN_006fc8c6`): the station of a country the
-    // game follows — the home side's for the home report, the away side's
-    // for the away one, the other's where it is not followed — and a
-    // second report of one country shares the first's.
-    let [(home, _), (away, _)] = played.sides;
+/// The stations the reports of a match's human sides name, drawn before
+/// the match (`FUN_006ef296`'s sixth loop, `FUN_006fc8c6` on each side
+/// it marked, the home side first): a country the game follows — the
+/// home side's for the home report, the away side's for the away one, the
+/// other's where it is not followed (`FUN_00676c03`) — its slot times
+/// eight and a throw of three; a second report of one country shares the
+/// first's. A side not drawn for keeps 99.
+pub fn stations(records: &Records, sides: [(u8, i16); 2], drawn: [bool; 2], random: &mut Random) -> [u8; 2] {
+    let [(home, _), (away, _)] = sides;
     let slot = |c: u8| records.countries.slot(usize::from(c));
     let followed = |c: u8| records.globals.played(i16::from(c));
     let mut stations = [NO_STATION; 2];
-    if keepers[0].is_some() {
+    if drawn[0] {
         let from = if followed(home) { home } else { away };
         stations[0] = (random.below(3) as u8).wrapping_add(slot(from).wrapping_mul(8));
     }
-    if keepers[1].is_some() {
+    if drawn[1] {
         stations[1] = if home == away && stations[0] < NO_STATION {
             stations[0]
         } else {
@@ -151,15 +152,30 @@ pub fn write(records: &mut Records, played: &Played, random: &mut Random) -> boo
             (random.below(3) as u8).wrapping_add(slot(from).wrapping_mul(8))
         };
     }
+    stations
+}
+
+/// Write the reports of a match's human sides: emptied, the station
+/// drawn (the walk's, for a match it walked), the match laid over the head, the scorers listed, the marks
+/// reckoned. Whether a side kept one.
+pub fn write(records: &mut Records, played: &Played, random: &mut Random) -> bool {
+    let keepers = played.sides.map(|side| keeper(records, side));
+    if keepers.iter().all(Option::is_none) {
+        return false;
+    }
+    let walked = played.stations;
+    let stations = walked.unwrap_or_else(|| stations(records, played.sides, keepers.map(|k| k.is_some()), random));
     let mut report = vec![0u8; REPORT_SIZE];
     lay_record(&mut report, played);
     lay_referee(&mut report, records, played.sides);
     lay_goals(&mut report, played);
     // Before the match the walk empties the human clubs' men of the match
-    // (`FUN_006faba0`); each goal names its scorer to the other side's
-    // (`FUN_00740aad`'s `FUN_006fac42`).
-    for side in played.sides {
-        crate::interview::clear_men(records, side);
+    // (`FUN_006faba0`), here for a match it did not walk; each goal names
+    // its scorer to the other side's (`FUN_00740aad`'s `FUN_006fac42`).
+    if walked.is_none() {
+        for side in played.sides {
+            crate::interview::clear_men(records, side);
+        }
     }
     for (side, scorers) in played.scorers.iter().enumerate() {
         for &id in scorers {
