@@ -16,3 +16,4 @@ pub mod rch;
 pub mod saq;
 pub mod sav;
 pub mod sks;
+pub mod textmodus;

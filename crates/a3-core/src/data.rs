@@ -31,6 +31,11 @@ pub struct Data {
     /// flag of their own carry the catch-all "Wel", land 0 and 76
     /// among them.
     pub nation_flags: Vec<String>,
+    /// The live text's tree of text blocks (`texte/textmodus.bin`, read
+    /// once at the start by `FUN_007345da`), which the duel of a marked
+    /// match's chances tells and decides them by; none where the file is
+    /// missing.
+    pub texts: Option<a3_files::textmodus::Tree>,
 }
 
 impl Data {
@@ -49,6 +54,7 @@ impl Data {
             rules,
             presale: PresaleTables::load(&exe)?,
             nation_flags: crate::national::flag_names(&exe)?,
+            texts: a3_files::textmodus::load(dir),
             world,
         })
     }

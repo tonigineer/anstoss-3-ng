@@ -49,6 +49,7 @@ use crate::random::Random;
 use crate::individual::IndividualTables;
 use crate::records::{Player, Records};
 use crate::training_day;
+use a3_files::textmodus::Tree;
 use crate::{statistics, tactics, world};
 
 mod duel;
@@ -223,6 +224,9 @@ pub struct Side {
     pub cautions: [i16; 2],
     /// +0xd8 (+0x134/+0x328): bit 1 raised by the side's first card.
     pub caution_bits: u16,
+    /// +0xda (+0x136/+0x32a): the side's corners, one for each the duel
+    /// opens with its block (`FUN_0065879c`).
+    pub corners: i16,
     /// +0xdc (+0x138/+0x32c): the side's sendings-off.
     pub reds: i16,
     /// +0xde (+0x13a/+0x32e): the side's straight reds, the chance
@@ -501,6 +505,7 @@ pub fn play_matches(
     live: bool,
     mut records: Option<&mut Records>,
     lessons: Option<&IndividualTables>,
+    texts: Option<&Tree>,
     today: NaiveDate,
     random: &mut Random,
 ) {
@@ -513,7 +518,7 @@ pub fn play_matches(
         }
     }
     let mut minute = 1;
-    while minute < 0x31 && tick(matches, live, minute, &mut clock, records.as_deref_mut(), today, random)
+    while minute < 0x31 && tick(matches, live, minute, &mut clock, records.as_deref_mut(), texts, today, random)
     {
         minute += 1;
     }
@@ -532,7 +537,7 @@ pub fn play_matches(
     }
     clock.half2 = 1;
     let mut minute = 46;
-    while minute < 99 && tick(matches, live, minute, &mut clock, records.as_deref_mut(), today, random) {
+    while minute < 99 && tick(matches, live, minute, &mut clock, records.as_deref_mut(), texts, today, random) {
         minute += 1;
     }
     clock.minute = 90;
@@ -543,12 +548,12 @@ pub fn play_matches(
         clock.half2 = 0;
         clock.extra = 1;
         let mut minute = 90;
-        while minute < 0x7e && tick(matches, live, minute, &mut clock, records.as_deref_mut(), today, random) {
+        while minute < 0x7e && tick(matches, live, minute, &mut clock, records.as_deref_mut(), texts, today, random) {
             minute += 1;
         }
         if after_extra_time(matches, live) {
             clock.extra = 2;
-            tick(matches, live, 0x78, &mut clock, records.as_deref_mut(), today, random);
+            tick(matches, live, 0x78, &mut clock, records.as_deref_mut(), texts, today, random);
         }
     }
     // The day loop's per-match passes: what the ninety minutes leave on
@@ -1624,6 +1629,7 @@ fn tick(
     minute: i16,
     clock: &mut Clock,
     mut records: Option<&mut Records>,
+    texts: Option<&Tree>,
     today: NaiveDate,
     random: &mut Random,
 ) -> bool {
@@ -1635,7 +1641,7 @@ fn tick(
                 if minute == 10 {
                     m.score10 = [m.goals[0] as u8, m.goals[1] as u8];
                 }
-                minute_play(m, clock, records.as_deref_mut(), random);
+                minute_play(m, clock, records.as_deref_mut(), texts, random);
                 if minute < m.ends_at.max(45) {
                     run = true;
                 } else {
@@ -1650,7 +1656,7 @@ fn tick(
         for m in matches.iter_mut() {
             if live || m.nat_bits == 0 {
                 if m.flags & FINISHED == 0 {
-                    minute_play(m, clock, records.as_deref_mut(), random);
+                    minute_play(m, clock, records.as_deref_mut(), texts, random);
                     if minute < m.ends_at.max(90) {
                         run = true;
                     } else {
@@ -1675,7 +1681,7 @@ fn tick(
         let mut run = false;
         for m in matches.iter_mut() {
             if (live || m.nat_bits == 0) && m.flags & FINISHED == 0 && m.flags & EXTRA != 0 {
-                minute_play(m, clock, records.as_deref_mut(), random);
+                minute_play(m, clock, records.as_deref_mut(), texts, random);
                 if minute < m.ends_at.max(120) {
                     run = true;
                 } else {
@@ -1709,7 +1715,13 @@ fn presses(side: &Side, clock: &Clock) -> bool {
         && side.press_from as i16 <= clock.minute
 }
 
-fn minute_play(m: &mut Match, clock: &Clock, mut records: Option<&mut Records>, random: &mut Random) {
+fn minute_play(
+    m: &mut Match,
+    clock: &Clock,
+    mut records: Option<&mut Records>,
+    texts: Option<&Tree>,
+    random: &mut Random,
+) {
     if m.flags & (MINUTE_UP | OVER) != 0 {
         return;
     }
@@ -1797,7 +1809,7 @@ fn minute_play(m: &mut Match, clock: &Clock, mut records: Option<&mut Records>, 
         chance_minute(m, clock, records.as_deref_mut(), random);
         morale_talk(m, clock, random);
     } else {
-        national_minute(m, clock, records, random);
+        national_minute(m, clock, records, texts, random);
     }
 }
 
@@ -2435,13 +2447,14 @@ fn national_minute(
     m: &mut Match,
     clock: &Clock,
     mut records: Option<&mut Records>,
+    texts: Option<&Tree>,
     random: &mut Random,
 ) {
     let scored = set_pieces(m, clock, records.as_deref(), random);
     morale_talk(m, clock, random);
     // FUN_0063df96() pair the clubs again — silent.
     if !scored {
-        open_play(m, clock, records, random);
+        open_play(m, clock, records, texts, random);
     }
 }
 
@@ -2587,6 +2600,7 @@ fn open_play(
     m: &mut Match,
     clock: &Clock,
     mut records: Option<&mut Records>,
+    texts: Option<&Tree>,
     random: &mut Random,
 ) {
     // FUN_0073f237's pack, the clubs' pair (`FUN_0063dd1c`) and their
@@ -2652,7 +2666,7 @@ fn open_play(
     if (roll as i32) < weight[0] as i32 && m.goals[0] < limit {
         // FUN_0065c3e0 silent
         if let Some(kind) = duel::kind_of(random.below(0xc9)) {
-            duel::duel(m, clock, true, kind, records.as_deref(), random);
+            duel::duel(m, clock, true, kind, records.as_deref(), texts, random);
         }
     } else if roll < 0x1b4e || 0x1b52 < roll {
         if (8999..=9003).contains(&i32::from(roll)) {
@@ -2681,7 +2695,7 @@ fn open_play(
             straight_red(m, 1, records, clock.minute, random);
         }
     } else if let Some(kind) = duel::kind_of(random.below(0xc9)) {
-        duel::duel(m, clock, false, kind, records.as_deref(), random);
+        duel::duel(m, clock, false, kind, records.as_deref(), texts, random);
     }
     // FUN_0065d771's six throws drew nowhere, FUN_00614c82 draws nothing,
     // FUN_00614e69's throw and the gate at +0x400 wait with marks the
@@ -4165,7 +4179,7 @@ mod tests {
     fn a_goalless_afternoon_ends_by_the_book() {
         let mut m = fixture();
         let mut r = Random::new(12345);
-        play_matches(std::slice::from_mut(&mut m), false, None, None, test_day(), &mut r);
+        play_matches(std::slice::from_mut(&mut m), false, None, None, None, test_day(), &mut r);
         // the added time now sits behind the minutes' chance draws in the
         // stream, so it is checked in its band, not by pre-drawing it:
         // the plain fixture's byte 5 gives selector one, 88 up
@@ -4201,7 +4215,7 @@ mod tests {
         b.added_draw = 2 << 2; // its band is the wider one, 87 up
         let mut ms = [b, a];
         let mut r = Random::new(99);
-        play_matches(&mut ms, false, None, None, test_day(), &mut r);
+        play_matches(&mut ms, false, None, None, None, test_day(), &mut r);
         assert!((87..=90).contains(&ms[0].ends_at), "{}", ms[0].ends_at);
         assert!((88..=90).contains(&ms[1].ends_at), "{}", ms[1].ends_at);
         assert_eq!(ms[1].half_score, 0x32);
@@ -4215,7 +4229,7 @@ mod tests {
         m.kind = MAY_EXTRA;
         m.goals = [2, 2];
         let mut r = Random::new(5);
-        play_matches(std::slice::from_mut(&mut m), false, None, None, test_day(), &mut r);
+        play_matches(std::slice::from_mut(&mut m), false, None, None, None, test_day(), &mut r);
         assert_eq!(m.flags, MINUTE_UP | EXTRA | PENS);
         // the extra time's fresh added-time draw, behind the chances,
         // adds the plain fixture's selector one to 120
@@ -4228,7 +4242,7 @@ mod tests {
         m.kind = MAY_EXTRA;
         m.goals = [2, 1];
         let mut r = Random::new(5);
-        play_matches(std::slice::from_mut(&mut m), false, None, None, test_day(), &mut r);
+        play_matches(std::slice::from_mut(&mut m), false, None, None, None, test_day(), &mut r);
         assert_eq!(m.flags, MINUTE_UP | OVER);
     }
 
@@ -4256,11 +4270,11 @@ mod tests {
         m.goals = [3, 2];
         let mut clock = Clock::default();
         let mut r = Random::new(1);
-        tick(std::slice::from_mut(&mut m), false, 10, &mut clock, None, test_day(), &mut r);
+        tick(std::slice::from_mut(&mut m), false, 10, &mut clock, None, None, test_day(), &mut r);
         assert_eq!(m.score10, [0, 0]);
         // a half-2 mark is taken whatever the match's own state
         clock = Clock { half2: 1, minute: 90, ..Clock::default() };
-        tick(std::slice::from_mut(&mut m), false, 90, &mut clock, None, test_day(), &mut r);
+        tick(std::slice::from_mut(&mut m), false, 90, &mut clock, None, None, test_day(), &mut r);
         assert_eq!(m.score90, [3, 2]);
     }
 
@@ -4270,11 +4284,11 @@ mod tests {
         m.sides[0].strengths = [100, 200, 300, 400, 500];
         let mut clock = Clock::default();
         let mut r = Random::new(1);
-        minute_play(&mut m, &clock, None, &mut r);
+        minute_play(&mut m, &clock, None, None, &mut r);
         assert_eq!(m.sides[0].rated, [100, 300, 300, 400, 500]);
         m.sides[0].stance = 0; // 110 %
         m.sides[0].tilt = 0; // all the way forward
-        minute_play(&mut m, &clock, None, &mut r);
+        minute_play(&mut m, &clock, None, None, &mut r);
         assert_eq!(m.sides[0].rated, [110, 451, 330, 440, 418]);
     }
 
@@ -4299,17 +4313,17 @@ mod tests {
         m.form = -20;
         let mut clock = Clock::default();
         let mut r = Random::new(1);
-        minute_play(&mut m, &clock, None, &mut r);
+        minute_play(&mut m, &clock, None, None, &mut r);
         assert_eq!(m.sides[0].rated[3], 132); // (100 + 200/20) = 110, plus 20 % form
         assert_eq!(m.sides[0].rated[4], 120); // 100 plus the same 20 %
         assert_eq!(m.sides[1].rated[3], 100); // side two feels no negative form
         m.form = 20;
-        minute_play(&mut m, &clock, None, &mut r);
+        minute_play(&mut m, &clock, None, None, &mut r);
         assert_eq!(m.sides[0].rated[3], 110); // and no positive form either
         assert_eq!(m.sides[1].rated[3], 120);
         // a mental of −3 cuts the attack pair back a further 3 %
         m.sides[1].mental = 4;
-        minute_play(&mut m, &clock, None, &mut r);
+        minute_play(&mut m, &clock, None, None, &mut r);
         assert_eq!(m.sides[1].rated[3], 120 - 3);
         assert_eq!(m.sides[1].rated[4], 117); // its hold, form-lifted too
     }
@@ -4319,17 +4333,17 @@ mod tests {
         let mut m = fixture();
         m.advantage = -50;
         let mut r = Random::new(1);
-        minute_play(&mut m, &Clock { minute: 30, ..Clock::default() }, None, &mut r);
+        minute_play(&mut m, &Clock { minute: 30, ..Clock::default() }, None, None, &mut r);
         assert_eq!(m.sides[0].morale, 0);
-        minute_play(&mut m, &Clock { minute: 100, ..Clock::default() }, None, &mut r);
+        minute_play(&mut m, &Clock { minute: 100, ..Clock::default() }, None, None, &mut r);
         assert_eq!(m.sides[0].morale, -15);
         m.flags = EXTRA;
-        minute_play(&mut m, &Clock { minute: 100, ..Clock::default() }, None, &mut r);
+        minute_play(&mut m, &Clock { minute: 100, ..Clock::default() }, None, None, &mut r);
         assert_eq!(m.sides[0].morale, -15 - 8); // (−50 · 15) / 90
         // and the other side when it lies behind
         let mut m = fixture();
         m.advantage = 50;
-        minute_play(&mut m, &Clock { minute: 100, ..Clock::default() }, None, &mut r);
+        minute_play(&mut m, &Clock { minute: 100, ..Clock::default() }, None, None, &mut r);
         assert_eq!(m.sides[1].morale, -15);
     }
 
@@ -4337,21 +4351,22 @@ mod tests {
     fn fatigue_accrues_until_the_half_runs_out() {
         let mut m = fixture();
         let mut r = Random::new(1);
-        minute_play(&mut m, &Clock { minute: 45, ..Clock::default() }, None, &mut r);
+        minute_play(&mut m, &Clock { minute: 45, ..Clock::default() }, None, None, &mut r);
         assert_eq!([m.sides[0].fatigue, m.sides[1].fatigue], [100, 100]);
-        minute_play(&mut m, &Clock { minute: 46, ..Clock::default() }, None, &mut r);
+        minute_play(&mut m, &Clock { minute: 46, ..Clock::default() }, None, None, &mut r);
         assert_eq!(m.sides[0].fatigue, 100);
         minute_play(
             &mut m,
             &Clock { minute: 90, half2: 1, ..Clock::default() },
             None,
+            None,
             &mut r,
         );
         assert_eq!(m.sides[0].fatigue, 200);
-        minute_play(&mut m, &Clock { minute: 91, half2: 1, ..Clock::default() }, None, &mut r);
+        minute_play(&mut m, &Clock { minute: 91, half2: 1, ..Clock::default() }, None, None, &mut r);
         assert_eq!(m.sides[0].fatigue, 200);
         m.flags = EXTRA;
-        minute_play(&mut m, &Clock { minute: 120, half2: 1, ..Clock::default() }, None, &mut r);
+        minute_play(&mut m, &Clock { minute: 120, half2: 1, ..Clock::default() }, None, None, &mut r);
         assert_eq!(m.sides[0].fatigue, 300);
     }
 
@@ -4362,7 +4377,7 @@ mod tests {
         m.sides[0].press_to = 30;
         m.sides[0].press_from = 10;
         let mut r = Random::new(1);
-        minute_play(&mut m, &Clock { minute: 20, ..Clock::default() }, None, &mut r);
+        minute_play(&mut m, &Clock { minute: 20, ..Clock::default() }, None, None, &mut r);
         assert_eq!(m.sides[0].rated[3], 120);
         assert_eq!(m.sides[0].rated[2], 120);
         assert_eq!(m.sides[0].pressed, 1);
@@ -4371,7 +4386,7 @@ mod tests {
         m2.sides[0].style = PRESS_BIT;
         m2.sides[0].press_to = 30;
         m2.sides[0].press_from = 10;
-        minute_play(&mut m2, &Clock { minute: 40, ..Clock::default() }, None, &mut r);
+        minute_play(&mut m2, &Clock { minute: 40, ..Clock::default() }, None, None, &mut r);
         assert_eq!(m2.sides[0].rated[3], 100);
         assert_eq!(m2.sides[0].pressed, 0);
     }
@@ -4381,12 +4396,12 @@ mod tests {
         let mut m = fixture();
         m.sides[0].style = 0x380;
         let mut r = Random::new(1);
-        minute_play(&mut m, &Clock::default(), None, &mut r);
+        minute_play(&mut m, &Clock::default(), None, None, &mut r);
         assert_eq!(m.sides[0].rated[3], 80);
         assert_eq!(m.sides[1].rated[3], 85);
         let mut m = fixture();
         m.sides[1].style = 0x300;
-        minute_play(&mut m, &Clock::default(), None, &mut r);
+        minute_play(&mut m, &Clock::default(), None, None, &mut r);
         assert_eq!(m.sides[0].rated[3], 120);
         assert_eq!(m.sides[1].rated[3], 115);
     }
@@ -4397,7 +4412,7 @@ mod tests {
         m.sides[0].strengths = [0, 1000, 0, 0, 0];
         m.sides[0].tilt = 0;
         let mut r = Random::new(1);
-        minute_play(&mut m, &Clock::default(), None, &mut r);
+        minute_play(&mut m, &Clock::default(), None, None, &mut r);
         assert_eq!(m.sides[0].rated[3], 10);
         assert_eq!(m.sides[0].rated[4], 3);
     }
@@ -4737,7 +4752,7 @@ mod tests {
         let mut plain = fixture();
         let mut ms = [tie, plain];
         let mut r = Random::new(3);
-        play_matches(&mut ms, false, None, None, test_day(), &mut r);
+        play_matches(&mut ms, false, None, None, None, test_day(), &mut r);
         assert_eq!(ms[0].sides[0].fatigue, 0);
         assert!(ms[1].sides[0].fatigue > 0);
     }
@@ -4747,7 +4762,7 @@ mod tests {
         let mut tie = fixture();
         tie.nat_bits = 1;
         let mut r = Random::new(3);
-        play_matches(std::slice::from_mut(&mut tie), true, None, None, test_day(), &mut r);
+        play_matches(std::slice::from_mut(&mut tie), true, None, None, None, test_day(), &mut r);
         assert!(tie.sides[0].fatigue > 0);
     }
 
@@ -5493,6 +5508,7 @@ mod tests {
             0x78,
             &mut clock,
             Some(&mut records),
+            None,
             test_day(),
             &mut r,
         );
@@ -5532,7 +5548,7 @@ mod tests {
         }
         assert_eq!(records.team(0, 0).unwrap().lineup(), saved);
         let lineup = records.team(13, foreign).unwrap().lineup();
-        play_matches(std::slice::from_mut(&mut m), false, Some(&mut records), None, test_day(), &mut Random::new(5));
+        play_matches(std::slice::from_mut(&mut m), false, Some(&mut records), None, None, test_day(), &mut Random::new(5));
         assert_eq!(m.sides[1].entries[..11], lineup[..]);
     }
 
@@ -5548,7 +5564,7 @@ mod tests {
         // from the first minute the books find their men
         let mut m = fixture();
         m.ids = [0, 0, 0, 0];
-        play_matches(std::slice::from_mut(&mut m), false, Some(&mut records), None, test_day(), &mut Random::new(5));
+        play_matches(std::slice::from_mut(&mut m), false, Some(&mut records), None, None, test_day(), &mut Random::new(5));
         for which in 0..2 {
             let team = records
                 .team(m.ids[which * 2], m.ids[which * 2 + 1])
@@ -5605,7 +5621,7 @@ mod tests {
         let mut clock = Clock { extra: 2, minute: 0x78, ..Clock::default() };
         let mut r = Random::new(4);
         let run =
-            tick(std::slice::from_mut(&mut m), false, 0x78, &mut clock, None, test_day(), &mut r);
+            tick(std::slice::from_mut(&mut m), false, 0x78, &mut clock, None, None, test_day(), &mut r);
         assert!(!run);
         assert_eq!(m.goals, [2, 2]);
         assert_eq!(r, Random::new(4), "the empty minute draws no coin");
@@ -5676,7 +5692,7 @@ mod tests {
         tie.ids = [0, 0, 0, 0];
         tie.nat_bits = 1;
         let mut r = Random::new(6);
-        play_matches(&mut [m, tie], false, Some(&mut records), None, test_day(), &mut r);
+        play_matches(&mut [m, tie], false, Some(&mut records), None, None, test_day(), &mut r);
         // top wear band through the side's fatigue, ninety minutes on
         // the men: the fourth row scaled twelve tenths, twice over for
         // the eleven that stands on both of this fixture's pitches
@@ -5951,7 +5967,7 @@ mod tests {
         let joker = |id: u16| (read().player(id).unwrap().match_bits() >> 1) & 1;
         let at_home = |id: u16| read().player(id).unwrap().club()[1] as u16 == 0;
         let mut records = read();
-        play_matches(&mut row, false, Some(&mut records), None, test_day(), &mut Random::new(6));
+        play_matches(&mut row, false, Some(&mut records), None, None, test_day(), &mut Random::new(6));
         let seen_club = row[0];
         // how often each name stands in the walked club's goal list,
         // wholly and per kind
@@ -6040,7 +6056,7 @@ mod tests {
         };
         let (before_gk, before_mate) = (pair(&records, gk), pair(&records, mate));
         let mut records = read();
-        play_matches(&mut row, false, Some(&mut records), None, test_day(), &mut Random::new(6));
+        play_matches(&mut row, false, Some(&mut records), None, None, test_day(), &mut Random::new(6));
         let seen_club = row[0];
         // how often each name stands in the walked club's keeper list,
         // saved and conceded apart
@@ -6107,7 +6123,7 @@ mod tests {
             (taken(&records, a), taken(&records, b), taken(&records, c));
         let (before_pens, before_fks) = club_pair(&records);
         let mut records = read();
-        play_matches(&mut row, false, Some(&mut records), None, test_day(), &mut Random::new(6));
+        play_matches(&mut row, false, Some(&mut records), None, None, test_day(), &mut Random::new(6));
         let seen_club = row[0];
         // how often each name meets the walked club's shot list, by the
         // shot's name — and how often its wide chances meet the miss
@@ -6215,7 +6231,7 @@ mod tests {
         };
         let (before_a, before_b) = (counters(&records, a), counters(&records, b));
         let (before_c, before_d) = (counters(&records, c), counters(&records, d));
-        play_matches(&mut row, false, Some(&mut records), None, test_day(), &mut Random::new(6));
+        play_matches(&mut row, false, Some(&mut records), None, None, test_day(), &mut Random::new(6));
         let (seen_club, seen_tie) = (row[0], row[1]);
         // every name standing in the walked club's lists meets the
         // records once — the seeded one and the walk's own picks alike
@@ -6677,7 +6693,7 @@ mod tests {
                 duel::scene(&mut placing, &Clock::default(), first, kind, Some(&before), &mut r.clone());
                 let placed = crate::random::recorded().len();
                 crate::random::record(true);
-                let d = duel::duel(&mut m, &Clock::default(), first, kind, Some(&before), &mut r.clone());
+                let d = duel::duel(&mut m, &Clock::default(), first, kind, Some(&before), data.texts.as_ref(), &mut r.clone());
                 let ours: Vec<(u32, u32)> = crate::random::recorded().iter().map(|x| (x.range, x.result)).collect();
                 crate::random::record(false);
                 let theirs: Vec<(u32, u32)> = draws[i + 1..i + 1 + ours.len()].iter().map(|x| (x.1, x.2)).collect();
@@ -7172,7 +7188,7 @@ mod tests {
             crate::random::record(true);
             // the trace's walk is a watched one (`FUN_006f352e(count, row,
             // 1)`), so the marked match plays its minutes too
-            play_matches(&mut row, true, Some(&mut records), None, today, &mut ours);
+            play_matches(&mut row, true, Some(&mut records), None, data.texts.as_ref(), today, &mut ours);
             let mine = crate::random::recorded();
             crate::random::record(false);
             let part = mine.iter().zip(&draws[minutes..]).position(|(a, d)| (a.range, a.result) != (d.1, d.2));

@@ -8,12 +8,17 @@
 //! to runs no block: the move goes back (+0x3a6) and the step is drawn
 //! again, at most [`MOST_STEPS`] and one.
 //!
-//! The texts wait, and with them the turn of the state (the tables at
-//! 0x8a8dd4, 0x8a8eac, 0x8a8e44, 0x8a8da0 and 0x8a8e08, `FUN_0073a823`
-//! at scene 0) and the states from 9 on: the duel stops where a step
-//! hands its block over, and keeps the block's id.
+//! A block the tree lacks (`FUN_00739599` finds none) leaves the chosen
+//! block as it was, and the step is drawn again too. The states from 9
+//! on open with a block of their own ([`texts::opening`]). The descent
+//! through the blocks waits, and with it the turn of the state (the
+//! tables at 0x8a8dd4, 0x8a8eac, 0x8a8e44, 0x8a8da0 and 0x8a8e08,
+//! `FUN_0073a823` at scene 0): the duel stops where a step hands its
+//! block over, and keeps the block's id.
 
-use super::{Cell, Duel, CELLS, COUNTED, SCENE_LANE};
+use a3_files::textmodus::Tree;
+
+use super::{texts, Cell, Duel, CELLS, COUNTED, SCENE_LANE};
 use crate::random::Random;
 use crate::records::{Records, Team};
 use crate::sim::Match;
@@ -275,23 +280,33 @@ const SHOT_BLOCKS: [u16; CELLS] = [6010, 3040, 3040, 4040, 5040, 4040, 1040, 203
 const TACKLE_BLOCKS: [u16; 3] = [9010, 9020, 9030];
 
 /// What the steps read of the attack: the match, the attacker's club and
-/// the records, and the club's special tactic (the tactic flags' bits 7
+/// the defender's, the records, the tree of text blocks (none: every id
+/// stands), and the attacker's special tactic (the tactic flags' bits 7
 /// to 9, the club object's +0xac).
 pub(super) struct Attack<'a> {
-    pub m: &'a Match,
+    pub m: &'a mut Match,
     pub team: Option<&'a Team>,
+    pub foe: Option<&'a Team>,
     pub records: Option<&'a Records>,
+    pub texts: Option<&'a Tree>,
     pub special: u16,
+}
+
+impl Attack<'_> {
+    /// Whether the tree holds a block of the id (`FUN_00737061`).
+    pub fn holds(&self, id: u16) -> bool {
+        self.texts.is_none_or(|t| t.find(id).is_some())
+    }
 }
 
 /// The pass's steps, from its scene's men: each step's move by the
 /// state's weights, the cell it plays to, the block it hands the texts —
-/// where the duel stops — or, finding no cell, the move back and the
-/// step drawn again. The states past 8 wait with the texts, drawing
-/// nothing. A run's next step marks +0x3be: two for a pass or a shot,
+/// where the duel stops — or, finding no cell or no block of the id, the
+/// move back and the step drawn again. A state past 8 hands its own
+/// block. A run's next step marks +0x3be: two for a pass or a shot,
 /// one for a run or a tackle; after another move the tackle's cue
 /// (`local_234`, +0x3c4), which only its texts raise, marks one.
-pub(super) fn steps(d: &mut Duel, a: &Attack, random: &mut Random) {
+pub(super) fn steps(d: &mut Duel, a: &mut Attack, random: &mut Random) {
     // local_230: the last move a header or tackle, which leaves the
     // first five moves to pick
     let mut five = false;
@@ -305,7 +320,10 @@ pub(super) fn steps(d: &mut Duel, a: &Attack, random: &mut Random) {
             _ => false,
         };
         d.marks = 0;
-        let Some(&table) = usize::from(d.state).checked_sub(1).and_then(|s| STATE_WEIGHTS.get(s)) else { return };
+        let Some(&table) = usize::from(d.state).checked_sub(1).and_then(|s| STATE_WEIGHTS.get(s)) else {
+            d.handed = texts::opening(d, a, random).map(|id| (id, d.scene));
+            return;
+        };
         let Some(scene) = usize::try_from(d.scene).ok().filter(|&s| s < CELLS) else { return };
         let wide = matches!(d.moved, RUN | RUN_WITH);
         d.last_move = d.moved;
@@ -325,7 +343,7 @@ pub(super) fn steps(d: &mut Duel, a: &Attack, random: &mut Random) {
             mv if (HEADERS.0..=HEADERS.1).contains(&mv) => header(d, a, mv, random),
             mv => run(d, a.m, mv, random),
         };
-        if handed.is_some() {
+        if handed.is_some_and(|(id, _)| a.holds(id)) {
             d.handed = handed;
             return;
         }
@@ -644,7 +662,8 @@ mod tests {
                 d.cells[4].take(2, 6);
             }
             crate::random::record(true);
-            steps(&mut d, &Attack { m: &m, team: None, records: None, special: 0 }, &mut Random::new(seed));
+            let mut a = Attack { m: &mut m, team: None, foe: None, records: None, texts: None, special: 0 };
+            steps(&mut d, &mut a, &mut Random::new(seed));
             let drawn: Vec<(u32, u32)> = crate::random::recorded().iter().map(|x| (x.range, x.result)).collect();
             crate::random::record(false);
             assert!(d.turned);
@@ -670,5 +689,23 @@ mod tests {
                 assert_eq!(d.steps as usize, drawn.len());
             }
         }
+    }
+
+    /// The installation's tree holds every block the steps' tables name
+    /// but the second header from scene 7 to cell 5 (2044), which the
+    /// step draws again.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_tree_lacks_one_of_the_steps_blocks() {
+        let Some(dir) = std::env::var_os("ANSTOSS3_DIR") else { return };
+        let tree = a3_files::textmodus::load(std::path::Path::new(&dir)).expect("textmodus.bin");
+        let named = BLOCKS.as_flattened().as_flattened().iter().chain(&SHOT_BLOCKS).chain(&TACKLE_BLOCKS);
+        let mut missing: Vec<u16> = named.copied().filter(|&id| id != 0 && tree.find(id).is_none()).collect();
+        missing.dedup();
+        assert_eq!(missing, vec![2044]);
+        assert_eq!(block(7, HEADERS.0, 5), 2044);
+        let mut m = Match::default();
+        let a = Attack { m: &mut m, team: None, foe: None, records: None, texts: Some(&tree), special: 0 };
+        assert!(!a.holds(2044) && a.holds(2043) && a.holds(0));
     }
 }

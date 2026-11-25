@@ -64,7 +64,7 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
         // rest. The walk's lessons wait: the settlement's scorers teach
         // theirs.
         posted = sim::pre_match_walk(&mut day_row, records, data, &mut season.random);
-        sim::play_matches(&mut day_row, true, Some(records), None, season.date(), &mut season.random);
+        sim::play_matches(&mut day_row, true, Some(records), None, data.texts.as_ref(), season.date(), &mut season.random);
     }
     let mut played = Vec::new();
     let mut faced = Vec::new();
@@ -2559,7 +2559,7 @@ mod listing_tests {
         }
         sim::pre_match_walk(&mut row, &mut records, &data, &mut random);
         let today = chrono::NaiveDate::from_ymd_opt(2000, 9, 1).unwrap();
-        sim::play_matches(&mut row, true, Some(&mut records), None, today, &mut random);
+        sim::play_matches(&mut row, true, Some(&mut records), None, data.texts.as_ref(), today, &mut random);
         let walked = &row[span];
         let results: Vec<u8> =
             walked.iter().flat_map(|m| [m.goals[0] as u8, m.goals[1] as u8, m.half[0], m.half[1]]).collect();

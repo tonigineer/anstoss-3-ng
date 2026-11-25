@@ -134,7 +134,7 @@ pub fn play_day(data: &crate::data::Data, records: &mut Records, today: i16, ran
     }
     if !row.is_empty() {
         let date = crate::calendar::date(records.globals.start_year().into(), today.max(0) as usize);
-        sim::play_matches(&mut row, false, Some(records), None, date, random);
+        sim::play_matches(&mut row, false, Some(records), None, data.texts.as_ref(), date, random);
     }
     // The games scored by their minutes (`FUN_006f3b7a`'s last loop): the
     // goals (+0x0e, +0x10, a shootout's counted in) into the game's bytes

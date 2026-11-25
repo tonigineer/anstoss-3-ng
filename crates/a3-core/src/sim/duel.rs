@@ -10,12 +10,17 @@
 //! lane leads to and the duel's length — and the scene's men taking
 //! their places (`FUN_00734c9b`): the set pieces' takers, the attackers
 //! and the defenders; and the open attack's steps picking their moves
-//! ([`steps`]) up to the first text block they hand over. The text
-//! blocks (`FUN_00739635`), the shot and its goal (`FUN_0040b8c9`,
+//! ([`steps`]) up to the first text block they hand over, the set
+//! pieces' states naming theirs ([`texts`]) from the tree of text blocks
+//! (`texte/textmodus.bin`). The descent through the blocks
+//! (`FUN_00739635`), the shot and its goal (`FUN_0040b8c9`,
 //! `FUN_00659311`) and the pass's tail (`FUN_0073ebb6`, `FUN_0076704f`,
 //! `FUN_0070c334`) wait: the duel stops there and books nothing.
 
 mod steps;
+mod texts;
+
+use a3_files::textmodus::Tree;
 
 use super::{Clock, Match};
 use crate::duties::Duty;
@@ -336,6 +341,10 @@ pub struct Duel {
     pub marks: u16,
     /// The pass's steps so far (`local_224`).
     pub steps: i16,
+    /// +0x3a8: the defenders won the ball and go the other way — the
+    /// counter (state 0xb) and the man against the keeper (0x17) — so
+    /// the blocks read the sides the other way round.
+    pub countered: bool,
     /// +0x39c: the flags of the block the texts chose last (their copy
     /// at +0x324, the block's +0x78), nought until they choose one.
     pub block_flags: u32,
@@ -461,24 +470,27 @@ pub fn kind_of(roll: u32) -> Option<u16> {
 /// match's `first` side or the second — has at the `clock`'s minute.
 /// Returns the duel as its first scene's steps leave it: a scene whose
 /// cell holds no attacker ends it (`FUN_0073f5da`), else the steps run
-/// up to the block they hand the texts.
+/// up to the block they hand the texts, which `texts`, the tree of text
+/// blocks, must hold — without a tree the tables' ids stand unchecked.
 pub(super) fn duel(
     m: &mut Match,
     clock: &Clock,
     first: bool,
     kind: u16,
     records: Option<&Records>,
+    texts: Option<&Tree>,
     random: &mut Random,
 ) -> Duel {
     let mut d = scene(m, clock, first, kind, records, random);
     if usize::try_from(d.scene).ok().and_then(|s| d.cells.get(s)).is_some_and(|c| c.present() == 0) {
         return d;
     }
-    let us = usize::from(!first);
-    let ours = records.and_then(|r| r.team(m.ids[us * 2], m.ids[us * 2 + 1]));
+    let (us, them) = (usize::from(!first), usize::from(first));
+    let team = |which: usize| records.and_then(|r| r.team(m.ids[which * 2], m.ids[which * 2 + 1]));
+    let (ours, foe) = (team(us), team(them));
     let flags = ours.map_or(m.sides[us].style, |t| t.tactic_flags());
-    let attack = steps::Attack { m, team: ours, records, special: special(flags) };
-    steps::steps(&mut d, &attack, random);
+    let mut attack = steps::Attack { m, team: ours, foe, records, texts, special: special(flags) };
+    steps::steps(&mut d, &mut attack, random);
     d
 }
 
@@ -1100,7 +1112,7 @@ mod tests {
         assert_eq!(lane_weights(&m, false, true), [35 + 3, 30 - 6, 35 + 3]);
         for (kind, seed) in [(OPEN, 1), (0x11, 2), (0xe, 3), (0xe, 4), (0xd, 5)] {
             crate::random::record(true);
-            let d = duel(&mut m, &Clock::default(), true, kind, None, &mut Random::new(seed));
+            let d = duel(&mut m, &Clock::default(), true, kind, None, None, &mut Random::new(seed));
             let drawn = crate::random::recorded();
             let ranges: Vec<u32> = drawn.iter().map(|d| d.range).collect();
             crate::random::record(false);
