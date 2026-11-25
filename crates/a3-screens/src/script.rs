@@ -13312,4 +13312,42 @@ mod tests {
         let runner = on_save(&game, "A", &back).unwrap();
         assert_eq!((seen(&runner, 439), seen(&runner, 370)), (2, 1));
     }
+
+    /// The week after Bert Beta's career ended (Probe1, "Karriereende"):
+    /// SSV Ulm, his club, is put on the ticker of jobs as his (`FUN_005df799`,
+    /// kind 3) and takes a trainer and a manager in the week's turn
+    /// (`FUN_006c26e5`) — no human's club any more — and the ticker's entry
+    /// names its new manager, to be shown in the jobs overview
+    /// (`FUN_004aacc1`). The original names its trainer Daniel Steuernagel
+    /// there (its manager's five draws finding nobody free that week); the
+    /// draws here run on another generator, so only the rule is checked.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_club_its_human_left_takes_a_successor_the_ticker_names() {
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        let root = patched(&dir, "Probe1", "Nachfolger", |_| {});
+        let scores = root.join("Highscore");
+        std::fs::remove_file(&scores).unwrap();
+        std::fs::create_dir(&scores).unwrap();
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let week = "now click bar 17\nuntil dialog 302\nnow choose 4035 5\nuntil dialog 384\n\
+                    now press 4741\nuntil dialog 95\nnow ok\non 2 wait\non 381 wait\non 25 ok\nuntil dialog 302";
+        let Some(runner) = on_save(&game, "Nachfolger", week) else { return };
+        let state = runner.host.state();
+        let records = state.records.as_ref().unwrap();
+        let season = state.season.as_ref().unwrap();
+        let notes: Vec<_> = season.job_notes.iter().filter(|n| n.second == -1).collect();
+        assert_eq!(notes.len(), 1, "{:?}", season.job_notes);
+        let note = notes[0];
+        assert_eq!((note.kind, note.live, note.told), (3, true, false));
+        let team = records.team(u16::from(note.club.0), note.club.1).unwrap();
+        assert!(team.name().starts_with("SSV Ulm"), "{}", team.name());
+        assert_eq!(team.humans(), [0, 0]);
+        let staff = team.staff();
+        assert!(staff[0] == 0 && staff[1] != 0 && staff[2] != 0, "{staff:?}");
+        assert_eq!(note.first, staff[2] as i16);
+        drop(state);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

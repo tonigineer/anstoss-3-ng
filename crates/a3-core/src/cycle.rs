@@ -1240,6 +1240,9 @@ impl Cycle {
                     (state.season.as_mut(), state.records.as_mut())
                 {
                     crate::finances::book_donations(records, &mut season.donations);
+                    // The clubs fill their empty posts, a club its human
+                    // left among them (`FUN_006c26e5`).
+                    crate::staff_hires::week(records, &mut season.job_notes, &mut season.random);
                 }
             }
             self.season(|s| s.before_match = false);

@@ -2,7 +2,8 @@
 //! end behind the staff's ageing (`FUN_006b5a01`'s last walk,
 //! `FUN_0040925d` for each played country), and twice as the new season
 //! opens, each time behind the co-trainers' markets made anew
-//! (`FUN_0065e659`'s `FUN_00409130`, `FUN_00409a3f`, `FUN_006c26e5`).
+//! (`FUN_0065e659`'s `FUN_00409130`, `FUN_00409a3f`, `FUN_006c26e5`), and
+//! at each week's turn (`FUN_006c26e5` alone).
 //!
 //! A club's trainer comes from its country's co-trainers' market, a man
 //! of the competence its class asks (`FUN_0040a569`); its manager from
@@ -107,10 +108,29 @@ pub fn open_season(records: &mut Records, random: &mut Random) {
     let mut notes = Vec::new();
     for _ in 0..ROUNDS {
         crate::staff_market::build_co_markets(records, random);
-        for &country in &countries {
-            for number in 0..records.countries.team_count(usize::from(country)).max(0) as u16 {
-                look_at_new_season(records, (country, number), &mut notes, random);
-            }
+        look_everywhere(records, &mut notes, random);
+    }
+}
+
+/// The week's turn (`FUN_006da3a9` case 2, and case 0xc in the weeks past
+/// the season's last, behind the careers ended by `FUN_006c5190`, the
+/// game not ending): every club of the played countries looks for the
+/// posts it has empty, but a club a manager has a talk booked with
+/// (`FUN_006c26e5`). A club its human has left takes its trainer and its
+/// manager here, from the markets as they stand, and the ticker's entry
+/// for it names them, the manager last (`FUN_005df904`). Before it the
+/// original runs `FUN_006fd099`, `FUN_006c2892` and `FUN_006c2c98`, after
+/// it `FUN_006d2cc3`, none of them built here.
+pub fn week(records: &mut Records, notes: &mut Vec<JobNote>, random: &mut Random) {
+    look_everywhere(records, notes, random);
+}
+
+/// `FUN_006c26e5`: the game's country (`DAT_00b5cbb0`) and the others
+/// played (`DAT_00b5cbb4`), each club in its order (`FUN_006c2730`).
+fn look_everywhere(records: &mut Records, notes: &mut Vec<JobNote>, random: &mut Random) {
+    for country in crate::opponent::played_nations(records) {
+        for number in 0..records.countries.team_count(usize::from(country)).max(0) as u16 {
+            look_at_new_season(records, (country, number), notes, random);
         }
     }
 }
