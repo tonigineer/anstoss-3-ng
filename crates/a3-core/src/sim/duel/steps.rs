@@ -16,7 +16,7 @@
 //! chooses a block turns the duel to the state and scene the block names
 //! ([`turn::turn`]), and its tail ([`turn::tail`]) goes on to the next
 //! step or ends the steps; a state whose blocks wait ([`turn::WAITING`])
-//! stops them before its step.
+//! stops them short before its step.
 
 use a3_files::textmodus::Tree;
 
@@ -312,8 +312,9 @@ impl Attack<'_> {
 /// +0x3be: two for a pass or a shot, one for a run or a tackle; after
 /// another move the tackle's cue (`local_234`, +0x3c4), which only its
 /// texts' effects raise, marks one. Without a tree the first block
-/// handed stands.
-pub(super) fn steps(d: &mut Duel, a: &mut Attack, random: &mut Random) {
+/// handed stands. Returns whether the steps ran to their end — not
+/// stopped short by what waits, a scene off the cells or no tree.
+pub(super) fn steps(d: &mut Duel, a: &mut Attack, random: &mut Random) -> bool {
     // local_230: the last move a header or tackle, which leaves the
     // first five moves to pick
     let mut five = false;
@@ -324,10 +325,12 @@ pub(super) fn steps(d: &mut Duel, a: &mut Attack, random: &mut Random) {
     let mut last = texts::key(d, a);
     while !over {
         if turn::WAITING.contains(&d.state) {
-            return;
+            return false;
         }
         d.steps += 1;
         over = d.steps > MOST_STEPS;
+        // local_214: only this step's turn opens a new pass
+        d.next_pass = false;
         d.turned = match d.state {
             2 | 5 | 7 => true,
             0xe => d.turned,
@@ -338,7 +341,7 @@ pub(super) fn steps(d: &mut Duel, a: &mut Attack, random: &mut Random) {
         let (handed, target) = match usize::from(d.state).checked_sub(1).and_then(|s| STATE_WEIGHTS.get(s)) {
             None => (texts::state(d, a, random).map(|id| (id, d.scene)), -1),
             Some(&table) => {
-                let Some(scene) = usize::try_from(d.scene).ok().filter(|&s| s < CELLS) else { return };
+                let Some(scene) = usize::try_from(d.scene).ok().filter(|&s| s < CELLS) else { return false };
                 step(d, a, table, scene, (&mut five, &mut cue), random)
             }
         };
@@ -348,13 +351,14 @@ pub(super) fn steps(d: &mut Duel, a: &mut Attack, random: &mut Random) {
             continue;
         }
         d.handed = handed;
-        let Some(b) = a.texts.zip(d.chosen).and_then(|(t, at)| t.get(at)) else { return };
+        let Some(b) = a.texts.zip(d.chosen).and_then(|(t, at)| t.get(at)) else { return false };
         last = key;
         turn::turn(d, b, target);
         if !turn::tail(d, a, b, random) {
-            return;
+            return true;
         }
     }
+    true
 }
 
 /// A step of the open attack's states 1 to 8 by the state's weights

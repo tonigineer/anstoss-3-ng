@@ -135,6 +135,8 @@ const GRADE_HELD: (i16, i16) = (10, 60);
 const GRADE_ENTERED: u8 = 0x23;
 const GRADE_MARKS: u8 = 0xc0;
 const GRADE_STOOD: u8 = 0x80;
+/// The mark of a grade closed as its man went off (`FUN_00658a38`).
+const GRADE_CLOSED: u8 = 0x40;
 /// The minutes a man stands past the minute he came on (+0x1d2) before
 /// the formation's throw marks him graded.
 const GRADE_AFTER: i16 = 0x14;
@@ -282,6 +284,21 @@ pub struct Side {
     /// eleven the events read (`pitch_eleven`) leaves these places
     /// empty.
     pub sent_off: [u16; LEDGER_SLOTS],
+    /// The side's men a duel's injury took off in order — their places in
+    /// the club's formation +0xa9a cleared (`FUN_0065c8b1`), which the
+    /// eleven the events read (`pitch_eleven`) leaves empty too.
+    pub injured: [u16; LEDGER_SLOTS],
+    /// +0x44 (+0xa0/+0x294): the men hurt off; +0x45 those of them a
+    /// forward's place (kind 10) held.
+    pub hurt: u8,
+    pub forwards_hurt: u8,
+    /// +0x50, +0x52 (+0xac,+0xae/+0x2a0,+0x2a2): the first man hurt off
+    /// a place of the kind 9 whose good word holds 0x800, and of the
+    /// kind 2.
+    pub first_hurt: [u16; 2],
+    /// +0xb6 (+0x112/+0x306): the formation's places a man was hurt off
+    /// while the side's talks (+0x34) stood at its most (+0xb2).
+    pub hurt_places: u16,
     /// +0xb2 (+0x10e/+0x302): how many talks the side has left.
     pub talk_max: i16,
     /// +0xb4 (+0x110/+0x304): the side's shooting strength, `shot_quality`.
@@ -1470,7 +1487,8 @@ fn marked_extras(
 ) {
     let clubs = [0, 1].map(|w| (m.ids[w * 2], m.ids[w * 2 + 1]));
     for which in 0..2 {
-        m.sides[which].twin_names = twin_names(records, clubs[which]);
+        let eleven = records.team(clubs[which].0, clubs[which].1).map(|t| t.lineup());
+        m.sides[which].twin_names = eleven.map_or(0, |e| twin_names(records, &e));
     }
     for which in 0..2 {
         idle_regulars(m, which, records, data);
@@ -1505,11 +1523,10 @@ fn marked_extras(
 
 /// The places of a club's eleven whose man's surname an earlier man of
 /// the eleven carries (`FUN_0070c334`, by the names' text).
-fn twin_names(records: &Records, (country, number): (u16, u16)) -> u16 {
-    let Some(team) = records.team(country, number) else { return 0 };
+fn twin_names(records: &Records, eleven: &[u16]) -> u16 {
     let mut seen: Vec<&str> = Vec::new();
     let mut twins = 0;
-    for (place, id) in team.lineup().into_iter().enumerate() {
+    for (place, &id) in eleven.iter().enumerate().take(11) {
         let Some(p) = (id != 0).then(|| records.player(id)).flatten() else { continue };
         let surname = records.name(p.last_name());
         if seen.contains(&surname) {
@@ -2021,10 +2038,10 @@ fn foul_kind(table: &[i16; 36], roll: u32, past: i16) -> i16 {
 /// The eleven the events read: the club's formation +0xa9a, a man sent
 /// off leaving his place empty (`FUN_0065a6b0` clears it).
 fn pitch_eleven(m: &Match, which: usize, records: &Records) -> Vec<u16> {
-    let off = &m.sides[which].sent_off;
+    let side = &m.sides[which];
     saved_eleven(m, which, records)
         .into_iter()
-        .map(|id| if off.contains(&id) { 0 } else { id })
+        .map(|id| if side.sent_off.contains(&id) || side.injured.contains(&id) { 0 } else { id })
         .collect()
 }
 
@@ -2358,6 +2375,101 @@ fn injury(m: &mut Match, which: usize, records: &mut Records, random: &mut Rando
 }
 /// The club's medical spending (club +0x2ac, team +0x314).
 const MEDICAL_SPENT: usize = 0x314;
+
+/// What each injury kind comes of (`DAT_008ac344`, the kinds' rows'
+/// byte 4), which a duel's hurt man draws his kind by.
+const INJURY_CAUSES: [u8; 0x3e] = [
+    7, 7, 7, 7, 7, 7, 0, 0, 0, 0, 0, 3, 7, 8, 0, 0, 0, 4, 0, 3, 0, 3, 0, 0, 3, 3, 3, 0, 4, 0, 0, 4, 0, 7, 0, 0, 0, 8, 1,
+    1, 1, 1, 1, 1, 1, 1, 7, 0, 2, 7, 4, 0, 6, 3, 2, 2, 2, 2, 6, 6, 6, 6,
+];
+
+/// The kind of a duel's injury (`FUN_0076704f`): a throw over the
+/// weights of the kinds 1 to 61 that come of the hurt's `cause`, landing
+/// on the first whose band ends past it; no such kind, nought (the
+/// original reads a stale slot). The kind's own days stand
+/// (`FUN_00766b92` with -1: none of these kinds is a knock).
+pub(super) fn duel_injury_kind(cause: u8, random: &mut Random) -> u8 {
+    let (mut kinds, mut ends, mut total) = (Vec::new(), Vec::new(), 0u32);
+    for k in 1..0x3e_u8 {
+        if INJURY_CAUSES[usize::from(k)] == cause {
+            kinds.push(k);
+            total += u32::from(INJURY_WEIGHTS[usize::from(k)]);
+            ends.push(total);
+        }
+    }
+    let roll = random.below(total);
+    let at = ends.iter().position(|&end| roll < end).unwrap_or(0);
+    kinds.get(at).copied().unwrap_or(0)
+}
+
+/// The duel's injuries written to the men's records (`FUN_00766b92`
+/// with -1, `FUN_006364cf` writing the live object back): the kind for
+/// its own days, from today.
+fn book_duel_injuries(records: &mut Records, injuries: &[(u16, u8)]) {
+    let today = i32::from(records.globals.day());
+    for &(id, kind) in injuries.iter().filter(|x| x.1 != 0) {
+        training_day::injure(records, id, kind, i32::from(INJURY_DAYS[usize::from(kind)]), today);
+    }
+}
+
+/// A duel's hurt man going off (`FUN_0065c8b1`, side two's
+/// `FUN_0065cb2c`, the fifth parameter nought). The duel books him on
+/// its attacker's side (`booked`) whichever `club` — the side whose
+/// formation holds him — he plays for. Found in that eleven, his place
+/// empties; the booked side's ledger closes his grade for the minutes
+/// he stood ([`close_grade`], `FUN_00414b75`; a man of the other club
+/// stands in none of its entries); his place joins its `hurt_places`
+/// while its talks stand at their most; it counts him hurt, a forward's
+/// place apart, and keeps the first of the places 9 (his good word
+/// holding 0x800, a keeper's read as none) and 2; his club marks its
+/// substitution (`FUN_004131b0`, [`Match::cards`]). Seams: a national
+/// side's books (`FUN_004fc361`, `FUN_004fc30b`, `FUN_006fcd28`), the
+/// live +0x57 bit 4 and +0x58 minutes, and side one's news of a human's
+/// club (`FUN_0073ee09`, display).
+pub(super) fn hurt_off(m: &mut Match, booked: usize, club: usize, id: u16, minute: i16, records: &Records) {
+    let eleven = pitch_eleven(m, club, records);
+    let Some(slot) = eleven.iter().take(11).position(|&x| x == id) else { return };
+    let at = club * 2;
+    let spot = records.team(m.ids[at], m.ids[at + 1]).map_or([0; 2], |t| t.spots()[slot]);
+    let zone = duel::zone(spot);
+    let good = records.player(id).filter(|p| p.positions()[0] != world::GOALKEEPER).map_or(0, |p| p.good());
+    close_grade(&mut m.sides[booked], id, minute);
+    book_in(&mut m.sides[club].injured, id);
+    m.cards[club] = CARD_MARK | CARD_RED;
+    let side = &mut m.sides[booked];
+    if side.talk_max <= i16::from(side.talks) {
+        side.hurt_places |= 1 << slot;
+    }
+    side.hurt += 1;
+    match zone {
+        10 => side.forwards_hurt += 1,
+        9 if side.first_hurt[0] == 0 && good & 0x800 != 0 => side.first_hurt[0] = id,
+        2 if side.first_hurt[1] == 0 => side.first_hurt[1] = id,
+        _ => {}
+    }
+}
+/// The mark a man's going off leaves his club (`FUN_004131b0`), its
+/// 0x80 a man off (the replica's `m.cards`).
+const CARD_MARK: u16 = 1;
+const CARD_RED: u16 = 0x80;
+
+/// A man's grade closed as he goes off (`FUN_00658a38`): the minutes he
+/// stood (the clock's minute less +0x1d2, nought for the eleven, which
+/// then keeps them), and his grade's tenths drawn toward three by them —
+/// over thirty and the minutes, at most ninety — held to one to six in
+/// halves (`FUN_0065803c`), marked closed ([`GRADE_CLOSED`]) and, past
+/// twenty minutes, stood.
+fn close_grade(side: &mut Side, id: u16, minute: i16) {
+    let Some(i) = side.entries.iter().position(|&e| e == id) else { return };
+    let stood = minute as u8;
+    let over = (i16::from(stood) + 30).clamp(30, 90);
+    let tenths = (i16::from(side.grades[i] & GRADE_BITS) - 30) * 90 / over + 30;
+    let held = if tenths < 10 { 10 } else if tenths < 61 { tenths / 5 * 5 } else { 60 };
+    side.grades[i] = held as u8 | GRADE_CLOSED;
+    if GRADE_AFTER < i16::from(stood) {
+        side.grades[i] |= GRADE_STOOD;
+    }
+}
 
 /// The card (`FUN_0065a6b0`, side two's `FUN_0065ab3a`, here with the
 /// sixth parameter nought and the seventh one): a man standing in the
@@ -2735,7 +2847,10 @@ fn open_play(
     if (roll as i32) < weight[0] as i32 && m.goals[0] < limit {
         // FUN_0065c3e0 silent
         if let Some(kind) = duel::kind_of(random.below(0xc9)) {
-            duel::duel(m, clock, true, kind, records.as_deref(), texts, random);
+            let d = duel::duel(m, clock, true, kind, records.as_deref(), texts, random);
+            if let Some(records) = records.as_deref_mut() {
+                book_duel_injuries(records, &d.injuries);
+            }
         }
     } else if roll < 0x1b4e || 0x1b52 < roll {
         if (8999..=9003).contains(&i32::from(roll)) {
@@ -2764,7 +2879,10 @@ fn open_play(
             straight_red(m, 1, records, clock.minute, random);
         }
     } else if let Some(kind) = duel::kind_of(random.below(0xc9)) {
-        duel::duel(m, clock, false, kind, records.as_deref(), texts, random);
+        let d = duel::duel(m, clock, false, kind, records.as_deref(), texts, random);
+        if let Some(records) = records.as_deref_mut() {
+            book_duel_injuries(records, &d.injuries);
+        }
     }
     // FUN_0065d771's six throws drew nowhere, FUN_00614c82 draws nothing,
     // FUN_00614e69's throw and the gate at +0x400 wait with marks the
@@ -6761,7 +6879,7 @@ mod tests {
         };
         let (mut chances, mut agreed, mut drifted, mut short, mut defended, mut from) = (0, 0, 0, 0, 0, 0);
         let (mut stepped, mut onward, mut scored) = (0, 0, 0);
-        let (mut shot, mut goals) = (0, 0);
+        let (mut shot, mut goals, mut passed) = (0, 0, 0);
         let mut last: Option<(usize, (i64, i64), Records)> = None;
         for day in 63..=139u16 {
             let Ok(dump) = Save::read(&runs.join(format!("season/day-{day:03}.an3"))) else { break };
@@ -6905,6 +7023,7 @@ mod tests {
                     onward += usize::from(d.steps > 1);
                     shot += usize::from(picked);
                     goals += usize::from(m.goals != was);
+                    passed += usize::from(d.passes > 1);
                 } else if ours[..placed] == theirs[..placed] && ours.get(placed).map(|x| x.0) == theirs.get(placed).map(|x| x.0) {
                     scored += 1;
                 } else if taken_off.contains(&true) {
@@ -6917,11 +7036,12 @@ mod tests {
                 }
             }
         }
-        eprintln!("{agreed} of {chances} marked chances open as the original's, {stepped} of them through their steps' moves, cells, the blocks their descents chose and their turns, {onward} past their first step, {shot} through the shot, {goals} to a goal; {scored} part in their steps, {drifted} on line shorts the match moved, {short} a man short, {defended} parting against the human's defence");
+        eprintln!("{agreed} of {chances} marked chances open as the original's, {stepped} of them through their steps' moves, cells, the blocks their descents chose and their turns, {onward} past their first step, {shot} through the shot, {goals} to a goal, {passed} on into a set piece's new pass; {scored} part in their steps, {drifted} on line shorts the match moved, {short} a man short, {defended} parting against the human's defence");
         assert!(chances >= 150, "only {chances} marked chances in the trace");
         assert_eq!(agreed + scored + drifted + short + defended, chances);
         assert!(shot * 8 >= agreed, "only {shot} of {agreed} chances shoot as the original's");
         assert!(goals * 20 >= agreed, "only {goals} of {agreed} chances book a goal as the original's");
+        assert!(0 < passed, "no chance runs on into a set piece's new pass as the original's");
         assert!(stepped * 2 >= agreed, "only {stepped} of {agreed} chances step as the original's");
         assert!(onward * 2 >= agreed, "only {onward} of {agreed} chances turn on past their first step");
         assert!(scored * 8 <= chances, "{scored} chances part in their steps");

@@ -17,14 +17,16 @@
 //! (`FUN_00739a37`, [`effects`]), and the turn to the state and scene
 //! the chosen block names ([`turn`]), step after step; the shot's block
 //! by its quality (`FUN_0040b8c9`, `FUN_00736cd1`) and the goal a chosen
-//! block books ([`goal`], `FUN_00659311`, `FUN_006590c8`). The foul's
-//! decision (`FUN_00737f96`), the pass's tail (`FUN_0073ebb6`,
-//! `FUN_0076704f`, `FUN_0070c334`) and the new pass a set piece opens
-//! wait: the duel stops there.
+//! block books ([`goal`], `FUN_00659311`, `FUN_006590c8`); the pass's
+//! tail — its hurt men's injuries and their going off — and the new pass
+//! the turn's set piece opens, pass after pass, and the live display's
+//! names at the end ([`tail`]). The foul's decision (`FUN_00737f96`)
+//! waits: the duel stops there.
 
 mod effects;
 mod goal;
 mod steps;
+mod tail;
 mod texts;
 mod turn;
 mod weights;
@@ -414,6 +416,13 @@ pub struct Duel {
     /// the month's row of the country's table (`DAT_01c44390`, not read
     /// from the save) — waits.
     pub month_goal: Option<(u16, [i16; 2])>,
+    /// The injuries the passes' hurt men drew (`FUN_0076704f`), each man
+    /// and his kind, nought for none: the original writes them to the
+    /// records at once (`FUN_00766b92`), the replica once the duel is
+    /// done, as nothing of the duel reads them.
+    pub injuries: Vec<(u16, u8)>,
+    /// The passes the duel opened, a set piece's new pass counting on.
+    pub passes: u8,
 }
 
 /// A cell of the scene (+0x84 + cell × 0x40).
@@ -531,11 +540,14 @@ pub fn kind_of(roll: u32) -> Option<u16> {
 
 /// `FUN_0073ae43`: the duel of the chance `kind` the attacker — the
 /// match's `first` side or the second — has at the `clock`'s minute.
-/// Returns the duel as its first scene's steps leave it: a scene whose
-/// cell holds no attacker ends it (`FUN_0073f5da`), else the steps run
-/// from block to block of `texts`, the tree of text blocks, turning to
-/// the states they name, up to what waits — without a tree the first
-/// block a step hands stands unchecked.
+/// Each pass places its scene's men: a scene whose cell holds no
+/// attacker ends the duel (`FUN_0073f5da`), else the steps run from
+/// block to block of `texts`, the tree of text blocks, turning to the
+/// states they name, up to what waits — the duel stops there — or to
+/// their end, where the pass's tail books its hurt men ([`tail::tail`])
+/// and a set piece the turn named opens the next pass (`local_214`).
+/// The live display's names close the duel ([`tail::names`]). Without a
+/// tree the first block a step hands stands unchecked.
 pub(super) fn duel(
     m: &mut Match,
     clock: &Clock,
@@ -545,21 +557,33 @@ pub(super) fn duel(
     texts: Option<&Tree>,
     random: &mut Random,
 ) -> Duel {
-    let mut d = scene(m, clock, first, kind, records, random);
-    if usize::try_from(d.scene).ok().and_then(|s| d.cells.get(s)).is_some_and(|c| c.present() == 0) {
-        return d;
+    let mut d = open(first, kind, records, random);
+    loop {
+        d.passes += 1;
+        place(&mut d, m, clock, records, random);
+        if usize::try_from(d.scene).ok().and_then(|s| d.cells.get(s)).is_some_and(|c| c.present() == 0) {
+            break;
+        }
+        let (us, them) = (usize::from(!first), usize::from(first));
+        let team = |which: usize| records.and_then(|r| r.team(m.ids[which * 2], m.ids[which * 2 + 1]));
+        let (ours, foe) = (team(us), team(them));
+        let flags = ours.map_or(m.sides[us].style, |t| t.tactic_flags());
+        let mut attack = steps::Attack { m: &mut *m, clock: *clock, team: ours, foe, records, texts, special: special(flags) };
+        if !steps::steps(&mut d, &mut attack, random) {
+            return d;
+        }
+        tail::tail(&mut d, &mut attack, random);
+        if !d.next_pass {
+            break;
+        }
     }
-    let (us, them) = (usize::from(!first), usize::from(first));
-    let team = |which: usize| records.and_then(|r| r.team(m.ids[which * 2], m.ids[which * 2 + 1]));
-    let (ours, foe) = (team(us), team(them));
-    let flags = ours.map_or(m.sides[us].style, |t| t.tactic_flags());
-    let mut attack = steps::Attack { m, clock: *clock, team: ours, foe, records, texts, special: special(flags) };
-    steps::steps(&mut d, &mut attack, random);
+    tail::names(m, records);
     d
 }
 
 /// The duel's opening and its first pass's head and scene, the men in
 /// their places — all [`duel`] draws before the steps.
+#[cfg(test)]
 pub(super) fn scene(
     m: &mut Match,
     clock: &Clock,
@@ -569,16 +593,23 @@ pub(super) fn scene(
     random: &mut Random,
 ) -> Duel {
     let mut d = open(first, kind, records, random);
-    pass_head(&mut d, m, records, random);
-    let (us, them) = (usize::from(!first), usize::from(first));
+    place(&mut d, m, clock, records, random);
+    d
+}
+
+/// A pass's head and scene, its men in their places: the attackers,
+/// then the defenders, who fall back when the defender presses.
+fn place(d: &mut Duel, m: &mut Match, clock: &Clock, records: Option<&Records>, random: &mut Random) {
+    pass_head(d, m, records, random);
+    let (us, them) = (usize::from(!d.first), usize::from(d.first));
     let team = |which: usize| records.and_then(|r| r.team(m.ids[which * 2], m.ids[which * 2 + 1]));
     let keeping = |t: Option<&Team>| t.map_or(0, |t| (t.passing() & KEEPING.0) >> KEEPING.1);
     let ours = team(us);
-    let head = set_piece_head(&mut d, ours, records, random);
-    let (eleven, spots) = ours.map_or(([0; 11], [[0; 2]; 11]), |t| (t.lineup(), t.spots()));
-    attackers(&mut d, eleven, spots, keeping(ours), &head, random);
+    let head = set_piece_head(d, ours, records, random);
+    let (eleven, spots) = ours.map_or(([0; 11], [[0; 2]; 11]), |t| (standing(m, us, t.lineup()), t.spots()));
+    attackers(d, eleven, spots, keeping(ours), &head, random);
     let foe = team(them);
-    let (eleven, spots) = foe.map_or(([0; 11], [[0; 2]; 11]), |t| (t.lineup(), t.spots()));
+    let (eleven, spots) = foe.map_or(([0; 11], [[0; 2]; 11]), |t| (standing(m, them, t.lineup()), t.spots()));
     // the club object's +0xad2, read for eleven men: the eleventh
     // short is the first spot's across (+0xae6)
     let mut marked = [0; 11];
@@ -586,12 +617,22 @@ pub(super) fn scene(
         marked[..10].copy_from_slice(&t.marked());
         marked[10] = spots[0][0] as u16;
     }
-    defenders(&mut d, eleven, marked, spots, keeping(foe), random);
+    defenders(d, eleven, marked, spots, keeping(foe), random);
     // FUN_007336b9: the defender's side, the match's first or second
     if super::presses(&m.sides[them], clock) {
-        fall_back(&mut d);
+        fall_back(d);
     }
-    d
+}
+
+/// A club's eleven as the pass places it, the places a sending-off or an
+/// injury cleared in its formation (`FUN_0065a6b0`, `FUN_0065c8b1`)
+/// standing empty.
+fn standing(m: &Match, which: usize, mut eleven: [u16; 11]) -> [u16; 11] {
+    let side = &m.sides[which];
+    for id in eleven.iter_mut().filter(|id| side.sent_off.contains(id) || side.injured.contains(id)) {
+        *id = 0;
+    }
+    eleven
 }
 
 /// What a scene's head hands the attackers' placing: who of the eleven
@@ -766,6 +807,12 @@ fn free_kick_list(team: &Team, lane: i16, random: &mut Random) -> Vec<u16> {
         }
     }
     list
+}
+
+/// The kind of position under a spot (`FUN_00696cc5`): its area's
+/// [`AREA_ZONE`], the goal's 1 off the areas.
+pub(super) fn zone(spot: [i16; 2]) -> u8 {
+    area(spot).map_or(KEEPER as u8, |a| AREA_ZONE[a])
 }
 
 /// The position a spot on the pitch makes (`FUN_00696c00`): the first
@@ -1053,6 +1100,9 @@ fn pass_head(d: &mut Duel, m: &Match, records: Option<&Records>, random: &mut Ra
     let trap = team(them).map_or(0, |t| t.offside());
     let beat = team(us).map_or(0, |t| t.anti_offside().min(5));
     d.offside = offside_trap(trap, beat, random);
+    // the scene's cells (+0x84, 0x280 bytes) and +0x3a8, cleared before
+    d.cells = Default::default();
+    d.countered = false;
     // +0x3a4 at 0xffff, +0x3be, the steps and the block's copy at +0x324;
     // +0x554, +0x3b4, +0x3c0 and +0x430
     (d.moved, d.marks, d.steps, d.block_flags, d.chosen) = (-1, 0, 0, 0, None);

@@ -1,0 +1,95 @@
+//! The pass's tail (`FUN_0073ae43` from 0x73d5dc, once its steps end)
+//! and the duel's end. The live view's messages (`FUN_0065c3fd`: 0xb9,
+//! 0xc4) and the pass's text (+0x55a, +0x155a, `FUN_00733717`) are
+//! display; so are the notices of the men shown red (+0x3e4,
+//! `FUN_0073ebb6`, their kinds at +0x3fa) and sent off (+0x3e0,
+//! `FUN_0073e963`, +0x3ee), which only a pass the live text did not tell
+//! in full gives, and the hurt men's lines (0x113a..0x113c). What the
+//! tail books is the hurt men's injuries and their going off; the marks
+//! their clubs took pass on to the match-day state (`FUN_00413115`) but
+//! in the network game (`FUN_006c0e76`).
+
+use super::effects::in_squad;
+use super::steps::Attack;
+use super::{standing, Duel};
+use crate::random::Random;
+use crate::records::Records;
+use crate::sim::{duel_injury_kind, hurt_off, twin_names, Match};
+
+/// The pass's tail: each man hurt (+0x3d0, his id at +0x3d4 and the
+/// cause at +0x3da) draws his injury's kind ([`duel_injury_kind`]) and
+/// goes off ([`hurt_off`]) — the attacker's man if the attacker's squad
+/// holds him (`FUN_006968c4`), else the defender's —, booked on the
+/// attacker's side either way, as the original's branch on +0x31c
+/// does. Then the clubs' marks pass on (`FUN_00412cf2`: the computer's
+/// substitution, a human's dialog — they wait) and clear, and the live
+/// display's names (`FUN_0070c1a9`) wait for the duel's end.
+pub(super) fn tail(d: &mut Duel, a: &mut Attack, random: &mut Random) {
+    let attacker = usize::from(!d.first);
+    for (id, cause) in d.hurt.clone() {
+        let club = if in_squad(a.team, id) { attacker } else { 1 - attacker };
+        let kind = duel_injury_kind(cause, random);
+        d.injuries.push((id, kind));
+        if let Some(records) = a.records {
+            hurt_off(a.m, attacker, club, id, a.clock.minute, records);
+        }
+    }
+    a.m.cards = [0, 0];
+}
+
+/// The duel's end (`FUN_0070c334`, the first side's club first): both
+/// sides' places whose man's surname an earlier man of the eleven
+/// carries, the places their men left standing empty; the live
+/// display's names, strengths and grades (0x1bdd80c on) wait.
+pub(super) fn names(m: &mut Match, records: Option<&Records>) {
+    let Some(records) = records else { return };
+    for which in 0..2 {
+        let Some(team) = records.team(m.ids[which * 2], m.ids[which * 2 + 1]) else { continue };
+        let eleven = standing(m, which, team.lineup());
+        m.sides[which].twin_names = twin_names(records, &eleven);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A man hurt by a duel's cause draws his kind among those of the
+    /// cause by their weights; the tail books the kinds and clears the
+    /// marks, and a cause no kind has draws nothing.
+    #[test]
+    fn the_hurt_men_draw_their_injuries() {
+        // cause 1: the kinds 0x26..0x2d, weights 2, 4, 3, 4, 1, 1, 3, 4
+        let kinds: Vec<u8> = (0..400).map(|s| duel_injury_kind(1, &mut Random::new(s))).collect();
+        assert!(kinds.iter().all(|k| (0x26..=0x2d).contains(k)));
+        let count = |k: u8| kinds.iter().filter(|&&x| x == k).count();
+        assert!(count(0x2a) < count(0x27) && count(0x2b) < count(0x2d));
+        crate::random::record(true);
+        assert_eq!(duel_injury_kind(5, &mut Random::new(1)), 0);
+        assert!(crate::random::recorded().is_empty());
+        crate::random::record(false);
+        let mut m = Match { cards: [0x81, 0], ..Match::default() };
+        let mut d = Duel { first: true, hurt: vec![(7, 1), (8, 5)], ..Duel::default() };
+        let mut a = Attack { m: &mut m, clock: Default::default(), team: None, foe: None, records: None, texts: None, special: 0 };
+        tail(&mut d, &mut a, &mut Random::new(3));
+        assert_eq!(d.injuries.len(), 2);
+        assert!((0x26..=0x2d).contains(&d.injuries[0].1) && d.injuries[0].0 == 7);
+        assert_eq!(d.injuries[1], (8, 0));
+        assert_eq!(m.cards, [0, 0]);
+    }
+
+    /// A man going off closes his grade toward three by the minutes he
+    /// stood, held to one to six in halves, marked closed and, past
+    /// twenty minutes, stood; a man the ledger lacks is left be.
+    #[test]
+    fn a_man_going_off_closes_his_grade() {
+        let mut side = crate::sim::Side::default();
+        side.entries[..3].copy_from_slice(&[4, 5, 6]);
+        side.grades[..3].copy_from_slice(&[0x23, 0x3c, 0x8c]);
+        crate::sim::close_grade(&mut side, 4, 50);
+        crate::sim::close_grade(&mut side, 5, 10);
+        crate::sim::close_grade(&mut side, 6, 0);
+        crate::sim::close_grade(&mut side, 7, 30);
+        assert_eq!(side.grades[..4], [0xe3, 0x7c, 0x4a, 0]);
+    }
+}

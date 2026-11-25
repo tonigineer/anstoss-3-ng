@@ -211,7 +211,7 @@ pub(super) fn effects(d: &mut Duel, a: &mut Attack, b: &Block) {
 
 /// Whether the man stands in the club's squad (`FUN_006968c4`, its
 /// +0xb50); no club, no man.
-fn in_squad(team: Option<&crate::records::Team>, id: u16) -> bool {
+pub(super) fn in_squad(team: Option<&crate::records::Team>, id: u16) -> bool {
     id != 0 && team.is_some_and(|t| t.players().contains(&id))
 }
 
