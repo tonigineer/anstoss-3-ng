@@ -1881,20 +1881,15 @@ fn minute_play(
     // human's national team — instead runs through the clubs' match-day
     // state (`FUN_00658b30` twice), the set pieces (`FUN_006f543f`) and,
     // when those come to nothing, open play (`FUN_006f562b`), whose
-    // chances all go to the duel engine (`FUN_0073ae43`). Until that
-    // engine stands ([`DUEL_ENGINE`]) a marked match plays the plain
-    // frame as well, so the human's match keeps its goals.
-    if m.nat_bits & 3 == 0 || !DUEL_ENGINE {
+    // chances all go to the duel engine (`FUN_0073ae43`) — the human's
+    // match takes its goals from the duel alone ([`national_minute`]).
+    if m.nat_bits & 3 == 0 {
         chance_minute(m, clock, records.as_deref_mut(), random);
         morale_talk(m, clock, random);
     } else {
         national_minute(m, clock, records, texts, random);
     }
 }
-
-/// Whether a marked match's minute runs its own way ([`national_minute`]);
-/// it waits with the duel engine its chances go to (`FUN_0073ae43`).
-const DUEL_ENGINE: bool = false;
 
 /// One side's rated strengths of the minute, the middle of `FUN_006f4744`.
 /// The stance scales the minute's base; the tilt trades strength 5 forward
@@ -2621,7 +2616,10 @@ fn chance_for(
 
 /// The marked match's minute tail, the national half of `FUN_006f4744`:
 /// the clubs' pair and their day state (`FUN_00658b30` per side) and block
-/// (`FUN_006fbc5e`) — nothing drawn — then the set pieces
+/// (`FUN_006fbc5e`) — nothing drawn; the day state would wear the parts
+/// (+0x11e) of the men the club object lists at +0xa9a once they stood
+/// their byte +0x19c and ten minutes more, by (200 less it) / 10 a
+/// minute, and waits with the club objects — then the set pieces
 /// ([`set_pieces`]), the trailing side's talk (`FUN_0041321d`), and open
 /// play ([`open_play`]) when the set piece came to nothing.
 fn national_minute(
@@ -3887,9 +3885,9 @@ pub fn match_grade(kickoff_form: i32, form_now: i32, own: i16, against: i16, ran
 /// ([`match_grade`], kept at the record's +0x273), one of fewer a
 /// nought; the side's mean in tenths goes to the match side's +0x3a, and
 /// the best grade among the men of more than forty-four minutes names
-/// the match's best men, all its ties. A marked match (+0x474) whose
-/// minutes ran the duel ([`DUEL_ENGINE`]) takes the grades its minutes
-/// left ([`marked_grade`]) and throws nothing. The replica's eleven stand the
+/// the match's best men, all its ties. A marked match (+0x474), whose
+/// minutes ran the duel ([`national_minute`]), takes the grades its
+/// minutes left ([`marked_grade`]) and throws nothing. The replica's eleven stand the
 /// whole match. The best man's talks (`FUN_0069e008` and its kin) and the
 /// clubs' ledgers (`FUN_00714236`, `FUN_00744d02`) wait with the club
 /// objects. Returns the mean and the best men.
@@ -3912,7 +3910,7 @@ pub fn post_match_grades(
             p.set_grade(0);
             continue;
         }
-        let g = if m.nat_bits != 0 && DUEL_ENGINE {
+        let g = if m.nat_bits != 0 {
             marked_grade(&m.sides[which], id)
         } else {
             match_grade(form, statistics::form_today(p), own, against, random)
@@ -7428,10 +7426,11 @@ mod tests {
     /// a marked match's open play first) finds it. How far the replica's minutes then follow and
     /// how many of the next dump's league results they meet is printed:
     /// the shot's range (`FUN_0040b8c9`, the attack's rated +0x16 a few
-    /// hundredths low), the sides' class sum (+0x33, one apart on some
-    /// sides) and the human's match, which the watched walk plays through
-    /// the national path (`FUN_006f562b`'s `FUN_006f529d`, 0x6f5308), part
-    /// them still.
+    /// hundredths low) and the sides' class sum (+0x33, one apart on some
+    /// sides) part them still. The human's match, which the watched walk
+    /// plays through the national path (`FUN_006f562b`'s `FUN_006f529d`,
+    /// 0x6f5308, then the duel), throws as the original's for as long as
+    /// the plain matches beside it let the trace follow.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season run from $ANSTOSS3_ORACLE"]
     fn the_walk_ends_where_the_originals_minutes_start() {
@@ -7443,6 +7442,7 @@ mod tests {
         let press = |c: u32| (0x6f9656..0x6f9788).contains(&c);
         let fifth = |d: &(u32, u32, u32, u32)| kick(d.0) || tactic(d.3) || press(d.0);
         let (mut days, mut tipped, mut followed, mut matches, mut agreed) = (0, 0, 0, 0, 0);
+        let (mut entered, mut kept) = (0, 0);
         for TracedDay { day, start, end, state, records, row, slots } in traced {
             let Some(first) = (start..end).find(|&i| fifth(&draws[i])) else { continue };
             let mut original = Random::from_state(state.0, state.1);
@@ -7524,6 +7524,26 @@ mod tests {
                     );
                 }
             }
+            // the marked match's own minutes (`national_minute`): once the
+            // agreed throws reach into them, the parting lies in a plain
+            // minute — the latest minute's head before it is a plain one's
+            // side (`FUN_006f6857`), not the marked one's formation men
+            // (`FUN_006f529d`), chooser (`FUN_006f64c7`) or extra's ask
+            // (`FUN_0040bc96`)
+            let plain = |c: u32| c == 0x6f6871;
+            let own = |c: u32| {
+                (0x6f529d..0x6f543f).contains(&c) || (0x6f64c7..0x6f6837).contains(&c) || (0x40bc96..0x40be05).contains(&c)
+            };
+            let span = &draws[minutes..minutes + part.map_or(mine.len(), |k| k + 1)];
+            if marked > 0 && span.iter().any(|d| own(d.0)) {
+                entered += 1;
+                let head = span.iter().rev().find(|d| plain(d.0) || own(d.0)).unwrap();
+                if part.is_some() && own(head.0) {
+                    eprintln!("day {day}: the marked match's minute parts from the original's");
+                } else {
+                    kept += 1;
+                }
+            }
             let next = Records::from_save(Save::read(&season.join(format!("day-{:03}.an3", day + 1))).unwrap()).unwrap();
             for ((m, (human, ..)), (name, at)) in row.iter().zip(&theirs).zip(&slots) {
                 if *human {
@@ -7534,8 +7554,10 @@ mod tests {
                 agreed += usize::from(written == [m.goals[0] as u8, m.goals[1] as u8, m.half[0], m.half[1]]);
             }
         }
-        eprintln!("{days} days, {tipped} tips as the original's; {followed} follow its minutes, {agreed} of {matches} results agree");
+        eprintln!("{days} days, {tipped} tips as the original's; {followed} follow its minutes, {agreed} of {matches} results agree; {kept} of {entered} marked matches' minutes as the original's");
         assert!(days >= 8, "only {days} league days found in the trace");
         assert_eq!(tipped, days, "the celebrity's tip");
+        assert!(entered >= 4, "only {entered} days reach the marked match's minutes");
+        assert_eq!(kept, entered, "the marked match's minutes");
     }
 }
