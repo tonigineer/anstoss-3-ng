@@ -1571,6 +1571,11 @@ record! {
     /// The match display as last chosen, kept by the options' OK unless it
     /// is 0x23 (`CUmkleide::FUN_005b1516`).
     0xb5d19c => last_display, set_last_display: u16;
+    /// Which of a marked match's chances the live text tells
+    /// (`DAT_00b5d178`, `FUN_0073ae43`): bit 1 the open attack, 2, 4, 8
+    /// and 0x10 the duel's kinds 0xe, 0xf, 0x10 to 0x12 and 0xd; bit
+    /// 0x400 opens open play's closing duel (kind 0x16).
+    0xb5d178 => told_scenes, set_told_scenes: u16;
     /// The countries played besides the main one: how many, which.
     0xb5cbae => more_count, set_more_count: i16;
     0xb5cbb0 => main_country, set_main_country: i16;

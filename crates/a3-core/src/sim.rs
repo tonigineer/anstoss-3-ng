@@ -51,6 +51,8 @@ use crate::records::{Player, Records};
 use crate::training_day;
 use crate::{statistics, tactics, world};
 
+mod duel;
+
 /// The record's flag byte at +0x1d.
 /// The match is over; its score stands and the minute walk passes it by.
 pub const FINISHED: u8 = 1;
@@ -2529,9 +2531,8 @@ fn national_chooser(m: &Match, random: &mut Random) -> u8 {
 /// the red's window (6990..6994, `straight_red`) and the injury's
 /// (8999..9004, `injury` — the weighted lists' count at +0x462/+0x463
 /// which opens it stands at 3, as the plain frame reads); a hit draws the
-/// chance's kind out of 201 and hands it to `FUN_0073ae43`, the chance
-/// engine: its own throws, its goal and its marks wait there, and the
-/// replica stops at the kind's throw.
+/// chance's kind out of 201 and hands it to the duel engine
+/// (`FUN_0073ae43`, [`duel::duel`]) with the side as the attacker.
 fn open_play(
     m: &mut Match,
     clock: &Clock,
@@ -2599,9 +2600,10 @@ fn open_play(
         roll <<= 1;
     }
     if (roll as i32) < weight[0] as i32 && m.goals[0] < limit {
-        // FUN_0065c3e0 silent; the kind out of 201, then FUN_0073ae43 —
-        // the seam.
-        random.below(0xc9);
+        // FUN_0065c3e0 silent
+        if let Some(kind) = duel::kind_of(random.below(0xc9)) {
+            duel::duel(m, true, kind, records.as_deref(), random);
+        }
     } else if roll < 0x1b4e || 0x1b52 < roll {
         if (8999..=9003).contains(&i32::from(roll)) {
             if let Some(records) = records.as_deref_mut() {
@@ -2628,8 +2630,8 @@ fn open_play(
         } else if let Some(records) = records.as_deref() {
             straight_red(m, 1, records, clock.minute, random);
         }
-    } else {
-        random.below(0xc9);
+    } else if let Some(kind) = duel::kind_of(random.below(0xc9)) {
+        duel::duel(m, false, kind, records.as_deref(), random);
     }
     // FUN_0065d771's six throws drew nowhere, FUN_00614c82 draws nothing,
     // FUN_00614e69's throw and the gate at +0x400 wait with marks the
@@ -6453,6 +6455,119 @@ mod tests {
     /// dump's records, the row lined up first, names the original's
     /// favourite — or none — match by match: 611 of 612 over ten days,
     /// the one apart a second side 22 ahead on the day.
+    /// Whether the generator throws the trace's next draws — as many as
+    /// leave a chance coincidence below one in 2^48.
+    fn fits(r: &Random, next: &[(u32, u32, u32, u32)]) -> bool {
+        let (mut r, mut odds) = (r.clone(), 0.0f64);
+        for d in next {
+            if odds > 48.0 {
+                return true;
+            }
+            if r.below(d.1) != d.2 {
+                return false;
+            }
+            odds += f64::from(d.1).log2();
+        }
+        true
+    }
+
+    /// The human's league matches of the oracle's season run open each
+    /// duel as the original: in every stretch between two dumps over
+    /// which the human's league played its next matchday, from open
+    /// play's kind throw (`FUN_006f562b`, 0x6f5aef for the first side's
+    /// chance, 0x6f5d97 for the second's) the replica's opening over the
+    /// first dump's records, the human's game kicked off, throws what the
+    /// trace throws next — the text's hundred, the variant's three, the
+    /// offside trap's thousand, the lanes' sum out of the kick-off's line
+    /// shorts, the second lane's coin and the scene's length: 154 of 181.
+    /// The other 27 throw the lanes over another sum — the original
+    /// reckons the line shorts again at half time, the talks and the
+    /// substitutions (`FUN_006f6c20`'s callers), the replica keeps the
+    /// kick-off's — and are counted apart.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season run from $ANSTOSS3_ORACLE"]
+    fn the_marked_chances_open_their_duels_as_the_original() {
+        use a3_files::an3::Save;
+        let Some(oracle) = std::env::var_os("ANSTOSS3_ORACLE") else {
+            eprintln!("no oracle season run among the saves: ANSTOSS3_ORACLE is not set");
+            return;
+        };
+        let runs = std::path::PathBuf::from(oracle).join("runs");
+        let Ok(trace) = std::fs::read(runs.join("draws.bin")) else {
+            eprintln!("no oracle season trace among the saves");
+            return;
+        };
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&game).unwrap();
+        let u32_at = |r: &[u8], at: usize| u32::from_le_bytes(r[at..at + 4].try_into().unwrap());
+        let draws: Vec<(u32, u32, u32, u32)> = trace
+            .chunks_exact(48)
+            .filter(|r| r[12] == 0 && u32_at(r, 4) >= 2)
+            .map(|r| (u32_at(r, 0), u32_at(r, 4), u32_at(r, 8), u32_at(r, 16)))
+            .collect();
+        let chance = |d: &(u32, u32, u32, u32)| (d.0 == 0x6f5aef || d.0 == 0x6f5d97) && d.1 == 0xc9;
+        // the human's next league game in a dump, and how far his league is
+        let next_game = |records: &Records| {
+            let (country, number) = statistics::human_clubs(records)[0];
+            let (c, n) = (u16::from(country), number as u16);
+            let league = crate::opponent::League::of(records, c, records.team(c, n)?.level())?;
+            let ids = league.open_games().into_iter().map(|(h, a, _)| [c, league.team(h) as u16, c, league.team(a) as u16]).find(|ids| ids[1] == n || ids[3] == n)?;
+            Some((ids, league.played()))
+        };
+        let (mut chances, mut agreed, mut drifted, mut from) = (0, 0, 0, 0);
+        let mut last: Option<(usize, (i64, i64), Records)> = None;
+        for day in 63..=139u16 {
+            let Ok(dump) = Save::read(&runs.join(format!("season/day-{day:03}.an3"))) else { break };
+            let word = |name: &str| i64::from(i32::from_le_bytes(dump.block(name).unwrap().data[..4].try_into().unwrap()));
+            let state = (word("0x89dcc0"), word("0x89dcc4"));
+            let Some(start) = (from..draws.len().saturating_sub(8)).find(|&i| fits(&Random::from_state(state.0, state.1), &draws[i..])) else {
+                last = None;
+                continue;
+            };
+            from = start;
+            let records = Records::from_save(dump).unwrap();
+            let played = next_game(&records).map(|g| g.1);
+            let Some((at, state, mut before)) = last.replace((start, state, records)) else { continue };
+            let Some((ids, was)) = next_game(&before) else { continue };
+            if played != Some(was + 1) || !draws[at..start].iter().any(chance) {
+                continue;
+            }
+            let mut row = [Match::default()];
+            row[0].ids = ids;
+            (row[0].home_nation, row[0].home_id) = (ids[0] as u8, ids[1]);
+            line_up_row(&row, &mut before, &data);
+            let mut m = row[0];
+            kick_off_strengths(&mut m, &before, &data, &mut Random::new(1));
+            let mut r = Random::from_state(state.0, state.1);
+            for i in at..start {
+                let d = draws[i];
+                assert_eq!(r.below(d.1), d.2, "day {} draw {i} out of step", day - 1);
+                let Some(kind) = chance(&d).then(|| duel::kind_of(d.2)).flatten() else { continue };
+                let first = d.0 == 0x6f5aef;
+                crate::random::record(true);
+                duel::duel(&mut m, first, kind, Some(&before), &mut r.clone());
+                let ours: Vec<(u32, u32)> = crate::random::recorded().iter().map(|x| (x.range, x.result)).collect();
+                crate::random::record(false);
+                let theirs: Vec<(u32, u32)> = draws[i + 1..i + 1 + ours.len()].iter().map(|x| (x.1, x.2)).collect();
+                // the lanes' throw follows the thousand
+                let lanes = ours.iter().position(|x| x.0 == 1000).unwrap() + 1;
+                assert_eq!(ours[..lanes], theirs[..lanes], "day {} draw {i}: the duel's head", day - 1);
+                chances += 1;
+                if ours[lanes].0 != theirs[lanes].0 {
+                    drifted += 1;
+                } else if ours == theirs {
+                    agreed += 1;
+                } else {
+                    eprintln!("day {} draw {i} kind {kind:#x} first {first}: ours {ours:?}, theirs {theirs:?}", day - 1);
+                }
+            }
+        }
+        eprintln!("{agreed} of {chances} marked chances open as the original's, {drifted} on line shorts the match moved");
+        assert!(chances >= 150, "only {chances} marked chances in the trace");
+        assert_eq!(agreed + drifted, chances);
+        assert!(agreed * 4 >= chances * 3);
+    }
+
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season run from $ANSTOSS3_ORACLE"]
     fn the_kick_off_names_the_originals_favourites() {
