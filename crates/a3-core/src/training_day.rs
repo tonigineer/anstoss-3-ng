@@ -1766,7 +1766,7 @@ fn training_event(
 }
 
 /// The cap of a medical level's spending (`FUN_006773c4` on the club's
-/// +0x2ac, the team's +0x314): below each one level less, 4 at most —
+/// +0x2ac, the team's +0x524): below each one level less, 4 at most —
 /// 150, 400, 800 and 1700 thousands (`FUN_00627bd0`, a thousand being
 /// `DAT_00a3b3e4`).
 const MEDICAL_LEVELS: [i32; 4] = [150_000, 400_000, 800_000, 1_700_000];
@@ -1815,14 +1815,14 @@ fn training_injury(
         return;
     }
     let kind = if kind == 0x25 && crate::computer_training::fresh_percent(p) < 0x23 { 0x43 } else { kind };
-    let spent = records.team(country, number).map_or(0, |t| t.get::<i32>(0x314));
+    let spent = records.team(country, number).map_or(0, |t| t.get::<i32>(0x2ac + crate::finances::CLUB_TO_TEAM));
     let days = cared_days(spent, medical.base_days(kind), random);
     injure(records, id, kind, days, today);
     knee_knock(records, id, kind, date, random);
 }
 
 /// An injury's days by what the club spends on its doctors (the team's
-/// +0x314, the club's +0x2ac): a hundred less three per medical level
+/// +0x524, the club's +0x2ac): a hundred less three per medical level
 /// (`FUN_006773c4`) and a draw below a day's cost in the spending, times
 /// the kind's base days, over a hundred; one day at least — as
 /// `FUN_00767225` and the match's `FUN_00766eb9` reckon them.
@@ -1921,6 +1921,27 @@ fn set_days_out(records: &mut Records, id: u16, days: i32) {
         }
     } else {
         crate::medical::injure_for(records, id, days);
+    }
+}
+
+/// A man's handle stored back as it was loaded (`FUN_00636459`, then
+/// `FUN_006364cf`'s `FUN_00637177`): out no more days (+0x2c under one)
+/// clears his injury's end, its day and the doctor's visits, keeping the
+/// kind; the knock goes back as today and the byte the load kept of it
+/// (+0x2f, its day less today's in a byte), so one lasting to today
+/// clears and a lapsed one comes back a byte's turn on.
+pub(crate) fn store_back(records: &mut Records, id: u16) {
+    let Some(p) = records.player(id) else { return };
+    let days = days_out(records, p);
+    let knock = p.get::<u16>(0x1de);
+    if days < 1 {
+        set_days_out(records, id, days);
+    }
+    let today = records.globals.day();
+    let left = (knock as u8).wrapping_sub(today as u8);
+    let knock = if knock == 0 || left == 0 { 0 } else { today.wrapping_add(u16::from(left)) };
+    if let Some(p) = records.player_mut(id) {
+        p.put::<u16>(0x1de, knock);
     }
 }
 
@@ -4152,5 +4173,41 @@ mod tests {
         let team = records.team(club.0, club.1).unwrap();
         assert_eq!(team.mood(), 88);
         assert_eq!(team.training_flags() & (training::CAMP | CAMPS_HELD), 0x200);
+    }
+
+    /// A man stored back from his handle (`FUN_006364cf`): an injury run
+    /// out by today loses its end, its day and the visits but keeps its
+    /// kind, one still running stands whole; a knock to today clears, a
+    /// later one stands, a lapsed one comes back a byte's turn on.
+    #[test]
+    #[ignore = "reads the oracle's kept saves beside $ANSTOSS3_DIR"]
+    fn the_store_back_heals_an_injury_run_out() {
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let save = a3_files::an3::Save::read(&dir.parent().unwrap().join("saves-kept/A.an3")).unwrap();
+        let mut records = Records::from_save(save).unwrap();
+        let (country, number) = statistics::human_clubs(&records)[0];
+        let squad = records.team(u16::from(country), number as u16).unwrap().players();
+        let (out, still) = (squad[0], squad[1]);
+        let today = records.globals.day();
+        let doy = records.globals.day_of_year();
+        let [_, _, year] = records.globals.date();
+        for (id, to, knock) in [(out, doy, today), (still, doy + 3, today + 2)] {
+            let p = records.player_mut(id).unwrap();
+            p.set_injury_kind(9);
+            p.set_injured_on(today - 4);
+            p.set_injured_to([year, to]);
+            p.set_visits(0x45);
+            p.put::<u16>(0x1de, knock);
+        }
+        store_back(&mut records, out);
+        store_back(&mut records, still);
+        let p = records.player(out).unwrap();
+        assert_eq!((p.injury_kind(), p.injured_on(), p.injured_to(), p.visits(), p.get::<u16>(0x1de)), (9, 0, [0, 0], 0, 0));
+        let p = records.player(still).unwrap();
+        assert_eq!((p.injury_kind(), p.injured_on(), p.injured_to(), p.visits()), (9, today - 4, [year, doy + 3], 0x45));
+        assert_eq!(p.get::<u16>(0x1de), today + 2);
+        records.player_mut(still).unwrap().put::<u16>(0x1de, today - 1);
+        store_back(&mut records, still);
+        assert_eq!(records.player(still).unwrap().get::<u16>(0x1de), today + 255);
     }
 }

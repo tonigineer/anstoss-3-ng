@@ -423,6 +423,12 @@ fn club(records: &mut Records, (country, number): (u16, u16), random: &mut Rando
     if human {
         random.below(3);
     }
+    // The club released (`FUN_0063df96`, `FUN_0063d860`'s
+    // `FUN_0063633f`) stores every man of its squad back: an injury run
+    // out by today heals with it.
+    for id in records.team(country, number).map(|t| t.players()).unwrap_or_default() {
+        crate::training_day::store_back(records, id);
+    }
 }
 
 /// A dose wearing off (`FUN_006ff7ef`): the two bits of his doping

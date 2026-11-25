@@ -12205,8 +12205,10 @@ mod tests {
 
     /// What the replica still reckons otherwise than the original over
     /// Probe1's week, each the matter of a part of its own: the computer
-    /// clubs' injuries breaking out and healing (daily-reckoning-injuries)
-    /// and the condition and freshness their men's matches, friendlies
+    /// clubs' injuries breaking out in their matches, whose draws follow
+    /// the engine's (an injury run out heals as the original's, with the
+    /// kick-off's eleven and the club day's squads stored back), and the
+    /// condition and freshness their men's matches, friendlies
     /// and tournament games leave (daily-reckoning-match-wear). The human
     /// club's money agrees, its season tickets selling day by day.
     const STILL_APART: [&str; 3] = ["injury", "condition", "freshness"];

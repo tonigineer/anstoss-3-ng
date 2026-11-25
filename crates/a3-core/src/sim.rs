@@ -1092,6 +1092,20 @@ pub fn kick_off_strengths(m: &mut Match, records: &Records, data: &crate::data::
     }
 }
 
+/// The kick-off's loop over both elevens (`FUN_006f6fc7`, the club's
+/// formation at +0xa9a): each man is loaded (`FUN_00636459`) and stored
+/// back (`FUN_006364cf`), so an injury run out by the match's day heals
+/// with it, the kind kept ([`training_day::store_back`]). Nothing the
+/// kick-off reckons after the loop reads what it clears.
+fn store_back_elevens(m: &Match, records: &mut Records) {
+    for which in 0..2 {
+        let eleven = records.team(m.ids[which * 2], m.ids[which * 2 + 1]).map(|t| t.lineup()).unwrap_or_default();
+        for id in eleven.into_iter().filter(|&id| id != 0) {
+            training_day::store_back(records, id);
+        }
+    }
+}
+
 /// The side's shooting strength the kick-off ends with (`FUN_006fad6c`
 /// on +0x5c and +0x250, +0xb4): over the club's formation (+0xa9a, each
 /// man's spot at +0xae6/+0xae8), a man in the striker's area (position
@@ -1138,6 +1152,7 @@ fn shot_strength(data: &crate::data::Data, records: &Records, team: &crate::reco
 pub fn kick_off_row(row: &mut [Match], records: &mut Records, data: &crate::data::Data, random: &mut Random) {
     for m in row.iter_mut() {
         kick_off_strengths(m, records, data, random);
+        store_back_elevens(m, records);
         for which in 0..2 {
             press_window(m, which, records, random);
         }
@@ -2368,8 +2383,9 @@ fn injury(m: &mut Match, which: usize, records: &mut Records, random: &mut Rando
     }
     Some((id, kind))
 }
-/// The club's medical spending (club +0x2ac, team +0x314).
-const MEDICAL_SPENT: usize = 0x314;
+/// The club's medical spending (club +0x2ac, the team record's +0x524:
+/// `FUN_0063b75a` loads club +0x210.. from the record's +0x488..).
+const MEDICAL_SPENT: usize = 0x2ac + crate::finances::CLUB_TO_TEAM;
 
 /// What each injury kind comes of (`DAT_008ac344`, the kinds' rows'
 /// byte 4), which a duel's hurt man draws his kind by.
@@ -3828,6 +3844,7 @@ const EXHIBITION_TALKS: usize = 0xb5d168;
 pub fn exhibition_kick_off(m: &mut Match, records: &mut Records, data: &crate::data::Data, random: &mut Random) {
     enter_sides(m, records, data, random);
     kick_off_strengths(m, records, data, random);
+    store_back_elevens(m, records);
     for which in 0..2 {
         if let Some(team) = records.team_mut(m.ids[which * 2], m.ids[which * 2 + 1]) {
             team.set_day_strength(m.sides[which].day[0]);
