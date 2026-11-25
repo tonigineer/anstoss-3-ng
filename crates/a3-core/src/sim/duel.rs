@@ -10,12 +10,14 @@
 //! lane leads to and the duel's length — and the scene's men taking
 //! their places (`FUN_00734c9b`): the set pieces' takers, the attackers
 //! and the defenders; and the open attack's steps picking their moves
-//! ([`steps`]) up to the first text block they hand over, the set
-//! pieces' states naming theirs ([`texts`]) from the tree of text blocks
-//! (`texte/textmodus.bin`). The descent through the blocks
-//! (`FUN_00739635`), the shot and its goal (`FUN_0040b8c9`,
-//! `FUN_00659311`) and the pass's tail (`FUN_0073ebb6`, `FUN_0076704f`,
-//! `FUN_0070c334`) wait: the duel stops there and books nothing.
+//! ([`steps`]), the set pieces' states naming their blocks ([`texts`])
+//! from the tree of text blocks (`texte/textmodus.bin`), and the descent
+//! through a block's children (`FUN_00739635`) up to the first step that
+//! chooses one. The chosen blocks' effects on the match
+//! (`FUN_00739a37`), the turn to the next state, the shot and its goal
+//! (`FUN_0040b8c9`, `FUN_00659311`) and the pass's tail (`FUN_0073ebb6`,
+//! `FUN_0076704f`, `FUN_0070c334`) wait: the duel stops there and books
+//! nothing.
 
 mod steps;
 mod texts;
@@ -349,6 +351,22 @@ pub struct Duel {
     /// +0x39c: the flags of the block the texts chose last (their copy
     /// at +0x324, the block's +0x78), nought until they choose one.
     pub block_flags: u32,
+    /// +0x324: the block the texts chose last, by its place in the tree
+    /// (`FUN_0073fff0` copies it whole; its key +0x328 tells one choice
+    /// from the next), none — the copy at nought — until they choose one
+    /// in the pass.
+    pub chosen: Option<usize>,
+    /// +0x554: the live text has begun telling the pass.
+    pub begun: bool,
+    /// +0x3b4: the block chosen last ends the pass in a foul
+    /// (`FUN_00737e57`).
+    pub ends: bool,
+    /// +0x3c0, +0x3c2: a foul's kind (its block's +0x27) and the set
+    /// piece it awards (+0x29).
+    pub foul: u8,
+    pub award: u16,
+    /// +0x430: the referee whistles the foul's award (`DAT_008a9040`).
+    pub whistled: bool,
     /// The text block the last step hands the texts, by its id in
     /// `texte/textmodus.bin` (`FUN_00737061`), and the cell it plays in.
     pub handed: Option<(u16, i16)>,
@@ -990,8 +1008,10 @@ fn pass_head(d: &mut Duel, m: &Match, records: Option<&Records>, random: &mut Ra
     let trap = team(them).map_or(0, |t| t.offside());
     let beat = team(us).map_or(0, |t| t.anti_offside().min(5));
     d.offside = offside_trap(trap, beat, random);
-    // +0x3a4 at 0xffff, +0x3be, the steps and the block's copy at +0x324
-    (d.moved, d.marks, d.steps, d.block_flags) = (-1, 0, 0, 0);
+    // +0x3a4 at 0xffff, +0x3be, the steps and the block's copy at +0x324;
+    // +0x554, +0x3b4, +0x3c0 and +0x430
+    (d.moved, d.marks, d.steps, d.block_flags, d.chosen) = (-1, 0, 0, 0, None);
+    (d.begun, d.ends, d.foul, d.whistled) = (false, false, 0, false);
     // FUN_007cff4b clears the pass's object — silent
     d.setting = u16::from(
         records

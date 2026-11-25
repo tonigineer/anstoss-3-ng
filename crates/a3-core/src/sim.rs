@@ -6630,14 +6630,15 @@ mod tests {
             (row[0].home_nation, row[0].home_id) = (ids[0] as u8, ids[1]);
             line_up_row(&row, &mut before, &data);
             // what the match day set before the kick-off and the dump
-            // after it keeps: the computer clubs' passing their tactics
-            // threw (FUN_0042c1aa), the human's eleven and their spots
-            // his co-trainer lined up — the harness runs neither
+            // after it keeps: the computer clubs' passing and hardness
+            // their tactics threw (FUN_0042c1aa), the human's eleven and
+            // their spots his co-trainer lined up — the harness runs
+            // neither
             let after = &last.as_ref().unwrap().2;
             for w in 0..2 {
                 let (c, n) = (ids[w * 2], ids[w * 2 + 1]);
                 let Some(kept) = after.team(c, n) else { continue };
-                let (passing, eleven, spots) = (kept.passing(), kept.lineup(), kept.spots());
+                let (passing, hardness, eleven, spots) = (kept.passing(), kept.hardness(), kept.lineup(), kept.spots());
                 let human = kept.humans()[0] != 0;
                 let team = before.team_mut(c, n).unwrap();
                 if human {
@@ -6645,6 +6646,7 @@ mod tests {
                     team.set_spots(spots);
                 } else {
                     team.set_passing(passing);
+                    team.set_hardness(hardness);
                 }
             }
             // a man of the eleven the match sent off or hurt, whom the
@@ -6667,6 +6669,9 @@ mod tests {
             let defending = [human(0), human(1)];
             let mut m = row[0];
             kick_off_strengths(&mut m, &before, &data, &mut Random::new(1));
+            // the referee the pre-match walk books (`marked_referee`):
+            // the dump holds his booking, so it draws nothing
+            marked_referee(&mut m, &mut before, &mut Random::new(1));
             // the men entered with their parts, by the throws the human's
             // match draws in the walk's sixth loop after its report's
             // station (0x6fc8c6..), one a listed man (0x658cfb..)
@@ -6715,7 +6720,7 @@ mod tests {
                     drifted += 1;
                 } else if ours == theirs {
                     agreed += 1;
-                    stepped += usize::from(d.handed.is_some());
+                    stepped += usize::from(d.handed.is_some() && d.chosen.is_some());
                 } else if ours[..placed] == theirs[..placed] && ours.get(placed).map(|x| x.0) == theirs.get(placed).map(|x| x.0) {
                     scored += 1;
                 } else if taken_off.contains(&true) {
@@ -6728,7 +6733,7 @@ mod tests {
                 }
             }
         }
-        eprintln!("{agreed} of {chances} marked chances open as the original's, {stepped} of them through their first step's move, cell and block; {scored} step to another cell's weights, {drifted} on line shorts the match moved, {short} a man short, {defended} parting against the human's defence");
+        eprintln!("{agreed} of {chances} marked chances open as the original's, {stepped} of them through their first step's move, cell and the blocks its descent chose; {scored} step to another cell's weights, {drifted} on line shorts the match moved, {short} a man short, {defended} parting against the human's defence");
         assert!(chances >= 150, "only {chances} marked chances in the trace");
         assert_eq!(agreed + scored + drifted + short + defended, chances);
         assert!(stepped * 2 >= agreed, "only {stepped} of {agreed} chances step as the original's");

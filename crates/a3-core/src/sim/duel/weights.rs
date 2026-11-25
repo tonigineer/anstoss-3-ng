@@ -6,9 +6,8 @@
 //! it; its flags ask the weather, the sides' tactics, the offside trap,
 //! the score, the minute and the block chosen last. A block that fails
 //! weighs nought, any other its plain weight (+0x16) by the factors —
-//! twice over to begin with — cut to a whole number. The descent that
-//! throws among a block's children by these weights (`FUN_00739635`)
-//! waits.
+//! twice over to begin with — cut to a whole number. The descent throws
+//! among a block's children by these weights ([`super::texts::descend`]).
 
 use a3_files::textmodus::Block;
 
@@ -20,10 +19,10 @@ use crate::tactics::{FOUL, OFFSIDE_TRAP, PROVOKE, TIME_WASTING, TRICKS};
 
 /// The language whose text the weights read (`DAT_01c6bf94`'s, the
 /// replica's German).
-const LANGUAGE: usize = 0;
+pub(super) const LANGUAGE: usize = 0;
 /// A block whose text begins so keeps its plain weight
 /// (`s_KEIN_T_008aa1bc`, compared over six bytes).
-const NO_TEXT: &str = "KEIN T";
+pub(super) const NO_TEXT: &str = "KEIN T";
 /// The weight's factor before the scene bends it (`local_c`).
 const START: f32 = 2.0;
 
@@ -108,7 +107,7 @@ const TRAITS: (u8, u8) = (51, 66);
 const TRIPLE: f32 = 3.0;
 
 /// A nibble of a block's field (`DAT_008a906c`, `DAT_008a9074`).
-fn nibble(field: u16, i: usize) -> u8 {
+pub(super) fn nibble(field: u16, i: usize) -> u8 {
     (field >> (4 * i) & 0xf) as u8
 }
 
@@ -164,7 +163,6 @@ fn word_bit(p: &Player, k: u8) -> bool {
 /// The block's weight among its siblings in the duel's scene
 /// (`FUN_007370e6`), the throws it draws by the duel's random: the
 /// referee's (the second flags' 2) and the parts' (one each).
-#[allow(dead_code)] // the descent (`FUN_00739635`) waits
 pub(super) fn weight(b: &Block, d: &Duel, a: &Attack, random: &mut Random) -> i16 {
     let text = b.text(LANGUAGE);
     if text.starts_with(NO_TEXT) {

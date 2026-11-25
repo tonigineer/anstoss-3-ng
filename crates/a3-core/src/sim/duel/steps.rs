@@ -8,17 +8,18 @@
 //! to runs no block: the move goes back (+0x3a6) and the step is drawn
 //! again, at most [`MOST_STEPS`] and one.
 //!
-//! A block the tree lacks (`FUN_00739599` finds none) leaves the chosen
-//! block as it was, and the step is drawn again too. The states from 9
-//! on open with a block of their own ([`texts::opening`]). The descent
-//! through the blocks waits, and with it the turn of the state (the
-//! tables at 0x8a8dd4, 0x8a8eac, 0x8a8e44, 0x8a8da0 and 0x8a8e08,
-//! `FUN_0073a823` at scene 0): the duel stops where a step hands its
-//! block over, and keeps the block's id.
+//! A block the tree lacks (`FUN_00739599` finds none), or whose descent
+//! ([`texts::descend`]) chooses nothing, leaves the chosen block's key
+//! (+0x328) as the pass began it (`local_22c`), and the step is drawn
+//! again too. The states from 9 on open with a block of their own
+//! ([`texts::state`]) and step again the same way. The turn of the state
+//! (the tables at 0x8a8dd4, 0x8a8eac, 0x8a8e44, 0x8a8da0 and 0x8a8e08,
+//! `FUN_0073a823` at scene 0) waits: the duel stops at the first step
+//! whose descent chooses a block, and keeps the id it descended from.
 
 use a3_files::textmodus::Tree;
 
-use super::{texts, Cell, Duel, CELLS, COUNTED, SCENE_LANE};
+use super::{texts, Cell, Duel, CELLS, COUNTED, PLACES, SCENE_LANE};
 use crate::random::Random;
 use crate::records::{Records, Team};
 use crate::sim::{Clock, Match};
@@ -301,17 +302,23 @@ impl Attack<'_> {
 }
 
 /// The pass's steps, from its scene's men: each step's move by the
-/// state's weights, the cell it plays to, the block it hands the texts —
-/// where the duel stops — or, finding no cell or no block of the id, the
-/// move back and the step drawn again. A state past 8 hands its own
-/// block. A run's next step marks +0x3be: two for a pass or a shot,
-/// one for a run or a tackle; after another move the tackle's cue
-/// (`local_234`, +0x3c4), which only its texts raise, marks one.
+/// state's weights, the cell it plays to, the block it hands the texts
+/// and their descent — where the duel stops once it chose a block — or,
+/// finding no cell, no block of the id or nothing to choose, the move
+/// back and the step drawn again. A state past 8 hands its own block.
+/// The tackle's block, found, takes the scene's first defender off
+/// (`FUN_0073f988`) when the cell holds one. A run's next step marks
+/// +0x3be: two for a pass or a shot, one for a run or a tackle; after
+/// another move the tackle's cue (`local_234`, +0x3c4), which only its
+/// texts' effects raise, marks one. Without a tree the first block
+/// handed stands.
 pub(super) fn steps(d: &mut Duel, a: &mut Attack, random: &mut Random) {
     // local_230: the last move a header or tackle, which leaves the
     // first five moves to pick
     let mut five = false;
     let mut over = false;
+    let start = texts::key(d, a);
+    let chose = |d: &Duel, a: &Attack| a.texts.is_none() || texts::key(d, a) != start;
     while !over {
         d.steps += 1;
         over = d.steps > MOST_STEPS;
@@ -322,8 +329,13 @@ pub(super) fn steps(d: &mut Duel, a: &mut Attack, random: &mut Random) {
         };
         d.marks = 0;
         let Some(&table) = usize::from(d.state).checked_sub(1).and_then(|s| STATE_WEIGHTS.get(s)) else {
-            d.handed = texts::opening(d, a, random).map(|id| (id, d.scene));
-            return;
+            let handed = texts::state(d, a, random).map(|id| (id, d.scene));
+            if handed.is_some() && chose(d, a) {
+                d.handed = handed;
+                return;
+            }
+            d.moved = d.last_move;
+            continue;
         };
         let Some(scene) = usize::try_from(d.scene).ok().filter(|&s| s < CELLS) else { return };
         let wide = matches!(d.moved, RUN | RUN_WITH);
@@ -344,9 +356,17 @@ pub(super) fn steps(d: &mut Duel, a: &mut Attack, random: &mut Random) {
             mv if (HEADERS.0..=HEADERS.1).contains(&mv) => header(d, a, mv, random),
             mv => run(d, a.m, mv, random),
         };
-        if handed.is_some_and(|(id, _)| a.holds(id)) {
-            d.handed = handed;
-            return;
+        if let Some((id, cell)) = handed.filter(|&(id, _)| a.holds(id)) {
+            if let Some(at) = a.texts.and_then(|t| t.find(id)) {
+                texts::descend(d, a, at, cell, random);
+            }
+            if d.moved == TACKLE && d.cells[scene].guards() > 0 {
+                drop_first_foe(&mut d.cells[scene]);
+            }
+            if chose(d, a) {
+                d.handed = handed;
+                return;
+            }
         }
         d.moved = d.last_move;
     }
@@ -630,6 +650,15 @@ fn tackle(cell: &Cell) -> Option<u16> {
         0
     };
     Some(TACKLE_BLOCKS[which])
+}
+
+/// The cell's first defender off, the others closing up over its six
+/// places and the sixth left empty (`FUN_0073f988`); the marks stay.
+fn drop_first_foe(cell: &mut Cell) {
+    if let Some(at) = cell.foes.iter().position(|&id| id != 0) {
+        cell.foes.copy_within(at + 1.., at);
+        cell.foes[PLACES - 1] = 0;
+    }
 }
 
 /// The block a move to a cell hands the texts from a scene ([`BLOCKS`]).

@@ -1,14 +1,20 @@
 //! The duel's text blocks: the tree of them in `texte/textmodus.bin`
 //! ([`a3_files::textmodus`]), the blocks found by their ids
-//! (`FUN_00739613`, `FUN_00737061`), and the block each state past the
-//! open attack's opens with (`FUN_0073ae43`'s switch over the pass's
-//! state `local_218`). The descent through a block's children
-//! (`FUN_00739635`) waits, so a state hands its first block and the duel
-//! stops there.
+//! (`FUN_00739613`, `FUN_00737061`), the block each state past the open
+//! attack's opens with (`FUN_0073ae43`'s switch over the pass's state
+//! `local_218`), and the descent through a block's children
+//! (`FUN_00739635`, [`descend`]): one throw among their weights
+//! ([`weights::weight`]), the chosen child's length, the way it puts its
+//! text, its copy, its men going to their cells and the foul that may end
+//! the pass, then on into its own children. The chosen blocks' effects on
+//! the match (`FUN_00739a37`) wait.
+
+use a3_files::textmodus::Block;
 
 use super::steps::Attack;
-use super::{Duel, CELLS, COUNTED};
+use super::{weights, Cell, Duel, CELLS, COUNTED, PLACES, SCENE_LENGTH};
 use crate::random::Random;
+use crate::sim::Match;
 
 /// The blocks of the states past the open attack's, by the ids
 /// `FUN_0073ae43` looks up.
@@ -52,6 +58,45 @@ const RUNS: [i16; 2] = [2, 3];
 /// 2 and 3): two the high ball.
 const BALL: (u32, u32) = (0xc, 2);
 const HIGH: u32 = 2;
+
+/// The penalty's taking, after its telling (11000), and the flag of the
+/// block the telling chose that leaves it out (`FUN_007404b0`, the top
+/// bit).
+const TAKING: u16 = 11000;
+const NOT_TAKEN: u32 = 0x8000_0000;
+/// Whether the day is watched in the live text (`DAT_00b5d19c` at 0x1b,
+/// dialog 0x74's choice): the replica's watched days take the mode the
+/// oracle's runs take, whose trace holds no throw of `FUN_007385c7`.
+const LIVE_TEXT: bool = false;
+/// The scenes a short telling leaves untold until the live text has
+/// begun the pass (`FUN_007385c7`).
+const UNTOLD_SHORT: [i16; 3] = [6, 7, 8];
+/// The length a block with a length of its own (+0x18) spreads by: its
+/// +0x19 times a throw of three less one.
+const SPREAD: (u32, i16) = (3, 1);
+/// The cell a block's man goes to by its +0x25's nibble
+/// (`DAT_008a8ee0`, twelve shorts, the last four read on into the next
+/// table), and its mirror once the attack turned (`DAT_008a8ef8`).
+const GOES_TO: [i16; 16] = [6, 6, 8, 7, 1, 2, 3, 5, 4, 0, 9, 0, 0, 2, 1, 5];
+const MIRROR: [i16; CELLS] = [0, 2, 1, 5, 4, 3, 8, 7, 6, 9];
+/// The block's men who go (its +0x24's nibbles): the slots 1 to 5 the
+/// cell's attackers; the defenders' 6 to 10 go nowhere (`FUN_0073f97b`
+/// is empty).
+const GOERS: usize = 2;
+const ATTACKERS: (u8, u8) = (1, 5);
+/// A block of the flag 0x1000 is a foul (`FUN_0073ff50`): its kind
+/// (+0x27) and its award (+0x29) go to the duel, and the referee
+/// whistles it with the second flags' 0x20 (`FUN_0073ff70`), else under
+/// a throw of a hundred — the man who goes down holding his head (the
+/// kind 7) below 22 less twice the referee's byte (match +0x451), any
+/// other below 78 and twice it.
+const FOUL: u32 = 0x1000;
+const WHISTLED: u16 = 0x20;
+const HEAD: u8 = 7;
+const WHISTLE_ODDS: (u32, [(i32, i32); 2]) = (100, [(22, -2), (78, 2)]);
+/// The awards whose whistle stands (`DAT_008a9040`, by the block's
+/// +0x29).
+const STANDS: [bool; 12] = [true, false, true, false, true, true, true, true, true, true, false, true];
 
 /// The block a state past the open attack's opens with, by its id, the
 /// tree holding it (`FUN_00739613`; none, no block of the state): the
@@ -137,10 +182,200 @@ pub(super) fn opening(d: &mut Duel, a: &mut Attack, random: &mut Random) -> Opti
     Some(id)
 }
 
+/// A state's block and its descent: the block it opens with
+/// ([`opening`]) and, for the penalty unless the block its telling chose
+/// bears [`NOT_TAKEN`], its taking after; the id of the last block it
+/// descends from. Without a tree the id stands and nothing descends.
+pub(super) fn state(d: &mut Duel, a: &mut Attack, random: &mut Random) -> Option<u16> {
+    let id = opening(d, a, random)?;
+    let Some(tree) = a.texts else { return Some(id) };
+    descend(d, a, tree.find(id)?, d.scene, random);
+    match tree.find(TAKING) {
+        Some(at) if d.state == 0xd && d.block_flags & NOT_TAKEN == 0 => {
+            descend(d, a, at, d.scene, random);
+            Some(TAKING)
+        }
+        _ => Some(id),
+    }
+}
+
+/// The key of the block chosen last (+0x328), nought before any.
+pub(super) fn key(d: &Duel, a: &Attack) -> u32 {
+    d.chosen.and_then(|at| a.texts?.get(at)).map_or(0, Block::key)
+}
+
+/// The descent from the tree's block `from` (`FUN_00739635`), `cell` the
+/// cell a run's men go to: the block's children weighed and one throw
+/// under the sum of their weights (a short); the child it falls in —
+/// none past them, nor below a block without children — sets the duel's
+/// length ([`length`]), throws for the way it puts its text ([`tell`]),
+/// is copied to the duel (+0x324, `FUN_0073fff0`), sends its men to their
+/// cells ([`go`]) and, a foul the referee whistles ([`foul`]), ends the
+/// pass (+0x3b4); else the descent goes on below it. Returns the block
+/// chosen last.
+pub(super) fn descend(d: &mut Duel, a: &mut Attack, from: usize, cell: i16, random: &mut Random) -> Option<usize> {
+    let tree = a.texts?;
+    let mut chosen = None;
+    let mut at = from;
+    loop {
+        let children = &tree.get(at)?.children;
+        if children.is_empty() {
+            return chosen;
+        }
+        let weights: Vec<i16> = children.iter().map(|&c| weights::weight(&tree.blocks[c], d, a, random)).collect();
+        let sum = weights.iter().fold(0i16, |s, &w| s.wrapping_add(w));
+        let mut roll = random.below(i32::from(sum) as u32) as i16;
+        let hit = weights.iter().position(|&w| {
+            let hit = roll < w;
+            roll = roll.wrapping_sub(w);
+            hit
+        });
+        let Some(&child) = hit.map(|i| &children[i]) else { return chosen };
+        let b = &tree.blocks[child];
+        length(d, b, random);
+        tell(d, b, random);
+        chosen = Some(child);
+        // FUN_00739a03: the copy, the effects (FUN_00739a37, waiting),
+        // the men
+        d.chosen = chosen;
+        d.block_flags = b.flags();
+        go(d, b, cell);
+        if foul(d, a.m, b, random) {
+            d.ends = true;
+            return chosen;
+        }
+        at = child;
+    }
+}
+
+/// The duel's length (+0x420) by a chosen block: below a length of its
+/// own (+0x18) the scene's base and a throw on top, else that length
+/// spread by +0x19 ([`SPREAD`]) — both throws signed bytes widened.
+fn length(d: &mut Duel, b: &Block, random: &mut Random) {
+    let own = b.byte(0x18) as i8;
+    d.length = if own < 1 {
+        let (base, range) = usize::try_from(d.scene).ok().and_then(|s| SCENE_LENGTH.get(s)).copied().unwrap_or((0, 0));
+        base.wrapping_add(random.below(i32::from(range) as u32) as i16)
+    } else {
+        let spread = random.below(i32::from(b.byte(0x19) as i8) as u32) as i16;
+        let side = random.below(SPREAD.0) as i16 - SPREAD.1;
+        i16::from(own).wrapping_add(spread.wrapping_mul(side))
+    };
+}
+
+/// The way a chosen block puts its text (`FUN_007385c7`): one throw among
+/// its texts in the language (+0x36), unless it tells nothing
+/// ([`weights::NO_TEXT`]) or, the live text not yet begun on the pass,
+/// the chance goes untold or told short in the scenes 6 to 8 — and only
+/// on a day watched in the live text ([`LIVE_TEXT`]). The text itself is
+/// display.
+fn tell(d: &mut Duel, b: &Block, random: &mut Random) {
+    if b.text(weights::LANGUAGE).starts_with(weights::NO_TEXT) || !LIVE_TEXT {
+        return;
+    }
+    if !d.begun && (!d.told || d.short && UNTOLD_SHORT.contains(&d.scene)) {
+        return;
+    }
+    let ways = b.texts.get(weights::LANGUAGE).map_or(0, Vec::len);
+    random.below(ways as u32);
+    d.begun = true;
+}
+
+/// A chosen block's men going to their cells (`FUN_0073a69c`): each of
+/// its two goers of the scene's attackers to the cell its +0x25 names
+/// ([`GOES_TO`], mirrored once the attack turned) — on a run to the
+/// run's own `cell`.
+fn go(d: &mut Duel, b: &Block, cell: i16) {
+    let mut to = cell;
+    for i in 0..GOERS {
+        let slot = weights::nibble(u16::from(b.byte(0x24)), i);
+        if slot == 0 {
+            continue;
+        }
+        if !RUNS.contains(&d.moved) {
+            to = GOES_TO[usize::from(weights::nibble(u16::from(b.byte(0x25)), i))];
+            if d.turned {
+                to = MIRROR.get(to as usize).copied().unwrap_or(to);
+            }
+        }
+        if (ATTACKERS.0..=ATTACKERS.1).contains(&slot) {
+            let from = usize::try_from(d.scene).ok().filter(|&s| s < CELLS);
+            if let (Some(from), Some(to)) = (from, usize::try_from(to).ok().filter(|&t| t < CELLS)) {
+                step_over(&mut d.cells, from, to, usize::from(slot - ATTACKERS.0));
+            }
+        }
+    }
+}
+
+/// An attacker going from a cell to another's front (`FUN_0073f789`, on
+/// the cells' rows of shorts as the original lays them, so a cell may
+/// send a man to itself): the place `at`'s attacker and the defender
+/// beside him — and the defenders' mark of the place `at`, not the
+/// first's — lead the other cell, its rows moving back one; the cell
+/// closes up behind them over its first five places, and its counted
+/// place takes the men the other cell's sixth places lost and their
+/// mark. Neither count moves.
+fn step_over(cells: &mut [Cell; CELLS], from: usize, to: usize, at: usize) {
+    let (man, foe, mark) = (cells[to].man(PLACES - 1), cells[to].man(2 * PLACES - 1), cells[to].marking);
+    for k in (1..PLACES).rev() {
+        let v = cells[to].man(k - 1);
+        cells[to].set_man(k, v);
+        let v = cells[to].man(PLACES + k - 1);
+        cells[to].set_man(PLACES + k, v);
+    }
+    cells[to].marking <<= 1;
+    let (v, w) = (cells[from].man(at), cells[from].man(PLACES + at));
+    cells[to].set_man(0, v);
+    cells[to].set_man(PLACES, w);
+    let bit = cells[from].marking & 1 << at;
+    cells[to].marking |= bit;
+    let c = &mut cells[from];
+    for k in at..COUNTED {
+        let (v, w) = (c.man(k + 1), c.man(PLACES + k + 1));
+        c.set_man(k, v);
+        c.set_man(PLACES + k, w);
+        if c.marks(k + 1) {
+            c.marking |= 1 << k;
+        } else {
+            c.marking &= !(1 << k);
+        }
+    }
+    if c.count > 0 {
+        let n = c.count as usize;
+        c.set_man(n, man);
+        c.set_man(PLACES + n, foe);
+        let bit = 1u32.checked_shl((c.count as u32).wrapping_sub(1) & 0x1f).unwrap_or(0) as u16;
+        if mark & 1 << (PLACES - 1) == 0 {
+            c.marking &= !bit;
+        } else {
+            c.marking |= bit;
+        }
+    }
+}
+
+/// Whether a chosen block is a foul the referee whistles
+/// (`FUN_00737e57`, [`FOUL`]): the foul's kind and award go to the duel
+/// either way, and a whistled one whether its award stands
+/// ([`STANDS`]).
+fn foul(d: &mut Duel, m: &Match, b: &Block, random: &mut Random) -> bool {
+    if b.flags() & FOUL == 0 {
+        return false;
+    }
+    d.foul = b.byte(0x27);
+    d.award = u16::from(b.byte(0x29));
+    if b.second_flags() & WHISTLED == 0 {
+        let (base, per) = WHISTLE_ODDS.1[usize::from(d.foul != HEAD)];
+        if random.below(WHISTLE_ODDS.0) as i32 >= base + per * i32::from(m.added_draw) {
+            return false;
+        }
+    }
+    d.whistled = STANDS.get(usize::from(b.byte(0x29))).copied().unwrap_or(false);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::Match;
 
     fn attack(m: &mut Match) -> Attack<'_> {
         Attack { m, clock: Default::default(), team: None, foe: None, records: None, texts: None, special: 0 }
@@ -192,6 +427,74 @@ mod tests {
         assert_eq!(crate::random::recorded().iter().map(|x| x.range).collect::<Vec<_>>(), vec![3]);
         crate::random::record(false);
         assert_eq!(d.cells[2].men[0], 9);
+    }
+
+    /// A block of the weight and flags with fields at the game's offsets.
+    fn block(weight: i16, flags: u32, second: u16, more: &[(usize, &[u8])]) -> Block {
+        let (w, f, s) = (weight.to_le_bytes(), flags.to_le_bytes(), second.to_le_bytes());
+        let mut fields: Vec<(usize, &[u8])> = vec![(0x16, &w), (0x78, &f), (0x7c, &s)];
+        fields.extend_from_slice(more);
+        Block::with("x", &fields)
+    }
+
+    /// The descent throws under its children's doubled weights, the hit
+    /// child's own length spreads by two throws and the scene's by one,
+    /// and the foul whistled always ends it with its award; children that
+    /// weigh nothing choose nothing and draw nothing.
+    #[test]
+    fn the_descent_throws_down_to_the_foul() {
+        let mut blocks = vec![block(0, 0, 0, &[]), block(0, 0, 0, &[]), block(3, 0, 0, &[(0x18, &[12]), (0x19, &[4])])];
+        blocks.push(block(1, FOUL, WHISTLED, &[(0x27, &[1]), (0x29, &[2])]));
+        blocks[0].children = vec![1, 2];
+        blocks[2].children = vec![3];
+        let tree = a3_files::textmodus::Tree { blocks };
+        let mut m = Match::default();
+        let mut a = Attack { texts: Some(&tree), ..attack(&mut m) };
+        let mut d = Duel { scene: 4, ..Duel::default() };
+        crate::random::record(true);
+        let chosen = descend(&mut d, &mut a, 0, 4, &mut Random::new(5));
+        let ranges: Vec<u32> = crate::random::recorded().iter().map(|x| x.range).collect();
+        crate::random::record(false);
+        assert_eq!(ranges, vec![6, 4, 3, 2, 11]);
+        assert_eq!((chosen, d.chosen, d.block_flags), (Some(3), Some(3), FOUL));
+        assert_eq!((d.ends, d.foul, d.award, d.whistled), (true, 1, 2, true));
+        assert!((17..28).contains(&d.length));
+        let mut d = Duel { scene: 4, ..Duel::default() };
+        crate::random::record(true);
+        assert_eq!(descend(&mut d, &mut a, 1, 4, &mut Random::new(5)), None);
+        let mut blocks = vec![block(0, 0, 0, &[]), block(0, 0, 0, &[])];
+        blocks[0].children = vec![1];
+        let tree = a3_files::textmodus::Tree { blocks };
+        let mut a = Attack { texts: Some(&tree), ..attack(&mut m) };
+        assert_eq!(descend(&mut d, &mut a, 0, 4, &mut Random::new(5)), None);
+        assert!(crate::random::recorded().is_empty());
+        crate::random::record(false);
+        assert_eq!(d.chosen, None);
+    }
+
+    /// A chosen block's goer takes his place's attacker and defender to
+    /// the cell its nibble names — mirrored once the attack turned, the
+    /// run's own on a run — and his cell closes up behind him.
+    #[test]
+    fn the_blocks_men_go_to_their_cells() {
+        let b = block(1, 0, 0, &[(0x24, &[0x01]), (0x25, &[0x04])]);
+        let start = || {
+            let mut d = Duel { scene: 4, ..Duel::default() };
+            d.cells[4].take(7, 2);
+            d.cells[4].take(8, 3);
+            d.cells[4].mark_at(9, 0);
+            d
+        };
+        let mut d = start();
+        go(&mut d, &b, 6);
+        assert_eq!((d.cells[1].men[0], d.cells[1].foes[0], d.cells[1].marking), (7, 9, 1));
+        assert_eq!((d.cells[4].men, d.cells[4].foes, d.cells[4].marking), ([8, 0, 0, 0, 0, 0], [0; PLACES], 0));
+        let mut d = Duel { turned: true, ..start() };
+        go(&mut d, &b, 6);
+        assert_eq!(d.cells[2].men[0], 7);
+        let mut d = Duel { moved: 2, ..start() };
+        go(&mut d, &b, 6);
+        assert_eq!(d.cells[6].men[0], 7);
     }
 
     /// The installation's tree holds every block a state opens with.
