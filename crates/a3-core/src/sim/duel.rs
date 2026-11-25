@@ -9,11 +9,13 @@
 //! defender's offside trap, the lane the attack takes, the scene that
 //! lane leads to and the duel's length — and the scene's men taking
 //! their places (`FUN_00734c9b`): the set pieces' takers, the attackers
-//! and the defenders. Where the pass goes on, the
-//! steps (`FUN_00736dab`), the text
+//! and the defenders; and the open attack's steps picking their moves
+//! ([`steps`]) up to the first text block they hand over. The text
 //! blocks (`FUN_00739635`), the shot and its goal (`FUN_0040b8c9`,
 //! `FUN_00659311`) and the pass's tail (`FUN_0073ebb6`, `FUN_0076704f`,
 //! `FUN_0070c334`) wait: the duel stops there and books nothing.
+
+mod steps;
 
 use super::{Clock, Match};
 use crate::duties::Duty;
@@ -41,9 +43,11 @@ const SCENE_LENGTH: [(i16, i16); 10] =
 const LANE_BASE: [[i16; 3]; 2] = [[30, 40, 30], [35, 30, 35]];
 /// The least a lane weighs.
 const LANE_LEAST: i16 = 2;
-/// The special tactic whose lanes weigh [`LANE_BASE`]'s second row: the
-/// tactic flags' bits 7 to 9 (the club object's +0xac).
+/// The special tactic whose lanes weigh [`LANE_BASE`]'s second row.
 const SPECIAL_WIDE: u16 = 2;
+/// The special tactic: the tactic flags' bits 7 to 9 (the club object's
+/// +0xac).
+const SPECIAL: (u16, u16) = (0x380, 7);
 /// The pace a step starts with (+0x422).
 const STEP_PACE: i16 = 6;
 
@@ -324,6 +328,20 @@ pub struct Duel {
     pub state: u16,
     /// +0x84: the scene's cells.
     pub cells: [Cell; CELLS],
+    /// +0x3a4, +0x3a6: the step's move and the one before it, none (-1)
+    /// as the pass begins.
+    pub moved: i16,
+    pub last_move: i16,
+    /// +0x3be: what the step's move marks after a run, for the texts.
+    pub marks: u16,
+    /// The pass's steps so far (`local_224`).
+    pub steps: i16,
+    /// +0x39c: the flags of the block the texts chose last (their copy
+    /// at +0x324, the block's +0x78), nought until they choose one.
+    pub block_flags: u32,
+    /// The text block the last step hands the texts, by its id in
+    /// `texte/textmodus.bin` (`FUN_00737061`), and the cell it plays in.
+    pub handed: Option<(u16, i16)>,
 }
 
 /// A cell of the scene (+0x84 + cell × 0x40).
@@ -441,8 +459,32 @@ pub fn kind_of(roll: u32) -> Option<u16> {
 
 /// `FUN_0073ae43`: the duel of the chance `kind` the attacker — the
 /// match's `first` side or the second — has at the `clock`'s minute.
-/// Returns the duel as its first scene leaves it.
+/// Returns the duel as its first scene's steps leave it: a scene whose
+/// cell holds no attacker ends it (`FUN_0073f5da`), else the steps run
+/// up to the block they hand the texts.
 pub(super) fn duel(
+    m: &mut Match,
+    clock: &Clock,
+    first: bool,
+    kind: u16,
+    records: Option<&Records>,
+    random: &mut Random,
+) -> Duel {
+    let mut d = scene(m, clock, first, kind, records, random);
+    if usize::try_from(d.scene).ok().and_then(|s| d.cells.get(s)).is_some_and(|c| c.present() == 0) {
+        return d;
+    }
+    let us = usize::from(!first);
+    let ours = records.and_then(|r| r.team(m.ids[us * 2], m.ids[us * 2 + 1]));
+    let flags = ours.map_or(m.sides[us].style, |t| t.tactic_flags());
+    let attack = steps::Attack { m, team: ours, records, special: special(flags) };
+    steps::steps(&mut d, &attack, random);
+    d
+}
+
+/// The duel's opening and its first pass's head and scene, the men in
+/// their places — all [`duel`] draws before the steps.
+pub(super) fn scene(
     m: &mut Match,
     clock: &Clock,
     first: bool,
@@ -473,8 +515,6 @@ pub(super) fn duel(
     if super::presses(&m.sides[them], clock) {
         fall_back(&mut d);
     }
-    // FUN_0073f5da's count of the scene's cell, which ends the duel when
-    // nought, and the steps wait
     d
 }
 
@@ -937,6 +977,8 @@ fn pass_head(d: &mut Duel, m: &Match, records: Option<&Records>, random: &mut Ra
     let trap = team(them).map_or(0, |t| t.offside());
     let beat = team(us).map_or(0, |t| t.anti_offside().min(5));
     d.offside = offside_trap(trap, beat, random);
+    // +0x3a4 at 0xffff, +0x3be, the steps and the block's copy at +0x324
+    (d.moved, d.marks, d.steps, d.block_flags) = (-1, 0, 0, 0);
     // FUN_007cff4b clears the pass's object — silent
     d.setting = u16::from(
         records
@@ -945,7 +987,7 @@ fn pass_head(d: &mut Duel, m: &Match, records: Option<&Records>, random: &mut Ra
             .unwrap_or(0),
     );
     let flags = team(us).map_or(m.sides[us].style, |t| t.tactic_flags());
-    d.lane = pick_lane(lane_weights(m, d.first, (flags & 0x380) >> 7 == SPECIAL_WIDE), random);
+    d.lane = pick_lane(lane_weights(m, d.first, special(flags) == SPECIAL_WIDE), random);
     if d.state == OPEN {
         d.state = match d.lane {
             1 => 2,
@@ -986,6 +1028,11 @@ fn pass_head(d: &mut Duel, m: &Match, records: Option<&Records>, random: &mut Ra
         }
     }
     d.pace = STEP_PACE;
+}
+
+/// A club's special tactic by its tactic flags ([`SPECIAL`]).
+fn special(flags: u16) -> u16 {
+    (flags & SPECIAL.0) >> SPECIAL.1
 }
 
 /// Whether the defender's offside trap catches the attack

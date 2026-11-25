@@ -261,6 +261,10 @@ pub struct Side {
     /// one and its own eleven otherwise (`fill_entries`), the reserve
     /// places nought with the stand-in.
     pub entries: [u16; LEDGER_SLOTS],
+    /// +0x11e (record +0x17a/+0x36e): what each entered man counts for in
+    /// the match, a hundredfold ([`enter_sides`]); the duel weighs its
+    /// cells by them ([`Match::part_of`]).
+    pub parts: [i16; LEDGER_SLOTS],
     /// +0x1c0 (record +0x21c/+0x410): one ledger byte per entered man,
     /// read together with `entries` by `book_event`, `own_goal_mark` and
     /// the halftime talk's dialog.
@@ -443,6 +447,17 @@ pub struct Match {
     /// the friendly rows ([`FRIENDLY_WEAR_ROWS`]), no graded pass follows
     /// and the scorers' books stand off ([`post_match_books`]).
     pub exhibition: bool,
+}
+
+impl Match {
+    /// An entered man's part in the match (`FUN_006587d9`): the first
+    /// side's places first, nought for a man not entered.
+    pub(crate) fn part_of(&self, id: u16) -> i16 {
+        self.sides
+            .iter()
+            .find_map(|side| side.entries.iter().position(|&e| e as i16 == id as i16).map(|slot| side.parts[slot]))
+            .unwrap_or(0)
+    }
 }
 
 /// The day's clock, `DAT_01bad044` and its state globals: minute (+0xe),
@@ -1132,31 +1147,65 @@ fn at_home(m: &Match, which: usize) -> bool {
 /// Both sides' men entered for the match (`FUN_00658cfb`, the sixth
 /// loop's first call): the formation's eighteen places — eleven and the
 /// bench, club +0xa9a — copied into +0x156/+0x34a as listed, the first
-/// side's place before the second's, and for each listed man a throw of
-/// a hundred whether he has an off day (past his live +0x09 five times
-/// and fifty his part at +0x17a is seventy of a hundred, a second side's
-/// man with the good word's 0x800 at eighty). The parts, his condition
-/// at +0x1f8 and the ledger bytes at 0x23 wait with the live man.
-fn enter_sides(m: &mut Match, records: &Records, random: &mut Random) {
-    let listed = [0, 1].map(|which| {
+/// side's place before the second's, and for each listed man his part at
+/// +0x17a/+0x36e — his strength (`FUN_006a144e`) on the kind of his
+/// spot (`FUN_00696cc5` over +0xae6/+0xae8), a reserve's on his own
+/// position (live +3), a hundredfold — and a throw of a hundred whether
+/// he has an off day: past his live +0x09 (record +0x27d) five times and
+/// fifty the part is seventy times his strength, and a second side's man
+/// with the first trait word's 0x800 (live +0x10) not on an off day
+/// stands at eighty. His condition at +0x1f8 and the ledger bytes at
+/// 0x23 wait with the live man.
+fn enter_sides(m: &mut Match, records: &Records, data: &crate::data::Data, random: &mut Random) {
+    enter_men(m, records, data, &mut || random.below(100));
+}
+
+/// [`enter_sides`] over a run of throws, one a listed man.
+fn enter_men(m: &mut Match, records: &Records, data: &crate::data::Data, throw: &mut dyn FnMut() -> u32) {
+    let pitch = &data.rules.pitch;
+    let teams = [0, 1].map(|which| records.team(m.ids[which * 2], m.ids[which * 2 + 1]));
+    let listed = teams.map(|team| {
         let mut ids = [0u16; LEDGER_SLOTS];
-        if let Some(team) = records.team(m.ids[which * 2], m.ids[which * 2 + 1]) {
+        if let Some(team) = team {
             for (slot, id) in ids.iter_mut().zip(team.lineup().into_iter().chain(team.bench())) {
                 *slot = id;
             }
         }
         ids
     });
+    let spots = teams.map(|team| team.map_or([[0; 2]; 11], |t| t.spots()));
     for slot in 0..LEDGER_SLOTS {
         for which in 0..2 {
             let id = listed[which][slot];
             m.sides[which].entries[slot] = id;
-            if id != 0 && records.player(id).is_some() {
-                random.below(100);
-            }
+            m.sides[which].parts[slot] = 0;
+            let Some(p) = (id != 0).then(|| records.player(id)).flatten() else { continue };
+            let kind = match spots[which].get(slot) {
+                Some(&[x, y]) => pitch.kind_under((x, y)),
+                None => p.positions()[0],
+            };
+            let strength = pitch.strength_at(&crate::load::player(records, p), crate::load::fitness(p), kind) as i16;
+            let off = throw() as i32 > i32::from(p.get::<u8>(STEADINESS)) * 5 + 50;
+            let percent = if off {
+                OFF_DAY
+            } else if which == 1 && p.traits()[0] & AWAY_TRAIT != 0 {
+                AWAY_PART
+            } else {
+                100
+            };
+            m.sides[which].parts[slot] = strength.wrapping_mul(percent);
         }
     }
 }
+
+/// The record byte behind the live man's +0x09 the off day's throw
+/// reads, 0 to 10 (`FUN_00636638` copies it), and the strength an off
+/// day leaves, of a hundred; the first trait word's bit (live +0x10) that
+/// sets a second side's man at eighty.
+const STEADINESS: usize = 0x27d;
+const OFF_DAY: i16 = 70;
+const AWAY_TRAIT: u16 = 0x800;
+const AWAY_PART: i16 = 80;
 
 /// The base percent a side loses on a foe's record against it: a tally
 /// from eight on takes the second side's to 96 of a hundred, from five
@@ -1202,7 +1251,7 @@ pub fn ready_row(
             let drawn = [m.nat_bits & 1 != 0, m.nat_bits & 2 != 0];
             m.stations = Some(crate::report::stations(records, sides, drawn, random));
         }
-        enter_sides(m, records, random);
+        enter_sides(m, records, data, random);
         let teams = [0, 1].map(|w| records.team(m.ids[w * 2], m.ids[w * 2 + 1]));
         let tally = match teams {
             [Some(a), Some(b)] => crate::opponent::home_tally(records, a, b),
@@ -3526,7 +3575,7 @@ const EXHIBITION_TALKS: usize = 0xb5d168;
 /// weighs neither the record against the foe nor an airfield, and draws
 /// no first half's added time: the half ends on the 45th minute.
 pub fn exhibition_kick_off(m: &mut Match, records: &mut Records, data: &crate::data::Data, random: &mut Random) {
-    enter_sides(m, records, random);
+    enter_sides(m, records, data, random);
     kick_off_strengths(m, records, data, random);
     for which in 0..2 {
         if let Some(team) = records.team_mut(m.ids[which * 2], m.ids[which * 2 + 1]) {
@@ -6488,13 +6537,19 @@ mod tests {
     /// of the eleven, their hundreds, the orders of five and ten, the
     /// neighbours' throws and the empty scene cell's pick, then the
     /// defender's order of eleven, their hundreds and the spare men's
-    /// throws: 143 of 181, the match day's computer passing and the
+    /// throws, and the open attack's first step — its move's throw and
+    /// its cell's, the men's parts entered by the throws the walk's sixth
+    /// loop drew for the human's match: 119 of 181, 84 of them through
+    /// the step's block, the match day's computer passing and the
     /// human's eleven taken from the dump after it, his marks from the
-    /// dump before (the match clears them). 27 throw the lanes over
-    /// another sum — the original reckons the line shorts again at half
-    /// time, the talks and the substitutions (`FUN_006f6c20`'s callers),
-    /// the replica keeps the kick-off's — and 11 lack a man, of either
-    /// side, the match sent off or hurt; both are counted apart.
+    /// dump before (the match clears them). 7 more place their men as
+    /// the original and throw their step's cell over another sum — a
+    /// cell's score a thousand of a part apart, the parts reckoned from
+    /// the dump before the day. 27 throw the lanes over another sum —
+    /// the original reckons the line shorts again at half time, the
+    /// talks and the substitutions (`FUN_006f6c20`'s callers), the
+    /// replica keeps the kick-off's — and 22 lack a man, of either side,
+    /// the match sent off or hurt; all are counted apart.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season run from $ANSTOSS3_ORACLE"]
     fn the_marked_chances_open_their_duels_as_the_original() {
@@ -6526,6 +6581,7 @@ mod tests {
             Some((ids, league.played()))
         };
         let (mut chances, mut agreed, mut drifted, mut short, mut defended, mut from) = (0, 0, 0, 0, 0, 0);
+        let (mut stepped, mut scored) = (0, 0);
         let mut last: Option<(usize, (i64, i64), Records)> = None;
         for day in 63..=139u16 {
             let Ok(dump) = Save::read(&runs.join(format!("season/day-{day:03}.an3"))) else { break };
@@ -6585,6 +6641,25 @@ mod tests {
             let defending = [human(0), human(1)];
             let mut m = row[0];
             kick_off_strengths(&mut m, &before, &data, &mut Random::new(1));
+            // the men entered with their parts, by the throws the human's
+            // match draws in the walk's sixth loop after its report's
+            // station (0x6fc8c6..), one a listed man (0x658cfb..)
+            let station = |d: &(u32, u32, u32, u32)| (0x6fc8c6..0x6fc9dc).contains(&d.0);
+            let man = |d: &(u32, u32, u32, u32)| (0x658cfb..0x658fb2).contains(&d.0);
+            let Some(s) = (at..start).find(|&i| station(&draws[i])) else {
+                eprintln!("day {}: no station's throw before the human's men", day - 1);
+                continue;
+            };
+            let men: Vec<u32> = draws[s..start].iter().skip_while(|d| station(d)).take_while(|d| man(d)).map(|d| d.2).collect();
+            let mut throws = men.iter().copied();
+            let mut listed = 0;
+            enter_men(&mut m, &before, &data, &mut || {
+                listed += 1;
+                throws.next().unwrap_or(0)
+            });
+            if listed != men.len() {
+                eprintln!("day {}: {listed} men listed, the original's {}", day - 1, men.len());
+            }
             for w in 0..2 {
                 let Some(t) = before.team(ids[w * 2], ids[w * 2 + 1]) else { continue };
                 for spot in t.spots() {
@@ -6597,8 +6672,12 @@ mod tests {
                 assert_eq!(r.below(d.1), d.2, "day {} draw {i} out of step", day - 1);
                 let Some(kind) = chance(&d).then(|| duel::kind_of(d.2)).flatten() else { continue };
                 let first = d.0 == 0x6f5aef;
+                let mut placing = m;
                 crate::random::record(true);
-                duel::duel(&mut m, &Clock::default(), first, kind, Some(&before), &mut r.clone());
+                duel::scene(&mut placing, &Clock::default(), first, kind, Some(&before), &mut r.clone());
+                let placed = crate::random::recorded().len();
+                crate::random::record(true);
+                let d = duel::duel(&mut m, &Clock::default(), first, kind, Some(&before), &mut r.clone());
                 let ours: Vec<(u32, u32)> = crate::random::recorded().iter().map(|x| (x.range, x.result)).collect();
                 crate::random::record(false);
                 let theirs: Vec<(u32, u32)> = draws[i + 1..i + 1 + ours.len()].iter().map(|x| (x.1, x.2)).collect();
@@ -6610,6 +6689,9 @@ mod tests {
                     drifted += 1;
                 } else if ours == theirs {
                     agreed += 1;
+                    stepped += usize::from(d.handed.is_some());
+                } else if ours[..placed] == theirs[..placed] && ours.get(placed).map(|x| x.0) == theirs.get(placed).map(|x| x.0) {
+                    scored += 1;
                 } else if taken_off.contains(&true) {
                     short += 1;
                 } else if defending[usize::from(first)] {
@@ -6620,11 +6702,13 @@ mod tests {
                 }
             }
         }
-        eprintln!("{agreed} of {chances} marked chances open as the original's, {drifted} on line shorts the match moved, {short} a man short, {defended} parting against the human's defence");
+        eprintln!("{agreed} of {chances} marked chances open as the original's, {stepped} of them through their first step's move, cell and block; {scored} step to another cell's weights, {drifted} on line shorts the match moved, {short} a man short, {defended} parting against the human's defence");
         assert!(chances >= 150, "only {chances} marked chances in the trace");
-        assert_eq!(agreed + drifted + short + defended, chances);
+        assert_eq!(agreed + scored + drifted + short + defended, chances);
+        assert!(stepped * 2 >= agreed, "only {stepped} of {agreed} chances step as the original's");
+        assert!(scored * 10 <= chances, "{scored} chances step to other weights");
         assert!(defended * 20 <= chances, "{defended} chances against the human's defence part");
-        assert!(agreed * 4 >= (chances - short) * 3);
+        assert!((agreed + scored) * 4 >= (chances - short) * 3);
     }
 
     #[test]
