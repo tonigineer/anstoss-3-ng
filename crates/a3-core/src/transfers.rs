@@ -1024,6 +1024,54 @@ pub fn end_loan_talk(records: &mut Records, random: &mut crate::random::Random, 
 
 /// The share a loan talk opens on (`DAT_01c5c254`, asm 0x681c49).
 pub const LOAN_SHARE: i32 = 100;
+/// A frame's patience as the talk opens (`FUN_00767acd`, +0x40).
+const PATIENCE: i16 = 7;
+/// The worths under which "Verhandeln" costs four, three and two
+/// patience, else one (asm 0x56ae4d).
+const HAGGLE_STEPS: [(i32, i16); 3] = [(0x59, 4), (0x5d, 3), (0x61, 2)];
+
+/// What a human bidder's "Verhandeln" brought.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LoanHaggle {
+    /// The player takes his terms: the best so far, his the frame taken.
+    Taken,
+    /// Too low: the patience the player has left with him.
+    TooLow(i16),
+    /// Out of patience, the player breaks off with him: he is out.
+    BrokenOff,
+}
+
+/// "Verhandeln" in a human bidder's turn
+/// (`OnClicked_IDC_SP_VER_LEIHE_VERHANDELN_0056acf5`): what his frame's
+/// terms are worth to the player at his club (`FUN_00709c52`), more than
+/// the best so far and at least the talk's share, makes them the ones
+/// taken (`DAT_01c5c1e8`, `DAT_01c5c1ec`); else his patience (slot
+/// +0x40, `FUN_0056b15f`) shrinks by how far short they fall, and run
+/// out, his slot is out (`FUN_0056b1e6`). `None` without a turn.
+pub fn loan_haggle(
+    records: &Records,
+    tables: (&crate::contract::ContractTables, &crate::value::ValueTables),
+    talk: &mut LoanTalk,
+) -> Option<LoanHaggle> {
+    let k = talk.rounds.turn?;
+    let side = *talk.bidders.get(k)?;
+    let p = records.player(talk.player)?;
+    let team = records.team(u16::from(side.0), side.1 as u16)?;
+    let frame = talk.offers.get_mut(k)?;
+    let worth = offer_worth(records, tables, p, team, &frame.terms)?;
+    if worth > talk.rounds.best && worth >= LOAN_SHARE {
+        talk.rounds.best = worth;
+        talk.rounds.taken = Some(k);
+        return Some(LoanHaggle::Taken);
+    }
+    let less = HAGGLE_STEPS.iter().find(|&&(under, _)| worth < under).map_or(1, |&(_, less)| less);
+    frame.patience -= less;
+    if frame.patience < 1 {
+        frame.out = true;
+        return Some(LoanHaggle::BrokenOff);
+    }
+    Some(LoanHaggle::TooLow(frame.patience))
+}
 
 /// A loan talk's rounds with a human bidder (`FUN_00681ae6` asm
 /// 0x681ecd–0x682120) up to the next human bidder's turn: pass after
@@ -1152,6 +1200,9 @@ pub struct Asking {
     pub out: bool,
     /// A bidder's remark to the player (+0x5a, a text id, 0 none).
     pub remark: u16,
+    /// The player's patience with the club (+0x40, 7 at first by
+    /// `FUN_00767acd`): what a human bidder's "Verhandeln" wears down.
+    pub patience: i16,
 }
 
 impl Asking {
@@ -1352,6 +1403,7 @@ fn club_asking(
         terms: [0; TERMS],
         out: false,
         remark: 0,
+        patience: PATIENCE,
     };
     if k == 1 && !loan {
         asking.terms = t.terms;
@@ -2579,6 +2631,95 @@ mod tests {
         assert_eq!(run(i32::MAX, false), None);
         let talk = run(1000, true).expect("no computer loan talk");
         assert_eq!(talk.winner, Some(talk.bidders[0]));
+    }
+
+    /// "Verhandeln" in a human bidder's turn on a loan talk booked on
+    /// save A (`OnClicked_IDC_SP_VER_LEIHE_VERHANDELN_0056acf5`): zero
+    /// terms wear the frame's patience by four, three or two for what
+    /// they fall under (89 / 93 / 97), else by one, and run out, his
+    /// frame is out (`FUN_0056b1e6`); terms at their ceiling, worth more
+    /// than the best and at least the share, are taken with his patience
+    /// untouched.
+    #[test]
+    #[ignore = "reads the kept saves next to $ANSTOSS3_DIR"]
+    fn a_human_loan_bidder_haggles_his_patience_out() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let save = dir.parent().unwrap().join("saves-kept").join("A.an3");
+        let rules = crate::season::Rules::load(&a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap();
+        let tables = (&rules.contract, &rules.value);
+        let max_terms = {
+            let mut t = [0u8; TERMS];
+            t[0..2].copy_from_slice(&20_000u16.to_le_bytes());
+            t[2..4].copy_from_slice(&2_000u16.to_le_bytes());
+            t[4..6].copy_from_slice(&2_000u16.to_le_bytes());
+            t[12] = 3;
+            t[14..16].copy_from_slice(&0x4000u16.to_le_bytes());
+            t
+        };
+        let mut records = Records::from_save(Save::read(&save).unwrap()).unwrap();
+        let human = {
+            let t = records.teams.iter().find(|t| t.human() != 0).unwrap();
+            (t.country(), i16::from(t.number()))
+        };
+        let l = listings(&records)
+            .into_iter()
+            .find(|l| {
+                (l.country, l.number as i16) != human
+                    && !appointments(&records).iter().any(|t| t.player == l.id)
+                    && records.player(l.id).is_some_and(|p| {
+                        records.team(u16::from(l.country), l.number).is_some_and(|t| {
+                            offer_worth(&records, tables, p, t, &max_terms).unwrap_or(0) >= LOAN_SHARE
+                        })
+                    })
+            })
+            .expect("no listing whose top terms the player would take");
+        let lender = (l.country, l.number as i16);
+        let day = records.globals.day() as i16 + 1;
+        assert!(book(&mut records, LOAN_TALK, day, l.id, lender, human, [0; TERMS]));
+        let mut random = crate::random::Random::from_state(12345, 67890);
+        let mut talk = next_loan_talk(&mut records, &mut random, tables, day, &mut Vec::new()).expect("no loan talk");
+        let k = loan_turn(&records, &mut random, tables, &mut talk).expect("no human turn");
+        assert_eq!(talk.rounds.turn, Some(k));
+        assert_ne!(talk.offers[k].manager, 0);
+        assert_eq!(talk.offers[k].patience, 7);
+        // Nothing he opens on can beat this: only the patience path.
+        talk.rounds.best = i32::MAX;
+        let (side, player) = (talk.bidders[k], talk.player);
+        let worth = |records: &Records, terms: &[u8; TERMS]| {
+            let p = records.player(player).unwrap();
+            let team = records.team(u16::from(side.0), side.1 as u16).unwrap();
+            offer_worth(records, tables, p, team, terms).unwrap()
+        };
+        let worth0 = worth(&records, &talk.offers[k].terms);
+        let less = if worth0 < 0x59 {
+            4
+        } else if worth0 < 0x5d {
+            3
+        } else if worth0 < 0x61 {
+            2
+        } else {
+            1
+        };
+        assert_eq!(loan_haggle(&records, tables, &mut talk), Some(LoanHaggle::TooLow(7 - less)));
+        let mut left = 7 - less;
+        while left - less >= 1 {
+            left -= less;
+            assert_eq!(loan_haggle(&records, tables, &mut talk), Some(LoanHaggle::TooLow(left)));
+        }
+        assert_eq!(loan_haggle(&records, tables, &mut talk), Some(LoanHaggle::BrokenOff));
+        assert!(talk.offers[k].out);
+        assert_eq!(talk.rounds.taken, None);
+        // Terms at the ceiling over a beaten best: his frame is taken.
+        talk.offers[k].patience = 7;
+        talk.offers[k].out = false;
+        talk.offers[k].terms = max_terms;
+        let top = worth(&records, &talk.offers[k].terms);
+        assert!(top >= LOAN_SHARE);
+        talk.rounds.best = top - 1;
+        assert_eq!(loan_haggle(&records, tables, &mut talk), Some(LoanHaggle::Taken));
+        assert_eq!((talk.rounds.best, talk.rounds.taken), (top, Some(k)));
+        assert_eq!(talk.offers[k].patience, 7);
     }
 
     /// A loan won on save A by a computer club (`FUN_0070d5ef`): the man

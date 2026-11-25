@@ -7,14 +7,17 @@
 //! salary and bonuses on the game's tables (`OnVScroll_0056aa8b`) and his
 //! column's own Stammplatz cell flips his promise of a place (`OnClicked_
 //! IDC_SP_VER_LEIHE_INT_STAMM_0056ac22`); both refresh "Ihr Angebot".
-//! Still to come: "Verhandeln" (3042).
+//! "Verhandeln" (3042) weighs his terms against the player's patience
+//! with him: taken, or too low (dialog 316), or broken off. Still to
+//! come: "Spielerinfo".
 
-use a3_core::cycle::dialogs::LOAN_CONTRACT;
-use a3_core::transfers::{Asking, LoanTalk};
+use a3_core::cycle::dialogs::{LOAN_CONTRACT, NOTICE};
+use a3_core::transfers::{Asking, LoanHaggle, LoanTalk};
 
-use super::poaching::{BONUS_STEPS, MONEY_STEPS, amount_at, step_of};
+use super::poaching::{BONUS_STEPS, FACE_BY_PATIENCE, MONEY_STEPS, amount_at, step_of};
+use super::popups::OFFER_TOO_LOW;
 
-use super::{Args, Cx, Outcome, Reply, Screen, control, mark_inert, set};
+use super::{Args, Cx, Outcome, Reply, Request, Screen, control, mark_inert, set};
 use crate::controls::bitmap::Picture;
 use crate::pointer::Target;
 use crate::view::View;
@@ -29,6 +32,14 @@ const HEADER: u16 = 3039;
 const FACE: u16 = 3040;
 /// "Abbrechen" (`OnClicked_IDC_SP_VER_LEIHE_ABBRECHEN_0056ac9f`).
 const CANCEL: u16 = 3043;
+/// The group "Verhandeln" / "Spielerinfo" (+0x1914, read by its chosen
+/// item, `FUN_007a71f7`).
+const CHOICE: u16 = 3042;
+const BARGAIN: usize = 0;
+/// The notices' title ("ANSTOSS 3 - Spielerwechsel") and his breaking
+/// off (`FUN_005b7469`).
+const MOVE_TITLE: u16 = 0x1049;
+const BROKEN_OFF: u16 = 0x104a;
 /// The columns' salary, appearance bonus, goal bonus and Stammplatz
 /// (`DAT_00889198` "Bisher", `DAT_008891a8` "Ihr Angebot").
 const BEFORE: [u16; 4] = [3026, 3027, 3028, 3035];
@@ -58,7 +69,11 @@ const HUNDRED: i64 = 100;
 const REGULAR: u16 = 0x4000;
 
 #[derive(Default)]
-pub struct LoanContract;
+pub struct LoanContract {
+    /// How the dialog ends once the popup over it is taken in: his
+    /// breaking off closes it, a "too low" leaves it open.
+    ending: Option<Reply>,
+}
 
 impl Screen for LoanContract {
     fn ids(&self) -> &[u16] {
@@ -69,7 +84,12 @@ impl Screen for LoanContract {
     /// (`FUN_0056a236`) on the talk's copy.
     fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
         let (game, dialog) = (cx.game, cx.dialog);
-        mark_inert(view, dialog, |t| matches!(t, Target::Button(c) if dialog.controls[c].id == Some(CANCEL)));
+        self.ending = None;
+        mark_inert(view, dialog, |t| match t {
+            Target::Button(c) => dialog.controls[c].id == Some(CANCEL),
+            Target::Option { control: c, item } => dialog.controls[c].id == Some(CHOICE) && item == BARGAIN,
+            _ => false,
+        });
         if let Some(face) = control(dialog, FACE).and_then(|f| view.anim_mut(f)) {
             face.frames = super::poaching::FACE_FRAMES.collect();
             face.frame = 0;
@@ -164,7 +184,46 @@ impl Screen for LoanContract {
                 });
                 Outcome::Stay
             }
+            Target::Option { control: c, item: BARGAIN } if id(c) == CHOICE => self.haggle(cx, view),
             _ => Outcome::Stay,
+        }
+    }
+
+    /// The popup over the dialog taken in: his breaking off ends it.
+    fn answer(&mut self, _: &mut Cx, _: &mut View, _: Reply) -> Outcome {
+        self.ending.take().map_or(Outcome::Stay, Outcome::Close)
+    }
+}
+
+impl LoanContract {
+    /// "Verhandeln" (`OnClicked_IDC_SP_VER_LEIHE_VERHANDELN_0056acf5`):
+    /// his terms taken, the face pleased and the turn over; too low, the
+    /// face by the patience left and "Angebot zu niedrig"
+    /// (`CVerhandlungAngebotZuNiedrig`); out of patience, the player
+    /// breaks off (`FUN_005b7469`) and the turn is over.
+    fn haggle(&mut self, cx: &mut Cx, view: &mut View) -> Outcome {
+        let tables = (&cx.game.rules.contract, &cx.game.rules.value);
+        let (Some(records), Some(season)) = (cx.state.records.as_ref(), cx.state.season.as_mut()) else {
+            return Outcome::Stay;
+        };
+        let Some(talk) = season.loan_talk.as_mut() else { return Outcome::Stay };
+        let player = talk.player;
+        let Some(haggle) = a3_core::transfers::loan_haggle(records, tables, talk) else { return Outcome::Stay };
+        let left = match haggle {
+            LoanHaggle::Taken => 7,
+            LoanHaggle::TooLow(left) => left,
+            LoanHaggle::BrokenOff => 0,
+        };
+        if let Some(face) = control(cx.dialog, FACE).and_then(|f| view.anim_mut(f)) {
+            face.frame = FACE_BY_PATIENCE[usize::try_from(left).unwrap_or(0).min(7)];
+        }
+        match haggle {
+            LoanHaggle::Taken => Outcome::Close(Reply::Ok),
+            LoanHaggle::TooLow(_) => Outcome::Popup(Request::with(OFFER_TOO_LOW, Args::None)),
+            LoanHaggle::BrokenOff => {
+                self.ending = Some(Reply::Cancel);
+                Outcome::Popup(Request::with(NOTICE, Args::PlayerMove { title: MOVE_TITLE, text: BROKEN_OFF, player }))
+            }
         }
     }
 }

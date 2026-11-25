@@ -115,6 +115,35 @@ impl Screen for Question {
     }
 }
 
+/// "Angebot zu niedrig" (dialog 316, `CVerhandlungAngebotZuNiedrig`): its
+/// ball (4120) plays the frames at `0x89f2f4` every 200 ms
+/// (`FUN_005b9905`), its OK (4119) closes it.
+pub const OFFER_TOO_LOW: u16 = 316;
+const TOO_LOW_OK: u16 = 4119;
+const TOO_LOW_BALL: u16 = 4120;
+
+pub struct OfferTooLow;
+
+impl Screen for OfferTooLow {
+    fn ids(&self) -> &[u16] {
+        &[OFFER_TOO_LOW]
+    }
+
+    fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
+        if let Some(ball) = control(cx.dialog, TOO_LOW_BALL).and_then(|b| view.anim_mut(b)) {
+            ball.frames = BALL_FRAMES.collect();
+            ball.playing = true;
+        }
+    }
+
+    fn input(&mut self, cx: &mut Cx, _: &mut View, target: Target, _: bool) -> Outcome {
+        match target {
+            Target::Button(c) if cx.dialog.controls[c].id == Some(TOO_LOW_OK) => Outcome::Close(Reply::Ok),
+            _ => Outcome::Stay,
+        }
+    }
+}
+
 /// A notice with a button to take it in.
 pub struct Notice;
 

@@ -13537,4 +13537,119 @@ mod tests {
         assert_eq!(u16::from_le_bytes([f.terms[4], f.terms[5]]) as i32, goal);
         assert_eq!(f.flags() & 0x4000 != 0, !stamm);
     }
+
+    /// The same talk, his "Verhandeln" against terms no player takes at
+    /// his club: each haggle pops "Angebot zu niedrig" (dialog 316 with
+    /// its ball) and wears the frame's patience by four, three or two
+    /// for what its worth falls under, else by one; the face follows the
+    /// patience left. Run out, the player breaks off (the 380 notice),
+    /// his frame is out and the dialog closes with the talk going on —
+    /// the player stays at his own club.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_human_loan_bidder_haggles_till_the_player_breaks_off() {
+        use a3_core::transfers;
+        let game = game();
+        let dialog = &game.dialogs[&206];
+        let too_low = &game.dialogs[&316];
+        let Some(mut runner) = on_save(&game, "Probe1", "") else { return };
+        let (player, lender) = {
+            let mut state = runner.host.state();
+            let records = state.records.as_mut().unwrap();
+            let manager = records.humans().next().unwrap();
+            let own = (manager.country() as u8, manager.team() as i16);
+            let prices = records.globals.fund_prices();
+            let agreed = records.agreed();
+            let can = |records: &a3_core::records::Records, c: (u8, i16), fee: i32| {
+                records.team(u16::from(c.0), c.1 as u16).is_some_and(|t| {
+                    t.player_count() < 34
+                        && a3_core::finances::Balance::of(t, prices, &agreed).investable() >= i64::from(fee)
+                })
+            };
+            let l = transfers::listings(records)
+                .into_iter()
+                .find(|l| {
+                    records.team(u16::from(l.country), l.number).is_some_and(|t| t.human() == 0)
+                        && can(records, own, l.fee)
+                        && transfers::talk_day(records, l.id).is_none()
+                })
+                .expect("no listing the human club can bid for");
+            let lender = (l.country, l.number as i16);
+            let computer = records
+                .teams
+                .iter()
+                .map(|t| (t.country(), i16::from(t.number())))
+                .find(|&c| c != lender && c != own && records.team(u16::from(c.0), c.1 as u16).is_some_and(|t| t.human() == 0) && can(records, c, l.fee))
+                .unwrap();
+            let day = records.globals.day() as i16 + 1;
+            assert!(transfers::book(records, transfers::LOAN_TALK, day, l.id, lender, own, [0; transfers::TERMS]));
+            assert!(transfers::join(records, l.id, computer));
+            (l.id, lender)
+        };
+        let then = "on 302 click bar 18\non 384 press 4741\non 2 wait\nnow click bar 18\nuntil dialog 206";
+        runner.run(&Script::parse(then).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")))
+        };
+        // Terms no player of his takes: best beyond any worth, so every
+        // haggle only wears patience down.
+        {
+            let mut state = runner.host.state();
+            let talk = state.season.as_mut().unwrap().loan_talk.as_mut().unwrap();
+            assert_eq!(
+                (talk.player, talk.rounds.turn, talk.rounds.taken, talk.offers[0].patience),
+                (player, Some(0), None, 7)
+            );
+            talk.rounds.best = i32::MAX;
+        }
+        let face = |runner: &Runner| {
+            let view = runner.host.view();
+            match &view.controls[crate::screens::control(dialog, 3040).unwrap()].state {
+                crate::controls::ControlState::Anim(a) => (a.frames.first().copied(), a.frame),
+                _ => (None, 0),
+            }
+        };
+        assert_eq!(face(&runner), (Some(1680), 0));
+        run(&mut runner, "now choose 3042 0\nuntil dialog 316");
+        assert_eq!(runner.dialog(), Some(316));
+        let ball = runner.host.view().anim(crate::screens::control(too_low, 4120).unwrap()).unwrap();
+        assert_eq!(ball.frames.first().copied(), Some(1762));
+        run(&mut runner, "now press 4119");
+        assert_eq!(runner.dialog(), Some(206));
+        let left = {
+            let state = runner.host.state();
+            let talk = state.season.as_ref().unwrap().loan_talk.as_ref().unwrap();
+            assert!(!talk.offers[0].out && talk.rounds.taken.is_none() && talk.rounds.turn == Some(0));
+            talk.offers[0].patience
+        };
+        assert!((1..7).contains(&left), "patience {left} after one haggle");
+        assert_eq!(face(&runner), (Some(1680), crate::screens::poaching::FACE_BY_PATIENCE[usize::try_from(left).unwrap()]));
+        // On until the player breaks off, then the notice goes by.
+        let mut haggles = 1;
+        while runner.dialog() == Some(206) {
+            run(&mut runner, "now choose 3042 0");
+            haggles += 1;
+            assert!(haggles <= 7, "patience worn out after {haggles} haggles");
+            match runner.dialog() {
+                Some(316) => run(&mut runner, "now press 4119"),
+                Some(380) => break,
+                other => panic!("haggle {haggles} ended at {other:?}"),
+            }
+        }
+        assert_eq!(runner.dialog(), Some(380));
+        {
+            let state = runner.host.state();
+            let talk = state.season.as_ref().unwrap().loan_talk.as_ref().unwrap();
+            assert!(talk.offers[0].out && talk.offers[0].patience < 1);
+            assert_eq!(talk.rounds.taken, None);
+        }
+        let name = runner.host.state().records.as_ref().unwrap().known_as(player).unwrap();
+        let text = runner.host.view().text(crate::screens::control(&game.dialogs[&380], 4730).unwrap()).to_owned();
+        assert!(text.contains(&name), "{text}");
+        run(&mut runner, "now press 4731\nuntil dialog 381");
+        let state = runner.host.state();
+        assert!(state.season.as_ref().unwrap().loan_talk.is_none());
+        let records = state.records.as_ref().unwrap();
+        assert_eq!(records.player(player).map(|r| r.club()), Some([lender.0, lender.1 as u8]));
+    }
 }

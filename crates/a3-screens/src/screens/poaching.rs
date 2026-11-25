@@ -32,7 +32,7 @@ const CANCEL: u16 = 4153;
 const HAGGLE: u16 = 4154;
 const FACE: u16 = 4152;
 pub(crate) const FACE_FRAMES: std::ops::RangeInclusive<u16> = 1680..=1739;
-const FACE_BY_PATIENCE: [usize; 8] = [59, 50, 41, 33, 25, 17, 8, 0];
+pub(crate) const FACE_BY_PATIENCE: [usize; 8] = [59, 50, 41, 33, 25, 17, 8, 0];
 /// The notices' title ("ANSTOSS 3 - Spielerwechsel"), his breaking off
 /// (`FUN_005b7469`), his agreement to come at once or next season.
 const MOVE_TITLE: u16 = 0x1049;
