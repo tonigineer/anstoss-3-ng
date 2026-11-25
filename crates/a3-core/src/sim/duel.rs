@@ -8,14 +8,14 @@
 //! live text tells the chance, the kinds 0x11/0x12's variant, the
 //! defender's offside trap, the lane the attack takes, the scene that
 //! lane leads to and the duel's length — and for the open attack the
-//! scene's attackers taking their places (`FUN_00734c9b`'s first half).
-//! Where the pass goes on, the set pieces' takers and the defenders in
-//! the scene (`FUN_00734c9b`'s rest), the steps (`FUN_00736dab`), the text
+//! scene's men taking their places (`FUN_00734c9b`), the attackers and
+//! the defenders. Where the pass goes on, the set pieces' takers, the
+//! steps (`FUN_00736dab`), the text
 //! blocks (`FUN_00739635`), the shot and its goal (`FUN_0040b8c9`,
 //! `FUN_00659311`) and the pass's tail (`FUN_0073ebb6`, `FUN_0076704f`,
 //! `FUN_0070c334`) wait: the duel stops there and books nothing.
 
-use super::Match;
+use super::{Clock, Match};
 use crate::random::Random;
 use crate::records::Records;
 
@@ -165,6 +165,64 @@ const FILL_FROM: [[u8; CELLS]; 9] = [
     [0, 0, 0, 1, 1, 1, 0, 0, 1, 1],
     [0, 0, 1, 0, 1, 1, 1, 1, 0, 1],
 ];
+/// Where the defence sends a man of each position from 2 on
+/// (`DAT_008a92f0`, four bytes a position): his first cell, the other,
+/// and the shares of a hundred under which he tries each.
+const DEFENCE_ROWS: [[u8; 4]; 19] = [
+    [0, 0, 100, 0],
+    [0, 0, 100, 0],
+    [2, 0, 100, 0],
+    [1, 0, 100, 0],
+    [3, 0, 100, 0],
+    [5, 0, 100, 0],
+    [4, 0, 100, 0],
+    [7, 0, 100, 0],
+    [9, 0, 50, 50],
+    [6, 0, 100, 0],
+    [8, 0, 100, 0],
+    [0, 0, 100, 0],
+    [7, 0, 100, 0],
+    [2, 0, 100, 0],
+    [1, 0, 100, 0],
+    [7, 0, 50, 50],
+    [8, 0, 50, 50],
+    [6, 0, 50, 50],
+    [0, 0, 100, 0],
+];
+/// How many defenders of a position's kind a cell takes, by position
+/// from 1 and cell (`DAT_008a9180`).
+const DEFENCE_CAPS: [[u8; CELLS]; 20] = [
+    [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [2, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [4, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 2, 0, 0, 0, 0, 0, 0, 0],
+    [0, 2, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 2, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 2, 0, 0, 0, 0],
+    [0, 0, 0, 0, 2, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 2, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 2],
+    [0, 0, 0, 0, 0, 0, 2, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 2, 0],
+    [2, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 2, 0, 0],
+    [0, 0, 2, 0, 0, 0, 0, 0, 0, 0],
+    [0, 2, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 3, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 3, 0],
+    [0, 0, 0, 0, 0, 0, 3, 0, 0, 0],
+    [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+];
+/// A spare defender leaves a neighbour's cell for one with more
+/// attackers than defenders under a throw of a hundred below fifteen and
+/// five for each the passing keeps position.
+const SPARE: (i32, i32) = (15, 5);
+/// The cell a pressing defence's midfield (cell 4) falls back to while
+/// the scene's cell holds fewer than four defenders: the original names
+/// the cell its last loop left, the last (`FUN_00734c9b` at 0x735df6).
+const PRESS_FROM: usize = 4;
+const PRESS_TO: usize = 9;
+const PRESS_FEWER: usize = 4;
 /// The passing word's field of keeping position (bits 6 to 8): as many
 /// cells trade a man with a neighbour (`FUN_0069bd21`).
 const KEEPING: (u16, u16) = (0x1c0, 6);
@@ -260,6 +318,42 @@ impl Cell {
         self.men[..COUNTED].iter().filter(|&&id| id as i16 > 0).count()
     }
 
+    /// The defenders the first five places hold (`FUN_0073f622`).
+    pub fn guards(&self) -> usize {
+        self.foes[..COUNTED].iter().filter(|&&id| id as i16 > 0).count()
+    }
+
+    /// Whether the defender at `place` marks a man.
+    fn marks(&self, place: usize) -> bool {
+        i32::from(self.marking as i16) & 1 << place != 0
+    }
+
+    /// A marker takes the defenders' place `at` if it is free
+    /// (`FUN_0073f66b`).
+    fn mark_at(&mut self, id: u16, at: usize) {
+        if let Some(foe) = self.foes.get_mut(at).filter(|foe| **foe == 0) {
+            *foe = id;
+            self.marking |= 1 << at;
+        }
+    }
+
+    /// A marker takes the last free place, if any (`FUN_0073f6b0`).
+    fn mark_last(&mut self, id: u16) -> bool {
+        let Some(at) = (0..PLACES).rev().find(|&at| self.foes[at] == 0) else { return false };
+        self.foes[at] = id;
+        self.marking |= 1 << at;
+        true
+    }
+
+    /// A defender joins the first free place, counted by his kind
+    /// (`FUN_0073f71a`); a full cell turns him away.
+    fn join(&mut self, id: u16, kind: usize) {
+        if let Some(at) = (0..PLACES).find(|&at| self.foes[at] == 0) {
+            self.foes[at] = id;
+            self.foe_kinds[kind] = self.foe_kinds[kind].wrapping_add(1);
+        }
+    }
+
     /// Closes up both rows over their first five places, counting the
     /// attackers anew (`FUN_007384d3`).
     fn close_up(&mut self) {
@@ -280,23 +374,42 @@ pub fn kind_of(roll: u32) -> Option<u16> {
 }
 
 /// `FUN_0073ae43`: the duel of the chance `kind` the attacker — the
-/// match's `first` side or the second — has. Returns the duel as its
-/// pass's head leaves it.
-pub(super) fn duel(m: &mut Match, first: bool, kind: u16, records: Option<&Records>, random: &mut Random) -> Duel {
+/// match's `first` side or the second — has at the `clock`'s minute.
+/// Returns the duel as its first scene leaves it.
+pub(super) fn duel(
+    m: &mut Match,
+    clock: &Clock,
+    first: bool,
+    kind: u16,
+    records: Option<&Records>,
+    random: &mut Random,
+) -> Duel {
     let mut d = open(first, kind, records, random);
     pass_head(&mut d, m, records, random);
     if kind == OPEN {
-        let team = records.and_then(|r| {
-            let us = usize::from(!first);
-            r.team(m.ids[us * 2], m.ids[us * 2 + 1])
-        });
-        let (eleven, spots) = team.map_or(([0; 11], [[0; 2]; 11]), |t| (t.lineup(), t.spots()));
-        let keeping = team.map_or(0, |t| (t.passing() & KEEPING.0) >> KEEPING.1);
-        attackers(&mut d, eleven, spots, keeping, random);
+        let (us, them) = (usize::from(!first), usize::from(first));
+        let team = |which: usize| records.and_then(|r| r.team(m.ids[which * 2], m.ids[which * 2 + 1]));
+        let keeping = |t: Option<&crate::records::Team>| t.map_or(0, |t| (t.passing() & KEEPING.0) >> KEEPING.1);
+        let (eleven, spots) = team(us).map_or(([0; 11], [[0; 2]; 11]), |t| (t.lineup(), t.spots()));
+        attackers(&mut d, eleven, spots, keeping(team(us)), random);
+        let foe = team(them);
+        let (eleven, spots) = foe.map_or(([0; 11], [[0; 2]; 11]), |t| (t.lineup(), t.spots()));
+        // the club object's +0xad2, read for eleven men: the eleventh
+        // short is the first spot's across (+0xae6)
+        let mut marked = [0; 11];
+        if let Some(t) = foe {
+            marked[..10].copy_from_slice(&t.marked());
+            marked[10] = spots[0][0] as u16;
+        }
+        defenders(&mut d, eleven, marked, spots, keeping(foe), random);
+        // FUN_007336b9: the defender's side, the match's first or second
+        if super::presses(&m.sides[them], clock) {
+            fall_back(&mut d);
+        }
     }
-    // the set pieces' takers (FUN_006dcb62 …, FUN_00734b5f) and the
-    // defenders wait, and with them FUN_0073f5da's count of the scene's
-    // cell, which ends the duel when nought, and the steps
+    // the set pieces' takers (FUN_006dcb62 …, FUN_00734b5f) wait, and
+    // with them FUN_0073f5da's count of the scene's cell, which ends the
+    // duel when nought, and the steps
     d
 }
 
@@ -384,6 +497,115 @@ fn attackers(d: &mut Duel, eleven: [u16; 11], spots: [[i16; 2]; 11], keeping: u1
         if man != 0 {
             cells[scene].men[0] = man;
             cells[c].set_man(last, 0);
+        }
+    }
+}
+
+/// The defenders take their places in the scene (`FUN_00734c9b` from
+/// 0x73574e): cell by cell, each attacker a man of the defender's eleven
+/// marks (the club object's +0xad2 against his +0xa9a, place by place)
+/// draws his marker into the cell — the first into the place the cell's
+/// attacker count names while its mark is unset (`FUN_0073f66b`), the
+/// rest into the last free place (`FUN_0073f6b0`). The others in a drawn
+/// order, each but the man in goal throwing a hundred against his
+/// position's shares (`DAT_008a92f0`) for its two cells while they hold
+/// fewer of his kind than it allows (`DAT_008a9180`). Then each cell
+/// with more attackers than defenders asks its neighbours in turn, while
+/// it still has, for an unmarked defender of one holding more defenders
+/// than attackers: each throws a hundred until one under
+/// [`SPARE`] comes over.
+fn defenders(
+    d: &mut Duel,
+    eleven: [u16; 11],
+    marked: [u16; 11],
+    spots: [[i16; 2]; 11],
+    keeping: u16,
+    random: &mut Random,
+) {
+    let cells = &mut d.cells;
+    let mut placed = [false; 11];
+    let marker = |k: usize, man: u16| marked[k] as i16 > 0 && marked[k] == man;
+    for cell in cells.iter_mut() {
+        let count = cell.count.max(0) as usize;
+        for f in 0..count {
+            let man = cell.man(f);
+            for k in 0..eleven.len() {
+                if marker(k, man) && !cell.marks(count) {
+                    cell.mark_at(eleven[k], count);
+                    placed[k] = true;
+                }
+            }
+        }
+        for f in 0..count {
+            let man = cell.man(f);
+            for k in 0..eleven.len() {
+                if !placed[k] && marker(k, man) && cell.mark_last(eleven[k]) {
+                    placed[k] = true;
+                }
+            }
+        }
+    }
+    for k in random.shuffle(eleven.len()) {
+        let k = k as usize;
+        if placed[k] || eleven[k] == 0 {
+            continue;
+        }
+        let zone = position(spots[k]);
+        if zone == KEEPER {
+            continue;
+        }
+        let kind = usize::from(KIND_OF[zone]);
+        let roll = random.below(100);
+        let [first, second, share, other] = DEFENCE_ROWS[zone - 2];
+        let caps = DEFENCE_CAPS[zone - 1];
+        let room = |cells: &[Cell; CELLS], cell: u8| cells[usize::from(cell)].foe_kinds[kind] < caps[usize::from(cell)];
+        if roll < u32::from(share) && room(cells, first) {
+            cells[usize::from(first)].join(eleven[k], kind);
+        } else if roll < u32::from(other) && room(cells, second) {
+            cells[usize::from(second)].join(eleven[k], kind);
+        }
+    }
+    for c in 0..CELLS {
+        let [count, near @ ..] = NEIGHBOURS[c];
+        let mut j = 0;
+        while (cells[c].count as i32) > cells[c].guards() as i32 && j < usize::from(count) {
+            let n = usize::from(near[j]);
+            j += 1;
+            if (cells[n].count as i32) >= cells[n].guards() as i32 {
+                continue;
+            }
+            for place in 0..PLACES {
+                let foe = cells[n].foes[place];
+                if foe as i16 <= 0 || cells[n].marks(place) {
+                    continue;
+                }
+                let roll = random.below(100) as i16;
+                if i32::from(roll) < i32::from(keeping as i16) * SPARE.1 + SPARE.0 {
+                    cells[c].join(foe, 0);
+                    cells[n].foes[place] = 0;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// A pressing defence (`FUN_007336b9`, the side's press window at the
+/// duel's minute) pulls its unmarked men out of the midfield's cell
+/// while the scene's cell holds fewer than four defenders — into the
+/// cell the original's last loop left behind, the last; a full cell
+/// loses them.
+fn fall_back(d: &mut Duel) {
+    let cells = &mut d.cells;
+    let Some(scene) = usize::try_from(d.scene).ok().filter(|&s| s < CELLS) else { return };
+    if cells[scene].guards() >= PRESS_FEWER {
+        return;
+    }
+    for place in 0..PLACES {
+        let foe = cells[PRESS_FROM].foes[place];
+        if foe as i16 > 0 && !cells[PRESS_FROM].marks(place) {
+            cells[PRESS_TO].join(foe, 0);
+            cells[PRESS_FROM].foes[place] = 0;
         }
     }
 }
@@ -549,7 +771,7 @@ mod tests {
         assert_eq!(lane_weights(&m, false, true), [35 + 3, 30 - 6, 35 + 3]);
         for (kind, seed) in [(OPEN, 1), (0x11, 2), (0xe, 3), (0xe, 4), (0xd, 5)] {
             crate::random::record(true);
-            let d = duel(&mut m, true, kind, None, &mut Random::new(seed));
+            let d = duel(&mut m, &Clock::default(), true, kind, None, &mut Random::new(seed));
             let drawn = crate::random::recorded();
             let ranges: Vec<u32> = drawn.iter().map(|d| d.range).collect();
             crate::random::record(false);
@@ -566,11 +788,11 @@ mod tests {
             want.push(range as u32);
             assert_eq!(ranges[..want.len()], want, "kind {kind:#x}");
             // the open attack's scene: an empty eleven's orders of eleven,
-            // five and ten
+            // five and ten, and the defender's of eleven
             let rest = &ranges[want.len()..];
             if kind == OPEN {
                 let runs: Vec<u32> = rest.chunk_by(|a, b| a == b).map(|run| run[0]).collect();
-                assert_eq!(runs, [11, 5, 10]);
+                assert_eq!(runs, [11, 5, 10, 11]);
                 assert!(rest.len() >= 26);
             } else {
                 assert!(rest.is_empty(), "kind {kind:#x}");
@@ -630,6 +852,80 @@ mod tests {
             rest.sort();
             assert_eq!(rest, [2, 3, 4, 6, 7], "seed {seed}");
             assert_eq!(d.cells.iter().map(|c| c.count).collect::<Vec<_>>(), [4, 0, 0, 0, 1, 0, 1, 0, 1, 3]);
+        }
+    }
+
+    /// The defenders by their marks and spots: of two marking men in
+    /// cell 0, whose four attackers name its place 4, the first takes it
+    /// and the second the last place; the man marking the attacker whose
+    /// id is the keeper's spot across (the mark list's eleventh short)
+    /// takes cell 4's place 1, its one attacker's count; the back man goes to cell 0's first free place,
+    /// the wing backs to cells 2 and 1, the midfielder to 7, the forwards
+    /// to 9 on a throw under fifty, at most two. Cell 0, with more
+    /// attackers than its five places' defenders, draws the left back
+    /// from its neighbour 2 on a throw under fifteen and five for each
+    /// the passing keeps position, a cell 9 left bare the midfielder
+    /// from its neighbour 7; a pressing defence pulls cell 4's
+    /// unmarked men back to cell 9.
+    #[test]
+    fn the_defenders_mark_and_close_the_scenes_cells() {
+        let spots = [
+            [198, 216],
+            [198, 170],
+            [80, 180],
+            [316, 180],
+            [0, 152],
+            [396, 152],
+            [198, 100],
+            [150, 20],
+            [250, 20],
+            [198, 20],
+            [180, 10],
+        ];
+        let eleven: [u16; 11] = std::array::from_fn(|i| i as u16 + 101);
+        let mut marked = [0; 11];
+        (marked[1], marked[2], marked[10]) = (8, 9, spots[0][0] as u16);
+        for seed in 0..40 {
+            let mut d = Duel { scene: 7, ..Duel::default() };
+            for id in [8, 9, 10, 11] {
+                d.cells[0].take(id, 9);
+            }
+            d.cells[4].take(198, 6);
+            d.cells[9].take(2, 2);
+            crate::random::record(true);
+            defenders(&mut d, eleven, marked, spots, 7, &mut Random::new(seed));
+            let drawn = crate::random::recorded();
+            crate::random::record(false);
+            let c = &d.cells;
+            assert_eq!((c[0].foes[4], c[0].foes[5], c[0].marking), (102, 103, 0x30));
+            assert_eq!(c[0].foes[0], 104);
+            assert_eq!((c[4].foes[1], c[4].marking), (111, 1 << 1), "the eleventh mark");
+            assert_eq!(c[1].foes[0], 106);
+            assert_eq!((c[0].foe_kinds[3], c[1].foe_kinds[5]), (1, 1), "markers count no kind");
+            // 104 to 110 throw for their cells in the drawn order, then
+            // cell 0 its one throw for cell 2's man, and cell 9, left
+            // without a defender, one for cell 7's
+            let rolls: Vec<u32> = drawn.iter().filter(|x| x.range == 100).map(|x| x.result).collect();
+            let order = Random::new(seed).shuffle(11);
+            let throwers = order.iter().map(|&k| k as usize).filter(|k| (3..10).contains(k));
+            let ahead = throwers.zip(&rolls).filter(|&(k, &r)| k >= 7 && r < 50).count().min(2);
+            let spare = rolls[7] < 50;
+            assert_eq!(c[0].foes[1] == 105, spare);
+            assert_eq!(c[2].foes[0] == 105, !spare);
+            let held = c[9].foes.iter().filter(|&&id| id != 0).count();
+            if ahead == 0 {
+                assert_eq!(rolls.len(), 9, "seed {seed}");
+                assert_eq!(held, usize::from(rolls[8] < 50));
+                assert_eq!(c[7].foes[0] == 0, rolls[8] < 50);
+            } else {
+                assert_eq!((rolls.len(), held), (8, ahead), "seed {seed}");
+            }
+            assert!(c.iter().all(|c| !c.foes.contains(&101)), "the keeper stays out");
+            let mut d2 = d.clone();
+            d2.cells[4].foes[0] = 120;
+            fall_back(&mut d2);
+            assert_eq!(d2.cells[4].foes, [0, 111, 0, 0, 0, 0]);
+            assert_eq!(d2.cells[9].foes.contains(&120), held < PLACES);
         }
     }
 }

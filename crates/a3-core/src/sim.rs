@@ -1649,6 +1649,17 @@ fn tick(
 /// both sides' rated strengths come out of their strengths, stance, tactic,
 /// mood and the foe's form, fatigue accumulates — and what the minute is
 /// worth in chances follows.
+/// Whether the side's press window holds the clock's minute
+/// (`FUN_006f9788`): under [`PRESS_BIT`], in the first half any window
+/// counts, in the second its end must lie past the 44th minute.
+fn presses(side: &Side, clock: &Clock) -> bool {
+    let open = if clock.half2 == 0 { side.press_to != 0 } else { side.press_to > 44 };
+    side.style & PRESS_BIT != 0
+        && open
+        && side.press_to as i16 >= clock.minute
+        && side.press_from as i16 <= clock.minute
+}
+
 fn minute_play(m: &mut Match, clock: &Clock, mut records: Option<&mut Records>, random: &mut Random) {
     if m.flags & (MINUTE_UP | OVER) != 0 {
         return;
@@ -1688,19 +1699,9 @@ fn minute_play(m: &mut Match, clock: &Clock, mut records: Option<&mut Records>, 
         }
     }
     // The press's minute window lifts attack and support a fifth, and marks
-    // the side as pressing (`FUN_006f9788`): in the first half any window
-    // counts, in the second its end must lie past the 44th minute.
+    // the side as pressing.
     for side in m.sides.iter_mut() {
-        let open = if clock.half2 == 0 {
-            side.press_to != 0
-        } else {
-            side.press_to > 44
-        };
-        if side.style & PRESS_BIT != 0
-            && open
-            && side.press_to as i16 >= clock.minute
-            && side.press_from as i16 <= clock.minute
-        {
+        if presses(side, clock) {
             side.rated[3] = (side.rated[3] as i32 * 12 / 10) as i16;
             side.rated[2] = (side.rated[2] as i32 * 12 / 10) as i16;
             side.pressed = 1;
@@ -2602,7 +2603,7 @@ fn open_play(
     if (roll as i32) < weight[0] as i32 && m.goals[0] < limit {
         // FUN_0065c3e0 silent
         if let Some(kind) = duel::kind_of(random.below(0xc9)) {
-            duel::duel(m, true, kind, records.as_deref(), random);
+            duel::duel(m, clock, true, kind, records.as_deref(), random);
         }
     } else if roll < 0x1b4e || 0x1b52 < roll {
         if (8999..=9003).contains(&i32::from(roll)) {
@@ -2631,7 +2632,7 @@ fn open_play(
             straight_red(m, 1, records, clock.minute, random);
         }
     } else if let Some(kind) = duel::kind_of(random.below(0xc9)) {
-        duel::duel(m, false, kind, records.as_deref(), random);
+        duel::duel(m, clock, false, kind, records.as_deref(), random);
     }
     // FUN_0065d771's six throws drew nowhere, FUN_00614c82 draws nothing,
     // FUN_00614e69's throw and the gate at +0x400 wait with marks the
@@ -6482,13 +6483,15 @@ mod tests {
     /// shorts, the second lane's coin and the scene's length, and for the
     /// open attack its men taking their places in the scene — the order
     /// of the eleven, their hundreds, the orders of five and ten, the
-    /// neighbours' throws and the empty scene cell's pick: 148 of 181,
-    /// the match day's computer passing and the human's eleven taken
-    /// from the dump after it. 27 throw the lanes over another sum — the
-    /// original reckons the line shorts again at half time, the talks and
-    /// the substitutions (`FUN_006f6c20`'s callers), the replica keeps the
-    /// kick-off's — and 6 lack a man the match sent off or hurt; both are
-    /// counted apart.
+    /// neighbours' throws and the empty scene cell's pick, then the
+    /// defender's order of eleven, their hundreds and the spare men's
+    /// throws: 143 of 181, the match day's computer passing and the
+    /// human's eleven taken from the dump after it, his marks from the
+    /// dump before (the match clears them). 27 throw the lanes over
+    /// another sum — the original reckons the line shorts again at half
+    /// time, the talks and the substitutions (`FUN_006f6c20`'s callers),
+    /// the replica keeps the kick-off's — and 11 lack a man, of either
+    /// side, the match sent off or hurt; both are counted apart.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season run from $ANSTOSS3_ORACLE"]
     fn the_marked_chances_open_their_duels_as_the_original() {
@@ -6587,7 +6590,7 @@ mod tests {
                 let Some(kind) = chance(&d).then(|| duel::kind_of(d.2)).flatten() else { continue };
                 let first = d.0 == 0x6f5aef;
                 crate::random::record(true);
-                duel::duel(&mut m, first, kind, Some(&before), &mut r.clone());
+                duel::duel(&mut m, &Clock::default(), first, kind, Some(&before), &mut r.clone());
                 let ours: Vec<(u32, u32)> = crate::random::recorded().iter().map(|x| (x.range, x.result)).collect();
                 crate::random::record(false);
                 let theirs: Vec<(u32, u32)> = draws[i + 1..i + 1 + ours.len()].iter().map(|x| (x.1, x.2)).collect();
@@ -6599,7 +6602,7 @@ mod tests {
                     drifted += 1;
                 } else if ours == theirs {
                     agreed += 1;
-                } else if taken_off[usize::from(!first)] {
+                } else if taken_off.contains(&true) {
                     short += 1;
                 } else {
                     let at = ours.iter().zip(&theirs).position(|(a, b)| a != b).unwrap_or(0);
