@@ -15,13 +15,15 @@
 //! through a block's children (`FUN_00739635`) up to the first step that
 //! chooses one, with the chosen blocks' effects on the match
 //! (`FUN_00739a37`, [`effects`]), and the turn to the state and scene
-//! the chosen block names ([`turn`]), step after step. The shot and its
-//! goal (`FUN_0040b8c9`, `FUN_00659311`), the foul's decision
-//! (`FUN_00737f96`), the pass's tail (`FUN_0073ebb6`, `FUN_0076704f`,
-//! `FUN_0070c334`) and the new pass a set piece opens wait: the duel
-//! stops there.
+//! the chosen block names ([`turn`]), step after step; the shot's block
+//! by its quality (`FUN_0040b8c9`, `FUN_00736cd1`) and the goal a chosen
+//! block books ([`goal`], `FUN_00659311`, `FUN_006590c8`). The foul's
+//! decision (`FUN_00737f96`), the pass's tail (`FUN_0073ebb6`,
+//! `FUN_0076704f`, `FUN_0070c334`) and the new pass a set piece opens
+//! wait: the duel stops there.
 
 mod effects;
+mod goal;
 mod steps;
 mod texts;
 mod turn;
@@ -407,6 +409,11 @@ pub struct Duel {
     /// +0x3e4: the men shown red, each with the blocks' kind (+0x3f4,
     /// +0x3fa), at most three.
     pub shown_red: Vec<(u16, u16)>,
+    /// The month's goal a goal of the duel became (`FUN_007415b1`): its
+    /// scorer and the match's goals after it, kept by the original in
+    /// the month's row of the country's table (`DAT_01c44390`, not read
+    /// from the save) — waits.
+    pub month_goal: Option<(u16, [i16; 2])>,
 }
 
 /// A cell of the scene (+0x84 + cell × 0x40).

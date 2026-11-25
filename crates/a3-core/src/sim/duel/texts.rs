@@ -14,7 +14,7 @@ use a3_files::textmodus::Block;
 use super::steps::Attack;
 use super::{effects, weights, Cell, Duel, CELLS, COUNTED, PLACES, SCENE_LENGTH};
 use crate::random::Random;
-use crate::sim::Match;
+use crate::sim::{shot_quality, Match};
 
 /// The blocks of the states past the open attack's, by the ids
 /// `FUN_0073ae43` looks up.
@@ -52,6 +52,24 @@ const AGAINST_KEEPER: u16 = 8030;
 const AGAINST_ATTACKER: u16 = 18060;
 const AGAINST_DEFENDER: u16 = 18050;
 const DECISION: (u32, u16) = (3, 2);
+/// State 10, the shot (`FUN_00736cd1`): fifteen blocks (`DAT_008a9d9c`)
+/// by one throw of a hundred under the weights of how good the shot is
+/// (+0x3b0, `DAT_008a9dd8`), the last block standing past them — or
+/// past the fourteen first, for the best shot after a block of the flag
+/// 0x200. The scenes 6 to 8 shoot worst (2); elsewhere the shooting side's
+/// quality ([`shot_quality`], `FUN_0040b8c9`) less one, two at most, and
+/// after a block of the flag 0x100 the worst again.
+const SHOTS: [u16; 15] = [7010, 7020, 7030, 7040, 7050, 7060, 7070, 7080, 7090, 7100, 7110, 7120, 7130, 7140, 7150];
+const SHOT_WEIGHTS: [[i16; 15]; 3] = [
+    [50, 8, 4, 6, 4, 6, 3, 1, 1, 3, 3, 3, 3, 3, 2],
+    [34, 8, 9, 5, 3, 2, 2, 1, 1, 1, 2, 2, 2, 15, 16],
+    [14, 10, 17, 0, 4, 3, 2, 1, 1, 1, 2, 0, 0, 24, 21],
+];
+const SHOT_ODDS: u32 = 100;
+const FAR_SCENES: [i16; 3] = [6, 7, 8];
+const WORST_SHOT: i16 = 2;
+const WORST_AFTER: u32 = 0x100;
+const FEWER_AFTER: u32 = 0x200;
 /// The moves a run is, whose next state 9 marks one (+0x3be).
 const RUNS: [i16; 2] = [2, 3];
 /// The last chosen block's kind of ball (`FUN_0073fad0`, its flags' bits
@@ -107,8 +125,8 @@ const STANDS: [bool; 12] = [true, false, true, false, true, true, true, true, tr
 /// keeper (0x17) and the referee's decisions (0x18, 0x19: the first man
 /// of the scene's cell standing in the attacker's squad, or the cell's
 /// first defender taking the attacker's first place and standing in the
-/// defender's). The shot (10) and the penalty's outcome (0x13) name
-/// theirs from the shot, which waits. The penalty's second block, its
+/// defender's), and the shot (10, [`shot`]). The foul's decision (0x13)
+/// waits. The penalty's second block, its
 /// taking (11000), follows the first's descent unless the block it
 /// chose (+0x324) bears the flags' top bit.
 pub(super) fn opening(d: &mut Duel, a: &mut Attack, random: &mut Random) -> Option<u16> {
@@ -119,6 +137,17 @@ pub(super) fn opening(d: &mut Duel, a: &mut Attack, random: &mut Random) -> Opti
                 d.marks = 1;
             }
             if (d.block_flags & BALL.0) >> BALL.1 == HIGH { INTO_BOX.1 } else { INTO_BOX.0 }
+        }
+        10 => {
+            // +0x3b0, read by the pick alone
+            let quality = if FAR_SCENES.contains(&d.scene) {
+                WORST_SHOT
+            } else {
+                let us = usize::from(!d.first);
+                let shooting = if d.countered { 1 - us } else { us };
+                (i16::from(shot_quality(a.m, shooting, random)) - 1).min(WORST_SHOT)
+            };
+            shot(d, quality, random)
         }
         0xb => {
             d.countered = true;
@@ -180,6 +209,22 @@ pub(super) fn opening(d: &mut Duel, a: &mut Attack, random: &mut Random) -> Opti
         _ => {}
     }
     Some(id)
+}
+
+/// The shot's block (`FUN_00736cd1`) of the `quality` its state threw
+/// (+0x3b0), the copy of the block chosen last (+0x324) bending it.
+fn shot(d: &Duel, quality: i16, random: &mut Random) -> u16 {
+    let mut roll = random.below(SHOT_ODDS) as i16;
+    let quality = if d.block_flags & WORST_AFTER != 0 { WORST_SHOT } else { quality };
+    let most = if quality == 0 && d.block_flags & FEWER_AFTER != 0 { SHOTS.len() - 1 } else { SHOTS.len() };
+    let weights = &SHOT_WEIGHTS[quality.clamp(0, WORST_SHOT) as usize];
+    for (i, &w) in weights[..most - 1].iter().enumerate() {
+        if roll < w {
+            return SHOTS[i];
+        }
+        roll -= w;
+    }
+    SHOTS[most - 1]
 }
 
 /// A state's block and its descent: the block it opens with
@@ -412,6 +457,46 @@ mod tests {
             assert_eq!(id, Some(if drawn[0].result < 6 { 8020 } else { 8010 }), "seed {seed}");
             assert!(d.countered);
         }
+    }
+
+    /// The shot from the scenes 6 to 8 throws only its pick, by the
+    /// worst shot's weights; from elsewhere the shooting side's quality
+    /// first. The pick's hundred falls through the weights to the last
+    /// block, the fourteenth for the best shot after a block of 0x200; a
+    /// block of 0x100 makes any shot the worst.
+    #[test]
+    fn the_shot_picks_its_block_by_its_quality() {
+        let mut m = Match::default();
+        for seed in 0..30 {
+            let mut d = Duel { state: 10, scene: 7, ..Duel::default() };
+            crate::random::record(true);
+            let id = opening(&mut d, &mut attack(&mut m), &mut Random::new(seed));
+            let drawn = crate::random::recorded();
+            crate::random::record(false);
+            assert_eq!(drawn.len(), 1);
+            let (mut roll, mut want) = (drawn[0].result as i16, SHOTS[14]);
+            for (i, &w) in SHOT_WEIGHTS[2][..14].iter().enumerate() {
+                if roll < w {
+                    want = SHOTS[i];
+                    break;
+                }
+                roll -= w;
+            }
+            assert_eq!(id, Some(want), "seed {seed}");
+            let mut d = Duel { state: 10, scene: 3, ..Duel::default() };
+            crate::random::record(true);
+            opening(&mut d, &mut attack(&mut m), &mut Random::new(seed));
+            let drawn = crate::random::recorded();
+            crate::random::record(false);
+            assert_eq!(drawn.last().map(|x| x.range), Some(SHOT_ODDS));
+            assert!(drawn.len() >= 2, "seed {seed}");
+        }
+        let d = Duel { block_flags: FEWER_AFTER, ..Duel::default() };
+        let pick = |d: &Duel, quality: i16| (0..200).map(|s| shot(d, quality, &mut Random::new(s))).collect::<Vec<_>>();
+        assert!(!pick(&d, 0).contains(&SHOTS[14]) && pick(&d, 0).contains(&SHOTS[13]));
+        assert!(pick(&Duel::default(), 0).contains(&SHOTS[14]));
+        let d = Duel { block_flags: WORST_AFTER, ..Duel::default() };
+        assert_eq!(pick(&d, 0), pick(&Duel::default(), 2));
     }
 
     /// The decision against the defender puts the cell's first defender

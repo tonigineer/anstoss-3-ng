@@ -242,6 +242,9 @@ pub struct Side {
     pub men: u8,
     /// +0x39 (+0x95/+0x289): the count of the side's plain chances.
     pub chances: u8,
+    /// +0x49 (+0xa5/+0x299): the own goals the side's men put in their
+    /// own net (`FUN_006590c8`, `FUN_00659311` of the kind five).
+    pub own_goals: u8,
     /// +0x3d (+0x99/+0x28d): the straight reds whose kind came from the
     /// other table (`FUN_006748ea`, see `straight_red`).
     pub other_reds: u8,
@@ -6709,17 +6712,19 @@ mod tests {
     /// defender's order of eleven, their hundreds and the spare men's
     /// throws, and the open attack's steps — each move's throw and its
     /// cell's, the blocks its descent chose and the turn to the state and
-    /// scene they name, up to what waits (the shot, the foul's decision,
-    /// a new pass) —, the men's parts entered by the throws the walk's
-    /// sixth loop drew for the human's match: 102 of 181, 57 of them past
-    /// their first step, the match day's computer passing and the
-    /// human's eleven taken from the dump after it, his marks from the
-    /// dump before (the match clears them). 21 more place their men as
-    /// the original and part in their steps: 13 throw their first step's
-    /// cell or block over another sum — a cell's score a thousand of a
-    /// part apart, the parts reckoned from the dump before the day —, 8
-    /// a later step's after a tackle or a run moved the men otherwise
-    /// than the original (not decoded). 27 throw the lanes over another sum —
+    /// scene they name, the shot's quality and block and the goal its
+    /// block books, up to what waits (the foul's decision, a new pass) —,
+    /// the men's parts entered by the throws the walk's sixth loop drew
+    /// for the human's match: 103 of 181, 59 of them past their first
+    /// step, 14 through the shot and 10 to a goal, the match day's
+    /// computer passing and the human's eleven taken from the dump after
+    /// it, his marks from the dump before (the match clears them), the
+    /// minute's rated strengths the shot reads from the trace's shot. 20
+    /// more place their men as the original and part in their steps,
+    /// throwing their first step's cell or block over another sum — a
+    /// cell's score a thousand of a part apart, the parts reckoned from
+    /// the dump before the day — or a later step's after a tackle or a
+    /// run moved the men otherwise than the original (not decoded). 27 throw the lanes over another sum —
     /// the original reckons the line shorts again at half time, the
     /// talks and the substitutions (`FUN_006f6c20`'s callers), the
     /// replica keeps the kick-off's — and 22 lack a man, of either side,
@@ -6756,6 +6761,7 @@ mod tests {
         };
         let (mut chances, mut agreed, mut drifted, mut short, mut defended, mut from) = (0, 0, 0, 0, 0, 0);
         let (mut stepped, mut onward, mut scored) = (0, 0, 0);
+        let (mut shot, mut goals) = (0, 0);
         let mut last: Option<(usize, (i64, i64), Records)> = None;
         for day in 63..=139u16 {
             let Ok(dump) = Save::read(&runs.join(format!("season/day-{day:03}.an3"))) else { break };
@@ -6851,7 +6857,32 @@ mod tests {
                 assert_eq!(r.below(d.1), d.2, "day {} draw {i} out of step", day - 1);
                 let Some(kind) = chance(&d).then(|| duel::kind_of(d.2)).flatten() else { continue };
                 let first = d.0 == 0x6f5aef;
+                // the minute's rated strengths the shot reads
+                // (`FUN_0040b8c9`), which the harness reckons at the
+                // kick-off alone — the minute's morale, stances and men
+                // move them —: the chance's first shot in the trace names
+                // them, the attack's shot by its first throw's range (its
+                // branch for the second side at 0x40bbb2) and the
+                // defender's hold by its second's
+                let next = (i + 1..draws.len()).find(|&j| chance(&draws[j])).unwrap_or(draws.len());
+                if let Some(at) = (i + 1..next.saturating_sub(1)).find(|&j| draws[j].0 == 0x40ba0d || draws[j].0 == 0x40bbb2) {
+                    let att = usize::from(draws[at].0 == 0x40bbb2);
+                    m.sides[1 - att].rated[1] = draws[at + 1].1 as i16;
+                    let range = |r4: i16| {
+                        let mut probe = m;
+                        probe.sides[att].rated[4] = r4;
+                        crate::random::record(true);
+                        shot_quality(&probe, att, &mut Random::new(1));
+                        let first = crate::random::recorded().first().map(|x| x.range);
+                        crate::random::record(false);
+                        first
+                    };
+                    if let Some(r4) = (0..4000).find(|&r4| range(r4) == Some(draws[at].1)) {
+                        m.sides[att].rated[4] = r4;
+                    }
+                }
                 let mut placing = m;
+                let was = m.goals;
                 crate::random::record(true);
                 duel::scene(&mut placing, &Clock::default(), first, kind, Some(&before), &mut r.clone());
                 let placed = crate::random::recorded().len();
@@ -6864,12 +6895,16 @@ mod tests {
                 let lanes = ours.iter().position(|x| x.0 == 1000).unwrap() + 1;
                 assert_eq!(ours[..lanes], theirs[..lanes], "day {} draw {i}: the duel's head", day - 1);
                 chances += 1;
+                // the shot's pick (`FUN_00736cd1`)
+                let picked = draws[i + 1..i + 1 + ours.len()].iter().any(|x| (0x736cd1..0x736dab).contains(&x.0));
                 if ours[lanes].0 != theirs[lanes].0 {
                     drifted += 1;
                 } else if ours == theirs {
                     agreed += 1;
                     stepped += usize::from(d.handed.is_some() && d.chosen.is_some());
                     onward += usize::from(d.steps > 1);
+                    shot += usize::from(picked);
+                    goals += usize::from(m.goals != was);
                 } else if ours[..placed] == theirs[..placed] && ours.get(placed).map(|x| x.0) == theirs.get(placed).map(|x| x.0) {
                     scored += 1;
                 } else if taken_off.contains(&true) {
@@ -6882,9 +6917,11 @@ mod tests {
                 }
             }
         }
-        eprintln!("{agreed} of {chances} marked chances open as the original's, {stepped} of them through their steps' moves, cells, the blocks their descents chose and their turns, {onward} past their first step; {scored} part in their steps, {drifted} on line shorts the match moved, {short} a man short, {defended} parting against the human's defence");
+        eprintln!("{agreed} of {chances} marked chances open as the original's, {stepped} of them through their steps' moves, cells, the blocks their descents chose and their turns, {onward} past their first step, {shot} through the shot, {goals} to a goal; {scored} part in their steps, {drifted} on line shorts the match moved, {short} a man short, {defended} parting against the human's defence");
         assert!(chances >= 150, "only {chances} marked chances in the trace");
         assert_eq!(agreed + scored + drifted + short + defended, chances);
+        assert!(shot * 8 >= agreed, "only {shot} of {agreed} chances shoot as the original's");
+        assert!(goals * 20 >= agreed, "only {goals} of {agreed} chances book a goal as the original's");
         assert!(stepped * 2 >= agreed, "only {stepped} of {agreed} chances step as the original's");
         assert!(onward * 2 >= agreed, "only {onward} of {agreed} chances turn on past their first step");
         assert!(scored * 8 <= chances, "{scored} chances part in their steps");

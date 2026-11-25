@@ -351,7 +351,7 @@ pub(super) fn steps(d: &mut Duel, a: &mut Attack, random: &mut Random) {
         let Some(b) = a.texts.zip(d.chosen).and_then(|(t, at)| t.get(at)) else { return };
         last = key;
         turn::turn(d, b, target);
-        if !turn::tail(d, a.m, b, random) {
+        if !turn::tail(d, a, b, random) {
             return;
         }
     }

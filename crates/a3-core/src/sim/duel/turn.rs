@@ -6,16 +6,17 @@
 
 use a3_files::textmodus::Block;
 
-use super::{Cell, Duel, CELLS, COUNTED, SCENE_LANE};
+use super::steps::Attack;
+use super::{goal, Cell, Duel, CELLS, COUNTED, SCENE_LANE};
 use crate::random::Random;
-use crate::sim::{Match, MINUTE_UP};
+use crate::sim::MINUTE_UP;
 
 /// The state a whistled foul (+0x3b4) goes on in: the referee's
 /// decision (`FUN_00737f96`).
 const DECISION: u16 = 0x13;
-/// The states the steps stop before, whose blocks wait: the shot (10,
-/// `FUN_0040b8c9`, `FUN_00736cd1`) and the foul's decision.
-pub(super) const WAITING: [u16; 2] = [10, DECISION];
+/// The state the steps stop before, whose blocks wait: the foul's
+/// decision.
+pub(super) const WAITING: [u16; 1] = [DECISION];
 /// The states that end the pass for a new one of their own
 /// (`DAT_008a8dd4`): the penalty, the corner, the throw-in and the free
 /// kicks, 0xd to 0x12.
@@ -52,11 +53,10 @@ const SCENE_AFTER: [i16; 26] =
 /// The cells whose men gather in the box (`DAT_008aa02c`).
 const GATHER: [usize; 8] = [2, 1, 5, 4, 3, 8, 7, 6];
 
-/// The chosen block's flags the step's tail reads: 0x40 and 0x80 book
-/// the shot (`FUN_00740490`, `FUN_00740470`), the top bit ends the pass
-/// (`FUN_007404b0`), 0x40000000 the half's minute (`FUN_0073fcc0`); its
-/// second flags' 0x200 a chance the live view shows (`FUN_00740330`).
-const SHOT: u32 = 0xc0;
+/// The chosen block's flags the step's tail reads past the goal
+/// ([`goal::books`]): the top bit ends the pass (`FUN_007404b0`),
+/// 0x40000000 the half's minute (`FUN_0073fcc0`); its second flags' 0x200
+/// a chance the live view shows (`FUN_00740330`).
 const PASS_OVER: u32 = 0x8000_0000;
 const TIME_UP: u32 = 0x4000_0000;
 const SHOWN: u16 = 0x200;
@@ -111,17 +111,15 @@ pub(super) fn turn(d: &mut Duel, b: &Block, target: i16) {
     }
 }
 
-/// The step's tail after the turn: a shot waits for its booking (the
-/// steps stop before it); else a shown chance throws its hundred, and
-/// the pass over, the half's minute up (the match's [`MINUTE_UP`], the
-/// pass ending without a new one) or the turn's new pass end the steps.
-/// Returns whether they go on.
-pub(super) fn tail(d: &mut Duel, m: &mut Match, b: &Block, random: &mut Random) -> bool {
+/// The step's tail after the turn: a goal books ([`goal::book`]), else a
+/// shown chance throws its hundred; then the pass over, the half's minute
+/// up (the match's [`MINUTE_UP`], the pass ending without a new one) or
+/// the turn's new pass end the steps. Returns whether they go on.
+pub(super) fn tail(d: &mut Duel, a: &mut Attack, b: &Block, random: &mut Random) -> bool {
     let flags = b.flags();
-    if flags & SHOT != 0 {
-        return false;
-    }
-    if b.second_flags() & SHOWN != 0 {
+    if goal::books(b) {
+        goal::book(d, a, b, random);
+    } else if b.second_flags() & SHOWN != 0 {
         random.below(SHOWN_ODDS);
     }
     if flags & PASS_OVER != 0 {
@@ -129,7 +127,7 @@ pub(super) fn tail(d: &mut Duel, m: &mut Match, b: &Block, random: &mut Random) 
     }
     if flags & TIME_UP != 0 {
         d.next_pass = false;
-        m.flags |= MINUTE_UP;
+        a.m.flags |= MINUTE_UP;
         return false;
     }
     !d.next_pass
@@ -164,6 +162,7 @@ fn gather(cells: &mut [Cell; CELLS], from: i16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sim::Match;
 
     fn block(next: u8, flags: u32, second: u16) -> Block {
         let (f, s) = (flags.to_le_bytes(), second.to_le_bytes());
@@ -205,20 +204,23 @@ mod tests {
         assert_eq!((d.state, d.scene), (3, 7));
     }
 
-    /// The tail stops at the shot before its throw, throws the shown
-    /// chance's hundred and goes on, and ends at the pass over, the
-    /// minute up (no new pass) and a new pass.
+    /// The tail books a goal without the shown chance's throw and goes
+    /// on, throws the shown chance's hundred and goes on, and ends at the
+    /// pass over, the minute up (no new pass) and a new pass.
     #[test]
     fn the_steps_tail_reads_the_blocks_flags() {
         let mut m = Match::default();
         let run = |d: &mut Duel, m: &mut Match, b: &Block| {
             crate::random::record(true);
-            let on = tail(d, m, b, &mut Random::new(1));
+            let mut a = Attack { m, clock: Default::default(), team: None, foe: None, records: None, texts: None, special: 0 };
+            let on = tail(d, &mut a, b, &mut Random::new(1));
             let n = crate::random::recorded().len();
             crate::random::record(false);
             (on, n)
         };
-        assert_eq!(run(&mut Duel::default(), &mut m, &block(0, 0x40, SHOWN)), (false, 0));
+        let mut d = Duel { first: true, holder: 4, ..Duel::default() };
+        assert_eq!(run(&mut d, &mut m, &block(0, 0x40, SHOWN)), (true, 0));
+        assert_eq!(m.goals, [1, 0]);
         assert_eq!(run(&mut Duel::default(), &mut m, &block(0, 0, SHOWN)), (true, 1));
         assert_eq!(run(&mut Duel::default(), &mut m, &block(0, PASS_OVER, 0)), (false, 0));
         let mut d = Duel { next_pass: true, ..Duel::default() };
