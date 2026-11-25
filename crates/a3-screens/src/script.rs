@@ -13439,4 +13439,102 @@ mod tests {
         assert_ne!(records.player(player).map(|r| r.club()), Some([own.0, own.1 as u8]));
         assert!(!transfers::listings(records).iter().any(|l| l.id == player) || transfers::talk_day(records, player).is_none());
     }
+
+    /// The same talk: the human turns his spins up once and flips his
+    /// Stammplatz promise; the terms of his frame and the "Ihr Angebot"
+    /// column follow, each spin on its own steps.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_human_bends_his_loan_terms_in_dialog_206() {
+        use a3_core::transfers;
+        let game = game();
+        let dialog = &game.dialogs[&206];
+        let Some(mut runner) = on_save(&game, "Probe1", "") else { return };
+        let player = {
+            let mut state = runner.host.state();
+            let records = state.records.as_mut().unwrap();
+            let manager = records.humans().next().unwrap();
+            let own = (manager.country() as u8, manager.team() as i16);
+            let prices = records.globals.fund_prices();
+            let agreed = records.agreed();
+            let can = |records: &a3_core::records::Records, c: (u8, i16), fee: i32| {
+                records.team(u16::from(c.0), c.1 as u16).is_some_and(|t| {
+                    t.player_count() < 34
+                        && a3_core::finances::Balance::of(t, prices, &agreed).investable() >= i64::from(fee)
+                })
+            };
+            let l = transfers::listings(records)
+                .into_iter()
+                .find(|l| {
+                    records.team(u16::from(l.country), l.number).is_some_and(|t| t.human() == 0)
+                        && can(records, own, l.fee)
+                        && transfers::talk_day(records, l.id).is_none()
+                })
+                .expect("no listing the human club can bid for");
+            let lender = (l.country, l.number as i16);
+            let computer = records
+                .teams
+                .iter()
+                .map(|t| (t.country(), i16::from(t.number())))
+                .find(|&c| c != lender && c != own && records.team(u16::from(c.0), c.1 as u16).is_some_and(|t| t.human() == 0) && can(records, c, l.fee))
+                .unwrap();
+            let day = records.globals.day() as i16 + 1;
+            assert!(transfers::book(records, transfers::LOAN_TALK, day, l.id, lender, own, [0; transfers::TERMS]));
+            assert!(transfers::join(records, l.id, computer));
+            l.id
+        };
+        let then = "on 302 click bar 18\non 384 press 4741\non 2 wait\nnow click bar 18\nuntil dialog 206";
+        runner.run(&Script::parse(then).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let (salary, appearance, goal, stamm) = {
+            let state = runner.host.state();
+            let talk = state.season.as_ref().unwrap().loan_talk.clone().expect("no loan talk");
+            assert_eq!((talk.player, talk.rounds.turn), (player, Some(0)));
+            let f = &talk.offers[0];
+            (f.salary(), f.appearance(), u16::from_le_bytes([f.terms[4], f.terms[5]]), f.flags() & 0x4000 != 0)
+        };
+        let on = "now spin 3032 up\nnow spin 3033 up\nnow spin 3034 up\nnow press 3036";
+        runner.run(&Script::parse(on).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        // Each spin steps the terms on the game's tables; the toggle
+        // flips his promise.
+        let money = |v: i64| crate::screens::playerinfo::money(&game, v);
+        let text = |id| runner.host.view().text(crate::screens::control(dialog, id).unwrap()).to_owned();
+        let up = |v: i32, steps: &[(i32, i32)]| {
+            let (mut from, mut pos) = (0, 0);
+            for &(to, step) in steps {
+                if to == -1 || v <= to {
+                    return (v - from) / step + pos + 1;
+                }
+                pos += (to - from) / step;
+                from = to;
+            }
+            pos
+        };
+        let amount = |p: i32, steps: &[(i32, i32)]| {
+            let (mut from, mut p) = (0, p);
+            for &(to, step) in steps {
+                if to == -1 || p <= (to - from) / step {
+                    return p * step + from;
+                }
+                from = to;
+                p -= (to - from) / step;
+            }
+            p
+        };
+        let money_steps = &crate::screens::poaching::MONEY_STEPS;
+        let bonus_steps = &crate::screens::poaching::BONUS_STEPS;
+        let salary = amount(up(i32::from(salary), money_steps), money_steps).min(20_000);
+        assert_eq!(text(3029), money(i64::from(salary) * 1000), "3032's step");
+        let appearance = amount(up(i32::from(appearance), bonus_steps), bonus_steps).min(2_000);
+        assert_eq!(text(3030), money(i64::from(appearance) * 100), "3033's step");
+        let goal = amount(up(i32::from(goal), bonus_steps), bonus_steps).min(2_000);
+        assert_eq!(text(3031), money(i64::from(goal) * 100), "3034's step");
+        assert_eq!(text(3036), game.text(if stamm { 1029 } else { 1028 }), "Stammplatzgarantie");
+        let state = runner.host.state();
+        let talk = state.season.as_ref().unwrap().loan_talk.as_ref().unwrap();
+        let f = &talk.offers[0];
+        assert_eq!(f.salary() as i32, salary);
+        assert_eq!(f.appearance() as i32, appearance);
+        assert_eq!(u16::from_le_bytes([f.terms[4], f.terms[5]]) as i32, goal);
+        assert_eq!(f.flags() & 0x4000 != 0, !stamm);
+    }
 }

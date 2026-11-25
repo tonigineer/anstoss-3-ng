@@ -52,9 +52,9 @@ const APPEARANCE_SPIN: u16 = 4134;
 const GOAL_SPIN: u16 = 4135;
 const CLAUSE_SPIN: u16 = 4137;
 const YEARS_SPIN: u16 = 4142;
-const MONEY_STEPS: [(i32, i32); 8] =
+pub(crate) const MONEY_STEPS: [(i32, i32); 8] =
     [(50, 1), (100, 2), (300, 5), (1000, 10), (3000, 20), (6000, 50), (10000, 100), (-1, 200)];
-const BONUS_STEPS: [(i32, i32); 4] = [(10, 1), (100, 5), (400, 10), (-1, 50)];
+pub(crate) const BONUS_STEPS: [(i32, i32); 4] = [(10, 1), (100, 5), (400, 10), (-1, 50)];
 const CLAUSE_STEPS: [(i32, i32); 8] =
     [(50, 1), (100, 2), (500, 5), (1000, 10), (5000, 50), (10000, 100), (50000, 500), (-1, 1000)];
 /// Each money spin: its id, its table, its most, where in the terms.
@@ -404,7 +404,7 @@ fn fill_column(cx: &Cx, view: &mut View, ids: &[u16; 13], t: &[u8; TERMS]) {
 
 /// A position on a spin's steps, rounded down (`FUN_005c690b`); the
 /// table ends at −1 with the step beyond.
-fn step_of(steps: &[(i32, i32)], v: i32) -> i32 {
+pub(crate) fn step_of(steps: &[(i32, i32)], v: i32) -> i32 {
     let (mut position, mut from) = (0, 0);
     for &(to, step) in steps {
         if to == -1 || v <= to {
@@ -417,7 +417,7 @@ fn step_of(steps: &[(i32, i32)], v: i32) -> i32 {
 }
 
 /// The amount at a spin's position (`FUN_005c69c9`).
-fn amount_at(steps: &[(i32, i32)], mut p: i32) -> i32 {
+pub(crate) fn amount_at(steps: &[(i32, i32)], mut p: i32) -> i32 {
     let mut from = 0;
     for &(to, step) in steps {
         if to == -1 {

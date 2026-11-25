@@ -3,11 +3,16 @@
 //! last ("Bisher", none yet: empty) beside the manager's own frame ("Ihr
 //! Angebot") with his club, its league and crest (`FUN_0056a236`).
 //! "Abbrechen" takes him out of the talk (`FUN_0056b1e6`: slot +2) and
-//! writes it back (`FUN_0076fddd`). Still to come: "Verhandeln" and
-//! "Spielerinfo" (3042), the three spins and the Stammplatz toggle.
+//! writes it back (`FUN_0076fddd`). His three spins step his own frame's
+//! salary and bonuses on the game's tables (`OnVScroll_0056aa8b`) and his
+//! column's own Stammplatz cell flips his promise of a place (`OnClicked_
+//! IDC_SP_VER_LEIHE_INT_STAMM_0056ac22`); both refresh "Ihr Angebot".
+//! Still to come: "Verhandeln" (3042).
 
 use a3_core::cycle::dialogs::LOAN_CONTRACT;
 use a3_core::transfers::{Asking, LoanTalk};
+
+use super::poaching::{BONUS_STEPS, MONEY_STEPS, amount_at, step_of};
 
 use super::{Args, Cx, Outcome, Reply, Screen, control, mark_inert, set};
 use crate::controls::bitmap::Picture;
@@ -28,6 +33,18 @@ const CANCEL: u16 = 3043;
 /// (`DAT_00889198` "Bisher", `DAT_008891a8` "Ihr Angebot").
 const BEFORE: [u16; 4] = [3026, 3027, 3028, 3035];
 const OFFER: [u16; 4] = [3029, 3030, 3031, 3036];
+/// The offer's spins (`OnVScroll_0056aa8b`) on their step tables
+/// (`DAT_0088ca10`, `DAT_0088ca60`, `DAT_0088cab0`) and maxima
+/// (`DAT_008913ac`, `13b4`, `13b0`), each with where in the terms; and
+/// the Stammplatz toggle (`OnClicked_IDC_SP_VER_LEIHE_INT_STAMM_0056ac22`).
+const SPINS: [(u16, &[(i32, i32)], i32, usize); 3] = [
+    (3032, &MONEY_STEPS, 20_000, 0),
+    (3033, &BONUS_STEPS, 2_000, 2),
+    (3034, &BONUS_STEPS, 2_000, 4),
+];
+/// The Stammplatz cell is its own toggle (the map's `BN_CLICKED` on 3036,
+/// the same id `OFFER` writes its ja/nein into).
+const STAMM: u16 = 3036;
 /// "Leihverhandlung %s %s, Stärke %d, Liga %d, Hpt: %s, %s" (0xc74).
 const HEADER_TEXT: u16 = 3188;
 /// "ja" / "nein" (0x404, 0x405).
@@ -84,10 +101,22 @@ impl Screen for LoanContract {
             Some(frame) => fill_column(cx, view, &BEFORE, frame),
             None => BEFORE.iter().for_each(|&id| set(view, dialog, id, String::new())),
         }
-        // His own frame, his club's name, league and crest.
+        // His own frame, his club's name, league and crest; and the spins
+        // at his frame's terms (the ranges `FUN_0056a106` sets, the places
+        // `FUN_0056a236` fills).
         let Some(k) = talk.rounds.turn else { return };
         if let Some(frame) = talk.offers.get(k) {
             fill_column(cx, view, &OFFER, frame);
+            for &(id, steps, most, at) in &SPINS {
+                let v = i32::from(u16::from_le_bytes([frame.terms[at], frame.terms[at + 1]]));
+                if let Some(spin) = control(dialog, id).and_then(|c| view.value_mut(c)) {
+                    spin.range = (0, step_of(steps, most));
+                    spin.set(step_of(steps, v));
+                }
+            }
+            if let Some(c) = control(dialog, STAMM) {
+                view.set_clickable(c, true);
+            }
         }
         let Some(&(country, number)) = talk.bidders.get(k) else { return };
         set(view, dialog, CLUB, game.club_name(Some(records), country, number));
@@ -103,7 +132,7 @@ impl Screen for LoanContract {
         }
     }
 
-    fn input(&mut self, cx: &mut Cx, _: &mut View, target: Target, _double: bool) -> Outcome {
+    fn input(&mut self, cx: &mut Cx, view: &mut View, target: Target, _double: bool) -> Outcome {
         let id = |c: usize| cx.dialog.controls[c].id.unwrap_or(0);
         match target {
             Target::Button(c) if id(c) == CANCEL => {
@@ -112,9 +141,47 @@ impl Screen for LoanContract {
                 }
                 Outcome::Close(Reply::Cancel)
             }
+            // `FUN_0056ab09` … `FUN_0056abc4`: the spin's place to its
+            // amount (`FUN_005c69c9`) at its place in the terms.
+            Target::Spin { control: c, .. } => {
+                let Some(&(_, steps, _, at)) = SPINS.iter().find(|s| s.0 == id(c)) else {
+                    return Outcome::Stay;
+                };
+                let Some(p) = view.value(c).map(|v| v.value) else { return Outcome::Stay };
+                edit(cx, view, |frame| {
+                    let v = amount_at(steps, p);
+                    frame.terms[at..at + 2].copy_from_slice(&(v as u16).to_le_bytes());
+                });
+                Outcome::Stay
+            }
+            // `OnClicked_IDC_SP_VER_LEIHE_INT_STAMM_0056ac22`: the flag
+            // at terms +0xe, and the column after it; the cell is a
+            // static the flow made clickable.
+            Target::Button(c) | Target::Control(c) if id(c) == STAMM => {
+                edit(cx, view, |frame| {
+                    let flags = frame.flags() ^ REGULAR;
+                    frame.terms[14..16].copy_from_slice(&flags.to_le_bytes());
+                });
+                Outcome::Stay
+            }
             _ => Outcome::Stay,
         }
     }
+}
+
+/// One turn's edit of the frame the bidder in turn bids on, and the
+/// refreshed "Ihr Angebot" (`FUN_0056a8f9` on `DAT_008891a8`).
+fn edit(cx: &mut Cx, view: &mut View, f: impl FnOnce(&mut Asking)) {
+    let frame = cx
+        .state
+        .season
+        .as_mut()
+        .and_then(|s| s.loan_talk.as_mut())
+        .and_then(|talk| talk.rounds.turn.and_then(|k| talk.offers.get_mut(k)));
+    let Some(frame) = frame else { return };
+    f(frame);
+    let frame = *frame;
+    fill_column(cx, view, &OFFER, &frame);
 }
 
 /// "Abbrechen": the bidder in turn is out of the talk (`FUN_0056b1e6`).
