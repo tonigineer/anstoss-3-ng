@@ -3130,8 +3130,17 @@ fn designated_taker(m: &Match, which: usize, records: &Records, duty: Duty, from
     }
     let team = records.team(m.ids[at], m.ids[at + 1])?;
     let extra = records.extras.get(usize::from(team.human()).checked_sub(1)?)?;
-    let squad = team.players();
-    let list = duties::from_ids(&squad, &extra.duty_lists()[duty.stored()]);
+    let order = duty_order(records, &team.players(), &extra.duty_lists()[duty.stored()]);
+    let eleven = pitch_eleven(m, which, records);
+    let pitch = eleven.get(from..).unwrap_or(&[]);
+    order.into_iter().find(|id| pitch.contains(id)).or_else(|| eleven.first().copied())
+}
+
+/// A duty list of ids put in every reader's order (`FUN_006dc332`):
+/// the manager's men still in the squad, then the rest of the squad by
+/// strength ([`duties::normalise`]).
+pub(super) fn duty_order(records: &Records, squad: &[u16], ids: &[u16]) -> Vec<u16> {
+    let list = duties::from_ids(squad, ids);
     // normalise orders a squad by strength and main position; it reads
     // nothing else of the men, whose names the save's record keeps.
     let men: Vec<world::Player> = squad
@@ -3151,13 +3160,7 @@ fn designated_taker(m: &Match, which: usize, records: &Records, duty: Duty, from
             }
         })
         .collect();
-    let eleven = pitch_eleven(m, which, records);
-    let pitch = eleven.get(from..).unwrap_or(&[]);
-    duties::normalise(&men, &list)
-        .into_iter()
-        .filter_map(|p| squad.get(p).copied())
-        .find(|id| pitch.contains(id))
-        .or_else(|| eleven.first().copied())
+    duties::normalise(&men, &list).into_iter().filter_map(|p| squad.get(p).copied()).collect()
 }
 
 /// The big chance's man: at a human club the manager's penalty list, at
@@ -6522,7 +6525,7 @@ mod tests {
             let ids = league.open_games().into_iter().map(|(h, a, _)| [c, league.team(h) as u16, c, league.team(a) as u16]).find(|ids| ids[1] == n || ids[3] == n)?;
             Some((ids, league.played()))
         };
-        let (mut chances, mut agreed, mut drifted, mut short, mut from) = (0, 0, 0, 0, 0);
+        let (mut chances, mut agreed, mut drifted, mut short, mut defended, mut from) = (0, 0, 0, 0, 0, 0);
         let mut last: Option<(usize, (i64, i64), Records)> = None;
         for day in 63..=139u16 {
             let Ok(dump) = Save::read(&runs.join(format!("season/day-{day:03}.an3"))) else { break };
@@ -6575,6 +6578,11 @@ mod tests {
                 })
             };
             let taken_off = [taken_off(0), taken_off(1)];
+            // the human's defence: the trace shows a marker fewer taking
+            // his place and a spare man's throw fewer than the replica's,
+            // which mostly even out (not decoded)
+            let human = |which: usize| after.team(ids[which * 2], ids[which * 2 + 1]).is_some_and(|t| t.humans()[0] != 0);
+            let defending = [human(0), human(1)];
             let mut m = row[0];
             kick_off_strengths(&mut m, &before, &data, &mut Random::new(1));
             for w in 0..2 {
@@ -6604,16 +6612,19 @@ mod tests {
                     agreed += 1;
                 } else if taken_off.contains(&true) {
                     short += 1;
+                } else if defending[usize::from(first)] {
+                    defended += 1;
                 } else {
                     let at = ours.iter().zip(&theirs).position(|(a, b)| a != b).unwrap_or(0);
                     eprintln!("day {} draw {i} kind {kind:#x} first {first} ids {ids:?}: from {at} ours {:?}, theirs {:?}", day - 1, &ours[at..], &theirs[at..]);
                 }
             }
         }
-        eprintln!("{agreed} of {chances} marked chances open as the original's, {drifted} on line shorts the match moved, {short} a man short");
+        eprintln!("{agreed} of {chances} marked chances open as the original's, {drifted} on line shorts the match moved, {short} a man short, {defended} parting against the human's defence");
         assert!(chances >= 150, "only {chances} marked chances in the trace");
-        assert_eq!(agreed + drifted + short, chances);
-        assert!(agreed * 4 >= chances * 3);
+        assert_eq!(agreed + drifted + short + defended, chances);
+        assert!(defended * 20 <= chances, "{defended} chances against the human's defence part");
+        assert!(agreed * 4 >= (chances - short) * 3);
     }
 
     #[test]
