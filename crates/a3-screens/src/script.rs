@@ -13181,12 +13181,13 @@ mod tests {
     }
 
     /// Walking on from A with the generator at 12350/67905 (since the
-    /// managers' own days draw too), the day's
+    /// managers' own days draw too) and set to 1754966938/1490764334 once
+    /// day 65 is through (its loan of 3272 to 14/13 draws), the day's
     /// training events take their own window: on day 66 player event 12
-    /// (the text of 0xf) opens CEreignis1Wert (dialog 392) — Köhn's four
+    /// (the text of 0xf) opens CEreignis1Wert (dialog 392) — Schäfer's four
     /// goals in a training game with his name in its "%1", "Mannschaft"
     /// under the label table at "Trainer" plus the training's kind 1, the
-    /// team part 98 before and 100 after its +2, and the caption as 392's
+    /// team part 99 before and 101 after its +2, and the caption as 392's
     /// "Ereignis für" title has it with the manager and his club (the
     /// brawl's 51, beside it, has that wordless). OK closes it and the
     /// day goes on.
@@ -13201,7 +13202,7 @@ mod tests {
                         on 41 ok\non 383 click at 460 210\non 99 press 2\non 307 click at 320 240\non 310 click at 320 240\n\
                         on 331 press 4303\non 65 click at 165 330\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 2 wait\non 381 wait\non 270 ok\n";
-        let then = format!("now random 12350 67905\n{handlers}until dialog 392");
+        let then = format!("now random 12350 67905\n{handlers}until day 66\nnow random 1754966938 1490764334\nuntil dialog 392");
         let Some(runner) = on_save(&game, "A", &then) else { return };
         let dialog = &game.dialogs[&392];
         let text = |id: u16| runner.host.view().text(control(dialog, id).unwrap()).to_owned();
@@ -13215,11 +13216,11 @@ mod tests {
         assert_eq!(text(crate::screens::discipline::CAPTION_ID), caption);
         let texts = a3_files::saq::EventTexts::load(&game.dir).unwrap();
         let body = texts.get(0xf).unwrap();
-        let filled = a3_core::event_text::numbered(body, &["Derrick Köhn".into(), String::new()]);
+        let filled = a3_core::event_text::numbered(body, &["András Schäfer".into(), String::new()]);
         assert_eq!(text(crate::screens::discipline::CHANGE_TEXT), filled);
         assert_eq!(text(crate::screens::discipline::WHAT), game.text(4772), "Mannschaft");
-        assert_eq!(text(crate::screens::discipline::BEFORE), "98");
-        assert_eq!(text(crate::screens::discipline::AFTER), "100");
+        assert_eq!(text(crate::screens::discipline::BEFORE), "99");
+        assert_eq!(text(crate::screens::discipline::AFTER), "101");
         assert_eq!(state.season.as_ref().unwrap().day, 66);
         assert_eq!(seen(&runner, 392), 1, "{}", runner.log.join("\n"));
         drop(state);

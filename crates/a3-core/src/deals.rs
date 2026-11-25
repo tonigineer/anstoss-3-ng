@@ -606,6 +606,88 @@ pub(crate) fn move_now(
     crate::search_plan::after_transfer(records, random, seller, buyer, fee, u16::from_le_bytes([terms[0], terms[1]]));
 }
 
+/// The contract becomes his (`FUN_0070db4b`): no next club, the terms'
+/// salary, bonuses, years from `year` and bits, the release fee and
+/// +0x158 only off loan; his line-up marks and intensity fresh, his cards
+/// and bans gone with the country, his season's goals with the country or
+/// the league.
+fn take_contract(p: &mut Player, terms: &[u8; 0x14], year: i32, same_country: bool, same_league: bool) {
+    let word = |at: usize| u16::from_le_bytes([terms[at], terms[at + 1]]);
+    p.put::<u8>(0x14c, 0);
+    p.put::<u16>(0x14e, 0);
+    p.set_salary(word(0));
+    p.set_appearance_bonus(word(2));
+    p.set_goal_bonus(word(4));
+    p.set_contract((i32::from(terms[0xc] as i8) + year) as u16);
+    p.put::<u8>(0x161, 0);
+    if word(0xe) & ON_LOAN == 0 {
+        p.set_fixed_fee(word(6));
+        p.put::<u32>(0x158, u32::from_le_bytes(terms[8..12].try_into().unwrap()));
+    } else {
+        p.set_fixed_fee(0);
+        p.put::<u32>(0x158, 0);
+    }
+    p.set_terms(word(0xe));
+    p.set_retiring(p.retiring() & 0x3f);
+    p.set_picks(0);
+    p.set_intensity(3);
+    p.set_matches_in_a_row(0);
+    if !same_country {
+        for at in [0x22c, 0x22d, 0x22e, 0x22f, 0x230, 0x231, 0x234, 0x23d, 0x253, 0x25e] {
+            p.put::<u8>(at, 0);
+        }
+        p.set_manner(p.manner() & !HOME_GROWN);
+    }
+    if !same_country || !same_league {
+        for at in (0x241..=0x252).chain([0x23c, 0x23d]) {
+            p.put::<u8>(at, 0);
+        }
+    }
+    p.set_flags(0);
+}
+
+/// From the old club's squad, line-up and bench into the new one's by his
+/// position (`FUN_0070df0b`, `FUN_0070e01a`, `FUN_0070d9c5`), his club's
+/// bytes the new one's.
+fn change_squads(records: &mut Records, id: u16, from: (u8, i16), to: (u8, i16)) {
+    let (Ok(from_n), Ok(to_n)) = (u16::try_from(from.1), u16::try_from(to.1)) else { return };
+    let position = records.player(id).map_or(0, |p| p.positions()[0]);
+    let positions: Vec<(u16, u8)> = records
+        .team(u16::from(to.0), to_n)
+        .map(|t| t.players().into_iter().map(|q| (q, records.player(q).map_or(0, |r| r.positions()[0]))).collect())
+        .unwrap_or_default();
+    let position_of = |q: u16| positions.iter().find(|e| e.0 == q).map_or(0, |e| e.1);
+    if let Some(team) = records.team_mut(u16::from(to.0), to_n) {
+        join_squad(team, &position_of, id, position);
+    }
+    if let Some(p) = records.player_mut(id) {
+        p.set_club([to.0, to.1 as u8]);
+    }
+    if let Some(team) = records.team_mut(u16::from(from.0), from_n) {
+        let squad: Vec<u16> = team.players().into_iter().filter(|&q| q != id).collect();
+        team.set_players(&squad);
+        let mut lineup = team.lineup();
+        lineup.iter_mut().filter(|s| **s == id).for_each(|s| *s = 0);
+        team.set_lineup(lineup);
+        let mut bench = team.bench();
+        bench.iter_mut().filter(|s| **s == id).for_each(|s| *s = 0);
+        team.set_bench(bench);
+    }
+}
+
+/// The fee in both clubs' books: the payer's purchases, the payee's
+/// sales, and the net of each.
+fn book_fee(records: &mut Records, payee: (u8, i16), payer: (u8, i16), fee: u32) {
+    if let Some(t) = u16::try_from(payer.1).ok().and_then(|n| records.team_mut(u16::from(payer.0), n)) {
+        add_money(t, PURCHASES, i64::from(fee as i32));
+        add_net(t, (fee as i32).wrapping_neg());
+    }
+    if let Some(t) = u16::try_from(payee.1).ok().and_then(|n| records.team_mut(u16::from(payee.0), n)) {
+        add_money(t, SALES, i64::from(fee as i32));
+        add_net(t, fee as i32);
+    }
+}
+
 /// The move itself (`FUN_0070ca69`'s branch for at once).
 fn carry_out(
     records: &mut Records,
@@ -638,68 +720,14 @@ fn carry_out(
         let (now, day) = (records.globals.date()[2], records.globals.day_of_year());
         y > now || (y == now && d > day)
     });
-    let word = |at: usize| u16::from_le_bytes([terms[at], terms[at + 1]]);
     let Some(p) = records.player_mut(id) else { return };
     if !human_buyer {
         step_strength(p, random);
     }
-    p.put::<u8>(0x14c, 0);
-    p.put::<u16>(0x14e, 0);
-    p.set_salary(word(0));
-    p.set_appearance_bonus(word(2));
-    p.set_goal_bonus(word(4));
-    p.set_contract((i32::from(terms[0xc] as i8) + year) as u16);
-    p.put::<u8>(0x161, 0);
-    if word(0xe) & ON_LOAN == 0 {
-        p.set_fixed_fee(word(6));
-    } else {
-        p.set_fixed_fee(0);
-    }
-    p.set_terms(word(0xe));
-    p.set_retiring(p.retiring() & 0x3f);
-    p.set_picks(0);
-    p.set_intensity(3);
-    p.set_matches_in_a_row(0);
-    if seller.0 != buyer.0 {
-        for at in [0x22c, 0x22d, 0x22e, 0x22f, 0x230, 0x231, 0x234, 0x23d, 0x253, 0x25e] {
-            p.put::<u8>(at, 0);
-        }
-        p.set_manner(p.manner() & !HOME_GROWN);
-    }
-    if seller.0 != buyer.0 || levels[0] != levels[1] {
-        for at in (0x241..=0x252).chain([0x23c, 0x23d]) {
-            p.put::<u8>(at, 0);
-        }
-    }
-    p.set_flags(0);
+    take_contract(p, terms, year, seller.0 == buyer.0, levels[0] == levels[1]);
     p.put::<u32>(0x158, fee / THOUSAND);
-    let position = p.positions()[0];
-    // The squads (`FUN_0070df0b`, `FUN_0070e01a`, `FUN_0070d9c5`).
-    let positions: Vec<(u16, u8)> = records
-        .team(buyer_c, buyer_n)
-        .map(|t| t.players().into_iter().map(|q| (q, records.player(q).map_or(0, |r| r.positions()[0]))).collect())
-        .unwrap_or_default();
-    let position_of = |q: u16| positions.iter().find(|e| e.0 == q).map_or(0, |e| e.1);
-    if let Some(team) = records.team_mut(buyer_c, buyer_n) {
-        join_squad(team, &position_of, id, position);
-        add_money(team, PURCHASES, i64::from(fee as i32));
-        add_net(team, (fee as i32).wrapping_neg());
-    }
-    if let Some(p) = records.player_mut(id) {
-        p.set_club([buyer.0, buyer.1 as u8]);
-    }
-    if let Some(team) = records.team_mut(seller_c, seller_n) {
-        let squad: Vec<u16> = team.players().into_iter().filter(|&q| q != id).collect();
-        team.set_players(&squad);
-        let mut lineup = team.lineup();
-        lineup.iter_mut().filter(|s| **s == id).for_each(|s| *s = 0);
-        team.set_lineup(lineup);
-        let mut bench = team.bench();
-        bench.iter_mut().filter(|s| **s == id).for_each(|s| *s = 0);
-        team.set_bench(bench);
-        add_money(team, SALES, i64::from(fee as i32));
-        add_net(team, fee as i32);
-    }
+    change_squads(records, id, seller, buyer);
+    book_fee(records, seller, buyer, fee);
     settle_owed(records, seller, id);
     crate::transfers::take_off(records, id);
     if let Some(p) = records.player_mut(id) {
@@ -773,6 +801,23 @@ pub(crate) fn agree(
     fee: u32,
     terms: &[u8; 0x14],
 ) -> bool {
+    let booked = enter(records, id, seller, buyer, fee, terms, false);
+    settle_owed(records, seller, id);
+    crate::transfers::take_off(records, id);
+    if let Some(p) = records.player_mut(id) {
+        p.put::<u8>(0x14c, buyer.0);
+        p.put::<i16>(0x14e, buyer.1);
+        p.set_retiring(p.retiring() & !RETIRING);
+    }
+    crate::search_plan::after_transfer(records, random, seller, buyer, fee, u16::from_le_bytes([terms[0], terms[1]]));
+    booked
+}
+
+/// A deal into the agreed list (`FUN_0070f717`, `FUN_0070f25a`): the
+/// player, the clubs, the fee, the contract, the buyer's league less the
+/// seller's, each the third at most, and whether it is a loan's return;
+/// the list's first page of a hundred only.
+fn enter(records: &mut Records, id: u16, seller: (u8, i16), buyer: (u8, i16), fee: u32, terms: &[u8; 0x14], loan: bool) -> bool {
     let level = |c: (u8, i16)| {
         u16::try_from(c.1).ok().and_then(|n| records.team(u16::from(c.0), n)).map_or(0, |t| t.level().min(2))
     };
@@ -795,21 +840,118 @@ pub(crate) fn agree(
             e[FEE..FEE + 4].copy_from_slice(&fee.to_le_bytes());
             e[TERMS..TERMS + 0x14].copy_from_slice(terms);
             e[0x24] = step;
-            e[LOAN] = 0;
+            e[LOAN] = u8::from(loan);
             b[4..6].copy_from_slice(&(n + 1).to_le_bytes());
             b[0..2].copy_from_slice(&(total + 1).to_le_bytes());
             booked = true;
         }
     }
-    settle_owed(records, seller, id);
+    booked
+}
+
+/// History kinds of a loan: lent out, come on loan.
+const LENT: u8 = 3;
+const BORROWED: u8 = 4;
+/// A loan's terms bits: with an option to buy (0x200), and those a loan
+/// clears (0x3600).
+const OPTION: u16 = 0x200;
+const LOAN_CLEARS: u16 = 0x3600;
+/// A listing's kind for a loan with an option to buy.
+pub const WITH_OPTION: u8 = 3;
+
+/// A player lent for the season (`FUN_0070d5ef`): his lender is his next
+/// club; each human club's history keeps it in the season's week, the
+/// lender's as lent (3), the borrower's as come on loan (4)
+/// (`FUN_0070e88b`, Union's history in SeasonEnd364); his
+/// season at the lender is left behind; his return joins the agreed list
+/// on the contract he holds there, without a fee (`FUN_0070f717`, its
+/// last argument 1); his strength steps by chance (`FUN_0070e588`); the
+/// loan's contract of one year becomes his (`FUN_0070db4b`), marked on
+/// loan, with an option to buy at `option` (in thousands) when the
+/// listing's kind is 3; his old ties end, the fee is booked at both
+/// clubs, he leaves the transfer list, a computer club numbers him, a new
+/// station opens, and outside July and August he may not play in the
+/// European cups as after a transfer. Then both clubs plan their search
+/// anew as after one. Left out as in a transfer: the records
+/// (`FUN_005dbeb7`, `FUN_005dbefc`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lend(
+    records: &mut Records,
+    random: &mut Random,
+    id: u16,
+    lender: (u8, i16),
+    borrower: (u8, i16),
+    fee: u32,
+    option: i32,
+    terms: &[u8; 0x14],
+    kind: u8,
+) {
+    let (Ok(lender_n), Ok(borrower_n)) = (u16::try_from(lender.1), u16::try_from(borrower.1)) else { return };
+    let (Some(from), Some(to)) =
+        (records.team(u16::from(lender.0), lender_n), records.team(u16::from(borrower.0), borrower_n))
+    else {
+        return;
+    };
+    let levels = [from.level(), to.level()];
+    let linked = [from, to].map(|t| {
+        if records.globals.played(i16::from(t.country())) { i16::from(t.linked()[0]) } else { -1 }
+    });
+    let numbered = to.humans()[0] == 0;
+    let week = (records.globals.day() / 7) as u8;
+    let year = i32::from(records.globals.start_year());
+    let month = records.globals.date()[1];
+    let next_club = |records: &mut Records| {
+        if let Some(p) = records.player_mut(id) {
+            p.put::<u8>(0x14c, lender.0);
+            p.put::<i16>(0x14e, lender.1);
+        }
+    };
+    next_club(records);
+    note_in(records, lender, id, week, LENT, side_bytes(borrower), fee);
+    note_in(records, borrower, id, week, BORROWED, side_bytes(lender), fee);
+    leave_season(records, id);
+    let held = crate::transfers::terms(records, id);
+    enter(records, id, borrower, lender, 0, &held, true);
+    let absent = records.player(id).is_some_and(|p| {
+        let [y, d] = p.away_to();
+        let (now, day) = (records.globals.date()[2], records.globals.day_of_year());
+        y > now || (y == now && d > day)
+    });
+    let mut terms = *terms;
+    terms[0xc] = 1;
+    let Some(p) = records.player_mut(id) else { return };
+    step_strength(p, random);
+    take_contract(p, &terms, year, lender.0 == borrower.0, levels[0] == levels[1]);
+    let mut bits = (p.terms() | ON_LOAN) & !LOAN_CLEARS;
+    if kind == WITH_OPTION {
+        bits |= OPTION;
+        p.put::<u32>(0x158, (option / THOUSAND as i32) as u32);
+    }
+    p.set_terms(bits);
+    change_squads(records, id, lender, borrower);
+    if let Some(p) = records.player_mut(id) {
+        new_ties(p, absent);
+    }
+    book_fee(records, lender, borrower, fee);
+    next_club(records);
     crate::transfers::take_off(records, id);
     if let Some(p) = records.player_mut(id) {
-        p.put::<u8>(0x14c, buyer.0);
-        p.put::<i16>(0x14e, buyer.1);
-        p.set_retiring(p.retiring() & !RETIRING);
+        p.set_shirt(0);
     }
-    crate::search_plan::after_transfer(records, random, seller, buyer, fee, u16::from_le_bytes([terms[0], terms[1]]));
-    booked
+    if numbered
+        && let Some(n) = shirt_at(records, borrower, id, random)
+        && let Some(p) = records.player_mut(id)
+    {
+        p.set_shirt(n);
+    }
+    open_station_as(records, id, borrower, fee, 1);
+    if let Some(p) = records.player_mut(id)
+        && !(7..=8).contains(&month)
+        && (lender.0 == borrower.0 || (linked[1] != lender.1 && linked[0] != borrower.1))
+    {
+        p.set_terms(p.terms() | NO_EUROPE);
+    }
+    crate::search_plan::after_transfer(records, random, lender, borrower, fee, u16::from_le_bytes([terms[0], terms[1]]));
 }
 
 /// Carries out the season's agreed transfers (`FUN_0070f7cf`).
@@ -933,6 +1075,40 @@ pub fn execute_with(records: &mut Records, random: &mut Random, agents: &mut Vec
 
 #[cfg(test)]
 mod tests {
+    /// Save A's loan talk of day 65 (3272 of Union, a human club, sought by
+    /// 14/13 and 14/57): the original lent him to 14/13, and its season's
+    /// end (SeasonEnd364) still holds his return as the loan left it —
+    /// the entry byte for byte, his loan's bits, his next club, Union's
+    /// history noting him lent in week 9, entry for entry.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_loan_won_by_a_computer_club_books_his_return_as_the_original() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let load = |name: &str| Records::from_save(Save::read(&keeps.join(name)).unwrap()).unwrap();
+        let (mut ours, theirs) = (load("A.an3"), load("SeasonEnd364.an3"));
+        const MAN: u16 = 3272;
+        const UNION: (u8, i16) = (14, 84);
+        let talks = crate::transfers::loan_day(&mut ours, &mut Random::new(1), 65, &mut Vec::new());
+        assert_eq!(talks.iter().find(|t| t.player == MAN).and_then(|t| t.winner), Some((14, 13)));
+        let entry = |r: &Records| read(r).into_iter().find(|d| d.player() == MAN && d.loan()).map(|d| d.bytes);
+        assert_eq!(entry(&ours), entry(&theirs));
+        let (a, b) = (ours.player(MAN).unwrap(), theirs.player(MAN).unwrap());
+        assert_eq!(a.club(), b.club());
+        assert_eq!((a.get::<u8>(0x14c), a.get::<i16>(0x14e)), UNION);
+        assert_eq!((b.get::<u8>(0x14c), b.get::<i16>(0x14e)), UNION);
+        assert_eq!(a.terms() & (ON_LOAN | 0x3600), b.terms() & (ON_LOAN | 0x3600));
+        assert_eq!(a.contract(), b.contract());
+        let lent = |r: &Records| -> Option<[u8; 0x14]> {
+            let e = r.extras.get(0)?;
+            (0..e.get::<i16>(0xdde).max(0) as usize).map(|k| e.get::<[u8; 0x14]>(0xde0 + k * 0x14)).find(|h| {
+                h[3] == LENT && r.player(MAN).is_some_and(|p| u16::from_le_bytes([h[6], h[7]]) == p.last_name())
+            })
+        };
+        assert_eq!(lent(&ours).expect("our history"), lent(&theirs).expect("the original's"));
+    }
+
     /// Over the original's season end (SeasonEnd364): Rönnow's sale to a
     /// club whose league his contract does not hold is called off, and
     /// with his contract not holding him at Union either he goes to the

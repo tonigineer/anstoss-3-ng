@@ -548,9 +548,9 @@ pub fn talks_on(records: &Records, club: Side, day: i16) -> bool {
 
 /// The contract as the player's object holds it, which a poaching talk
 /// takes along (L+0x88 … +0x9b, `FUN_00636638`): salary, bonuses, the
-/// release fee and +0x158, the years left, the terms, +0x162 and +0x160.
-/// (The original's L+0x98 matched R+0x162 in both talks seen, not the
-/// R+0x161 it is said to copy; VERHANDLUNG-BUCHUNG.md keeps it open.)
+/// release fee and +0x158, the years left, the terms, +0x161 and +0x160
+/// (L+0x98 and L+0x99 as `FUN_00636638` loads them; a loan's return in
+/// SeasonEnd364 holds 3272's R+0x161 there).
 pub fn terms(records: &Records, player: u16) -> [u8; TERMS] {
     let mut t = [0; TERMS];
     let Some(r) = records.player(player) else { return t };
@@ -562,7 +562,7 @@ pub fn terms(records: &Records, player: u16) -> [u8; TERMS] {
     t[8..12].copy_from_slice(&r.get::<u32>(0x158).to_le_bytes());
     t[12] = years as u8;
     t[14..16].copy_from_slice(&r.terms().to_le_bytes());
-    t[16] = r.get::<u8>(0x162);
+    t[16] = r.get::<u8>(0x161);
     t[17] = r.get::<u8>(0x160);
     t
 }
@@ -865,9 +865,9 @@ pub struct LoanTalk {
 
 /// Who gets a loan no human bids for (`FUN_00682814`): of the bidders
 /// with squad room (`FUN_00767c78`) the one with the highest weight in
-/// the appointment (+0x11 + 6k), the first on a tie. The move itself
-/// (`FUN_0070d5ef` on the entry's terms +0x44, fee E+0x10, option E+0x14,
-/// kind E+0xc) and the lender's news (`FUN_00681a52`) are not built.
+/// the appointment (+0x11 + 6k), the first on a tie. He moves on the
+/// contract he holds ([`crate::deals::lend`]); a human lender's news
+/// (`FUN_00681a52`) is not built.
 fn loan_winner(records: &Records, t: &Appointment, bidders: &[Side]) -> Option<Side> {
     let human = |&(country, number): &Side| {
         records.team(u16::from(country), number as u16).is_some_and(|team| team.human() != 0)
@@ -910,10 +910,17 @@ const FULL_SQUAD: u16 = 34;
 /// invest less than the loan's fee E+0x10 (`FUN_00681a9f`, a human told
 /// by `FUN_00768497`) or its squad is full (`FUN_00767c78`, told by
 /// `FUN_0076851f`), and with nobody left (asm 0x681e64) nothing more
-/// happens. Past day 216 the original counts the squad with next season's
+/// happens. A computer club that wins the loan takes him at once, on the
+/// listing's fee E+0x10, option E+0x14 and kind E+0xc (`FUN_0070d5ef`).
+/// Past day 216 the original counts the squad with next season's
 /// comings and goings (`FUN_0070ffef`), not ported: the squad as it
 /// stands.
-pub fn loan_day(records: &mut Records, day: i16, told: &mut Vec<Dropout>) -> Vec<LoanTalk> {
+pub fn loan_day(
+    records: &mut Records,
+    random: &mut crate::random::Random,
+    day: i16,
+    told: &mut Vec<Dropout>,
+) -> Vec<LoanTalk> {
     let mut talks = Vec::new();
     while let Some(t) =
         appointments(records).into_iter().find(|t| t.day == day && t.kind == LOAN_TALK)
@@ -950,6 +957,20 @@ pub fn loan_day(records: &mut Records, day: i16, told: &mut Vec<Dropout>) -> Vec
         }
         if !bidders.is_empty() {
             let winner = loan_winner(records, &t, &bidders);
+            if let Some(borrower) = winner {
+                let held = terms(records, t.player);
+                crate::deals::lend(
+                    records,
+                    random,
+                    t.player,
+                    lender,
+                    borrower,
+                    listing.fee as u32,
+                    listing.option,
+                    &held,
+                    listing.kind,
+                );
+            }
             talks.push(LoanTalk { player: t.player, lender, bidders, winner });
         }
     }
@@ -2400,7 +2421,7 @@ mod tests {
             let before = appointments(&records);
             let today = before.iter().filter(|t| t.day == day && t.kind == LOAN_TALK).count();
             let mut told = Vec::new();
-            let talks = loan_day(&mut records, day, &mut told);
+            let talks = loan_day(&mut records, &mut crate::random::Random::new(1), day, &mut told);
             let after = appointments(&records);
             assert_eq!(after.len(), before.len() - today);
             assert!(!after.iter().any(|t| t.day == day && t.kind == LOAN_TALK));
@@ -2412,6 +2433,68 @@ mod tests {
         assert_eq!(run(i32::MAX, false), None);
         let talk = run(1000, true).expect("no computer loan talk");
         assert_eq!(talk.winner, Some(talk.bidders[0]));
+    }
+
+    /// A loan won on save A by a computer club (`FUN_0070d5ef`): the man
+    /// plays there on a year's contract marked on loan, his lender his
+    /// next club, off the list, the fee in both clubs' books; his return
+    /// stands in the agreed list on the contract he held, and the
+    /// season's end brings him back on it.
+    #[test]
+    #[ignore = "reads the kept saves next to $ANSTOSS3_DIR"]
+    fn a_won_loan_takes_the_player_to_the_borrower_till_the_seasons_end() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let save = dir.parent().unwrap().join("saves-kept").join("A.an3");
+        let mut records = Records::from_save(Save::read(&save).unwrap()).unwrap();
+        let l = listings(&records)
+            .into_iter()
+            .find(|l| {
+                records.team(u16::from(l.country), l.number).is_some_and(|t| t.human() == 0)
+                    && !appointments(&records).iter().any(|t| t.player == l.id)
+            })
+            .unwrap();
+        let lender = (l.country, l.number as i16);
+        let borrower = records
+            .teams
+            .iter()
+            .find(|t| t.human() == 0 && (t.country(), i16::from(t.number())) != lender && t.player_count() < FULL_SQUAD)
+            .map(|t| (t.country(), i16::from(t.number())))
+            .unwrap();
+        let fee: i32 = 50_000;
+        let k = listings(&records).iter().position(|x| x.id == l.id).unwrap();
+        let b = records.block_mut(&list_name()).unwrap();
+        b[LIST_FIRST + k * LIST_ENTRY + 0x10..][..4].copy_from_slice(&fee.to_le_bytes());
+        let held = terms(&records, l.id);
+        let books = |r: &Records, c: Side| {
+            let t = r.team(u16::from(c.0), c.1 as u16).unwrap();
+            (t.get::<i64>(0x470 + crate::finances::CLUB_TO_TEAM), t.get::<i64>(0x478 + crate::finances::CLUB_TO_TEAM))
+        };
+        let (lender_books, borrower_books) = (books(&records, lender), books(&records, borrower));
+        let day = records.globals.day() as i16 + 1;
+        assert!(book(&mut records, LOAN_TALK, day, l.id, lender, borrower, [0; TERMS]));
+        let mut random = crate::random::Random::new(1);
+        let talks = loan_day(&mut records, &mut random, day, &mut Vec::new());
+        assert_eq!(talks.iter().find(|t| t.player == l.id).and_then(|t| t.winner), Some(borrower));
+        let squad = |r: &Records, c: Side| r.team(u16::from(c.0), c.1 as u16).unwrap().players();
+        assert!(squad(&records, borrower).contains(&l.id));
+        assert!(!squad(&records, lender).contains(&l.id));
+        let p = records.player(l.id).unwrap();
+        assert_eq!(p.club(), [borrower.0, borrower.1 as u8]);
+        assert_eq!((p.get::<u8>(0x14c), p.get::<i16>(0x14e)), lender);
+        assert_ne!(p.terms() & 0x100, 0);
+        assert_eq!(p.contract() & 0xfff, records.globals.start_year() + 1);
+        assert!(!listings(&records).iter().any(|x| x.id == l.id));
+        assert_eq!(books(&records, lender).0, lender_books.0 + i64::from(fee));
+        assert_eq!(books(&records, borrower).1, borrower_books.1 + i64::from(fee));
+        let back = records.agreed();
+        let deal = back.iter().find(|d| d.player == l.id).expect("his return");
+        assert!(deal.flagged);
+        assert_eq!((deal.seller, deal.buyer, deal.fee), (borrower, lender, 0));
+        crate::deals::execute(&mut records, &mut random);
+        assert!(squad(&records, lender).contains(&l.id));
+        assert!(!squad(&records, borrower).contains(&l.id));
+        assert_eq!(records.player(l.id).unwrap().salary(), u16::from_le_bytes([held[0], held[1]]));
     }
     /// A purchase booked on save A for the human club with a listed player
     /// of another: on its day it leaves the list; the human club bids with
