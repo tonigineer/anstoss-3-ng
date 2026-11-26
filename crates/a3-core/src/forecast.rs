@@ -116,12 +116,18 @@ pub fn merchandise_value(records: &Records, team: &Team, tables: &ForecastTables
 /// stadium's level and the gates so far, or the attendance plan (club
 /// +0x120) before the first home game (`FUN_0061ffe4`).
 pub fn perimeter(records: &Records, index: usize, tables: &ForecastTables) -> i32 {
+    perimeter_by(records, index, &tables.perimeter)
+}
+
+/// [`perimeter`] by the thousands a season each stadium level brings
+/// (`0x89e230`).
+pub fn perimeter_by(records: &Records, index: usize, per_level: &[i16]) -> i32 {
     let Some(team) = records.teams.get(index) else { return 0 };
     let level = records
         .block(&format!("{STADIUM_AT:#x}[{index}]"))
         .and_then(|b| b.get(PERIMETER_LEVEL).copied())
         .unwrap_or(0);
-    let per = i32::from(tables.perimeter.get(usize::from(level)).copied().unwrap_or(0));
+    let per = i32::from(per_level.get(usize::from(level)).copied().unwrap_or(0));
     let season = (per * PERIMETER_UNIT) as f32;
     let games = team.home_games();
     let average = if games != 0 {

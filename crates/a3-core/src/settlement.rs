@@ -532,7 +532,7 @@ pub fn clear_bookings(records: &mut Records, random: &mut Random) {
             continue;
         }
         let system = usize::from(records.countries.cup_system(usize::from(records.teams[i].country())));
-        clear_club(&mut records.teams[i]);
+        clear_club(&mut records.teams[i], (!second).then_some(system));
         plan_club(&mut records.teams[i], system);
         plan_staff(records, i);
         let skill = manager_skill(records, &records.teams[i]);
@@ -561,17 +561,39 @@ pub fn clear_bookings(records: &mut Records, random: &mut Random) {
                 .and_then(|b| b.get(STADIUM_CAPACITY..STADIUM_CAPACITY + 4))
                 .map_or(0, |b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]));
             sign_main_sponsor(&mut records.teams[i], system, skill, held, capacity, second, random);
+            // The plan's sponsors take twelve months of perimeter
+            // advertising beside (`FUN_0061ffe4`): in the first season by
+            // the attendance plan at +0x120.
+            let perimeter = crate::forecast::perimeter_by(records, i, &PERIMETER_PER_LEVEL);
+            add(&mut records.teams[i], 0x1ec, perimeter.wrapping_mul(12));
             number_sponsor(&mut records.teams[i], system, random);
-            sign_shirt(&mut records.teams[i], system, random);
+            sign_shirt(&mut records.teams[i], system, second, random);
             sign_boards(&mut records.teams[i], system, random);
-            sign_television(&mut records.teams[i], system, random);
+            sign_television(&mut records.teams[i], system, second, random);
             draw_european_tv(&mut records.teams[i], random);
             let more = random.below(2) as i32;
             plan_drawn(&mut records.teams[i], skill, tenths, more);
             plan_price(&mut records.teams[i], system, random);
             plan_rest_drawn(&mut records.teams[i], random);
+            // The plan's rest books the club's own stadium sum (+0x294)
+            // with its reserve (team +0x873, `FUN_0063e7cf`) at the
+            // reserve's +0x2c4; a reserve the walk clears after it loses
+            // it again, and the walk of the played clubs books it once
+            // more ([`walk_played_clubs`]). A link past the country's
+            // clubs names an amateur club, whose record keeps no income.
+            let reserve = records.teams[i].linked()[1];
+            let (country, clubs) = (records.teams[i].country(), records.countries.team_count(usize::from(records.teams[i].country())));
+            if reserve >= 0 && i32::from(reserve) < i32::from(clubs) {
+                let own = club::<i32>(&records.teams[i], 0x294);
+                if let Some(r) = records.team_mut(u16::from(country), reserve as u16) {
+                    add(r, OTHER_INCOME, own);
+                }
+            }
             let target = ticket_target(records, &records.teams[i], system, capacity);
             put::<i32>(&mut records.teams[i], SEASON_TICKETS, target);
+            // The plan's rest books them in the season's block
+            // (`FUN_00673566`: +0x22c := +0x124).
+            put::<i32>(&mut records.teams[i], SEASON_TICKETS_BOOKED, target);
         }
     }
     if !second {
@@ -615,7 +637,7 @@ pub fn start_human_season(records: &mut Records, i: usize, random: &mut Random) 
     crate::finances::keep_last_season_of(records, m);
     let system = usize::from(records.countries.cup_system(usize::from(records.teams[i].country())));
     let skill = i64::from(records.managers[m].standing());
-    clear_club(&mut records.teams[i]);
+    clear_club(&mut records.teams[i], (!second).then_some(system));
     plan_club(&mut records.teams[i], system);
     human_staff(records, i, m);
     let carried = players_carried_on(records, &records.teams[i]);
@@ -1060,6 +1082,8 @@ const PLAN_1FC: u16 = 20;
 const PLAN_RATE_TOP: i32 = 20_000;
 const PLAN_RATE_LOW: i32 = 10_000;
 const PLAN_1B0: [i32; 3] = [800_000, 450_000, 200_000];
+const FIRST_PLAN_1B0: [i32; 3] = [400_000, 250_000, 100_000];
+const FIRST_PLAN_1B0_PER: i32 = 20;
 const CLUB_CLASS: usize = 0x875;
 const HIGH_CLASS: u8 = 5;
 
@@ -1238,15 +1262,12 @@ fn plan_drawn(team: &mut Team, skill: i64, tenths: i32, more: i32) {
 /// The plan's rest's own draws after the price (`FUN_00673566`): five
 /// times a draw below six at +0x4fc, and +0x9e4 (`FUN_00717438`) ninety
 /// and a draw below 21 hundredths of the season tickets' plan at +0x120.
-/// (The club's +0x9e4 sits at the team record's +0x36c, as +0x9ec at
-/// +0x374.)
-const TEAM_9E4: usize = 0x36c;
-
+/// The club's +0x9e4 the team record does not keep (the first-turn dump
+/// holds none of the 71 planned clubs' figures anywhere in it; its
+/// +0x36c is another field), so only its draw is made.
 fn plan_rest_drawn(team: &mut Team, random: &mut Random) {
     put::<u16>(team, 0x4fc, random.below(6) as u16 * 5);
-    let plan = club::<i32>(team, 0x120) as u32;
-    let v = (random.below(21) + 90).wrapping_mul(plan) / 100;
-    team.put::<u32>(TEAM_9E4, v);
+    random.below(21);
 }
 
 /// The main sponsor's offer the walk signs every planned club with
@@ -1306,7 +1327,7 @@ fn sign_main_sponsor(team: &mut Team, system: usize, skill: i64, held: u8, capac
     let place = i32::from(team.league_place());
     let flags = team.get::<u16>(FLAGS_AT);
     let promoted = flags & 4 != 0;
-    let gates = home_average(team);
+    let gates = expected_crowd(team, second);
     let cut = ((place / 5).min(2) + 1 + random.below(2) as i32) * 10;
     let mut years: u8 = match random.below(100) {
         0..20 => 1,
@@ -1398,10 +1419,9 @@ fn sign_main_sponsor(team: &mut Team, system: usize, skill: i64, held: u8, capac
     put::<i32>(team, 0x52c, gate);
     let booked = club::<i32>(team, 0x510);
     put::<i32>(team, 0x2f4, booked);
-    // The plan's sponsors (`FUN_0061f483`): the contract's money, +0x1fc
-    // times the rate, and twelve months of perimeter advertising
-    // (`FUN_0061ffe4`) — nought here, a computer club having neither
-    // home games nor an attendance plan at this point.
+    // The plan's sponsors (`FUN_0061f483`): the contract's money and
+    // +0x1fc times the rate; twelve months of perimeter advertising
+    // (`FUN_0061ffe4`) the walk adds.
     let rate = i32::from(club::<u16>(team, 0x1fc) as i16).wrapping_mul(club::<i32>(team, 0x504));
     put::<i32>(team, 0x1ec, if years != 0 { booked } else { 0 }.wrapping_add(rate));
 }
@@ -1500,9 +1520,24 @@ fn home_average(team: &Team) -> i32 {
     if home < 1 { NO_GATES_PLAN } else { team.get::<i32>(crate::statistics::GATES_SUM) / home }
 }
 
-fn sign_television(team: &mut Team, system: usize, random: &mut Random) {
+/// The crowd the sponsors' offers go by (`FUN_00715b55`): in the game's
+/// first season the league's figure (`DAT_008a7b04`: 30 000, 10 000,
+/// 1 500 from the third level) and 500 for each step of the credit
+/// class (+0xec) below seven; after it the home gates' average.
+const FIRST_CROWDS: [i32; 3] = [30_000, 10_000, 1_500];
+const FIRST_CROWD_STEP: i32 = 500;
+
+fn expected_crowd(team: &Team, second: bool) -> i32 {
+    if second {
+        return home_average(team);
+    }
+    let level = usize::from(team.level().min(2));
+    FIRST_CROWDS[level] + (7 - i32::from(team.get::<u8>(PRICE_CLASS_AT))) * FIRST_CROWD_STEP
+}
+
+fn sign_television(team: &mut Team, system: usize, second: bool, random: &mut Random) {
     put::<u8>(team, 0x5b0, random.below(10) as u8 + 1);
-    let (years, money) = offer(team, system, random);
+    let (years, money) = offer(team, system, second, random);
     put::<u8>(team, 0x5b1, years);
     put::<i32>(team, 0x5b4, money);
     put::<i32>(team, 0x1f4, money);
@@ -1541,9 +1576,9 @@ fn draw_european_tv(team: &mut Team, random: &mut Random) {
 /// one to ten, the money at +0x5a9/+0x5ac); the plan's rest takes a
 /// running contract's money as the shirt's sum at +0x204 and +0x30c
 /// (`FUN_0061f593`).
-fn sign_shirt(team: &mut Team, system: usize, random: &mut Random) {
+fn sign_shirt(team: &mut Team, system: usize, second: bool, random: &mut Random) {
     if club::<u8>(team, 0x5a9) == 0 {
-        let (years, money) = offer(team, system, random);
+        let (years, money) = offer(team, system, second, random);
         put::<u8>(team, 0x5a9, years);
         put::<i32>(team, 0x5ac, money);
         put::<u8>(team, 0x5a8, random.below(10) as u8 + 1);
@@ -1554,7 +1589,7 @@ fn sign_shirt(team: &mut Team, system: usize, random: &mut Random) {
 }
 
 /// A contract's offer (`FUN_007174c2`): its years and its money.
-fn offer(team: &Team, system: usize, random: &mut Random) -> (u8, i32) {
+fn offer(team: &Team, system: usize, second: bool, random: &mut Random) -> (u8, i32) {
     let years = random.below(2) as u8 + 1;
     let class = i32::from(team.get::<u8>(PRICE_CLASS_AT));
     let span = 7 - class;
@@ -1574,7 +1609,7 @@ fn offer(team: &Team, system: usize, random: &mut Random) -> (u8, i32) {
             } else {
                 0
             };
-            if home_average(team) > TV_AVERAGE_HIGH {
+            if expected_crowd(team, second) > TV_AVERAGE_HIGH {
                 m += 200_000;
             }
             let row = BOARD_ROWS.get(system * 3).copied().unwrap_or(0);
@@ -1680,10 +1715,10 @@ pub fn sign_left_talks(records: &mut Records, i: usize, ticked: [bool; 6], rando
         plan_bonuses(team, system);
     }
     if !merchandise && club::<u8>(team, 0x5a9) == 0 {
-        sign_shirt(team, system, random);
+        sign_shirt(team, system, true, random);
     }
     if !kit && club::<u8>(team, 0x5b1) == 0 {
-        sign_television(team, system, random);
+        sign_television(team, system, true, random);
     }
     if !television && team.get::<u16>(FLAGS_AT) & EUROPE_FLAG != 0 {
         draw_european_tv(team, random);
@@ -1991,9 +2026,15 @@ fn plan_season(team: &mut Team, second: bool, held: u8, cover: Cover) {
         put::<u8>(team, 0x5e2, u8::from(level == 0 && place < 10));
         put::<u8>(team, 0x5e1, 0);
     }
-    if second {
-        put::<i32>(team, 0x1b0, PLAN_1B0[usize::from(band)]);
-    }
+    // The first season's by the league (`DAT_00a3b350`, `DAT_00a3b364`,
+    // `DAT_00a3b37c`) and twenty (`DAT_00a3b418`) for each of the expected
+    // crowd, `FUN_00621143`'s 5 000 in that season.
+    let stadium = if second {
+        PLAN_1B0[usize::from(band)]
+    } else {
+        FIRST_PLAN_1B0[usize::from(band)] + NO_GATES_PLAN * FIRST_PLAN_1B0_PER
+    };
+    put::<i32>(team, 0x1b0, stadium);
     put::<i32>(team, 0x1b8, PLAN_1B8);
     put::<i32>(team, 0x17c, cover.wages);
     // The sponsors' signing closes with +0x1fc: twenty, or what +0x304
@@ -2147,6 +2188,10 @@ fn plan_club(team: &mut Team, system: usize) {
 /// stadium lets (`FUN_00719204`: +0x492 hundredths of its places, or the
 /// licence's spectators where bit 4 of +0x101 stands).
 const SEASON_TICKETS: usize = 0x124;
+/// The thousands a season perimeter advertising brings by the stadium's
+/// level (`0x89e230`).
+const PERIMETER_PER_LEVEL: [i16; 5] = [0, 10, 100, 180, 800];
+const SEASON_TICKETS_BOOKED: usize = 0x22c;
 const TICKET_BASES: [i32; 24] = [2000, 800, 150, 150, 150, 150, 2000, 800, 200, 100, 2000, 800, 4000, 800, 4000, 800, 3000, 2000, 1000, 1000, 1000, 4000, 2000, 0];
 const NO_LEAGUE_TICKETS: i32 = 100;
 const TICKET_DISCOUNT_AT: usize = 0x490;
@@ -2207,6 +2252,78 @@ fn ticket_target(records: &Records, team: &Team, system: usize, capacity: i32) -
     t.min(room)
 }
 
+/// The clearing's own first-season plan (`FUN_00672839` while
+/// `DAT_00b5cbc8` is one), in the place of the rows copied down and the
+/// human's gates: the sales plan's five rows at the start's prices
+/// (`DAT_00a3b424` thrice, `DAT_00a3b418`, `DAT_00a3b40c`, `DAT_00a3b3fc`
+/// and `DAT_00a3b408`), +0x494 three and the discount at +0x490 twenty;
+/// by the cup system's row (`DAT_0089dd50`) and the league, at most the
+/// sixth, the season tickets at +0x124 the row of `DAT_008a0248` times
+/// eight less the credit class (+0xec), and the season tickets' plan at
+/// +0x120 the row's pair of `DAT_008a02a8` — the first and the second
+/// times seven less the class — down to whole hundreds
+/// (`FUN_0067575a`); +0x1fc twenty; the first league 2 000 000 at +0x18c,
+/// 500 000 at +0x1a8 and 15 000 at +0x504 (`DAT_00a3b314`,
+/// `DAT_00a3b348`, `DAT_00a3b3b0`), a lower one 50 000 at both and 5 000
+/// (`DAT_00a3b38c`, `DAT_00a3b3cc`); the grades +0x5e0 to +0x5e2 to
+/// nought; 100 000 at +0x1b8 (`DAT_00a3b37c`); +0x1f8 one in the second
+/// league and in the first, two there for a club of class five or more
+/// (team +0x875); a club sharing its stadium nought at +0x18c and
+/// +0x1a8. (+0x1b0's league sums follow in [`clear_stadium`].) Measured
+/// on the oracle's new game: all 108 clubs of the countries played.
+const START_PRICES: [i16; 4] = [15, 20, 40, 150];
+const START_494: u16 = 3;
+const START_DISCOUNT: u16 = 20;
+const START_PLAN_PAIRS: [(i32, i32); 24] = [
+    (10000, 4000), (3000, 1500), (1000, 1000), (1000, 1000), (1000, 1000), (1000, 1000),
+    (10000, 4000), (3000, 1500), (1000, 1000), (1000, 1000), (10000, 4000), (3000, 1500),
+    (12000, 6000), (3000, 1500), (12000, 6000), (3000, 1500), (12000, 6000), (10000, 4000),
+    (10000, 4000), (10000, 4000), (10000, 4000), (12000, 6000), (10000, 4000), (0, 0),
+];
+const START_ROWS: [usize; 12] = [0, 6, 10, 12, 14, 16, 17, 18, 19, 20, 21, 22];
+const START_LEVELS: u8 = 5;
+const START_PLAN_ROUND: i32 = 100;
+const START_1FC: u16 = 20;
+
+fn first_season_plan(team: &mut Team, system: usize) {
+    for (&at, &price) in PLAN_ROWS.iter().zip(&START_PRICES) {
+        for c in 0..5 {
+            put::<i16>(team, at + c * 2, price);
+        }
+    }
+    put::<u16>(team, 0x494, START_494);
+    put::<u16>(team, TICKET_DISCOUNT_AT, START_DISCOUNT);
+    let level = team.level();
+    let row = START_ROWS.get(system).copied().unwrap_or(0) + usize::from(level.min(START_LEVELS));
+    let class = i32::from(team.credit_class());
+    let base = TICKET_BASES.get(row).copied().unwrap_or(0);
+    put::<i32>(team, SEASON_TICKETS, base.wrapping_mul(8 - class));
+    let (a, b) = START_PLAN_PAIRS.get(row).copied().unwrap_or((0, 0));
+    put::<i32>(team, 0x120, (a + b * (7 - class)) / START_PLAN_ROUND * START_PLAN_ROUND);
+    put::<u16>(team, 0x1fc, START_1FC);
+    let (own, other, rate) = if level == 0 { (2_000_000, 500_000, 15_000) } else { (50_000, 50_000, 5_000) };
+    put::<i32>(team, 0x18c, own);
+    put::<i32>(team, 0x1a8, other);
+    put::<i32>(team, SPONSOR_RATE, rate);
+    for k in 0..3 {
+        put::<u8>(team, 0x5e0 + k, 0);
+    }
+    put::<i32>(team, 0x1b8, PLAN_1B8);
+    let band = match level {
+        0 if team.get::<u8>(CLUB_CLASS) < HIGH_CLASS => 1,
+        0 => 2,
+        1 => 1,
+        _ => 0,
+    };
+    put::<u8>(team, 0x1f8, band);
+    // A club sharing its stadium has neither sum (the clearing's close,
+    // `FUN_0063e793`).
+    if team.get::<i8>(SHARED_AT) >= 0 {
+        put::<i32>(team, 0x18c, 0);
+        put::<i32>(team, 0x1a8, 0);
+    }
+}
+
 /// The clearing of one club (`FUN_00672839`, reached through
 /// `FUN_0042b589`): the season fields to nought, the sales plan's rows
 /// all its first. Beside it `FUN_006720d8` stands the attendance plan
@@ -2219,7 +2336,9 @@ fn ticket_target(records: &Records, team: &Team, system: usize, capacity: i32) -
 /// its round lands on nought as well. Measured on the pair: Union's
 /// 374 204 gates in 17 home games give 22 012, and 22 000 stand in the
 /// new season, the divisor with them at 17.
-fn clear_club(team: &mut Team) {
+/// In the game's first season, with the club's cup system in `first`,
+/// the rows and the gates give way to [`first_season_plan`].
+fn clear_club(team: &mut Team, first: Option<usize>) {
     for block in BOOKED_BLOCKS {
         for k in 0..BOOKED_LEN / 4 {
             put::<u32>(team, block + k * 4, 0);
@@ -2231,6 +2350,10 @@ fn clear_club(team: &mut Team) {
     put::<u32>(team, CLEARED_498, 0);
     put::<u16>(team, FIFTY_AT, 50);
     team.put::<u32>(TEAM_9EC, 0);
+    if let Some(system) = first {
+        first_season_plan(team, system);
+        return;
+    }
     for &at in &PLAN_ROWS {
         let row = club::<i16>(team, at);
         for c in 1..5 {
@@ -3616,7 +3739,7 @@ mod tests {
         for c in 0..5 {
             put::<i16>(&mut t, PLAN_ROWS[0] + c * 2, 15 + c as i16);
         }
-        clear_club(&mut t);
+        clear_club(&mut t, None);
         assert_eq!(club::<i64>(&t, CASH), 4_430_000);
         assert_eq!(club::<i32>(&t, PRIZE_MONEY), 0);
         assert_eq!(club::<i32>(&t, BONUSES_PAID), 0);
@@ -4478,7 +4601,7 @@ mod tests {
             let tv_bytes = [0x5b0, 0x5b1].map(|at| club::<u8>(&theirs.teams[i], at));
             let found = (0..4000).any(|seed| {
                 let mut team = theirs.teams[i].clone();
-                sign_television(&mut team, system, &mut Random::new(seed));
+                sign_television(&mut team, system, true, &mut Random::new(seed));
                 [0x5b4, 0x1f4, 0x2fc].map(|at| club::<i32>(&team, at)) == tv
                     && [0x5b0, 0x5b1].map(|at| club::<u8>(&team, at)) == tv_bytes
             });
@@ -4493,7 +4616,7 @@ mod tests {
                 let found = (0..4000).any(|seed| {
                     let mut team = theirs.teams[i].clone();
                     put::<u8>(&mut team, 0x5a9, 0);
-                    sign_shirt(&mut team, system, &mut Random::new(seed));
+                    sign_shirt(&mut team, system, true, &mut Random::new(seed));
                     [0x5ac, 0x204, 0x30c].map(|at| club::<i32>(&team, at)) == shirt
                         && [0x5a8, 0x5a9].map(|at| club::<u8>(&team, at)) == shirt_bytes
                 });
@@ -4699,7 +4822,8 @@ mod tests {
     /// `FUN_00774a99`): every loan's end as the original's, and on both
     /// sides each club's youth classed by its own support — the bytes 3 to
     /// 8 of its stages 1, 2 or 3, the played bytes nought — and each
-    /// reserve team's other income its first team's +0x18c.
+    /// reserve team's other income its first team's +0x18c (Germany 85's
+    /// twice, as the walk's plan rest booked it already).
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn the_new_season_walks_the_played_clubs_as_the_original() {
@@ -4743,16 +4867,17 @@ mod tests {
                         if income == club::<i32>(t, OWN_STADIUM_MONEY) {
                             reserves += 1;
                         } else {
-                            // The original's Germany 85 pays its reserve 45
-                            // twice over, by a step not traced.
-                            assert_eq!((side, country, n), ("theirs", 14, 85), "{side} {country}/{n}'s reserve");
+                            // Germany 85 pays its reserve 45 twice over:
+                            // the walk's plan rest books it after 45 was
+                            // cleared, this walk again.
+                            assert_eq!((country, n), (14, 85), "{side} {country}/{n}'s reserve");
                         }
                     }
                 }
                 classed += 1;
             }
         }
-        assert!(classed > 200 && reserves == 9, "{loans} loans, {classed} clubs, {reserves} reserves");
+        assert!(classed > 200 && reserves == 8, "{loans} loans, {classed} clubs, {reserves} reserves");
     }
 }
 
@@ -4921,5 +5046,55 @@ mod new_game_bookings {
         }
         assert_eq!((kept, planned_clubs), (288, 71));
     }
+
+    /// A new game's first season planned as the original's, whole club by
+    /// whole club (`FUN_00672839`'s first-season branch through
+    /// `FUN_0042b589` and `FUN_00673566`, the oracle's first-turn dump):
+    /// before the walk a new game's clubs hold no shirt contract and
+    /// nought at +0x5c4, which the walk sets. After it every one of the
+    /// 108 clubs of the countries played stands as the original's —
+    /// the season tickets' plan, the start's prices, the first league's
+    /// sums, the offers by the first season's expected crowd, the
+    /// perimeter advertising by the plan, a club's stadium sum with its
+    /// reserve — but for two things the dump holds from later in the
+    /// calculation: each reserve's +0x2c4 its club's +0x294 once more
+    /// ([`walk_played_clubs`], `FUN_00775066`), and eleven clubs' squad
+    /// sums (+0x17c the salaries, +0x180 the expected bonuses, +0x194
+    /// the insurance), whose squads the dump has changed.
+    #[test]
+    #[ignore = "reads the oracle's dumps from $ANSTOSS3_ORACLE"]
+    fn a_new_game_plans_its_first_season_as_the_original() {
+        let (Some(theirs), Some(mut ours)) = (first_turn(), first_turn()) else { return };
+        for t in ours.teams.iter_mut() {
+            put::<u8>(t, 0x5a9, 0);
+            put::<u16>(t, 0x5c4, 0);
+        }
+        let mut random = Random::from_state(1_390_654_199, 816_249_522);
+        clear_bookings(&mut ours, &mut random);
+        assert_eq!(random, Random::from_state(283_834_103, 390_448_628));
+        let squad_sums = [0x17c, 0x180, 0x194];
+        let (mut played, mut reserves, mut squads) = (0, 0, 0);
+        for (i, b) in theirs.teams.iter().enumerate() {
+            let country = b.country();
+            if country == 0 || !ours.globals.played(i16::from(country)) || ours.countries.kind(usize::from(country)) == KEPT_KIND {
+                continue;
+            }
+            played += 1;
+            let mut a = ours.teams[i].clone();
+            if let Ok(l) = u16::try_from(b.linked()[0]) {
+                add(&mut a, OTHER_INCOME, club::<i32>(theirs.team(u16::from(country), l).unwrap(), 0x294));
+                reserves += 1;
+            }
+            if squad_sums.iter().any(|&at| club::<i32>(&a, at) != club::<i32>(b, at)) {
+                for at in squad_sums {
+                    put::<i32>(&mut a, at, club::<i32>(b, at));
+                }
+                squads += 1;
+            }
+            assert!(a.bytes() == b.bytes(), "club {i}: {:x?}", (0..a.bytes().len()).filter(|&k| a.bytes()[k] != b.bytes()[k]).map(|k| k + 0x20).collect::<Vec<_>>());
+        }
+        assert_eq!((played, reserves, squads), (108, 5, 11));
+    }
 }
+
 
