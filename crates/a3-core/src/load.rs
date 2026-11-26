@@ -212,11 +212,13 @@ pub(crate) fn club_state(records: &Records, team: &Team, data: &Data) -> ClubSta
 /// copy of its human clubs beside the records: the day's round
 /// (`FUN_006504b6` → `FUN_007845aa`) moves the players' freshness and
 /// condition there, the training and its events their condition, morale
-/// and injuries, the sales the season tickets (team +0x710), and every
-/// absence is a date the screens count the days to from the date the
-/// day just stepped. So each player the club follows by id stands again
-/// as a load reads him, and its tickets as the team has them; the
-/// line-up and the plans the screens set stay.
+/// and injuries, the sales the season tickets (team +0x710), the turn
+/// before a match the marking its tactics lay
+/// ([`crate::marking::lay_by_tactics`]), and every absence is a date the
+/// screens count the days to from the date the day just stepped. So each
+/// player the club follows by id stands again as a load reads him, its
+/// tickets and marking as the team has them; the line-up and the other
+/// plans the screens set stay.
 pub fn follow(records: &Records, data: &Data, (slot, index): (usize, usize), club: &mut ClubState) {
     let medical = &data.rules.medical;
     for (p, kept) in club.status.iter_mut().enumerate() {
@@ -233,6 +235,7 @@ pub fn follow(records: &Records, data: &Data, (slot, index): (usize, usize), clu
         .and_then(|(country, number)| records.team(country.nation, number));
     if let Some(team) = team {
         club.tickets = team.tickets().into();
+        club.marking = Marking::of(team);
     }
 }
 

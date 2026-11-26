@@ -904,8 +904,11 @@ pub fn crowd_lean(home: i32, away: i32) -> i16 {
 /// the national lists; and a human side, before day 42 unless the start
 /// option `DAT_00b5d152` is 5 or 12 (`FUN_006ef262`), is lined up the
 /// same way without his turn (`FUN_0042a7da`), else his turn opens
-/// (events 0xb7, 0xc0) — the replica stands his saved eleven. The
-/// co-trainer draws nothing.
+/// (events 0xb7, 0xc0) — the replica stands his saved eleven, and his
+/// club's turn (`FUN_00652a86`) ends on the tactics' marking against the
+/// opponent's eleven as this left it
+/// ([`crate::marking::lay_by_tactics`], `FUN_006971c7`). The co-trainer
+/// draws nothing.
 pub fn line_up_row(row: &[Match], records: &mut Records, data: &crate::data::Data) {
     for m in row {
         for which in 0..2 {
@@ -914,6 +917,18 @@ pub fn line_up_row(row: &[Match], records: &mut Records, data: &crate::data::Dat
                 continue;
             }
             crate::autolineup::line_up_computer(records, data, country, number);
+        }
+    }
+    if !crate::prematch::live(records, usize::from(records.globals.day())) {
+        return;
+    }
+    for m in row {
+        for which in 0..2 {
+            let (own, theirs) = ((m.ids[which * 2], m.ids[which * 2 + 1]), (m.ids[2 - which * 2], m.ids[3 - which * 2]));
+            if national_side(own.1) || records.team(own.0, own.1).is_none_or(|t| t.human() == 0) {
+                continue;
+            }
+            crate::marking::lay_by_tactics(records, &data.rules.pitch, own, theirs);
         }
     }
 }
@@ -8394,8 +8409,9 @@ mod tests {
     /// match, which the watched walk plays through the national path
     /// (`FUN_006f562b`'s `FUN_006f529d`, 0x6f5308, then the duel), is
     /// counted as far as the agreed throws reach into it: its minutes
-    /// stay the original's on five of six days, day 118 parting at the
-    /// duel's spare defenders.
+    /// stay the original's on all six days — day 118's duel places the
+    /// two defenders the human's turn sent onto the strikers by his
+    /// tactics' marking (`FUN_006971c7`), and spares only the rest.
     /// Day 129 walks past its half: the computer coaches' break
     /// (`FUN_0064ab9b`) lays the tiers its second half reads, and the
     /// parts the break lays anew (`FUN_006f6c20`) part where the
@@ -8542,7 +8558,7 @@ mod tests {
         assert!(entered >= 4, "only {entered} days reach the marked match's minutes");
         assert!(picks >= 180, "only {picks} scorer and assist draws as the original's");
         assert!(parted_at_pick <= 2, "the scorer's and the assist's weights");
-        assert!(kept >= 5, "only {kept} of {entered} marked matches' minutes as the original's");
+        assert!(kept >= 6, "only {kept} of {entered} marked matches' minutes as the original's");
         assert!(coached >= 1, "only {coached} coaches' throws reached");
         assert_eq!(parted_at_coach, 0, "the coaches' substitutions");
     }
