@@ -12530,6 +12530,117 @@ mod tests {
         let _ = runner.settle();
         let _ = std::fs::remove_dir_all(&root);
     }
+    /// Behind the preparation's OK the summary of the calculation opens
+    /// (dialog 421, `CSaisonvorbereitungAuswirkungen`): its lines name
+    /// the sponsor with its Grundbetrag, the outfitter and the fan
+    /// articles as the contracts stand for the new season, the
+    /// co-trainer and the goalkeeping trainer as the staff stands, and
+    /// the captain as the first name of his list still in the squad;
+    /// the youth trainer's line stays empty. Its OK opens the
+    /// overviews.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_season_plan_is_summed_up_behind_the_preparation() {
+        use a3_core::duties::Duty;
+        use a3_core::finances::CLUB_TO_TEAM;
+        use crate::screens::playerinfo::money;
+        use crate::screens::season_start::{OVERVIEWS, PREPARATION, SUMMARY};
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        let root = patched(&dir, "A", "season-summary", |records| {
+            records.globals.set_day(320);
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let then = format!(
+            "on 384 press 4741\non 2 wait\non 381 wait\non 379 ok\non 314 ok\non 356 press 4542\n\
+             now click bar 9\nuntil dialog 417\nnow click bar 18\n\
+             until dialog 417\nnow press 1\nuntil dialog {PREPARATION}\nnow press 1\n\
+             until dialog {SUMMARY}"
+        );
+        let Some(runner) = on_save(&game, "season-summary", &then) else {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        };
+        let state = runner.host.state();
+        let season = state.season.as_ref().unwrap();
+        let records = state.records.as_ref().unwrap();
+        let (slot, number) = season.manager().unwrap().club.unwrap();
+        let nation = game.world.country(slot).unwrap().nation;
+        let team = records.team(nation, u16::try_from(number).unwrap()).unwrap();
+        let club = |offset: usize| offset + CLUB_TO_TEAM;
+        let view = runner.host.view();
+        assert_eq!(view.id, SUMMARY);
+        let dialog = &game.dialogs[&SUMMARY];
+        let line = |id: u16| view.text(control(dialog, id).unwrap()).to_owned();
+        // The three contract lines keep the file's template, name and
+        // sum sprintfed into its two gaps.
+        let contract = |id: u16, name: String, sum: i32| {
+            let text = dialog.controls[control(dialog, id).unwrap()].text.clone();
+            text.replacen("%s", &name, 1).replacen("%s", &money(&game, i64::from(sum)), 1)
+        };
+        let sponsor = records.sponsor_name(team.get::<i16>(club(0x4ea))).unwrap_or_default();
+        assert_eq!(line(5817), contract(5817, sponsor, team.get::<i32>(club(0x510))));
+        if team.get::<u8>(club(0x5b1)) > 0 {
+            let outfitter = records.outfitter_name(i16::from(team.get::<u8>(club(0x5b0)))).unwrap_or_default();
+            assert_eq!(line(5818), contract(5818, outfitter, team.get::<i32>(club(0x5b4))));
+        } else {
+            assert_eq!(line(5818), game.text(4279));
+        }
+        let agency = team.get::<u8>(club(0x5a8));
+        if team.get::<u8>(club(0x5a9)) > 0 {
+            let name = matches!(agency, 1..=10)
+                .then(|| game.text(1626 + u16::from(agency)).to_owned())
+                .unwrap_or_default();
+            assert_eq!(line(5819), contract(5819, name, team.get::<i32>(club(0x5ac))));
+        } else {
+            assert_eq!(line(5819), game.text(4218));
+        }
+        // The staff, and the empty youth trainer's line.
+        let co = team.co_trainer();
+        assert_eq!(
+            line(5820),
+            if co == 0 { game.text(4223).to_owned() }
+            else { game.text(4222).replacen("%s", &records.person_name(co as u16), 1) },
+        );
+        assert_eq!(line(5821), "");
+        let keeper = team.second_coach();
+        assert_eq!(
+            line(5822),
+            if keeper == 0 {
+                game.text(4226).to_owned()
+            } else {
+                let block = records.block(&format!("0xbe17f8[{keeper}]")).unwrap();
+                let index = |k: usize| u16::from_le_bytes(block[k..k + 2].try_into().unwrap());
+                let who = match (index(0), index(2)) {
+                    (0, 0) => String::new(),
+                    (0, one) | (one, 0) => records.name(one).to_owned(),
+                    (first, last) => format!("{} {}", records.name(first), records.name(last)),
+                };
+                game.text(4225).replacen("%s", &who, 1)
+            },
+        );
+        // The captain, elected by the team as the preparation's OK has
+        // it do: the list's first name still in the squad.
+        let extra = &records.extras[usize::from(team.human()) - 1];
+        let squad = team.players();
+        let captain = extra.duty_lists()[Duty::Captain.stored()]
+            .iter()
+            .copied()
+            .find(|&id| squad.contains(&id));
+        assert_eq!(
+            line(5823),
+            captain.map_or_else(String::new, |id| game
+                .text(4219)
+                .replacen("%s", &records.known_as(id).unwrap_or_default(), 1)),
+        );
+        // Its OK closes the summary and the cycle asks the overviews.
+        let further = format!("{then}\nnow press 1\nuntil dialog {OVERVIEWS}");
+        let Some(mut runner) = on_save(&game, "season-summary", &further) else { return };
+        let log = runner.log.join("\n");
+        assert_eq!(runner.host.view().id, OVERVIEWS, "{log}");
+        let _ = runner.settle();
+        let _ = std::fs::remove_dir_all(&root);
+    }
     /// An even year's turn offers a human standing 9 with the season's
     /// points past 400 national teams (`FUN_006b9c81`): past A's
     /// statement into season 2, 2026, dialog 356 lists the nations, the

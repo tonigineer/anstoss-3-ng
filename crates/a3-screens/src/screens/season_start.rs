@@ -2,8 +2,10 @@
 //! human club's manager gets (`FUN_00671c60`, run by
 //! `CMyStartDialog::FUN_00671d57`) — the negotiations he leads himself
 //! (dialog 422, `CSaisonstartVerhandlungen`), the European television's
-//! talks behind them (dialog 475, `CDiVerhandlungenUefa`) and the season's
-//! preparation (dialog 419, `CVorbereitung`) — and the event 0x130 behind them
+//! talks behind them (dialog 475, `CDiVerhandlungenUefa`), the season's
+//! preparation (dialog 419, `CVorbereitung`) and the summary of the
+//! calculation behind its OK (dialog 421,
+//! `CSaisonvorbereitungAuswirkungen`) — and the event 0x130 behind them
 //! (`FUN_0062def0`, run by `CMyStartDialog::FUN_0062de93`): the overviews
 //! of the season's start (dialog 420, `CSaisonstartAuslosungen`).
 //!
@@ -18,12 +20,19 @@
 //! ([`a3_core::settlement::tv_bargain`]), "Unterschreiben" signs it and
 //! ends the talks. The preparation's figures and choices and the
 //! overviews are not built, so the value fields the original fills stay
-//! empty and every other control is inert.
+//! empty and every other control is inert. The summary names the seven
+//! lines the original fills: its sponsor with the Grundbetrag, the
+//! outfitter, the fan article agency, the co-trainer, the goalkeeping
+//! trainer and the captain, each as the contract or hire standing for
+//! the new season says, and says so when one of them is not there; the
+//! youth trainer's line the original always leaves empty.
 
 use std::collections::HashMap;
 
 use a3_core::cycle::dialogs;
-use a3_core::finances::season_talks;
+use a3_core::duties::Duty;
+use a3_core::finances::{CLUB_TO_TEAM, season_talks};
+use a3_core::records::Records;
 use a3_core::settlement::{TV_PATIENCE, TvBid, sign_tv_bid, tv_bargain, tv_bids, tv_terms};
 use a3_files::rch::Dialog;
 
@@ -88,18 +97,57 @@ const EURO_TV_BOX: u16 = 0x179c;
 /// reckoned profit and its credit limit.
 const PREPARATION_VALUES: [u16; 12] = [5120, 5121, 5111, 5106, 5107, 5108, 5109, 5816, 5815, 5048, 5049, 5050];
 
+pub const SUMMARY: u16 = dialogs::SEASON_SUMMARY;
+/// The summary's lines (`CSaisonvorbereitungAuswirkungen::FUN_0053b73f`):
+/// sponsor, outfitter and fan article agency with their sums, the
+/// co-trainer, the goalkeeping trainer and the captain.
+const SUMMARY_SPONSOR: u16 = 5817;
+const SUMMARY_OUTFITTER: u16 = 5818;
+const SUMMARY_FANS: u16 = 5819;
+const SUMMARY_CO: u16 = 5820;
+const SUMMARY_YOUTH: u16 = 5821;
+const SUMMARY_KEEPER: u16 = 5822;
+const SUMMARY_CAPTAIN: u16 = 5823;
+/// The lines the fill replaces whole; the three contract lines keep
+/// their file text, which the original sprintfs with name and sum. The
+/// youth trainer's line the original always clears (`DAT_008eefbc`).
+const SUMMARY_SAMPLES: [u16; 4] = [SUMMARY_CO, SUMMARY_YOUTH, SUMMARY_KEEPER, SUMMARY_CAPTAIN];
+/// The words of the lines, and of the trainers and the captain as they
+/// stand; a trainer hired by the preparation and a captain elected by
+/// the team speak from texts 4221, 4224 and 4219, which come with the
+/// preparation's OK. The ten agencies' names are texts 1627..1636
+/// (`FUN_00732d1c`'s table `0x8a8ac8`).
+const NO_OUTFITTER: u16 = 4279;
+const NO_AGENCY: u16 = 4218;
+const CO_WORKING: u16 = 4222;
+const NO_CO: u16 = 4223;
+const KEEPER_WORKING: u16 = 4225;
+const NO_KEEPER: u16 = 4226;
+/// The team elected its captain itself, as the preparation's OK has it
+/// do whenever its election box went unused (`FUN_005c8c22` sets the
+/// flag `FUN_0053b73f` reads for 4219).
+const CAPTAIN_ELECTED: u16 = 4219;
+const AGENCY_NAMES: u16 = 1627;
+const AGENCIES: u8 = 10;
+/// The goalkeeping trainers' persons, one block each (`FUN_00631a0e`,
+/// ids 1 to 100).
+const KEEPER_POOL: u32 = 0xbe17f8;
+
 /// The sample figures go, and the labels the original completes with a
 /// name or a sum keep their words without the gap; the European
-/// television's talks get their caption.
+/// television's talks get their caption. The summary's three contract
+/// lines keep their file text with its gaps — the original sprintfs
+/// that very text with name and sum.
 pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
     if let Some(dialog) = dialogs.get_mut(&EURO_TV) {
         dialog.controls.insert(0, super::caption(dialog.frame, CAPTION_ID, dialog.title.clone()));
     }
-    for id in [TALKS, PREPARATION, OVERVIEWS, EURO_TV] {
+    for id in [TALKS, PREPARATION, SUMMARY, OVERVIEWS, EURO_TV] {
         let Some(dialog) = dialogs.get_mut(&id) else { continue };
         for c in &mut dialog.controls {
             let samples: &[u16] = match id {
                 PREPARATION => &PREPARATION_VALUES,
+                SUMMARY => &SUMMARY_SAMPLES,
                 EURO_TV => &EURO_TV_OFFERS,
                 _ => &[],
             };
@@ -107,7 +155,7 @@ pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
                 c.text.clear();
             } else if c.id == Some(EURO_TV_BOX) {
                 c.text = c.text.replace("%s", "");
-            } else if c.id.is_some() && c.text.contains("%s") {
+            } else if id != SUMMARY && c.id.is_some() && c.text.contains("%s") {
                 c.text = c.text.replace(" %s", "").replace("%s", "");
             }
         }
@@ -135,7 +183,7 @@ enum Pending {
 
 impl Screen for SeasonStart {
     fn ids(&self) -> &[u16] {
-        &[TALKS, PREPARATION, OVERVIEWS, EURO_TV]
+        &[TALKS, PREPARATION, SUMMARY, OVERVIEWS, EURO_TV]
     }
 
     fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
@@ -151,6 +199,11 @@ impl Screen for SeasonStart {
                 .map_or_else(String::new, |c| c.name.clone());
             set(view, dialog, CAPTION_ID, format!("{} {who} ({club})", dialog.title));
             self.open_tv_talks(cx, view);
+        }
+        // The summary reads the contracts and hires standing for the
+        // new season.
+        if view.id == SUMMARY {
+            self.open_summary(cx, view);
         }
         // Only the negotiations hold the boxes.
         let talks = control(dialog, TALK_BOXES[0])
@@ -271,6 +324,89 @@ impl SeasonStart {
         Outcome::Stay
     }
 
+    /// The summary's opening (`CSaisonvorbereitungAuswirkungen::FUN_0053b73f`):
+    /// the three contract lines sprintfed with their partner and sum as
+    /// the club's contracts for the new season stand, then the co-trainer
+    /// and the goalkeeping trainer as the club's staff stands, the youth
+    /// trainer's line left empty as the original's empty string leaves it
+    /// (`SetText(&DAT_008eefbc)`), and the captain as the first name of
+    /// his list that is still in the squad.
+    fn open_summary(&self, cx: &Cx, view: &mut View) {
+        let (Some(team), Some(records)) = (own_team(cx), cx.state.records.as_ref()) else { return };
+        let club = |offset: usize| offset + CLUB_TO_TEAM;
+        let money = |v: i32| super::playerinfo::money(cx.game, i64::from(v));
+        let contract = |view: &mut View, id: u16, name: String, sum: i32| {
+            if let Some(c) = control(cx.dialog, id) {
+                let line = view.text(c).to_owned();
+                set(view, cx.dialog, id, line.replacen("%s", &name, 1).replacen("%s", &money(sum), 1));
+            }
+        };
+        contract(
+            view,
+            SUMMARY_SPONSOR,
+            records.sponsor_name(team.get::<i16>(club(0x4ea))).unwrap_or_default(),
+            team.get::<i32>(club(0x510)),
+        );
+        if team.get::<u8>(club(0x5b1)) > 0 {
+            contract(
+                view,
+                SUMMARY_OUTFITTER,
+                records.outfitter_name(i16::from(team.get::<u8>(club(0x5b0)))).unwrap_or_default(),
+                team.get::<i32>(club(0x5b4)),
+            );
+        } else {
+            set(view, cx.dialog, SUMMARY_OUTFITTER, cx.game.text(NO_OUTFITTER).to_owned());
+        }
+        let agency = team.get::<u8>(club(0x5a8));
+        if team.get::<u8>(club(0x5a9)) > 0 {
+            let name = matches!(agency, 1..=AGENCIES)
+                .then(|| cx.game.text(AGENCY_NAMES + u16::from(agency) - 1).to_owned())
+                .unwrap_or_default();
+            contract(view, SUMMARY_FANS, name, team.get::<i32>(club(0x5ac)));
+        } else {
+            set(view, cx.dialog, SUMMARY_FANS, cx.game.text(NO_AGENCY).to_owned());
+        }
+        let co = team.co_trainer();
+        set(
+            view,
+            cx.dialog,
+            SUMMARY_CO,
+            if co == 0 {
+                cx.game.text(NO_CO).to_owned()
+            } else {
+                cx.game.text(CO_WORKING).replacen("%s", &records.person_name(co as u16), 1)
+            },
+        );
+        set(view, cx.dialog, SUMMARY_YOUTH, String::new());
+        let keeper = team.second_coach();
+        set(
+            view,
+            cx.dialog,
+            SUMMARY_KEEPER,
+            if keeper == 0 {
+                cx.game.text(NO_KEEPER).to_owned()
+            } else {
+                cx.game.text(KEEPER_WORKING).replacen("%s", &keeper_name(records, keeper), 1)
+            },
+        );
+        let squad = team.players();
+        let captain = usize::from(team.human())
+            .checked_sub(1)
+            .and_then(|slot| records.extras.get(slot))
+            .and_then(|extra| {
+                let lists = extra.duty_lists();
+                lists[Duty::Captain.stored()].iter().copied().find(|&id| squad.contains(&id))
+            });
+        set(
+            view,
+            cx.dialog,
+            SUMMARY_CAPTAIN,
+            captain.map_or_else(String::new, |id| {
+                cx.game.text(CAPTAIN_ELECTED).replacen("%s", &records.known_as(id).unwrap_or_default(), 1)
+            }),
+        );
+    }
+
     /// A station's face and offer as its bid stands (`FUN_005b9db0`).
     fn show_bid(&self, cx: &Cx, view: &mut View, k: usize) {
         let bid = &self.bids[k];
@@ -305,4 +441,19 @@ fn face(dialog: &Dialog, view: &mut View, k: usize, strain: i32) {
     let path = format!("morph/{}{:02}.jpg", MORPH_FACES[k], frame + 1);
     let picture = Picture { source: PictureSource::Archive(path), part: None, black_clear: false };
     view.controls[c].state = ControlState::Bitmap(BitmapState { picture: Some(picture), ..BitmapState::default() });
+}
+
+/// A goalkeeping trainer's names: one of the hundred persons in the
+/// `0xbe17f8` blocks, whose two name indices stand at the head of his
+/// record (`FUN_00631a0e`, `FUN_00408c62`).
+fn keeper_name(records: &Records, id: i16) -> String {
+    let Some(block) = records.block(&format!("{KEEPER_POOL:#x}[{id}]")) else {
+        return String::new();
+    };
+    let index = |k: usize| block.get(k..k + 2).map_or(0, |b| u16::from_le_bytes(b.try_into().unwrap()));
+    match (index(0), index(2)) {
+        (0, 0) => String::new(),
+        (0, one) | (one, 0) => records.name(one).to_owned(),
+        (first, last) => format!("{} {}", records.name(first), records.name(last)),
+    }
 }

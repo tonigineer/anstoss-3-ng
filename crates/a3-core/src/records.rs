@@ -2066,6 +2066,14 @@ impl Records {
         Some(text(self.block("0xbdee80")?.get(k * LEN..)?, LEN))
     }
 
+    /// An outfitter's name, by its number from 1 (`FUN_00732da7`; ten
+    /// names every 0x16 bytes at `0xbdeda0`, the save block `0xbded80`).
+    pub fn outfitter_name(&self, number: i16) -> Option<String> {
+        const LEN: usize = 0x16;
+        let k = usize::try_from(number).ok()?.checked_sub(1)?;
+        Some(text(self.block("0xbded80")?.get(k * LEN..)?, LEN))
+    }
+
     /// The season records the personal pages show (block `0x1ba9f38`;
     /// ERFOLGE.md §A.4). `FUN_006d6264` inserts them sorted at a season's
     /// end and a new game zeroes the block, so only entries with points

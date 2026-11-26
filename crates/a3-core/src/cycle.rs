@@ -282,6 +282,9 @@ pub mod dialogs {
     pub const EURO_TV_TALKS: u16 = 475;
     /// The season's preparation (`CVorbereitung`).
     pub const SEASON_PREPARATION: u16 = 419;
+    /// The season plan's summary behind the preparation's OK
+    /// (`CSaisonvorbereitungAuswirkungen`).
+    pub const SEASON_SUMMARY: u16 = 421;
     /// The overviews of the season's start (`CSaisonstartAuslosungen`).
     pub const SEASON_OVERVIEWS: u16 = 420;
 }
@@ -1985,7 +1988,9 @@ impl Cycle {
         // the computer (`FUN_006741be`), the European TV talks behind
         // them where he keeps those and his club is in Europe
         // (`CDiVerhandlungenUefa`, dialog 475) — and the season's
-        // preparation (dialog 419), unless it is the first season and the
+        // preparation (dialog 419), behind whose OK the summary of the
+        // calculation (dialog 421, `CSaisonvorbereitungAuswirkungen`),
+        // unless it is the first season and the
         // option at `DAT_00b5d19a` leaves it to the computer
         // (`FUN_0042b589`, `FUN_00409d99`). Under the same condition the
         // overviews of the season's start follow once (event 0x130,
@@ -2017,6 +2022,9 @@ impl Cycle {
             }
             if !quick {
                 self.ask(Request::new(SEASON_PREPARATION))?;
+                // Its OK's last step opens the summary of the calculation
+                // (`CVorbereitung::FUN_005c8c22`, dialog 421).
+                self.ask(Request::new(SEASON_SUMMARY))?;
             }
             // The plan's rest over what they set (`FUN_00673566`).
             self.plan_human_season(manager, true);
