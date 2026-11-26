@@ -829,8 +829,8 @@ impl Cycle {
         // `CDiLoad`); a game calculated from its files has none.
         season.week_hold = false;
         // The first season's offers, which the original's calculation
-        // builds along with the season (`new-game-exact-start-calc-offers`
-        // has its taking); the replica's stand-in until then.
+        // makes along with the season (`FUN_00754c95`); the signing below
+        // takes the club as it does (`FUN_00751141`).
         crate::jobs::offer_jobs(&mut season, &self.data.world, &self.data.rules);
         {
             let mut state = self.state();
@@ -946,35 +946,22 @@ impl Cycle {
         });
     }
 
-    /// The current manager signs the offer on `tab` as it stands.
-    fn sign(&self, tab: usize) {
-        let data = &self.data;
+    /// The current manager signs the offer on `tab` as it stands. A game
+    /// held in records takes the club as the original's does
+    /// ([`crate::accept::sign`]); the map's `srand(time(0))` takes a seed
+    /// as a new game's generator does.
+    fn sign(&mut self, tab: usize) {
         let club = self.season(|s| s.managers[s.current].offers.get(tab).map(|o| o.club));
-        if let Some(club) = club.flatten() {
-            let mut guard = self.state();
-            let state = &mut *guard;
-            let Some(s) = state.season.as_mut() else { return };
-            let current = s.current;
+        let Some(club) = club.flatten() else { return };
+        let seed = (self.seed)() as u32;
+        let data = &self.data;
+        let mut guard = self.state();
+        let state = &mut *guard;
+        let Some(s) = state.season.as_mut() else { return };
+        let current = s.current;
+        let held = state.records.as_mut().is_some_and(|records| crate::accept::sign(s, records, data, current, club, seed));
+        if !held {
             s.take_club(&data.world, &data.rules, current, club);
-            // A game loaded from its records: the manager's record names
-            // the club he is under contract with, and the club is followed
-            // as the records hold it.
-            if let Some(records) = state.records.as_mut()
-                && let Some(slot) = records.human_slot(current)
-                && let Some(nation) = data.world.country(club.0).map(|c| c.nation)
-            {
-                let manager = &mut records.managers[slot];
-                manager.set_status(load::HIRED);
-                manager.set_country(nation);
-                manager.set_team(club.1 as u16);
-                if let Some(team) = records.team_mut(nation, club.1 as u16) {
-                    let [_, second] = team.humans();
-                    team.set_humans([slot as u8 + 1, second]);
-                }
-                if let Some(followed) = load::club(records, data, club) {
-                    s.clubs.insert(club, followed);
-                }
-            }
         }
     }
 

@@ -77,6 +77,44 @@ pub fn take(records: &mut Records, data: &crate::data::Data, slot: usize, random
     Taken { confidence, second }
 }
 
+/// A manager of a game held in records signs with `club`
+/// (`FUN_00751141`): his record names the club, the club's record him,
+/// the taking draws ([`take`]), the club's grounds are laid out new
+/// unless kept ([`crate::grounds::generate::new_grounds`], the map's
+/// `rand()` seeded `seed`) and the season follows the club as the records
+/// hold it. False when the manager or the club is not in the records.
+pub fn sign(
+    season: &mut crate::season::Season,
+    records: &mut Records,
+    data: &crate::data::Data,
+    manager: usize,
+    club: (usize, usize),
+    seed: u32,
+) -> bool {
+    let (Some(slot), Some(nation)) = (records.human_slot(manager), data.world.country(club.0).map(|c| c.nation)) else {
+        return false;
+    };
+    let number = club.1 as u16;
+    let record = &mut records.managers[slot];
+    record.set_status(crate::load::HIRED);
+    record.set_country(nation);
+    record.set_team(number);
+    if let Some(team) = records.team_mut(nation, number) {
+        let [_, second] = team.humans();
+        team.set_humans([slot as u8 + 1, second]);
+    }
+    take(records, data, slot, &mut season.random);
+    if let Err(err) = crate::grounds::generate::new_grounds(records, &data.dir, (nation, number), seed, &mut season.random) {
+        tracing::warn!("new grounds: {err}");
+    }
+    let confidence = records.managers[slot].shown_confidence();
+    season.take_held_club(manager, club, confidence);
+    if let Some(followed) = crate::load::club(records, data, club) {
+        season.clubs.insert(club, followed);
+    }
+    true
+}
+
 fn word(records: &Records, id: i16, at: usize) -> i16 {
     records.player(id as u16).map_or(0, |p| p.get::<i16>(at))
 }
@@ -478,5 +516,78 @@ mod tests {
         assert_eq!((ours.len(), off), (theirs.len(), None), "the first draw off: {off:?}\nours {ours:?}\ntheirs {theirs:?}");
         assert_eq!(random, end);
         assert_eq!(taken.second, 50 + 9);
+    }
+
+    /// The new game's whole window of job offers: from the generator as
+    /// it stood before `FUN_00754c95` (trace index 770224 of
+    /// `runs/new-game`), the offers to the clubless manager, his signing
+    /// with the club he took — the taking and the new grounds, laid out
+    /// from the stadium's bits and the club's class as the trace's — draw
+    /// as the original's up to index 775208. The dump is the first turn's:
+    /// the manager is made clubless again, the bookings and the club's
+    /// kept grounds let go.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's trace and dumps from $ANSTOSS3_ORACLE"]
+    fn a_new_games_job_offers_and_signing_draw_the_originals() {
+        let (Some(game), Some(oracle)) = (std::env::var_os("ANSTOSS3_DIR"), std::env::var_os("ANSTOSS3_ORACLE")) else {
+            eprintln!("no oracle trace of a new game among the saves: ANSTOSS3_DIR or ANSTOSS3_ORACLE is not set");
+            return;
+        };
+        let runs = std::path::Path::new(&oracle).join("runs/new-game");
+        let (Ok(trace), Ok(dump)) = (std::fs::read(runs.join("draws.bin")), a3_files::an3::Save::read(&runs.join("first-turn.an3"))) else {
+            eprintln!("no oracle trace of a new game among the saves");
+            return;
+        };
+        let data = crate::data::Data::load(std::path::Path::new(&game)).unwrap();
+        let mut records = Records::from_save(dump).unwrap();
+        let at = |r: &[u8], i: usize| u32::from_le_bytes(r[i..i + 4].try_into().unwrap());
+        let theirs: Vec<(u32, u32)> = trace
+            .chunks_exact(48)
+            .skip(770_224)
+            .take(775_208 - 770_224)
+            .filter(|r| r[12] == 0 && at(r, 4) >= 2)
+            .map(|r| (at(r, 4), at(r, 8)))
+            .collect();
+        let slot = (0..crate::records::MANAGERS).find(|&m| records.managers[m].country() != 0).expect("the manager who signed");
+        let (nation, number) = (records.managers[slot].country(), records.managers[slot].team());
+        let place = crate::grounds::generate::Surroundings::of(&records, nation as u8, number).unwrap();
+        assert_eq!(
+            place,
+            crate::grounds::generate::Surroundings {
+                big_stadium: true,
+                site: 1,
+                town: 1,
+                city_left: true,
+                motorway: true,
+                tower: true,
+                ..Default::default()
+            }
+        );
+        if let Some(bookings) = records.block_mut("0x1bab640") {
+            bookings.fill(0);
+        }
+        if let Some(keys) = records.block_mut("0x8ef338") {
+            keys.fill(0);
+        }
+        let team = records.team_mut(nation, number).unwrap();
+        let [_, second] = team.humans();
+        team.set_humans([0, second]);
+        let manager = &mut records.managers[slot];
+        manager.set_status(0);
+        manager.set_country(0);
+        manager.set_team(0);
+        let mut season = crate::load::season(&records, &data, Random::from_state(2_063_601_799, 1_799_675_265));
+        let m = (0..season.managers.len()).find(|&m| records.human_slot(m) == Some(slot)).expect("the clubless manager");
+        crate::random::record(true);
+        crate::jobs::offer_jobs(&mut season, &data.world, &data.rules);
+        let club = season.managers[m].offers.iter().map(|o| o.club).find(|c| data.world.country(c.0).is_some_and(|c| c.nation == nation) && c.1 == usize::from(number));
+        let signed = club.is_some_and(|club| sign(&mut season, &mut records, &data, m, club, 1));
+        let ours: Vec<(u32, u32)> = crate::random::recorded().iter().map(|d| (d.range, d.result)).collect();
+        crate::random::record(false);
+        let off = ours.iter().zip(&theirs).position(|(a, b)| a != b);
+        assert!(signed, "the club {nation}/{number} among the offers {:?}, {} draws, off {off:?}", season.managers[m].offers.iter().map(|o| o.club).collect::<Vec<_>>(), ours.len());
+        assert_eq!((ours.len(), off), (theirs.len(), None), "the first draw off: {off:?}\nours {:?}\ntheirs {:?}", off.map(|o| &ours[o.saturating_sub(3)..(o + 3).min(ours.len())]), off.map(|o| &theirs[o.saturating_sub(3)..(o + 3).min(theirs.len())]));
+        assert_eq!(season.random, Random::from_state(2_847_276, 1_767_428_961));
+        assert_eq!(season.managers[m].club, club);
     }
 }

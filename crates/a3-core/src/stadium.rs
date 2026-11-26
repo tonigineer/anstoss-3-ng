@@ -122,6 +122,11 @@ impl Sub {
         a3_files::sav::cp1252(&bytes[..end])
     }
 
+    /// The comfort and surroundings bits (+0x64).
+    pub fn bits(&self) -> u16 {
+        self.u16_(COMFORT)
+    }
+
     /// 0 none, 1 a stadium, more a dream stadium.
     pub fn kind(&self) -> i16 {
         self.u16_(KIND) as i16

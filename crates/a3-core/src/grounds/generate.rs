@@ -15,6 +15,7 @@ use a3_files::map_template::{self, Line};
 
 use super::TYPES;
 use crate::random::Random;
+use crate::records::Records;
 
 /// The C runtime's `rand()` (MSVC: `seed * 214013 + 2531011`, bits 16 to
 /// 30), which the generator picks its templates with after
@@ -61,6 +62,88 @@ pub struct Surroundings {
     pub motorway: bool,
     /// param_10: the tower above.
     pub tower: bool,
+}
+
+/// The town's surroundings among the bits of the stadium's +0x64: the
+/// city near (which side by the club's number), a castle, a fortress,
+/// mountains below, the motorway right and the tower above, both of 0x10.
+const CITY: u16 = 0x4;
+const CASTLE: u16 = 0x4000;
+const FORTRESS: u16 = 0x2000;
+const MOUNTAINS: u16 = 0x1000;
+const ROADS: u16 = 0x10;
+/// Which stand looks make a stadium's site the large one (`DAT_00889f34`
+/// by `FUN_0057c464`'s look): any stand past 6,000 weighted places, or a
+/// dream stadium's look; no stand (0xff) reads 0 past the table.
+const LARGE_LOOKS: [bool; 23] = {
+    let mut t = [false; 23];
+    let mut k = 0;
+    while k < 20 {
+        t[k] = k % 5 >= 2;
+        k += 1;
+    }
+    t[20] = true;
+    t[21] = true;
+    t[22] = true;
+    t
+};
+/// The club's class (team +0x875, the club object's i16 +0x11e0).
+const CLASS: usize = 0x875;
+
+impl Surroundings {
+    /// What `FUN_0057e09a` tells the generator of a club: its stadium's
+    /// first sub (`FUN_006381d3`, `FUN_00719074(0)`) — a dream stadium's
+    /// site is the large one, a stadium's when one of its stands (2, 3, 1,
+    /// 0) has a large look — the club's class for its land and its town,
+    /// and the stadium's bits for the rest; the city near lies above for a
+    /// club of an odd number (+0x103), to the left for an even one.
+    pub fn of(records: &Records, country: u8, number: u16) -> Option<Self> {
+        let sub = crate::stadium::subs(records, country, number)?.into_iter().next()?;
+        let big_stadium = match sub.kind() {
+            k if k >= 2 => true,
+            1 => [2, 3, 1, 0].into_iter().any(|stand| {
+                LARGE_LOOKS.get(usize::from(crate::stadium::stand_look(&sub, stand))).copied().unwrap_or(false)
+            }),
+            _ => false,
+        };
+        let class = i32::from(records.team(country.into(), number)?.get::<u8>(CLASS));
+        let bits = sub.bits();
+        let city = bits & CITY != 0;
+        let even = number & 1 == 0;
+        Some(Surroundings {
+            big_stadium,
+            site: class,
+            town: class,
+            city_above: city && !even,
+            city_left: city && even,
+            castle: bits & CASTLE != 0,
+            fortress: bits & FORTRESS != 0,
+            mountains: bits & MOUNTAINS != 0,
+            motorway: bits & ROADS != 0,
+            tower: bits & ROADS != 0,
+        })
+    }
+}
+
+/// A club's grounds when it is taken (`FUN_0057e09a`): kept ones stand as
+/// they are (`FUN_0057e4f0` finds them among the ten cached), otherwise
+/// the generator lays new ones out with `rand()` seeded `seed`
+/// (`srand(time(0))`) and the game's generator drawing their pictures.
+/// What it laid out, if anything; where the lines land on the grid and
+/// the keeping (`FUN_0057e590`) are not ported.
+pub fn new_grounds(
+    records: &Records,
+    game: &Path,
+    (country, number): (u16, u16),
+    seed: u32,
+    random: &mut Random,
+) -> io::Result<Option<Vec<Placed>>> {
+    let Ok(country) = u8::try_from(country) else { return Ok(None) };
+    if super::Grounds::of(records, country, number as i16).is_some() {
+        return Ok(None);
+    }
+    let Some(place) = Surroundings::of(records, country, number) else { return Ok(None) };
+    generate(game, &place, &mut Crt::new(seed), random).map(Some)
 }
 
 /// The templates `FUN_007c0064` reads, in its order, and whether the club

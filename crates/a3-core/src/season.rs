@@ -1000,6 +1000,17 @@ impl Season {
         self.follow(world, rules, manager, club);
     }
 
+    /// The manager takes the club as a game held in records does: the
+    /// taking drew in the records ([`crate::accept::take`]) and the club is
+    /// followed as they hold it, so nothing is drawn here.
+    pub fn take_held_club(&mut self, manager: usize, club: (usize, usize), confidence: i32) {
+        let m = &mut self.managers[manager];
+        m.club = Some(club);
+        m.confidence = confidence;
+        m.offers.clear();
+        m.camp_rules = [CAMP_RULE; 3];
+    }
+
     /// A human joining the running game (`FUN_006c5005`) stands at `at`
     /// among the managers, without a club; the managers behind him move
     /// down, the current one with them.
