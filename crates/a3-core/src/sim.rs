@@ -496,6 +496,10 @@ pub struct Match {
     /// finds a referee only for a marked match and leaves a plain fixture
     /// at 0xffff.
     pub referee: i16,
+    /// +0x454: the referee record's long at 0x10 (`FUN_0063161e`); its low
+    /// two bits lean the national chooser's step five to the first side
+    /// (1) or the second (2). A plain fixture carries nought.
+    pub referee_lean: u32,
     /// +0x45a: the bookings both sides took in the match (`FUN_0065a6b0`).
     pub bookings: i16,
     /// +0x466: the match's weather, which the kick-off asks of the day
@@ -801,6 +805,7 @@ pub fn pre_match(row: &mut [Match], mut records: Option<&mut Records>, random: &
                 m.added_draw = 5;
                 m.chance_slot = 5;
                 m.referee = -1;
+                m.referee_lean = 0;
             }
         }
     }
@@ -833,6 +838,9 @@ fn marked_referee(m: &mut Match, records: &mut Records, random: &mut Random) {
     m.added_draw = at(5);
     m.chance_slot = at(6);
     m.referee = i16::from(at(7) as i8);
+    m.referee_lean = record
+        .and_then(|r| r.get(0x10..0x14))
+        .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
 }
 
 /// The walk's third loop's crowd for each league fixture of the row
@@ -2817,8 +2825,8 @@ fn standing(m: &Match, which: usize) -> u8 {
 
 /// Which side has the national minute's set moment, `FUN_006f64c7`: the
 /// chance slot at +0x450 gives the header, `below(11 - slot)·5+7` the step
-/// both sides throw from. The tie's number block at +0x454 can lift the
-/// first side's step 5 or set the second's to 5h+12, and the club's block
+/// both sides throw from. The referee's lean at +0x454 ([`Match::referee_lean`],
+/// low two bits 1 or 2) lifts the first or the second side's step 5, and the club's block
 /// flag (`FUN_0069c817`), the referee's own club level at +0x103 against
 /// the fixture's referee slot (a plain fixture carries none) and the
 /// fixture word under 63 wait with the club objects — the replica leaves
@@ -2827,9 +2835,17 @@ fn standing(m: &Match, which: usize) -> u8 {
 /// first side, 2 the second, 0 nobody.
 fn national_chooser(m: &Match, random: &mut Random) -> u8 {
     let step = random.below(0xb - u32::from(m.chance_slot)) as i32 * 5 + 7;
+    // 0x6f6553..0x6f658b: the lean's five on the first side's step or the
+    // second's
+    let mut steps = [step; 2];
+    match m.referee_lean & 3 {
+        1 => steps[0] += 5,
+        2 => steps[1] += 5,
+        _ => {}
+    }
     for (which, side) in m.sides.iter().enumerate() {
         let Some(mult) = tier_mult(side) else { continue };
-        if random.below((mult * step) as u32) < 9 {
+        if random.below((mult * steps[which]) as u32) < 9 {
             return which as u8 + 1;
         }
     }
@@ -5439,6 +5455,28 @@ mod tests {
             took |= want != 0;
         }
         assert!(took, "no seed under 500 let a side take the moment");
+    }
+
+    #[test]
+    fn the_referees_lean_lifts_one_sides_national_step() {
+        for lean in [0u32, 1, 2, 3, 5, 6] {
+            let mut m = fixture();
+            m.referee_lean = lean;
+            for seed in 0u64..200 {
+                let mut r = Random::new(seed);
+                let step = r.below(0xb - 5) as i32 * 5 + 7; // slot 5
+                let lift = |side: u32| if lean & 3 == side { 5 } else { 0 };
+                let first = r.below((56 * (step + lift(1))) as u32);
+                let want = if first < 9 {
+                    1
+                } else if r.below((56 * (step + lift(2))) as u32) < 9 {
+                    2
+                } else {
+                    0
+                };
+                assert_eq!(national_chooser(&m, &mut Random::new(seed)), want, "lean {lean} seed {seed}");
+            }
+        }
     }
 
     #[test]
@@ -8347,15 +8385,17 @@ mod tests {
     /// how many of the next dump's league results they meet is printed;
     /// every goal's scorer and assist draw the trace reaches (`FUN_0077db3a`
     /// at 0x77e1f9 and 0x77e34a: the places' bands, strengths, good words
-    /// and lanes) throws as the original's — 170 of them over the eight
-    /// days — but one: day 97's at throw 2334, in a plain match's minute
+    /// and lanes) throws as the original's — 180 of them over the eight
+    /// days — but two: day 97's at throw 2334, in a plain match's minute
     /// the walk reaches only since the referee decides the human's fouls
-    /// (`FUN_00737f96`), weighs 2109 where the original's 1939. The human's
+    /// (`FUN_00737f96`), weighs 2109 where the original's 1939, and day
+    /// 104's at throw 5616, reached since the referee's lean (+0x454)
+    /// lifts the national chooser's step, 1552 where 1390. The human's
     /// match, which the watched walk plays through the national path
     /// (`FUN_006f562b`'s `FUN_006f529d`, 0x6f5308, then the duel), is
     /// counted as far as the agreed throws reach into it: its minutes
-    /// stay the original's on four of six days, day 104 parting at a
-    /// chooser (0x6f663c) and day 118 at the duel's spare defenders.
+    /// stay the original's on five of six days, day 118 parting at the
+    /// duel's spare defenders.
     /// Day 129 walks past its half: the computer coaches' break
     /// (`FUN_0064ab9b`) lays the tiers its second half reads, and the
     /// parts the break lays anew (`FUN_006f6c20`) part where the
@@ -8500,9 +8540,9 @@ mod tests {
         assert!(days >= 8, "only {days} league days found in the trace");
         assert_eq!(tipped, days, "the celebrity's tip");
         assert!(entered >= 4, "only {entered} days reach the marked match's minutes");
-        assert!(picks >= 170, "only {picks} scorer and assist draws as the original's");
-        assert!(parted_at_pick <= 1, "the scorer's and the assist's weights");
-        assert!(kept >= 4, "only {kept} of {entered} marked matches' minutes as the original's");
+        assert!(picks >= 180, "only {picks} scorer and assist draws as the original's");
+        assert!(parted_at_pick <= 2, "the scorer's and the assist's weights");
+        assert!(kept >= 5, "only {kept} of {entered} marked matches' minutes as the original's");
         assert!(coached >= 1, "only {coached} coaches' throws reached");
         assert_eq!(parted_at_coach, 0, "the coaches' substitutions");
     }
