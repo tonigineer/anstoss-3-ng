@@ -20,8 +20,8 @@
 //! block books ([`goal`], `FUN_00659311`, `FUN_006590c8`); the pass's
 //! tail — its hurt men's injuries and their going off — and the new pass
 //! the turn's set piece opens, pass after pass, and the live display's
-//! names at the end ([`tail`]). The foul's decision (`FUN_00737f96`)
-//! waits: the duel stops there.
+//! names at the end ([`tail`]); the foul's decision (`FUN_00737f96`,
+//! [`texts::decision`]) and the set piece it awards.
 
 mod effects;
 mod goal;
@@ -323,6 +323,15 @@ pub struct Duel {
     /// +0x3c8: the kinds 0x11 and 0x12 open on their second text (two
     /// throws of three).
     pub variant: bool,
+    /// +0x424: the second block the foul's decision names
+    /// (`FUN_00737f96`), by its id, nought for none.
+    pub follow: u16,
+    /// `local_216`: the scene the pass a decision awards opens in, the
+    /// foul's own kept; none, the state's.
+    pub next_scene: Option<i16>,
+    /// `local_220`: a foul whose award does not stand ends the steps
+    /// after the decision's turn, and with them the duel.
+    pub called_off: bool,
     /// +0x41c: the defender's offside trap stands (`FUN_00658cb2`).
     pub offside: bool,
     /// +0x20: the settings' first byte (`FUN_0073fa05`).
@@ -543,8 +552,8 @@ pub fn kind_of(roll: u32) -> Option<u16> {
 /// Each pass places its scene's men: a scene whose cell holds no
 /// attacker ends the duel (`FUN_0073f5da`), else the steps run from
 /// block to block of `texts`, the tree of text blocks, turning to the
-/// states they name, up to what waits — the duel stops there — or to
-/// their end, where the pass's tail books its hurt men ([`tail::tail`])
+/// states they name, to their end — a foul called off ends the duel —
+/// where the pass's tail books its hurt men ([`tail::tail`])
 /// and a set piece the turn named opens the next pass (`local_214`).
 /// The live display's names close the duel ([`tail::names`]). Without a
 /// tree the first block a step hands stands unchecked.
@@ -1106,7 +1115,7 @@ fn pass_head(d: &mut Duel, m: &Match, records: Option<&Records>, random: &mut Ra
     // +0x3a4 at 0xffff, +0x3be, the steps and the block's copy at +0x324;
     // +0x554, +0x3b4, +0x3c0 and +0x430
     (d.moved, d.marks, d.steps, d.block_flags, d.chosen) = (-1, 0, 0, 0, None);
-    (d.begun, d.ends, d.foul, d.whistled) = (false, false, 0, false);
+    (d.begun, d.ends, d.foul, d.whistled, d.follow) = (false, false, 0, false, 0);
     // +0x428, +0x42c, +0x3d0, +0x3cc, +0x3bc, +0x3e0, +0x3e4, +0x400 to
     // +0x40e
     (d.fouler, d.fouled, d.goal, d.incident) = (0, 0, false, 0);
@@ -1129,7 +1138,10 @@ fn pass_head(d: &mut Duel, m: &Match, records: Option<&Records>, random: &mut Ra
         };
     }
     d.last_scene = 0;
-    d.scene = SCENE_OF.get(usize::from(d.state)).copied().unwrap_or(-1);
+    d.scene = match d.next_scene.take() {
+        Some(scene) => scene,
+        None => SCENE_OF.get(usize::from(d.state)).copied().unwrap_or(-1),
+    };
     match d.scene {
         -2 => {
             d.scene = if d.lane == 1 { 2 } else { 1 };

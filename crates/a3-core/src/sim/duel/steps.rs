@@ -15,8 +15,9 @@
 //! ([`texts::state`]) and step again the same way. A step whose descent
 //! chooses a block turns the duel to the state and scene the block names
 //! ([`turn::turn`]), and its tail ([`turn::tail`]) goes on to the next
-//! step or ends the steps; a state whose blocks wait ([`turn::WAITING`])
-//! stops them short before its step.
+//! step or ends the steps. A whistled foul's step is the referee's
+//! decision ([`texts::decision`]): a set piece it awards ends the steps
+//! for that set piece's pass.
 
 use a3_files::textmodus::Tree;
 
@@ -313,7 +314,7 @@ impl Attack<'_> {
 /// another move the tackle's cue (`local_234`, +0x3c4), which only its
 /// texts' effects raise, marks one. Without a tree the first block
 /// handed stands. Returns whether the steps ran to their end — not
-/// stopped short by what waits, a scene off the cells or no tree.
+/// stopped short by a scene off the cells or no tree.
 pub(super) fn steps(d: &mut Duel, a: &mut Attack, random: &mut Random) -> bool {
     // local_230: the last move a header or tackle, which leaves the
     // first five moves to pick
@@ -324,9 +325,6 @@ pub(super) fn steps(d: &mut Duel, a: &mut Attack, random: &mut Random) -> bool {
     // local_22c: the chosen block's key as the last turn left it
     let mut last = texts::key(d, a);
     while !over {
-        if turn::WAITING.contains(&d.state) {
-            return false;
-        }
         d.steps += 1;
         over = d.steps > MOST_STEPS;
         // local_214: only this step's turn opens a new pass
@@ -339,6 +337,13 @@ pub(super) fn steps(d: &mut Duel, a: &mut Attack, random: &mut Random) -> bool {
         d.marks = 0;
         // local_242: the cell the step's pass or run played to, -1 none
         let (handed, target) = match usize::from(d.state).checked_sub(1).and_then(|s| STATE_WEIGHTS.get(s)) {
+            None if d.state == turn::DECISION => {
+                let id = texts::decision(d, a, random);
+                if d.next_pass {
+                    return true;
+                }
+                (id.map(|id| (id, d.scene)), -1)
+            }
             None => (texts::state(d, a, random).map(|id| (id, d.scene)), -1),
             Some(&table) => {
                 let Some(scene) = usize::try_from(d.scene).ok().filter(|&s| s < CELLS) else { return false };

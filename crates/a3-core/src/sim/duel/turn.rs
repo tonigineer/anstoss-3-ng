@@ -12,11 +12,8 @@ use crate::random::Random;
 use crate::sim::MINUTE_UP;
 
 /// The state a whistled foul (+0x3b4) goes on in: the referee's
-/// decision (`FUN_00737f96`).
-const DECISION: u16 = 0x13;
-/// The state the steps stop before, whose blocks wait: the foul's
-/// decision.
-pub(super) const WAITING: [u16; 1] = [DECISION];
+/// decision (`FUN_00737f96`, [`super::texts::decision`]).
+pub(super) const DECISION: u16 = 0x13;
 /// The states that end the pass for a new one of their own
 /// (`DAT_008a8dd4`): the penalty, the corner, the throw-in and the free
 /// kicks, 0xd to 0x12.
@@ -112,9 +109,10 @@ pub(super) fn turn(d: &mut Duel, b: &Block, target: i16) {
 }
 
 /// The step's tail after the turn: a goal books ([`goal::book`]), else a
-/// shown chance throws its hundred; then the pass over, the half's minute
-/// up (the match's [`MINUTE_UP`], the pass ending without a new one) or
-/// the turn's new pass end the steps. Returns whether they go on.
+/// shown chance throws its hundred; then the pass over or a foul called
+/// off ([`Duel::called_off`]), the half's minute up (the match's
+/// [`MINUTE_UP`], the pass ending without a new one) or the turn's new
+/// pass end the steps. Returns whether they go on.
 pub(super) fn tail(d: &mut Duel, a: &mut Attack, b: &Block, random: &mut Random) -> bool {
     let flags = b.flags();
     if goal::books(b) {
@@ -122,7 +120,7 @@ pub(super) fn tail(d: &mut Duel, a: &mut Attack, b: &Block, random: &mut Random)
     } else if b.second_flags() & SHOWN != 0 {
         random.below(SHOWN_ODDS);
     }
-    if flags & PASS_OVER != 0 {
+    if flags & PASS_OVER != 0 || d.called_off {
         return false;
     }
     if flags & TIME_UP != 0 {

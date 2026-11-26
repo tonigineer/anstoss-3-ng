@@ -112,6 +112,24 @@ const FOUL: u32 = 0x1000;
 const WHISTLED: u16 = 0x20;
 const HEAD: u8 = 7;
 const WHISTLE_ODDS: (u32, [(i32, i32); 2]) = (100, [(22, -2), (78, 2)]);
+/// The decision (`FUN_00737f96`): the chosen block's severity byte, the
+/// match's +0x450 against five with a throw of five a step, the first
+/// traits' bit that makes a man rough, the rare one of the worst fouls
+/// of a throw of 500, the second blocks from 18000 on.
+const SEVERITY: usize = 0x28;
+const STRICT: i16 = 5;
+const STRICT_ODDS: u32 = 5;
+const ROUGH: u16 = 0x400;
+const RARE_ODDS: u32 = 500;
+const FOLLOWS: u16 = 18000;
+/// The set piece a decision that stands opens (`DAT_008a9004`, by the
+/// award): 1 the penalty or the free kick, 2 the indirect free kick, 3
+/// the free-kick shot; the 5 and 6 of the awards that never stand open
+/// nothing. The penalty only below a length of 17 (+0x420), in the scene
+/// `DAT_008a8dba` names.
+const AWARDED: [u16; 12] = [0, 5, 1, 6, 2, 3, 1, 0, 0, 0, 0, 0];
+const LONG: i16 = 0x11;
+const PENALTY_SCENE: i16 = -1;
 /// The awards whose whistle stands (`DAT_008a9040`, by the block's
 /// +0x29).
 const STANDS: [bool; 12] = [true, false, true, false, true, true, true, true, true, true, false, true];
@@ -125,8 +143,8 @@ const STANDS: [bool; 12] = [true, false, true, false, true, true, true, true, tr
 /// keeper (0x17) and the referee's decisions (0x18, 0x19: the first man
 /// of the scene's cell standing in the attacker's squad, or the cell's
 /// first defender taking the attacker's first place and standing in the
-/// defender's), and the shot (10, [`shot`]). The foul's decision (0x13)
-/// waits. The penalty's second block, its
+/// defender's), and the shot (10, [`shot`]); the foul's decision (0x13)
+/// is [`decision`]'s. The penalty's second block, its
 /// taking (11000), follows the first's descent unless the block it
 /// chose (+0x324) bears the flags' top bit.
 pub(super) fn opening(d: &mut Duel, a: &mut Attack, random: &mut Random) -> Option<u16> {
@@ -240,6 +258,112 @@ pub(super) fn state(d: &mut Duel, a: &mut Attack, random: &mut Random) -> Option
             descend(d, a, at, d.scene, random);
             Some(TAKING)
         }
+        _ => Some(id),
+    }
+}
+
+/// The referee's decision on a whistled foul (`FUN_00737f96`): the
+/// chosen block's severity (its +0x28, `FUN_0073ff90`) — one throw of
+/// five for each step the match's +0x450 lies below five lowering it on
+/// nought, each step above raising it, the fouler of the first traits'
+/// 0x400 (the handle's +0x10) raising and such a man fouled lowering it —
+/// names its block (`DECISIONS`, and past them a throw of 500 among two),
+/// a caution standing on the man fouled (the live +0x57 bit 8) telling
+/// some apart; three name a second block (+0x424). The man fouled takes
+/// the scene's first place, the fouler its first defender's, and the
+/// block descends, then the second (`FUN_0073ae43` case 0x13). A foul
+/// whose award does not stand is called off (`local_220`); one that
+/// stands opens the set piece's pass (`DAT_008a9004`): the penalty — or,
+/// the duel 17 long or longer, the free kick in the foul's scene — the
+/// indirect free kick, the free-kick shot. Returns the decision's block.
+pub(super) fn decision(d: &mut Duel, a: &mut Attack, random: &mut Random) -> Option<u16> {
+    let base = d.chosen.and_then(|at| a.texts?.get(at)).map_or(0, |b| b.byte(SEVERITY)) as i16;
+    let mut severity = base;
+    let slot = i16::from(a.m.chance_slot);
+    for _ in slot.min(STRICT)..STRICT {
+        if random.below(STRICT_ODDS) == 0 {
+            severity -= 1;
+        }
+    }
+    for _ in STRICT..slot.max(STRICT) {
+        if random.below(STRICT_ODDS) == 0 {
+            severity += 1;
+        }
+    }
+    let records = a.records;
+    let rough = |id: u16| id != 0 && records.and_then(|r| r.player(id)).is_some_and(|p| p.traits()[0] & ROUGH != 0);
+    if rough(d.fouler) {
+        severity += 1;
+    }
+    if rough(d.fouled) {
+        severity -= 1;
+    }
+    let cautioned = (d.fouled != 0).then(|| a.m.sides.iter().any(|s| s.booked.contains(&d.fouled)));
+    let (s, b) = (severity, base);
+    let mid = (6..=8).contains(&b);
+    let (id, follow) = match () {
+        _ if (7..=8).contains(&s) && mid && cautioned == Some(false) => (17030, 0),
+        _ if (7..=8).contains(&s) && mid && cautioned == Some(true) => (17040, 0),
+        _ if s == 6 && mid && cautioned == Some(false) => (17050, 0),
+        _ if s == 6 && mid && cautioned == Some(true) => (17060, 0),
+        _ if s < 9 && b > 8 => (17070, 18040),
+        _ if s < 6 && mid => (17080, 0),
+        _ if s < 6 && b > 8 => (17090, 0),
+        _ if (6..=8).contains(&s) && b <= 8 => (17100, 18010),
+        _ if s >= 9 && b <= 5 => (17110, 18020),
+        _ if s >= 9 && mid => (17120, 18020),
+        _ if s >= 9 => (if random.below(RARE_ODDS) == 0 { 17150 } else { 17130 }, 0),
+        _ if (4..=5).contains(&s) && b <= 5 => (17140, 0),
+        _ => (17020, 0),
+    };
+    d.follow = follow;
+    let tree = a.texts;
+    let found = tree.map(|t| t.find(id));
+    if let Some(at) = found.flatten() {
+        if let Some(cell) = usize::try_from(d.scene).ok().and_then(|s| d.cells.get_mut(s)) {
+            if d.fouled != 0 {
+                cell.men[0] = d.fouled;
+            }
+            if d.fouler != 0 {
+                cell.foes[0] = d.fouler;
+            }
+        }
+        descend(d, a, at, d.scene, random);
+    }
+    if let Some(at) = tree.filter(|_| d.follow >= FOLLOWS).and_then(|t| t.find(d.follow)) {
+        descend(d, a, at, d.scene, random);
+    }
+    if !d.whistled {
+        d.called_off = true;
+    } else {
+        match AWARDED.get(usize::from(d.award)).copied().unwrap_or(0) {
+            1 if d.length < LONG => {
+                d.state = 0xd;
+                d.last_scene = d.scene;
+                d.scene = PENALTY_SCENE;
+                d.next_pass = true;
+            }
+            1 => {
+                d.variant = false;
+                d.next_scene = Some(d.scene);
+                d.state = 0x11;
+                d.next_pass = true;
+            }
+            2 => {
+                d.variant = true;
+                d.state = 0x11;
+                d.next_pass = true;
+            }
+            3 => {
+                d.variant = true;
+                d.state = 0x10;
+                d.next_pass = true;
+            }
+            _ => {}
+        }
+    }
+    match found {
+        Some(None) => None,
         _ => Some(id),
     }
 }
@@ -556,6 +680,62 @@ mod tests {
         assert!(crate::random::recorded().is_empty());
         crate::random::record(false);
         assert_eq!(d.chosen, None);
+    }
+
+    /// The decision weighs the foul's severity: at the match's +0x450 of
+    /// five nothing bends it and a middling foul (7) names 17100 and its
+    /// second block 18010; below five each step throws five. A stood
+    /// award of 2 opens the penalty below a length of 17, past it the
+    /// free kick in the foul's scene; the award 4 the indirect free kick;
+    /// a whistle that does not stand calls the foul off. The man fouled
+    /// and the fouler take the scene's first places.
+    #[test]
+    fn the_referee_decides_the_foul() {
+        let with = |id: u16| block(1, 0, 0, &[(0x14, &id.to_le_bytes())]);
+        let mut blocks = vec![block(0, 0, 0, &[]), block(1, FOUL, 0, &[(SEVERITY, &[7])])];
+        blocks.extend([17100, 18010, 17030, 17080].map(with));
+        let tree = a3_files::textmodus::Tree { blocks };
+        let mut m = Match { chance_slot: 5, ..Match::default() };
+        let decide = |m: &mut Match, d: &mut Duel, seed: u64| {
+            let mut a = Attack { texts: Some(&tree), ..attack(m) };
+            crate::random::record(true);
+            let id = decision(d, &mut a, &mut Random::new(seed));
+            let drawn: Vec<(u32, u32)> = crate::random::recorded().iter().map(|x| (x.range, x.result)).collect();
+            crate::random::record(false);
+            (id, drawn)
+        };
+        let start = |award: u16, whistled: bool, length: i16, fouled: u16| Duel {
+            state: super::super::turn::DECISION,
+            chosen: Some(1),
+            scene: 3,
+            award,
+            whistled,
+            length,
+            fouler: 9,
+            fouled,
+            ..Duel::default()
+        };
+        let mut d = start(2, true, 10, 0);
+        assert_eq!(decide(&mut m, &mut d, 1), (Some(17100), vec![]));
+        assert_eq!((d.follow, d.state, d.scene, d.last_scene, d.next_pass), (18010, 0xd, PENALTY_SCENE, 3, true));
+        assert_eq!((d.cells[3].foes[0], d.called_off), (9, false));
+        let mut d = start(2, true, 20, 0);
+        decide(&mut m, &mut d, 1);
+        assert_eq!((d.state, d.next_scene, d.variant, d.next_pass), (0x11, Some(3), false, true));
+        let mut d = start(4, true, 20, 0);
+        decide(&mut m, &mut d, 1);
+        assert_eq!((d.state, d.variant, d.next_pass), (0x11, true, true));
+        let mut d = start(1, false, 20, 7);
+        assert_eq!(decide(&mut m, &mut d, 1).0, Some(17030));
+        assert_eq!((d.cells[3].men[0], d.cells[3].foes[0], d.follow), (7, 9, 0));
+        assert_eq!((d.state, d.next_pass, d.called_off), (super::super::turn::DECISION, false, true));
+        m.chance_slot = 0;
+        for seed in 0..20 {
+            let (id, drawn) = decide(&mut m, &mut start(1, false, 20, 0), seed);
+            assert_eq!(drawn.iter().map(|x| x.0).collect::<Vec<_>>(), vec![STRICT_ODDS; 5]);
+            let lowered = drawn.iter().filter(|x| x.1 == 0).count();
+            assert_eq!(id, Some(if lowered <= 1 { 17100 } else { 17080 }), "seed {seed}");
+        }
     }
 
     /// A chosen block's goer takes his place's attacker and defender to
