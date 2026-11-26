@@ -60,7 +60,7 @@ const LANE_BASE: [[i16; 3]; 2] = [[30, 40, 30], [35, 30, 35]];
 /// The least a lane weighs.
 const LANE_LEAST: i16 = 2;
 /// The special tactic whose lanes weigh [`LANE_BASE`]'s second row.
-const SPECIAL_WIDE: u16 = 2;
+pub(super) const SPECIAL_WIDE: u16 = 2;
 /// The special tactic: the tactic flags' bits 7 to 9 (the club object's
 /// +0xac).
 const SPECIAL: (u16, u16) = (0x380, 7);
@@ -1164,7 +1164,7 @@ fn pass_head(d: &mut Duel, m: &Match, records: Option<&Records>, random: &mut Ra
 }
 
 /// A club's special tactic by its tactic flags ([`SPECIAL`]).
-fn special(flags: u16) -> u16 {
+pub(super) fn special(flags: u16) -> u16 {
     (flags & SPECIAL.0) >> SPECIAL.1
 }
 
@@ -1183,7 +1183,7 @@ fn offside_trap(trap: u8, beat: u8, random: &mut Random) -> bool {
 /// against the defence over the first — each one's lead over their mean
 /// times three, a hundredth of it bending the lane's base weight, the
 /// third lane by the first pair, the first by the last; none under two.
-fn lane_weights(m: &Match, first: bool, wide: bool) -> [i16; 3] {
+pub(super) fn lane_weights(m: &Match, first: bool, wide: bool) -> [i16; 3] {
     let (a, b) = if first { (&m.sides[0], &m.sides[1]) } else { (&m.sides[1], &m.sides[0]) };
     let near = a.lines[1].wrapping_sub(b.lines[4]);
     let middle = a.lines[3].wrapping_sub(b.lines[3]);

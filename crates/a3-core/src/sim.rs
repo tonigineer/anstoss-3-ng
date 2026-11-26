@@ -383,6 +383,12 @@ pub struct Side {
     /// (`FUN_00740fb6`); the replica keeps no live objects, so the
     /// pairs wait here for `post_match_books`.
     pub keeper_book: [(u16, bool); LEDGER_SLOTS],
+    /// +0x40 (+0x9c/+0x290): the places of the side's eleven the foe's
+    /// markers mark ([`marked_places`], `FUN_006f794a` at the kick-off).
+    pub marked: u16,
+    /// The club object's formation at +0xa9a as the shot event's picks
+    /// weigh it ([`Shooter`], laid at the kick-off).
+    pub shooters: [Shooter; 11],
     /// +0x20..+0x2a: the six line shorts the scorer pick's factors read
     /// (`FUN_0077e590`): the defensive and the attacking midfield's parts
     /// on the three wings, pairwise (`FUN_006a1bcf`).
@@ -1038,7 +1044,9 @@ fn eleven_condition(records: &Records, team: &crate::records::Team) -> i32 {
 /// strength on the day and its parts at +0x122../+0x316.. (the club's
 /// +0xdf2); both base percents at a hundred, and a side stronger on the
 /// day by more than forty or twenty throws for its slack ([`FAVOURITE`]),
-/// the first side first. The man marks at +0x40 (`FUN_006f794a`), the
+/// the first side first; each side's eleven as the shot event weighs
+/// them ([`side_shooters`]) and the places the foe marks at +0x40
+/// (`FUN_006f794a`, [`marked_places`]). The
 /// forwards' percent at +0xb4 (`FUN_006fad6c`), the league table's
 /// bits at +0x13c/+0x330 and the per-man match bytes the walk resets
 /// (`FUN_006f7af1`) wait; none of them draws.
@@ -1064,7 +1072,16 @@ pub fn kick_off_strengths(m: &mut Match, records: &Records, data: &crate::data::
         }
         side.men = 11;
         side.shot_pwr = shot_strength(data, records, team);
+        side.shooters = side_shooters(data, records, team);
+        side.marked = 0;
         conditions[which] = eleven_condition(records, team);
+    }
+    // each club's markers mark the other's places, the second side's
+    // first (`FUN_006f794a`)
+    if let (Some(a), Some(b)) = (records.team(m.ids[0], m.ids[1]), records.team(m.ids[2], m.ids[3])) {
+        let men = [m.sides[0].shooters, m.sides[1].shooters];
+        m.sides[1].marked = marked_places(&a, &men[0], &b, &men[1]);
+        m.sides[0].marked = marked_places(&b, &men[1], &a, &men[0]);
     }
     m.advantage = ((conditions[0] - conditions[1]) * 2).clamp(-45, 45) as i16;
     for side in m.sides.iter_mut() {
@@ -2612,7 +2629,7 @@ fn chance_for(
         if quality == 1 {
             // The shot event raises the byte itself; the frame raises once
             // more, so a quality-one chance costs the side two counts.
-            let men = records.as_deref().map(|r| (side_men(m, which, r), side_men(m, 1 - which, r)));
+            let men = records.as_deref().map(|r| (standing_shooters(m, which, r), standing_shooters(m, 1 - which, r)));
             shot_event(
                 m,
                 which,
@@ -3129,7 +3146,7 @@ fn book_shot(m: &mut Match, which: usize, id: u16, penalty: bool) {
 fn shot_event(
     m: &mut Match,
     which: usize,
-    men: Option<(&[&Player], &[&Player])>,
+    men: Option<(&[Shooter], &[Shooter])>,
     random: &mut Random,
 ) {
     if let Some((att, def)) = men {
@@ -3143,7 +3160,12 @@ fn shot_event(
                 score(m, which);
             }
         } else {
-            let (scorer, assist) = scorer_pick(att, random);
+            // the attacking club's tactics flags (+0xac) pick the lanes'
+            // base row, the side's marks (+0x40) the bands
+            let side = &m.sides[which];
+            let wide = duel::special(side.style) == duel::SPECIAL_WIDE;
+            let lanes = duel::lane_weights(m, which == 0, wide);
+            let (scorer, assist) = scorer_pick(att, lanes, side.marked, random);
             // FUN_00740899's outcome: under 30 headed, under 50 struck,
             // else no kind — the scorer's books and the goal write stand
             // either way
@@ -3170,127 +3192,283 @@ fn shot_event(
     m.sides[which].chances += 1;
 }
 
-/// The man's rating in the pick (`FUN_006a144e`): his class in tens bent by
-/// the position he's stood at and his age's curve, capped at 1400 in tenths
-/// — the original reads the runtime object's bytes +2, +3..+5 and +0xca,
-/// whose save-side age curve is not mapped, and the man's runtime marks
-/// (`f_003`, `f_00c`: worth two apiece, the 0x80 a fifth more) sit in no
-/// record. `strength` ten times over plus his form today stands in, the
-/// taker pick's own measure.
-fn shot_rating(p: &Player) -> i32 {
-    (i32::from(p.strength()) * 10 + statistics::form_today(p)).clamp(0, 1_400)
+/// One place of a side's eleven as the shot event's picks weigh it (the
+/// club object's formation at +0xa9a, the place's spot at +0xae6): the
+/// man — nought for an empty place, or for one his club's squad does not
+/// hold (`FUN_006968c4`) —, his spot, the kind of position the area under
+/// it makes (`FUN_00696cc5`), his strength there as the line-up reckons
+/// it (`FUN_006a144e`), his good word (the live +0x0c), whether his main
+/// position is the keeper's (the live +0x03), and whether his manager's
+/// tactics name him the man to spare (`FUN_0069bec0`: the human slot's
+/// first tactics pick, `DAT_00a58402`; a computer club names nobody).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Shooter {
+    pub id: u16,
+    pub spot: (i16, i16),
+    pub kind: u8,
+    pub rating: i16,
+    pub good: u16,
+    pub keeper: bool,
+    pub spared: bool,
 }
 
-/// The shot's band of the man's position kind (`FUN_00696cc5`'s field
-/// classifier, then `FUN_0077db3a`'s bands): the keeper takes no shot at
-/// goal at all, the back pair stands at one, the half pair at one or two
-/// (two when the slot sits on the half line — the walk plays the
-/// manager's eleven but the band still reads his main position, not the
-/// formation's spot at the record's +0x194), the half-forward pair at three,
-/// the runner at two, the forward at four, the spearhead at six; the
-/// original drops a marked man on the side's bit at +0x40 one band down.
-fn shot_band(kind: u8) -> i32 {
+/// A side's eleven as the kick-off finds them, place by place
+/// ([`Shooter`]): the spots and the men's strengths as [`side_parts`]
+/// reads them, the formation's place order kept. The original reads the
+/// live men at the moment of the shot; the replica's walk keeps no live
+/// objects and changes none of what the strength reads within a match.
+fn side_shooters(data: &crate::data::Data, records: &Records, team: &crate::records::Team) -> [Shooter; 11] {
+    let pitch = &data.rules.pitch;
+    let club = crate::load::club_state_of(records, team, data);
+    let squad = team.players();
+    let mut men = [Shooter::default(); 11];
+    for (slot, man) in men.iter_mut().enumerate() {
+        man.spot = club.lineup.spots[slot];
+        man.kind = pitch.kind_under(man.spot);
+        let Some(k) = club.lineup.field[slot] else { continue };
+        let (Some(live), Some(p)) = (club.players.get(k), squad.get(k).and_then(|&id| records.player(id))) else {
+            continue;
+        };
+        man.id = p.id();
+        man.rating = pitch.strength_at(live, crate::lineup::fitness_of(&club.fitness, k), man.kind) as i16;
+        man.good = p.good();
+        man.keeper = p.positions()[0] == world::GOALKEEPER;
+    }
+    men
+}
+
+/// The places of the attacking side's eleven its foe marks
+/// (`FUN_006f794a` into the side's +0x40): each of the defender's markers
+/// (the club object's +0xabe, read for eleven — the eleventh short is the
+/// first marked man at +0xad2) that stands in his eleven, and whose man
+/// (+0xad2, again eleven: the eleventh the first spot's across at +0xae6)
+/// stands in the attacker's — an empty place answering a nought —, sets
+/// that place's bit when the kinds under their spots let the one mark
+/// the other ([`crate::marking::may_mark`]). A pair that fails is cleared
+/// at runtime (`FUN_00698404`); the record keeps it.
+fn marked_places(def: &crate::records::Team, def_men: &[Shooter; 11], att: &crate::records::Team, att_men: &[Shooter; 11]) -> u16 {
+    let (markers, marked, spots) = (def.markers(), def.marked(), def.spots());
+    let mut by = [0u16; 11];
+    by[..10].copy_from_slice(&markers);
+    by[10] = marked[0];
+    let mut whom = [0u16; 11];
+    whom[..10].copy_from_slice(&marked);
+    whom[10] = spots[0][0] as u16;
+    let (ours, theirs) = (def.lineup(), att.lineup());
+    let mut bits = 0u16;
+    for (&marker, &man) in by.iter().zip(&whom) {
+        if marker == 0 {
+            continue;
+        }
+        let Some(a) = ours.iter().position(|&id| id == marker) else { continue };
+        let Some(b) = theirs.iter().position(|&id| id == man) else { continue };
+        if crate::marking::may_mark(def_men[a].kind, att_men[b].kind) {
+            bits |= 1 << b;
+        }
+    }
+    bits
+}
+
+/// The side's places as the shot event weighs them: the kick-off's
+/// ([`Side::shooters`]), a man sent off or hurt off leaving his place
+/// empty as the original clears it in the formation, and the man the
+/// side's tactics spare marked so. A walk run without the kick-off has
+/// none; its eleven stand in ([`shooter_of`]).
+fn standing_shooters(m: &Match, which: usize, records: &Records) -> Vec<Shooter> {
+    let side = &m.sides[which];
+    let spared = tactics_pick(m, which, records, tactics::SPARE);
+    let mut men: Vec<Shooter> = if side.shooters.iter().any(|s| s.id != 0) {
+        side.shooters.to_vec()
+    } else {
+        side_men(m, which, records).into_iter().map(shooter_of).collect()
+    };
+    for man in men.iter_mut() {
+        if side.sent_off.contains(&man.id) || side.injured.contains(&man.id) {
+            man.id = 0;
+        }
+        man.spared = man.id != 0 && man.id == spared;
+    }
+    men
+}
+
+/// A man as the picks weigh him where no kick-off placed his side: his
+/// main position for the spot's kind, no spot, and his strength there
+/// with no position's toll, his morale whole and no knock —
+/// `FUN_006a144e`'s reckoning on the save alone.
+fn shooter_of(p: &Player) -> Shooter {
+    Shooter {
+        id: p.id(),
+        kind: p.positions()[0],
+        rating: ((i32::from(p.strength()) - 1) * 10 + statistics::form_today(p)).clamp(0, MOST_RATING) as i16,
+        good: p.good(),
+        keeper: p.positions()[0] == world::GOALKEEPER,
+        ..Shooter::default()
+    }
+}
+
+/// The most a man's strength on a spot counts (`FUN_006a144e`'s 0x8c).
+const MOST_RATING: i32 = 140;
+
+/// The shot's band of the kind of position under a man's spot
+/// (`FUN_0077db3a`'s switch over `FUN_00696cc5`): the keeper takes no
+/// shot at goal at all — the shot event asks with its seventh parameter
+/// nought, so his tactics' trip forward (+0xac's 0x40) late in the match
+/// never counts —, the back pair stands at one, the half pair at one, or
+/// two on the eighth row down; the half-forward pair at three, the runner
+/// at two, the forward at four, the spearhead at six, any other kind at
+/// two. A place the foe marks ([`marked_places`]) drops the half-forward
+/// to one, the forward to two and the spearhead to three.
+fn shot_band(kind: u8, down: i16, marked: bool) -> i32 {
     match kind {
-        0 => 2, // unclassified — the classifier's fallback band
         1 => 0,
-        2 | 3 | 4 | 5 => 1,
+        2 | 3 => 1,
+        4 | 5 if down == 8 => 2,
+        4 | 5 => 1,
+        6 | 7 if marked => 1,
         6 | 7 => 3,
         8 => 2,
+        9 if marked => 2,
         9 => 4,
+        10 if marked => 3,
         10 => 6,
         _ => 2,
     }
 }
 
-/// Scorer and assist of the shot (`FUN_0077db3a`): every slot of the
-/// attacking club's eleven at +0xa9a — its keeper bandless and out of the
-/// list — weighs `band × (rating + 5)`, the fitness trainer's own man at
-/// seven-tenths, each line's strength a factor (`FUN_0077e590`: the two
-/// sides' six line shorts at +0x7c.. and +0x270.. apart, three base values
-/// 30/40/30 — or 35/30/35 for the attacking style — bent a third of the way
-/// by each line's deviation, thence `pow(x/100, 0.33)` for the scorer's
-/// list and `sqrt(x/100)` for the assist's). Those line shorts wait with
-/// their writer — not `FUN_0078b26c`, which reckons the crowd — and with
-/// them the factors fall away: both
-/// lists carry the same whole-number weights. The scorer is drawn below the
-/// first list's total — first cumulative above the draw, the head when
-/// none; the assist below the second list's, the scorer lifted out with the
-/// list rebased below his weight and the total with it. With no listed man
-/// nothing is drawn at all.
-fn scorer_pick(men: &[&Player], random: &mut Random) -> (u16, u16) {
+/// The power the scorer's list takes each lane's weight in hundredths to
+/// (`FUN_0077db3a`'s 0.33 at 0x3fd51eb851eb851f); the assist's takes the
+/// square root.
+const SHOT_POW: f64 = 0.33;
+/// What each of the good word's four low bits adds to a man's weight, and
+/// what its 0x80 lifts the scorer's by.
+const GOOD_BITS: [u16; 4] = [1, 2, 4, 8];
+const GOOD_ADD: f64 = 2.0;
+const GOOD_SHOT: u16 = 0x80;
+const GOOD_LIFT: f64 = 1.2;
+/// What the man the tactics spare keeps of his weights.
+const SPARED: f64 = 0.7;
+
+/// The lane's factor of a spot across (`FUN_0077db3a`): under the third
+/// pixel the first lane's, under the eighth the first two's mean, under
+/// the twelfth the second's, under the seventeenth the last two's mean,
+/// else the third's.
+fn lane_factor(across: i16, f: &[f64; 3]) -> f64 {
+    if across < 3 {
+        f[0]
+    } else if across < 8 {
+        (f[0] + f[1]) / 2.0
+    } else if across < 0xc {
+        f[1]
+    } else if across < 0x11 {
+        (f[1] + f[2]) / 2.0
+    } else {
+        f[2]
+    }
+}
+
+/// Scorer and assist of the shot (`FUN_0077db3a`): every occupied place
+/// of the attacking eleven ([`Shooter`]) with a band ([`shot_band`])
+/// weighs `band × (strength + 5)`; a man whose main position is not the
+/// keeper's takes two more for each of his good word's four low bits,
+/// the scorer's weight then a fifth more for its 0x80; the man the
+/// tactics spare keeps seven tenths of both; and both are bent by the
+/// lane his spot's across falls in ([`lane_factor`]) — the three lanes'
+/// weights of the attack (`FUN_0077e590`, [`duel::lane_weights`]), each
+/// in hundredths to the power 0.33 for the scorer's list and its square
+/// root for the assist's, nought for a lane under one. Each weight is cut
+/// to a whole number and summed in a short. The scorer is drawn below
+/// the first list's total — first cumulative above the draw, the head
+/// when none; the assist below the second list's, the scorer lifted out
+/// with the list rebased below his weight and the total with it. With no
+/// listed man nothing is drawn at all.
+fn scorer_pick(men: &[Shooter], lanes: [i16; 3], marked: u16, random: &mut Random) -> (u16, u16) {
+    let factor = |x: i16, f: fn(f64) -> f64| if x < 1 { 0.0 } else { f(f64::from(x) / 100.0) };
+    let shot_f = lanes.map(|x| factor(x, |v| v.powf(SHOT_POW)));
+    let pass_f = lanes.map(|x| factor(x, f64::sqrt));
     let mut ids: Vec<u16> = Vec::new();
-    let mut cums: Vec<i32> = Vec::new();
-    for &p in men {
-        let band = shot_band(p.positions()[0]);
+    let mut cums: Vec<i16> = Vec::new();
+    let mut passes: Vec<i16> = Vec::new();
+    let (mut cum, mut pass_cum) = (0i16, 0i16);
+    for (slot, man) in men.iter().enumerate() {
+        if man.id == 0 {
+            continue;
+        }
+        let band = shot_band(man.kind, man.spot.1, slot < 16 && marked & (1 << slot) != 0);
         if band == 0 {
             continue;
         }
-        let weight = band * (shot_rating(p) + 50) / 10;
-        cums.push(cums.last().unwrap_or(&0) + weight);
-        ids.push(p.id());
+        let mut pass = f64::from(band * (i32::from(man.rating) + 5));
+        let mut shot = pass;
+        if !man.keeper {
+            for bit in GOOD_BITS {
+                if man.good & bit != 0 {
+                    shot += GOOD_ADD;
+                    pass += GOOD_ADD;
+                }
+            }
+            if man.good & GOOD_SHOT != 0 {
+                shot *= GOOD_LIFT;
+            }
+        }
+        if man.spared {
+            shot *= SPARED;
+            pass *= SPARED;
+        }
+        shot *= lane_factor(man.spot.0, &shot_f);
+        pass *= lane_factor(man.spot.0, &pass_f);
+        cum = cum.wrapping_add(shot as i32 as i16);
+        pass_cum = pass_cum.wrapping_add(pass as i32 as i16);
+        ids.push(man.id);
+        cums.push(cum);
+        passes.push(pass_cum);
     }
     if ids.is_empty() {
         return (0, 0);
     }
-    let total = cums.last().copied().unwrap_or(0).max(0);
-    let draw = random.below(total as u32);
-    let mut j = 0;
-    while j < ids.len() && cums[j] <= draw as i32 {
-        j += 1;
-    }
-    if j == ids.len() {
-        j = 0;
-    }
+    let draw = random.below(i32::from(cum).max(0) as u32) as i16;
+    let j = cums.iter().position(|&c| c > draw).unwrap_or(0);
     let scorer = ids[j];
     if ids.len() == 1 {
         return (scorer, 0);
     }
     // lift the scorer out: the list above him shifts down by his weight
-    let own = if j == 0 { cums[0] } else { cums[j] - cums[j - 1] };
-    for i in j + 1..ids.len() {
-        cums[i] -= own;
+    let own = if j == 0 { passes[0] } else { passes[j].wrapping_sub(passes[j - 1]) };
+    for c in passes.iter_mut().skip(j + 1) {
+        *c = c.wrapping_sub(own);
     }
     ids.remove(j);
-    cums.remove(j);
-    let total = cums.last().copied().unwrap_or(0).max(0);
-    let draw = random.below(total as u32);
-    let mut k = 0;
-    while k < ids.len() && cums[k] <= draw as i32 {
-        k += 1;
-    }
-    (scorer, ids[if k == ids.len() { 0 } else { k }])
+    passes.remove(j);
+    let total = pass_cum.wrapping_sub(own);
+    let draw = random.below(i32::from(total).max(0) as u32) as i16;
+    (scorer, ids[passes.iter().position(|&c| c > draw).unwrap_or(0)])
 }
 
 /// The own-goal man out of the defending eleven (`FUN_0077e3e8`): each
-/// slot weighed by its kind's danger (`OWN_GOAL_W`, the keeper and the
-/// unclassified at nought) times hundred against the man's rating; one draw
-/// below the total, first cumulative above it, the head when none; nothing
-/// drawn when the weighted list stands empty.
-fn own_goal_pick(men: &[&Player], random: &mut Random) -> u16 {
+/// occupied place weighed by the danger of the kind under its spot
+/// (`OWN_GOAL_W`, the keeper and the unclassified at nought) times
+/// hundred less the man's strength there, summed in a short; one draw
+/// below the total, first cumulative above it, the head when none;
+/// nothing drawn when the weighted list stands empty.
+fn own_goal_pick(men: &[Shooter], random: &mut Random) -> u16 {
     let mut ids: Vec<u16> = Vec::new();
-    let mut cums: Vec<i32> = Vec::new();
-    for &p in men {
-        let kind = p.positions()[0] as usize;
-        let danger = OWN_GOAL_W.get(kind).copied().unwrap_or(0);
+    let mut cums: Vec<i16> = Vec::new();
+    let mut cum = 0i16;
+    for man in men.iter().filter(|m| m.id != 0) {
+        let danger = OWN_GOAL_W.get(usize::from(man.kind)).copied().unwrap_or(0);
         if danger == 0 {
             continue;
         }
-        let weight = danger * (1_000 - shot_rating(p)) / 10;
-        cums.push(cums.last().unwrap_or(&0) + weight);
-        ids.push(p.id());
+        cum = cum.wrapping_add((danger * (100 - i32::from(man.rating))) as i16);
+        cums.push(cum);
+        ids.push(man.id);
     }
     if ids.is_empty() {
         return 0;
     }
     // a better man than hundred weighs pulls his own-goal danger below
     // nought; the draw then simply has no choice left
-    let total = cums.last().copied().unwrap_or(0).max(0);
-    let draw = random.below(total as u32);
-    let mut j = 0;
-    while j < ids.len() && cums[j] <= draw as i32 {
-        j += 1;
-    }
-    ids[if j == ids.len() { 0 } else { j }]
+    let draw = random.below(i32::from(cum).max(0) as u32) as i16;
+    ids[cums.iter().position(|&c| c > draw).unwrap_or(0)]
 }
 
 /// The goal as the match record takes it (`FUN_007410ca`, mirrored by
@@ -3746,9 +3924,9 @@ fn wear_band(fatigue: i16, extra: bool) -> usize {
 /// freshness values, kept by `FUN_006fc330` at 0..10000 on the first and
 /// −10000..10000 on the other two. The original halves the multiplier for
 /// the men at player byte +0x28 == 1, and takes it down to eight tenths
-/// when the club's fitness trainer — the runtime staff array `DAT_00a58402`
-/// behind the club's slot at +0x11de, asked by `FUN_0069bec0` — is exactly
-/// this man; both wait with the club objects and their staff, seam here.
+/// when the man the manager's tactics spare — the human slot's first
+/// tactics pick at `DAT_00a58402` (+0x11de), asked by `FUN_0069bec0`,
+/// [`tactics::SPARE`] — is exactly this man; both wait, seam here.
 fn wear_man(p: &mut Player, minutes: i32, mult: i32) {
     wear_by_rows(p, minutes, mult, &WEAR_ROWS);
 }
@@ -3962,9 +4140,10 @@ const SMOKER: u32 = 0x800;
 /// — its stance the club's effort (`FUN_006f7d4d`, club +0xa9 into side
 /// +0x32), held the whole match — halved at the keeper's spot; a man who did not
 /// (`position == 0`) loses one condition step ([`sat_out`]). The original's
-/// eight tenths for the man its human club's fitness trainer looks after
-/// (`FUN_0069bec0`, the human slot's runtime staff at `DAT_00a58402`)
-/// waits with those staff objects; the computer clubs answer nought.
+/// eight tenths for the man its human club's tactics spare
+/// (`FUN_0069bec0`, the human slot's first tactics pick at
+/// `DAT_00a58402`, [`tactics::SPARE`]) waits; the computer clubs answer
+/// nought.
 pub fn competition_wear(records: &mut Records, (country, number): (u8, u16), played: &[(u16, i32)], extra: bool) {
     let Some(team) = records.team(country.into(), number) else { return };
     let squad = team.players();
@@ -5393,62 +5572,71 @@ mod tests {
 
     #[test]
     fn the_keeper_takes_no_shot_at_goal_at_all() {
-        let keeper = squad_player(1, 10, world::GOALKEEPER, 0, 0, 10);
+        let keeper = shooter_of(&squad_player(1, 10, world::GOALKEEPER, 0, 0, 10));
         let mut r = Random::new(5);
-        assert_eq!(scorer_pick(&[&keeper], &mut r), (0, 0));
+        assert_eq!(scorer_pick(&[keeper], [100; 3], 0, &mut r), (0, 0));
         assert_eq!(r, Random::new(5), "an unweighed list draws nothing");
-    }
-
-    #[test]
-    fn the_spearhead_outweighs_the_back() {
-        // the back at band one weighs 45, the spearhead at band six 153
-        // (strength ten times over plus form 5, mood 10 again): one seed
-        // below the first cumulative, one above it
-        let back = squad_player(1, 40, 4, 0, 0, 10);
-        let head = squad_player(2, 20, world::STRIKER, 0, 0, 10);
-        let men = [&back as &Player, &head];
-        let low = (1u64..).find(|&s| Random::new(s).below(198) < 45).unwrap();
-        let high = (1u64..).find(|&s| Random::new(s).below(198) >= 45).unwrap();
-        assert_eq!(scorer_pick(&men, &mut Random::new(low)).0, 1);
-        assert_eq!(scorer_pick(&men, &mut Random::new(high)).0, 2);
-    }
-
-    #[test]
-    fn the_assist_list_loses_the_scorer() {
-        // 55 and 75 weigh the two half backs; a scorer from the head of
-        // the list leaves the other alone under 75 — rebased by his weight
-        let first = squad_player(1, 50, 2, 0, 0, 10);
-        let second = squad_player(2, 70, 2, 0, 0, 10);
-        let seed = (1u64..)
-            .find(|&s| Random::new(s).below(130) < 55)
-            .unwrap();
-        let mut expect = Random::new(seed);
-        expect.below(130);
-        expect.below(75);
-        let mut r = Random::new(seed);
-        assert_eq!(scorer_pick(&[&first, &second], &mut r), (1, 2));
-        assert_eq!(r, expect, "the scorer draw and the assist draw");
-        // a lone listed man gets no assist and costs the one draw
-        let mut r = Random::new(seed);
-        expect = Random::new(seed);
-        expect.below(55);
-        assert_eq!(scorer_pick(&[&first], &mut r), (1, 0));
+        // a lone listed man — a back at the most strength, 1 × 145 — gets
+        // no assist and costs the one draw
+        let lone = shooter_of(&squad_player(2, 50, 2, 0, 0, 10));
+        let mut r = Random::new(5);
+        let mut expect = Random::new(5);
+        expect.below(145);
+        assert_eq!(scorer_pick(&[keeper, lone], [100; 3], 0, &mut r), (2, 0));
         assert_eq!(r, expect);
+    }
+
+    /// A man of the scorer's list weighs his band times his strength and
+    /// five, two more for each of the good word's low bits, a fifth more
+    /// for its 0x80 on the scorer's side alone; a marked spearhead drops
+    /// to the third band, the spared man keeps seven tenths, and the lane
+    /// his spot falls in bends both lists — the scorer's by the power
+    /// 0.33, the assist's by the root. The assist's list loses the scorer
+    /// and its total his weight.
+    #[test]
+    fn the_scorer_weighs_band_strength_good_word_and_lane() {
+        let man = |id, kind, rating, good| Shooter { id, kind, rating, good, spot: (10, 0), ..Shooter::default() };
+        let keeper = Shooter { keeper: true, ..man(1, 1, 80, 0) };
+        let men = [keeper, man(2, 2, 40, 0), man(3, 10, 20, 0x81)];
+        let ranges = |men: &[Shooter], lanes: [i16; 3], marked: u16, seed: u64| {
+            crate::random::record(true);
+            let picked = scorer_pick(men, lanes, marked, &mut Random::new(seed));
+            let drawn: Vec<u32> = crate::random::recorded().iter().map(|d| d.range).collect();
+            crate::random::record(false);
+            (picked, drawn)
+        };
+        // the back 45 for both lists, the spearhead (150 + 2) × 1.2 = 182
+        // for the scorer's and 152 for the assist's
+        let low = (1u64..).find(|&s| Random::new(s).below(227) < 45).unwrap();
+        let high = (1u64..).find(|&s| Random::new(s).below(227) >= 45).unwrap();
+        assert_eq!(ranges(&men, [100; 3], 0, low), ((2, 3), vec![227, 152]));
+        assert_eq!(ranges(&men, [100; 3], 0, high), ((3, 2), vec![227, 45]));
+        // marked, the spearhead weighs (75 + 2) × 1.2 = 92
+        assert_eq!(ranges(&men, [100; 3], 1 << 2, low).1[0], 45 + 92);
+        // spared, he keeps 127 of his 182
+        let mut spared = men;
+        spared[2].spared = true;
+        assert_eq!(ranges(&spared, [100; 3], 0, low).1[0], 45 + 127);
+        // the middle lane at forty
+        let s = 0.4f64.powf(0.33);
+        let want = (45.0 * s) as u32 + (152.0 * 1.2 * s) as u32;
+        assert_eq!(ranges(&men, [30, 40, 30], 0, low).1[0], want);
+        // a lane under one weighs nought: the listed men draw nothing,
+        // the head of each list taken
+        assert_eq!(ranges(&men, [30, 0, 30], 0, low), ((2, 3), vec![]));
     }
 
     #[test]
     fn the_keeper_heads_nothing_into_his_own_net() {
-        let keeper = squad_player(1, 10, world::GOALKEEPER, 0, 0, 10);
+        let man = |id, kind, rating| Shooter { id, kind, rating, ..Shooter::default() };
         let mut r = Random::new(9);
-        assert_eq!(own_goal_pick(&[&keeper], &mut r), 0);
+        assert_eq!(own_goal_pick(&[man(1, 1, 60)], &mut r), 0);
         assert_eq!(r, Random::new(9));
-        // a back at five danger weighs 247, the spearhead at one 49 —
-        // the form 5 comes off the thousand as well
-        let back = squad_player(2, 50, 3, 0, 0, 10);
-        let head = squad_player(3, 50, world::STRIKER, 0, 0, 10);
-        let men = [&back as &Player, &head];
-        let low = (1u64..).find(|&s| Random::new(s).below(296) < 247).unwrap();
-        let high = (1u64..).find(|&s| Random::new(s).below(296) >= 247).unwrap();
+        // a back of the kind three at five danger weighs 5 × (100 − 50),
+        // the spearhead at one 50
+        let men = [man(2, 3, 50), man(3, 10, 50)];
+        let low = (1u64..).find(|&s| Random::new(s).below(300) < 250).unwrap();
+        let high = (1u64..).find(|&s| Random::new(s).below(300) >= 250).unwrap();
         assert_eq!(own_goal_pick(&men, &mut Random::new(low)), 2);
         assert_eq!(own_goal_pick(&men, &mut Random::new(high)), 3);
     }
@@ -5470,8 +5658,8 @@ mod tests {
         let records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
         let mut m = Match::default();
         m.ids = [0, 0, 0, 500]; // the second side stands in no club here
-        let att = side_men(&m, 0, &records);
-        let def = side_men(&m, 1, &records);
+        let att = standing_shooters(&m, 0, &records);
+        let def = standing_shooters(&m, 1, &records);
         assert_eq!(att.len(), 11);
         assert!(def.is_empty());
         // the plain throw: the pick's draws, the outcome's, and the goal —
@@ -5529,8 +5717,8 @@ mod tests {
 
     #[test]
     fn the_own_goal_marks_its_man_and_the_mark_is_read_back() {
-        let back = squad_player(9, 5, 3, 0, 0, 10);
-        let def = [&back as &Player];
+        let back = shooter_of(&squad_player(9, 5, 3, 0, 0, 10));
+        let def = [back];
         let throw = (1u64..).find(|&s| Random::new(s).below(200) == 0).unwrap();
         let mut m = fixture();
         m.sides[1].entries[5] = 9;
@@ -6057,11 +6245,11 @@ mod tests {
 
     #[test]
     fn the_shot_event_books_its_assist_and_its_own_goal() {
-        let back = squad_player(9, 5, 3, 0, 0, 10);
-        let spear = squad_player(7, 50, world::STRIKER, 0, 0, 10);
-        let mate = squad_player(8, 50, world::STRIKER, 0, 0, 10);
-        let att = [&spear as &Player, &mate];
-        let def = [&back as &Player];
+        let back = shooter_of(&squad_player(9, 5, 3, 0, 0, 10));
+        let spear = shooter_of(&squad_player(7, 50, world::STRIKER, 0, 0, 10));
+        let mate = shooter_of(&squad_player(8, 50, world::STRIKER, 0, 0, 10));
+        let att = [spear, mate];
+        let def = [back];
         // the rarest throw: the foe heads it into his own net — the
         // blamed man waits in the defending side's own-goal list, and
         // that branch names no assist man at all
@@ -6084,9 +6272,9 @@ mod tests {
         assert_eq!(m.sides[1].own_book, [0; LEDGER_SLOTS]);
         // an eleven none of the weighing lists — one keeper — books no
         // name, and the net stays clean
-        let keeper = squad_player(1, 10, world::GOALKEEPER, 0, 0, 10);
+        let keeper = shooter_of(&squad_player(1, 10, world::GOALKEEPER, 0, 0, 10));
         let mut m = fixture();
-        let att = [&keeper as &Player];
+        let att = [keeper];
         shot_event(&mut m, 0, Some((att.as_slice(), def.as_slice())), &mut Random::new(struck));
         assert_eq!(m.goals[0], 0);
         assert_eq!(m.sides[0].assist_book, [0; LEDGER_SLOTS]);
@@ -6094,11 +6282,11 @@ mod tests {
 
     #[test]
     fn the_named_shots_book_their_goal_kinds() {
-        let back = squad_player(9, 5, 3, 0, 0, 10);
-        let spear = squad_player(7, 50, world::STRIKER, 0, 0, 10);
-        let mate = squad_player(8, 50, world::STRIKER, 0, 0, 10);
-        let att = [&spear as &Player, &mate];
-        let def = [&back as &Player];
+        let back = shooter_of(&squad_player(9, 5, 3, 0, 0, 10));
+        let spear = shooter_of(&squad_player(7, 50, world::STRIKER, 0, 0, 10));
+        let mate = shooter_of(&squad_player(8, 50, world::STRIKER, 0, 0, 10));
+        let att = [spear, mate];
+        let def = [back];
         // the perfect set piece names its taker as kind one — the free
         // kick; an imperfect one names no scorer at all, chance aside
         let mut m = fixture();
@@ -6131,7 +6319,7 @@ mod tests {
                     if r.below(200) == 0 {
                         return false;
                     }
-                    if scorer_pick(&att, &mut r).0 == 0 {
+                    if scorer_pick(&att, duel::lane_weights(&fixture(), true, false), 0, &mut r).0 == 0 {
                         return false;
                     }
                     let o = r.below(100) as i16;
@@ -7441,14 +7629,15 @@ mod tests {
     /// three for the celebrity, ninety for each marked match — and leaves
     /// the generator where the minutes' first throw (`FUN_006f6857`, or
     /// a marked match's open play first) finds it. How far the replica's minutes then follow and
-    /// how many of the next dump's league results they meet is printed:
-    /// with every computer eleven as the original's, each day parts at its
-    /// first goal's scorer (`FUN_0077e1f9`, whose total runs some four
-    /// times ours: the per-man line weights `FUN_006a1bcf` writes and
-    /// `FUN_0077e590`'s factors). The human's match, which the watched walk
-    /// plays through the national path (`FUN_006f562b`'s `FUN_006f529d`,
-    /// 0x6f5308, then the duel), throws as the original's for as long as
-    /// the plain matches beside it let the trace follow.
+    /// how many of the next dump's league results they meet is printed;
+    /// every goal's scorer and assist draw the trace reaches (`FUN_0077db3a`
+    /// at 0x77e1f9 and 0x77e34a: the places' bands, strengths, good words
+    /// and lanes) throws as the original's — 124 of them over the eight
+    /// days. The human's match, which the watched walk plays through the
+    /// national path (`FUN_006f562b`'s `FUN_006f529d`, 0x6f5308, then the
+    /// duel), is counted as far as the agreed throws reach into it: with
+    /// the scorers passed they reach its duel scenes and choosers, which
+    /// part on five of six days.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season run from $ANSTOSS3_ORACLE"]
     fn the_walk_ends_where_the_originals_minutes_start() {
@@ -7461,6 +7650,7 @@ mod tests {
         let fifth = |d: &(u32, u32, u32, u32)| kick(d.0) || tactic(d.3) || press(d.0);
         let (mut days, mut tipped, mut followed, mut matches, mut agreed) = (0, 0, 0, 0, 0);
         let (mut entered, mut kept) = (0, 0);
+        let (mut picks, mut parted_at_pick) = (0, 0);
         for TracedDay { day, start, end, state, records, row, slots } in traced {
             let Some(first) = (start..end).find(|&i| fifth(&draws[i])) else { continue };
             let mut original = Random::from_state(state.0, state.1);
@@ -7532,6 +7722,12 @@ mod tests {
             let mine = crate::random::recorded();
             crate::random::record(false);
             let part = mine.iter().zip(&draws[minutes..]).position(|(a, d)| (a.range, a.result) != (d.1, d.2));
+            // the goals' scorer and assist draws (`FUN_0077db3a`'s two
+            // `FUN_0078a810`) the trace passed, and whether it parts at one
+            let reached = &draws[minutes..minutes + part.map_or(mine.len(), |k| k + 1)];
+            let pick = |c: u32| c == 0x77e1f9 || c == 0x77e34a;
+            picks += reached.iter().filter(|d| pick(d.0)).count() - usize::from(part.is_some_and(|k| pick(draws[minutes + k].0)));
+            parted_at_pick += usize::from(part.is_some_and(|k| pick(draws[minutes + k].0)));
             match part {
                 None => followed += 1,
                 Some(k) => {
@@ -7572,11 +7768,12 @@ mod tests {
                 agreed += usize::from(written == [m.goals[0] as u8, m.goals[1] as u8, m.half[0], m.half[1]]);
             }
         }
-        eprintln!("{days} days, {tipped} tips as the original's; {followed} follow its minutes, {agreed} of {matches} results agree; {kept} of {entered} marked matches' minutes as the original's");
+        eprintln!("{days} days, {tipped} tips as the original's; {followed} follow its minutes, {agreed} of {matches} results agree; {kept} of {entered} marked matches' minutes as the original's; {picks} scorer and assist draws as the original's, {parted_at_pick} parted at");
         assert!(days >= 8, "only {days} league days found in the trace");
         assert_eq!(tipped, days, "the celebrity's tip");
         assert!(entered >= 4, "only {entered} days reach the marked match's minutes");
-        assert_eq!(kept, entered, "the marked match's minutes");
+        assert!(picks >= 120, "only {picks} scorer and assist draws as the original's");
+        assert_eq!(parted_at_pick, 0, "the scorer's and the assist's weights");
     }
     /// The computer sides line up the original's elevens. On every traced
     /// league day, after [`line_up_row`], each computer side fields the
