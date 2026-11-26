@@ -626,6 +626,11 @@ pub fn play_matches(
     for m in matches.iter_mut() {
         m.half = [m.goals[0] as u8, m.goals[1] as u8];
     }
+    if let (Some(records), Some(data)) = (records.as_deref_mut(), data) {
+        for m in matches.iter_mut().filter(|m| live || m.nat_bits == 0) {
+            half_time_break(m, records, data, random);
+        }
+    }
     for m in matches.iter_mut() {
         m.ends_at = added_time(m, random) + 90;
         m.flags &= !MINUTE_UP;
@@ -1183,7 +1188,7 @@ pub fn kick_off_row(row: &mut [Match], records: &mut Records, data: &crate::data
         kick_off_strengths(m, records, data, random);
         store_back_elevens(m, records);
         for which in 0..2 {
-            press_window(m, which, records, random);
+            press_window(m, which, records, KICK_OFF_PRESS_FROM, random);
         }
         let clubs = [0, 1].map(|w| (m.ids[w * 2] as u8, m.ids[w * 2 + 1] as i16));
         let ahead = i32::from(m.sides[0].day[0].wrapping_sub(m.sides[1].day[0]));
@@ -1234,6 +1239,8 @@ const TALKS: i16 = 3;
 const PRESS_PLACES: std::ops::Range<usize> = 5..11;
 const PRESS_WORD: u16 = 0x102;
 const PRESS_FIT: i16 = 40;
+/// The press window's first minute from the walk's start.
+const KICK_OFF_PRESS_FROM: u8 = 5;
 
 /// A side's press window (`FUN_006f9656`, the clock nought from the
 /// walk's start): both bytes cleared; a club pressing (its style bit
@@ -1245,7 +1252,7 @@ const PRESS_FIT: i16 = 40;
 /// past it for each beyond two. The minute's test (`FUN_006f9788`) asks
 /// for a minute at most +0x3b and at least +0x3c, so the window the walk
 /// lays never opens.
-fn press_window(m: &mut Match, which: usize, records: &Records, random: &mut Random) {
+fn press_window(m: &mut Match, which: usize, records: &Records, from: u8, random: &mut Random) {
     let side = &mut m.sides[which];
     side.press_to = 0;
     side.press_from = 0;
@@ -1265,7 +1272,7 @@ fn press_window(m: &mut Match, which: usize, records: &Records, random: &mut Ran
         }
     }
     if count > 2 {
-        side.press_to = random.below(20) as u8 + 5;
+        side.press_to = random.below(20) as u8 + from;
         side.press_from = side.press_to.wrapping_add(((count - 2) * 5) as u8);
     }
 }
@@ -4263,6 +4270,132 @@ fn penalties(m: &mut Match, records: Option<&Records>, today: NaiveDate, random:
     penalty_shootout(m, (&att, &def), today, random);
 }
 
+/// The half's end for one match of the row (`FUN_0064987a`'s last loop,
+/// for every match a watched walk plays and every unmarked one else):
+/// each computer club (club +0x8a nought) takes the computer's break
+/// ([`computer_break`]), the first side first; then both sides' parts
+/// are laid anew over the club's eleven (`FUN_006f6c20`, [`side_parts`]),
+/// the first eleven's lead in condition again (`FUN_006f6c35`), and both
+/// press windows from the 45th minute (`FUN_006f9656`). A human club's
+/// break — the talk line its dialog kept (`FUN_006f7c57`, `FUN_0064ad03`
+/// with the side's +0x47, `FUN_0064b84b`) — waits with the dialogs; so
+/// does the computer's break on a day whose live flag (`FUN_006ef262`)
+/// is down, which no traced league day is.
+fn half_time_break(m: &mut Match, records: &mut Records, data: &crate::data::Data, random: &mut Random) {
+    for which in 0..2 {
+        let computer = records.team(m.ids[which * 2], m.ids[which * 2 + 1]).is_some_and(|t| t.humans()[0] == 0);
+        if computer {
+            computer_break(m, which, records);
+        }
+    }
+    let mut conditions = [0i32; 2];
+    for which in 0..2 {
+        let Some(team) = records.team(m.ids[which * 2], m.ids[which * 2 + 1]) else { continue };
+        let (strengths, lines) = side_parts(data, records, team, m.bonus[which]);
+        m.sides[which].strengths = strengths;
+        m.sides[which].lines = lines;
+        conditions[which] = eleven_condition(records, team);
+    }
+    m.advantage = ((conditions[0] - conditions[1]) * 2).clamp(-45, 45) as i16;
+    for which in 0..2 {
+        press_window(m, which, records, HALF_PRESS_FROM, random);
+    }
+}
+
+/// The computer's break for one side (`FUN_0064ab9b`): the coach's
+/// tactics by what the side leads by (`FUN_0064b644`: tilt +0x30, stance
+/// +0x32, tier +0x31) and his talk (`FUN_0064ad03`) — its kind by the
+/// lead and by how safe the job of the club's first staff man is
+/// (`FUN_006317c6`'s +0xd of club +0x7e, else +0x80): a safe one talks
+/// the leading side down harder.
+fn computer_break(m: &mut Match, which: usize, records: &mut Records) {
+    let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
+    // what the side leads by (`FUN_00414f22`)
+    let d = if which == 0 { lead(m) } else { -lead(m) };
+    let side = &mut m.sides[which];
+    // `FUN_0064b644`; the minute it reads (the clock's +0xe) is the
+    // 45th, under eighty
+    match d {
+        ..-3 => side.tilt = 1,
+        -3..0 => {
+            side.tilt = if which == 1 { 4 } else { 5 };
+            side.stance = 2;
+            side.tier = 1;
+        }
+        0..2 => (side.tilt, side.stance, side.tier) = (4, 4, 2),
+        _ => (side.tilt, side.stance, side.tier) = (4, 5, 3),
+    }
+    let Some(team) = records.team(country, number) else { return };
+    let staff = team.staff();
+    let boss = if staff[0] != 0 { staff[0] } else { staff[1] };
+    let job = (1..PERSON_IDS)
+        .contains(&boss)
+        .then(|| records.persons.get(usize::from(boss)).map(|p| p.job()))
+        .flatten()
+        .unwrap_or(0);
+    let kind = match (job < 3, d) {
+        (true, ..-2) => 4,
+        (true, -2..0) => 3,
+        (true, 0..4) => 2,
+        (true, _) => 1,
+        (false, ..-2) => 5,
+        (false, -2..0) => 4,
+        (false, _) => 3,
+    };
+    half_talk(m, which, kind, records);
+}
+
+/// The person ids `FUN_006317c6` reads (1 to 0x5db).
+const PERSON_IDS: u16 = 0x5dc;
+/// The press window's first minute once the clock stands at the half.
+const HALF_PRESS_FROM: u8 = 45;
+
+/// A coach's talk at the break (`FUN_0064ad03`), the kinds the computer's
+/// break gives (its kind kept at +0x47, which nothing the replica plays
+/// reads): 1 sinks the side's mood by fifty
+/// and lifts the club's by eight (four in a game of the day's own list,
+/// +0x24), 2 by twenty and three (one), 3 lifts the mood by ten (and
+/// sinks the club's by two in a game of the day's own list), 4 lifts a
+/// side leading by more than one by a fiftieth, 5 sets a side's tier
+/// below three to two once its first cards and sendings-off pass four.
+fn half_talk(m: &mut Match, which: usize, kind: u8, records: &mut Records) {
+    let other = m.goals[1 - which];
+    let side = &mut m.sides[which];
+    let club = match kind {
+        1 => {
+            side.morale = side.morale.wrapping_sub(50);
+            if m.exhibition { 4 } else { 8 }
+        }
+        2 => {
+            side.morale = side.morale.wrapping_sub(20);
+            if m.exhibition { 1 } else { 3 }
+        }
+        3 => {
+            side.morale = side.morale.wrapping_add(10);
+            if m.exhibition { -2 } else { 0 }
+        }
+        4 => {
+            if other + 1 < m.goals[which] {
+                side.morale = side.morale.wrapping_add(side.morale / 50);
+            }
+            0
+        }
+        5 => {
+            if 4 < i32::from(side.cautions[0]) + i32::from(side.reds) && side.tier < 3 {
+                side.tier = 2;
+            }
+            0
+        }
+        _ => 0,
+    };
+    if club != 0 {
+        if let Some(t) = records.team_mut(m.ids[which * 2], m.ids[which * 2 + 1]) {
+            // `FUN_007147ce`: within 0 and 200
+            t.set_mood((i32::from(t.mood()) + club).clamp(0, 200) as u8);
+        }
+    }
+}
+
 /// The stoppage the half gets (`FUN_0040bc1b`): the record's byte at +0x451
 /// down two places picks the draw — a tight one of −1..1, one centred at 0,
 /// at −1, at −2 or at −3.
@@ -5459,6 +5592,58 @@ mod tests {
         m.goals = [4, 0];
         substitutions(&mut m, &Clock::default(), None, None, &mut Random::new(seed));
         assert_eq!((m.sides[1].tilt, m.sides[1].stance), (2, 0), "four down, all out");
+    }
+
+    /// On a kept save, a computer coach three goals up at the half sets
+    /// his side's tilt, stance and tier to 4, 5 and 3, and his talk by how
+    /// safe his job is: a safe one (under three) sinks the side's mood by
+    /// twenty and lifts the club's by three, an unsafe one lifts the
+    /// side's by ten. Three goals down he plays 5, 2 and 1, and his talk
+    /// (a fiftieth for a side two up, the tier for one booked past four)
+    /// leaves the side and the club as they stood.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_computer_coach_changes_tactics_and_talks_at_the_half() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let mut seen = [false; 2];
+        let clubs = (1..100u16).flat_map(|c| (0..20u16).map(move |n| (c, n)));
+        for (country, number) in clubs {
+            let Some(t) = records.team(country, number) else { continue };
+            if u16::from(t.country()) != country || t.humans()[0] != 0 {
+                continue;
+            }
+            let staff = t.staff();
+            let boss = if staff[0] != 0 { staff[0] } else { staff[1] };
+            if !(1..PERSON_IDS).contains(&boss) {
+                continue;
+            }
+            let safe = records.persons[usize::from(boss)].job() < 3;
+            let mood = i32::from(t.mood());
+            for (goals, tactics) in [([3, 0], (4, 5, 3)), ([0, 3], (5, 2, 1))] {
+                let mut m = fixture();
+                m.ids = [country, number, 0, 0];
+                m.goals = goals;
+                m.sides[0].morale = 100;
+                computer_break(&mut m, 0, &mut records);
+                let s = m.sides[0];
+                assert_eq!((s.tilt, s.stance, s.tier), tactics, "{country}/{number} at {goals:?}");
+                let now = i32::from(records.team(country, number).unwrap().mood());
+                let (morale, lift) = match (goals[0] > 0, safe) {
+                    (true, true) => (80, (mood + 3).min(200) - mood),
+                    (true, false) => (110, 0),
+                    (false, _) => (100, 0),
+                };
+                assert_eq!((s.morale, now - mood), (morale, lift), "{country}/{number} at {goals:?}, safe {safe}");
+                records.team_mut(country, number).unwrap().set_mood(mood as u8);
+            }
+            seen[usize::from(safe)] = true;
+            if seen == [true; 2] {
+                break;
+            }
+        }
+        assert!(seen.iter().any(|&s| s), "no computer club with a coach in the save");
     }
 
     /// On a kept save, a computer coach a goal up after the hour, his side
@@ -8171,6 +8356,10 @@ mod tests {
     /// counted as far as the agreed throws reach into it: its minutes
     /// stay the original's on four of six days, day 104 parting at a
     /// chooser (0x6f663c) and day 118 at the duel's spare defenders.
+    /// Day 129 walks past its half: the computer coaches' break
+    /// (`FUN_0064ab9b`) lays the tiers its second half reads, and the
+    /// parts the break lays anew (`FUN_006f6c20`) part where the
+    /// co-trainer's spots do (days 83 and 87).
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season run from $ANSTOSS3_ORACLE"]
     fn the_walk_ends_where_the_originals_minutes_start() {
