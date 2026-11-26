@@ -1053,7 +1053,7 @@ fn fresher(records: &mut Records, club: (u16, u16), random: &mut Random) {
 /// The trainer's kind the training weighs (`FUN_0040a1ec`): a human
 /// trainer's standing (`FUN_0040a168`, `FUN_006a61e5`), else the kind of
 /// the first staff person standing (club +0x7e, else +0x80), else two.
-fn trainer_kind(records: &Records, club: (u16, u16)) -> i16 {
+pub(crate) fn trainer_kind(records: &Records, club: (u16, u16)) -> i16 {
     let Some(team) = records.team(club.0, club.1) else { return 2 };
     match team.humans()[0] {
         0 => {
