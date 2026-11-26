@@ -83,11 +83,37 @@ pub struct Kind {
     pub sold_at: i32,
     pub fixed: u16,
     pub weeks_fixed: bool,
+    /// The whole word at +0x14 (`DAT_00890194`), which also says when
+    /// and for whom the kind sells ([`Range::sell_others`]).
+    pub flags: u32,
 }
 
 pub struct MerchandiseTables {
     pub kinds: Vec<Kind>,
+    /// What an article of a standing kind moves the club's people by,
+    /// by its age up to four (`DAT_0089090c`, four words).
+    pub standing: [i16; 4],
 }
+
+/// The words of [`MerchandiseTables::standing`].
+const STANDING_AT: u32 = 0x89090c;
+/// An article's age in sales days of an even day (+4), at most 0x68.
+const AGE: usize = 4;
+const AGE_MOST: i16 = 0x68;
+/// The kinds' flags (`DAT_00890194`): the goal's sign doubles or halves
+/// it; only in November and December; only in March and April; five
+/// that want the range's bits at +0xc94; a man of the club the keeper's
+/// or the other name stands for; the popularity's drift by the season;
+/// and the three standings an article moves on an even day.
+const BY_GOAL: u32 = 0x20;
+const WINTER: u32 = 0x80;
+const SPRING: u32 = 0x100;
+const NEEDS_BITS: [(u32, u16); 5] = [(0x200, 1), (0x400, 2), (0x800, 4), (0x1000, 8), (0x2000, 0x10)];
+const BITS: usize = 0xc94;
+const KEEPER_MAN: u32 = 0x4000_0000;
+const OTHER_MAN: u32 = 0x1000_0000;
+const SEASONAL: u32 = 0x100_0000;
+const MOVES: [u32; 3] = [1, 2, 4];
 
 impl MerchandiseTables {
     pub fn load(exe: &Exe) -> io::Result<Self> {
@@ -101,9 +127,12 @@ impl MerchandiseTables {
                 sold_at: k[3] as i32,
                 fixed: k[4] as u16,
                 weeks_fixed: k[5] & 0x8000_0000 != 0,
+                flags: k[5],
             })
             .collect();
-        Ok(Self { kinds })
+        let w = exe.u32s(STANDING_AT, 2)?;
+        let standing = [w[0] as i16, (w[0] >> 16) as i16, w[1] as i16, (w[1] >> 16) as i16];
+        Ok(Self { kinds, standing })
     }
 }
 
@@ -477,10 +506,13 @@ const MERCHANDISE_TAKEN: usize = 0x30c + crate::finances::CLUB_TO_TEAM;
 
 /// What a sales day's fixed articles leave for the rest of it: the shirts
 /// sold, which the squad's names share (the place 0's pieces,
-/// `local_1f8`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// `local_1f8`), the day's demand (`local_1c4`) and the fixed articles'
+/// takings in cents (`local_484`).
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FixedSold {
     pub shirts: i32,
+    pub demand: f64,
+    pub taken: f64,
 }
 
 impl Range {
@@ -596,8 +628,217 @@ impl Range {
                 shirts = crate::tickets::ftol(sold);
             }
         }
-        (FixedSold { shirts }, taken_all)
+        (FixedSold { shirts, demand, taken: taken_all }, taken_all)
     }
+
+    /// The other articles' sales of a sales day (the bottom of
+    /// `FUN_006120e1`), places 4 to 39 that are set: the popularity less
+    /// a quarter of the markup, doubled ahead of the season's goal and
+    /// halved behind it (`FUN_00775fa0`, `goal`) for a kind of that flag,
+    /// nought out of its months, without the range's bit or without the
+    /// man its name stands for (`FUN_006968c4`, `in_club`); then the
+    /// fixed articles' demand times 90 to 110 hundredths and half the
+    /// fans' discount drawn, a surcharge's root more, at most the stock,
+    /// at its price (`FUN_00610a99`). After the third weekday an article
+    /// in stock or sold drifts: a draw of 100 (of 60 before April and
+    /// none in April for a seasonal kind) under 40 loses one point, three
+    /// from ten, under 65 gains one, three from eleven, within 0 and 50.
+    /// On an even day the standing kinds give their age's moves and the
+    /// age grows to 0x68. The takings and each even day's moves return.
+    pub fn sell_others(
+        &mut self,
+        tables: &MerchandiseTables,
+        sales: Sales,
+        in_club: impl Fn(u16) -> bool,
+        random: &mut crate::random::Random,
+    ) -> (i32, Vec<[i32; 3]>) {
+        let mut taken_all = 0i32;
+        let mut moves = Vec::new();
+        let discount = i32::from(self.fans_discount());
+        for place in FIXED..ARTICLES {
+            let at = place * ARTICLE;
+            if self.0.get(at + ACTIVE).is_none_or(|&b| b == 0) {
+                continue;
+            }
+            let markup = self.i16_(at + MARKUP);
+            let kind = self.i16_(at + KIND);
+            let flags = usize::try_from(kind).ok().and_then(|k| tables.kinds.get(k)).map_or(0, |k| k.flags);
+            let mut base = (i32::from(self.popularity(place)) - i32::from(markup) / 4).max(0);
+            if flags & BY_GOAL != 0 {
+                if 0 < sales.goal {
+                    base <<= 1;
+                } else if sales.goal < 0 {
+                    base /= 2;
+                }
+            }
+            if flags & WINTER != 0 && sales.month != 11 && sales.month != 12 {
+                base = 0;
+            }
+            if flags & SPRING != 0 && sales.month != 3 && sales.month != 4 {
+                base = 0;
+            }
+            let bits = self.0.get(BITS..BITS + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+            for (flag, bit) in NEEDS_BITS {
+                if flags & flag != 0 && bits & bit == 0 {
+                    base = 0;
+                }
+            }
+            let man = if flags & KEEPER_MAN != 0 {
+                Some(KEEPER_SET)
+            } else if flags & OTHER_MAN != 0 {
+                Some(OTHER_SET)
+            } else {
+                None
+            };
+            if man.is_some_and(|set| !in_club(self.i16_(set) as u16)) {
+                base = 0;
+            }
+            let article = Article {
+                place,
+                kind: usize::try_from(kind).unwrap_or(0),
+                markup,
+                stock: self.i32_(at + STOCK),
+                ordered: 0,
+                sold: 0,
+                taken: 0,
+                excluded: false,
+            };
+            let price = f64::from(self.price(tables, &article));
+            let wanted = f64::from(base) * sales.demand;
+            // the draw with half the discount, read as an unsigned dword
+            let r = (random.below(0x15) as i32).wrapping_add(discount / 2).wrapping_add(0x5a);
+            let mut sold = crate::tickets::ftol(f64::from(r as u32) / 100.0 * wanted);
+            if markup < 0 && sold < -i32::from(markup) {
+                let most = crate::tickets::ftol(f64::from(-i32::from(markup)).sqrt() + 1.0);
+                sold = sold.wrapping_add(random.below(most as u32) as i32);
+            }
+            let stock = self.i32_(at + STOCK);
+            if stock < sold {
+                sold = stock;
+            }
+            self.put_i32(at + STOCK, stock.wrapping_sub(sold));
+            self.put_i32(at + SOLD, self.i32_(at + SOLD).wrapping_add(sold));
+            let taken = crate::tickets::ftol(f64::from(sold) * price / 100.0);
+            taken_all = taken_all.wrapping_add(taken);
+            self.put_i32(at + TAKEN, self.i32_(at + TAKEN).wrapping_add(taken));
+            if 3 < sales.weekday && (0 < self.i32_(at + SOLD) || 0 < self.i32_(at + STOCK)) {
+                let mut r = random.below(0x64) as i32;
+                if flags & SEASONAL != 0 {
+                    if sales.month < 4 {
+                        r = random.below(0x3c) as i32;
+                    } else if sales.month < 5 {
+                        r = 0;
+                    }
+                }
+                let p = self.popularity(place);
+                let p = if r < 0x28 {
+                    p - if p < 10 { 1 } else { 3 }
+                } else if r < 0x41 {
+                    p + if p < 0xb { 1 } else { 3 }
+                } else {
+                    p
+                };
+                self.i16_put(at + POPULARITY, p.clamp(0, 0x32));
+            }
+            if sales.day % 2 == 0 {
+                let age = self.i16_(at + AGE);
+                let by = MOVES.map(|f| {
+                    let k = usize::try_from(age).ok().filter(|&a| a < 4 && flags & f != 0);
+                    k.map_or(0, |k| i32::from(tables.standing[k]))
+                });
+                moves.push(by);
+                self.i16_put(at + AGE, age.wrapping_add(1).min(AGE_MOST));
+            }
+        }
+        (taken_all, moves)
+    }
+}
+
+/// What a sales day's other articles go by: the fixed ones' demand, the
+/// goal's sign (`FUN_00775fa0`: the places ahead of the season's goal,
+/// else those short of it, negative), the month (`_DAT_00b5cbdc`), the
+/// game's day (`DAT_00b5cbd4`) and the weekday.
+#[derive(Clone, Copy, Debug)]
+pub struct Sales {
+    pub demand: f64,
+    pub goal: i32,
+    pub month: i16,
+    pub day: i16,
+    pub weekday: i16,
+}
+
+/// The club's takings by sales day, for its human slot (club object
+/// +0x0b5): a count and fifty dwords at `DAT_00a5a3a8` + slot × 0x2940.
+const TAKINGS_COUNT: usize = 0xa5a3a8 - EXTRA_BASE;
+const TAKINGS_ROWS: usize = 0x32;
+const EXTRA_BASE: usize = 0xa58078;
+
+/// A human club's other articles sold on a sales day (the bottom of
+/// `FUN_006120e1`, after the shirts' names): their takings join club
+/// +0x30c, each even day's moves go to its trainer and manager
+/// (`FUN_00418065`); a club with a human manager (+0x8b) keeps the fixed
+/// articles' takings among its last fifty (`FUN_00633ed4`) and, by a
+/// draw of 100 under the fans' discount, his fans like him one more
+/// (`FUN_00418394(0, 1, 0)`). The other articles' takings return.
+pub fn sales_day_others(
+    records: &mut Records,
+    tables: &MerchandiseTables,
+    league: &crate::league::LeagueTables,
+    country: u16,
+    number: u16,
+    fixed: FixedSold,
+    weekday: i16,
+    random: &mut crate::random::Random,
+) -> Option<i32> {
+    let team = records.team(country, number)?;
+    let slot = usize::from(team.human()).checked_sub(1).filter(|&s| s < 4)?;
+    let reached = crate::league::goal_reached(records, league, team);
+    let goal = if 0 < reached { reached } else { -crate::league::goal_missing(records, league, team) };
+    let goal = i32::from(goal as i16);
+    let squad = team.players();
+    let club = (team.country(), i16::from(team.number()));
+    let sales = Sales {
+        demand: fixed.demand,
+        goal,
+        month: records.globals.get::<i16>(0xb5cbdc),
+        day: records.globals.day() as i16,
+        weekday,
+    };
+    let mut range = Range::of(records, team)?;
+    let (taken, moves) = range.sell_others(tables, sales, |id| id != 0 && squad.contains(&id), random);
+    range.write(records, slot);
+    for by in moves {
+        crate::exhibition::move_standing(records, club, by, 0);
+    }
+    let team = records.team_mut(country, number)?;
+    team.put::<i32>(MERCHANDISE_TAKEN, team.get::<i32>(MERCHANDISE_TAKEN).wrapping_add(taken));
+    let manager = team.humans()[1];
+    if manager == 0 {
+        return Some(taken);
+    }
+    if let Some(extra) = records.extras.get_mut(slot) {
+        let count = extra.get::<i16>(TAKINGS_COUNT);
+        let row = |k: usize| TAKINGS_COUNT + 4 + 4 * k;
+        let value = crate::tickets::ftol(fixed.taken);
+        if usize::try_from(count).is_ok_and(|c| c == TAKINGS_ROWS) {
+            for k in 0..TAKINGS_ROWS - 1 {
+                let v = extra.get::<i32>(row(k + 1));
+                extra.put::<i32>(row(k), v);
+            }
+            extra.put::<i32>(row(TAKINGS_ROWS - 1), value);
+        } else if let Ok(c) = usize::try_from(count) {
+            extra.put::<i32>(row(c), value);
+            extra.put::<i16>(TAKINGS_COUNT, count + 1);
+        }
+    }
+    let discount = Range::of(records, records.team(country, number)?)?.fans_discount();
+    if (random.below(0x64) as u32) < i32::from(discount) as u32 {
+        if let Some(m) = records.managers.get_mut(usize::from(manager) - 1) {
+            let p = m.popularity();
+            m.set_popularity([p[0], (i32::from(p[1]) + 1).clamp(0, 100) as u8, p[2]]);
+        }
+    }
+    Some(taken)
 }
 
 /// A human club's fixed articles sold on a sales day (`FUN_0061429a`,
@@ -925,6 +1166,52 @@ mod tests {
         assert_eq!(team.get::<i32>(MERCHANDISE_TAKEN), taken_before + taken);
     }
 
+    /// A's human club sells its other articles on the fourth weekday of
+    /// day 64: a draw of 21 for each set article past the fixed four and
+    /// one of 100 for its drift while it has stock or sales; the pieces
+    /// leave the stock for the sold count, the popularity stays within
+    /// 0 and 50, and the takings reach club +0x30c.
+    #[test]
+    fn a_sales_day_sells_the_other_articles() {
+        let dir = std::env::var("ANSTOSS3_DIR").unwrap_or_default();
+        let game = std::path::Path::new(&dir);
+        if dir.is_empty() || !game.join("saves/A.an3").exists() {
+            eprintln!("no A among the saves; the other articles go unchecked");
+            return;
+        }
+        use a3_files::an3::Save;
+        let exe = Exe::open(&game.join("anstoss3.exe")).unwrap();
+        let tables = MerchandiseTables::load(&exe).unwrap();
+        let league = crate::league::LeagueTables::load(&exe).unwrap();
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let team = (0..records.teams.len()).map(|i| &records.teams[i]).find(|t| (1..=4).contains(&t.human())).unwrap();
+        let (country, number) = (u16::from(team.country()), u16::from(team.number()));
+        let mut random = crate::random::Random::new(7);
+        let fixed = sales_day_fixed(&mut records, &tables, country, number, 4, &mut random).unwrap();
+        let team = records.team(country, number).unwrap();
+        let before = Range::of(&records, team).unwrap();
+        let taken_before = team.get::<i32>(MERCHANDISE_TAKEN);
+        crate::random::record(true);
+        let taken = sales_day_others(&mut records, &tables, &league, country, number, fixed, 4, &mut random).unwrap();
+        let draws = crate::random::recorded();
+        crate::random::record(false);
+        let after = Range::of(&records, records.team(country, number).unwrap()).unwrap();
+        let set = (FIXED..ARTICLES).filter(|&p| before.0[p * ARTICLE + ACTIVE] != 0).count();
+        assert!(0 < set);
+        assert_eq!(draws.iter().filter(|d| d.range == 0x15).count(), set);
+        let mut sum = 0i32;
+        for place in FIXED..ARTICLES {
+            let (Some(b), Some(a)) = (before.article(place), after.article(place)) else { continue };
+            assert!(0 <= a.stock);
+            assert_eq!(b.stock - a.stock, a.sold - b.sold);
+            assert!((0..=0x32).contains(&after.popularity(place)));
+            sum += a.taken - b.taken;
+        }
+        assert_eq!(sum, taken);
+        let team = records.team(country, number).unwrap();
+        assert_eq!(team.get::<i32>(MERCHANDISE_TAKEN), taken_before.wrapping_add(taken));
+    }
+
     /// A's human club shares the shirts its first sales day sold over
     /// its names: what the five groups leave goes by lot, one draw of the
     /// squad's size a shirt, and the names' table grows by the shirts.
@@ -994,6 +1281,7 @@ mod tests {
     fn prices_are_cut_to_their_units() {
         let tables = MerchandiseTables {
             kinds: vec![Kind { sold_at: 8000, ..Kind::default() }, Kind { sold_at: 999, ..Kind::default() }],
+            standing: [0; 4],
         };
         let mut range = Range(vec![0; 0xd34]);
         range.set_fans_discount(10);
