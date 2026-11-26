@@ -2216,7 +2216,9 @@ fn foul_candidates(m: &Match, which: usize, eleven: &[u16], records: &Records) -
 /// candidates names the man, an empty place nobody; under
 /// `35 - 2·added` of a hundred the kind comes from `FUN_00674794`'s
 /// table, else from the man's own (`FUN_006746aa`), and the card books.
-fn booking(m: &mut Match, which: usize, records: &Records, random: &mut Random) {
+/// A second yellow re-reckons the side over the ten left as a straight
+/// red does ([`reckon_after_red`]).
+fn booking(m: &mut Match, which: usize, records: &Records, data: Option<&crate::data::Data>, random: &mut Random) {
     if m.sides[which].men <= 8 {
         return;
     }
@@ -2246,6 +2248,11 @@ fn booking(m: &mut Match, which: usize, records: &Records, random: &mut Random) 
     };
     let booked = cautioned(&m.sides[which], p);
     book_card(m, which, p.id(), &eleven, kind, booked);
+    // the sending-off's tail (FUN_0065a6b0's FUN_006f794a twice,
+    // FUN_006f6c20 and FUN_006f6c35), as the straight red's
+    if let (true, Some(data)) = (booked && m.sides[which].sent_off.contains(&p.id()), data) {
+        reckon_after_red(m, which, records, data);
+    }
 }
 
 /// The kinds a straight red is drawn from (`FUN_00674825`): the plain
@@ -2348,7 +2355,7 @@ fn fielded(m: &Match, which: usize, records: &Records) -> Option<crate::records:
 /// five strengths and line shorts (`FUN_006f6c20` → `FUN_006a1bcf`) and
 /// the first eleven's lead in condition (`FUN_006f6c35`); its shooting
 /// (`FUN_006fae69`) stands. The second yellow's (`FUN_0065a6b0`) runs
-/// the same tail, not yet here (see [`book_card`]).
+/// the same tail ([`booking`]).
 fn reckon_after_red(m: &mut Match, which: usize, records: &Records, data: &crate::data::Data) {
     let (Some(a), Some(b)) = (fielded(m, 0, records), fielded(m, 1, records)) else { return };
     let men = [m.sides[0].shooters, m.sides[1].shooters];
@@ -2614,10 +2621,9 @@ fn close_grade(side: &mut Side, id: u16, minute: i16) {
 /// national tie's news and books (`FUN_0073e712`, `FUN_0073e963`,
 /// `FUN_006fcbba`, `FUN_006fabf0`, `FUN_00702eee`) and its keeper's
 /// stand-in at +0x112, the sending-off's own calls (`FUN_0070492e`,
-/// `FUN_00414b25`, `FUN_004131b0`, `FUN_006fad22`, `FUN_004fc3c8`) and
-/// the two sides' strengths recomputed (`FUN_006f794a` twice,
-/// `FUN_006f6c20`, `FUN_006f6c35`), which the replica's walk takes as
-/// the pre-match walk left them.
+/// `FUN_00414b25`, `FUN_004131b0`, `FUN_006fad22`, `FUN_004fc3c8`); the
+/// two sides' strengths recomputed (`FUN_006f794a` twice,
+/// `FUN_006f6c20`, `FUN_006f6c35`) [`booking`] runs after it.
 fn book_card(m: &mut Match, which: usize, id: u16, eleven: &[u16], kind: i16, booked: bool) {
     if !eleven.iter().take(11).any(|&x| x == id) {
         return;
@@ -2665,7 +2671,7 @@ fn chance_minute(
     // is no club to book.
     let picked = chance_chooser(m, random);
     if let (1 | 2, Some(records)) = (picked, records.as_deref()) {
-        booking(m, picked as usize - 1, records, random);
+        booking(m, picked as usize - 1, records, data, random);
     }
     // The four chance weights: support and attack per side, as floats.
     let mut w = [
@@ -2774,7 +2780,7 @@ fn national_minute(
     data: Option<&crate::data::Data>,
     random: &mut Random,
 ) {
-    let scored = set_pieces(m, clock, records.as_deref(), random);
+    let scored = set_pieces(m, clock, records.as_deref(), data, random);
     substitutions(m, clock, records.as_deref_mut(), data, random);
     // FUN_0063df96() pair the clubs again — silent.
     if !scored {
@@ -2796,6 +2802,7 @@ fn set_pieces(
     m: &mut Match,
     clock: &Clock,
     records: Option<&Records>,
+    data: Option<&crate::data::Data>,
     random: &mut Random,
 ) -> bool {
     // FUN_0073f237's pack, the block at DAT_00a35ea8 cleared, FUN_006f51c0
@@ -2806,7 +2813,7 @@ fn set_pieces(
     if clock.minute > 10 {
         let picked = national_chooser(m, random);
         if let (1 | 2, Some(records)) = (picked, records) {
-            booking(m, picked as usize - 1, records, random);
+            booking(m, picked as usize - 1, records, data, random);
         }
     }
     if clock.minute > 0x55 {
@@ -7647,14 +7654,14 @@ mod tests {
         few.sides[0].men = 8;
         let mut random = Random::new(3);
         let before = random.clone();
-        booking(&mut few, 0, &records, &mut random);
+        booking(&mut few, 0, &records, None, &mut random);
         assert_eq!(random, before);
         assert_eq!(few.bookings, 0);
         // a full side draws its man out of the eleven and books him
         let mut full = fixture();
         full.ids = [0, 0, 0, 1];
         full.sides[0].men = 11;
-        booking(&mut full, 0, &records, &mut Random::new(3));
+        booking(&mut full, 0, &records, None, &mut Random::new(3));
         assert_eq!(full.bookings, 1);
         let named = full.sides[0].booked[0];
         assert!(named != 0 && eleven.contains(&named));
@@ -7761,6 +7768,37 @@ mod tests {
         assert_eq!((left.lineup()[6], left.lineup().iter().filter(|&&id| id == 0).count()), (0, 1), "his place empties");
         assert_eq!(records.team(0, 0).unwrap().lineup()[6], man);
         let (ten, lines) = side_parts(&data, &records, &left, m.bonus[0]);
+        assert_eq!((m.sides[0].strengths, m.sides[0].lines), (ten, lines));
+        assert!(ten.iter().map(|&v| i32::from(v)).sum::<i32>() < full.iter().map(|&v| i32::from(v)).sum::<i32>());
+    }
+
+    /// A second yellow re-reckons the side over the ten left as the
+    /// straight red does (`FUN_0065a6b0`'s tail: `FUN_006f794a` twice,
+    /// `FUN_006f6c20`, `FUN_006f6c35`); without the data the strengths
+    /// stand.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_second_yellow_lowers_the_sides_strengths() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&game).unwrap();
+        let records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let mut m = fixture();
+        m.ids = [0, 0, 0, 1];
+        m.sides[0].men = 11;
+        let team = records.team(0, 0).unwrap();
+        let (full, _) = side_parts(&data, &records, team, m.bonus[0]);
+        m.sides[0].strengths = full;
+        for &id in team.lineup().iter().take(11).filter(|&&id| id != 0).take(LEDGER_SLOTS) {
+            book_in(&mut m.sides[0].booked, id);
+        }
+        let (mut plain, mut random) = (m.clone(), Random::new(3));
+        booking(&mut plain, 0, &records, None, &mut random.clone());
+        booking(&mut m, 0, &records, Some(&data), &mut random);
+        let off = m.sides[0].sent_off[0];
+        assert!(off != 0 && m.sides[0].booked.contains(&off), "a cautioned man goes off");
+        assert_eq!((m.sides[0].men, plain.sides[0].strengths), (10, full));
+        let (ten, lines) = side_parts(&data, &records, &fielded(&m, 0, &records).unwrap(), m.bonus[0]);
         assert_eq!((m.sides[0].strengths, m.sides[0].lines), (ten, lines));
         assert!(ten.iter().map(|&v| i32::from(v)).sum::<i32>() < full.iter().map(|&v| i32::from(v)).sum::<i32>());
     }
@@ -8640,7 +8678,7 @@ mod tests {
         assert!(picks >= 210, "only {picks} scorer and assist draws as the original's");
         assert!(parted_at_pick <= 2, "the scorer's and the assist's weights");
         assert!(kept >= 5, "only {kept} of {entered} marked matches' minutes as the original's");
-        assert!(agreed >= 35, "only {agreed} of {matches} results agree");
+        assert!(agreed >= 37, "only {agreed} of {matches} results agree");
         assert!(coached >= 1, "only {coached} coaches' throws reached");
         assert_eq!(parted_at_coach, 0, "the coaches' substitutions");
     }

@@ -12337,9 +12337,11 @@ mod tests {
             let (s1, s2) = (word(&before, "0x89dcc0"), word(&before, "0x89dcc4"));
             let before = Records::from_save(before).unwrap();
             // The matters still apart start the day as the original's:
-            // the men's condition, freshness and injuries, so a day's
-            // draws behind a man who is out in one game and not in the
-            // other stay in line, and what parts is the day's own.
+            // the men's condition, freshness, injuries and morale, so a
+            // day's draws behind a man who is out in one game and not in
+            // the other stay in line, and what parts is the day's own
+            // (the morale a day's events behind the matches may move,
+            // whose engine draws are not the replica's yet).
             {
                 let mut state = runner.host.state();
                 let records = state.records.as_mut().unwrap();
@@ -12350,6 +12352,7 @@ mod tests {
                     r.set_injured_to(o.injured_to());
                     r.set_injury_kind(o.injury_kind());
                     r.set_knocked(o.knocked());
+                    r.set_morale(o.morale());
                 }
             }
             let result = runner.run(&Script::parse(&format!("now random {s1} {s2}\nuntil day {day}")).unwrap());
