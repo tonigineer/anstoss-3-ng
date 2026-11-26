@@ -2498,13 +2498,18 @@ fn injury_kind(records: &Records, p: &Player, flags: u8, random: &mut Random) ->
 /// kinds 0x1b and 0x1e may leave the knee knock (`FUN_007675c6`), and
 /// the live object goes back to the record (`FUN_006364cf`). The
 /// place's spot on the pitch (`FUN_00696cc5`, +0xae8/+0xae6) and the
-/// match's own injury event (`FUN_0065c8b1` — the man's way off, the
-/// news) are seams. Returns the man and his kind.
-fn injury(m: &mut Match, which: usize, records: &mut Records, random: &mut Random) -> Option<(u16, u8)> {
+/// match's news are seams. Only a side with more than nine men on the
+/// pitch (`FUN_006f6bd0`) is hurt; the hurt man goes off as a duel's
+/// does ([`hurt_off`], `FUN_0065c8b1`, side two's `FUN_0065cb2c`),
+/// booked on his own side. Returns the man and his kind.
+fn injury(m: &mut Match, which: usize, minute: i16, records: &mut Records, random: &mut Random) -> Option<(u16, u8)> {
     let at = which * 2;
     let team = records.team(m.ids[at], m.ids[at + 1])?;
     let (flags, spent) = (team.get::<u8>(training_day::CLUB_FLAGS), team.get::<i32>(MEDICAL_SPENT));
     let eleven = pitch_eleven(m, which, records);
+    if eleven.iter().filter(|&&id| id != 0).count() <= 9 {
+        return None;
+    }
     let list = injury_candidates(&eleven, records);
     if list.is_empty() {
         return None;
@@ -2522,6 +2527,7 @@ fn injury(m: &mut Match, which: usize, records: &mut Records, random: &mut Rando
     if let Some(date) = records.globals.date_of(today as i16) {
         training_day::knee_knock(records, id, kind, date, random);
     }
+    hurt_off(m, which, which, id, minute, records);
     Some((id, kind))
 }
 /// The club's medical spending (club +0x2ac, the team record's +0x524:
@@ -2709,13 +2715,108 @@ fn chance_minute(
     }
     let defend = w[1][0] + w[1][1];
     chance_for(m, 0, attack, clock.minute, records.as_deref_mut(), data, random);
-    chance_for(m, 1, defend, clock.minute, records, data, random);
-    // What the last minute's booking left (`FUN_00413115`): the match-day
-    // state takes it (`FUN_00412cf2` per side, its bit +0x80 saying
-    // red), then both marks clear; `FUN_0070c1a9` keeps the live clocks —
-    // not ported.
+    chance_for(m, 1, defend, clock.minute, records.as_deref_mut(), data, random);
+    pass_on_marks(m, clock, records, data, random);
+}
+
+/// What the last minute's booking left (`FUN_00413115`): each side's
+/// mark, the first side's first, passes on (`FUN_00412cf2`, its bit 0x80
+/// saying a man went off) — a human's club without a co-trainer (side
+/// +0xf4) opens his dialog, which waits; any other side takes the
+/// computer's replacement ([`replace_gone`], `FUN_004145c7`) and its
+/// shooting anew (`FUN_006fae69`). Then both marks clear;
+/// `FUN_0070c1a9` keeps the live clocks — not ported.
+fn pass_on_marks(m: &mut Match, clock: &Clock, mut records: Option<&mut Records>, data: Option<&crate::data::Data>, random: &mut Random) {
+    for which in 0..2 {
+        let mark = m.cards[which];
+        let (Some(records), Some(data)) = (records.as_deref_mut(), data) else { break };
+        if mark == 0 {
+            continue;
+        }
+        let human = records.team(m.ids[which * 2], m.ids[which * 2 + 1]).is_some_and(|t| t.human() != 0);
+        if m.sides[which].assistant == 0 && human {
+            continue;
+        }
+        replace_gone(m, which, mark & CARD_RED != 0, clock, records, data, random);
+        if let Some(team) = fielded(m, which, records) {
+            m.sides[which].shot_pwr = shot_strength(data, records, &team);
+        }
+    }
     m.cards = [0, 0];
-    let _ = clock;
+}
+
+/// The computer's replacement (`FUN_004145c7`): with substitutions left
+/// (+0x34 under +0xb2) and a man gone off, the eleven's first empty
+/// place but the keeper's takes the bench's man who counts most on the
+/// kind under its spot (`FUN_00696cc5`, `FUN_006a144e`, the last of
+/// equals, nought at least) and keeps the foreigners at three
+/// ([`foreigners_fit`]); he comes on as a coach's swap's man does
+/// ([`bring_on`], `FUN_00414c0a`) and the side counts the substitution.
+/// The keeper's empty place takes the bench's keeper instead
+/// ([`bench_keeper`]) and nobody else comes on. A man of the eleven into
+/// goal (`FUN_00414cb2`: no bench keeper, no substitution left, or a
+/// mark without a man gone) and the formation stood anew after
+/// (`FUN_0042ef3b`) are seams.
+fn replace_gone(m: &mut Match, which: usize, gone: bool, clock: &Clock, records: &mut Records, data: &crate::data::Data, random: &mut Random) {
+    let (eleven, bench) = swap_lists(m, which, records);
+    let side = &m.sides[which];
+    if !gone || side.talk_max <= i16::from(side.talks) {
+        return;
+    }
+    if eleven[0] == 0 {
+        if let Some(at) = bench_keeper(&bench, records) {
+            come_on(m, which, 0, at, clock, records, random);
+        }
+        return;
+    }
+    let Some(place) = (1..11).find(|&k| eleven[k] == 0) else { return };
+    let Some(team) = records.team(m.ids[which * 2], m.ids[which * 2 + 1]) else { return };
+    let kind = duel::zone(team.spots()[place]);
+    let mut best = (None, 0);
+    for (at, &id) in bench.iter().enumerate() {
+        if id == 0 || !foreigners_fit(m, which, &eleven, place, id, records, data) {
+            continue;
+        }
+        let Some((_, value)) = man_on(records, data, id, kind) else { continue };
+        if best.1 <= value {
+            best = (Some(at), value);
+        }
+    }
+    let Some(at) = best.0 else { return };
+    come_on(m, which, place, at, clock, records, random);
+}
+
+/// The bench's keeper (`FUN_00414529`, live +3 at one): the strongest
+/// (record +0x21c), the first of equals — but the bench's first place,
+/// once picked, gives way to any keeper after it.
+fn bench_keeper(bench: &[u16; 7], records: &Records) -> Option<usize> {
+    let (mut pick, mut best) = (None, -1i16);
+    for (at, &id) in bench.iter().enumerate() {
+        let Some(p) = (id != 0).then(|| records.player(id)).flatten() else { continue };
+        if p.positions()[0] == world::GOALKEEPER && (pick == Some(0) || best < i16::from(p.strength())) {
+            pick = Some(at);
+            best = i16::from(p.strength());
+        }
+    }
+    pick
+}
+
+/// The bench's man at `at` comes on into the eleven's `place`
+/// ([`bring_on`]), the record's lists written, and the side counts the
+/// substitution (+0x34).
+fn come_on(m: &mut Match, which: usize, place: usize, at: usize, clock: &Clock, records: &mut Records, random: &mut Random) {
+    let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
+    let Some(team) = records.team(country, number) else { return };
+    let (mut lineup, mut bench) = (team.lineup(), team.bench());
+    let on = bench[at];
+    bring_on(m, which, on, clock, records, random);
+    lineup[place] = on;
+    bench[at] = 0;
+    if let Some(team) = records.team_mut(country, number) {
+        team.set_lineup(lineup);
+        team.set_bench(bench);
+    }
+    m.sides[which].talks += 1;
 }
 
 /// One side's half of the frame: a thousand-wide roll against its share;
@@ -2747,7 +2848,7 @@ fn chance_for(
                 straight_red(m, which, records, data, minute, random);
             }
             (900..=903, Some(records)) => {
-                injury(m, which, records, random);
+                injury(m, which, minute, records, random);
             }
             _ => {}
         }
@@ -3026,15 +3127,17 @@ fn open_play(
     } else if roll < 0x1b4e || 0x1b52 < roll {
         if (8999..=9003).contains(&i32::from(roll)) {
             if let Some(records) = records.as_deref_mut() {
-                injury(m, 0, records, random);
+                injury(m, 0, clock.minute, records, random);
             }
         }
     } else if let Some(records) = records.as_deref() {
         straight_red(m, 0, records, data, clock.minute, random);
     }
-    // What the last minute's booking left (`m.cards`, `FUN_00413115`):
-    // no card mark stands on this path, and `FUN_0065d044`'s six throws
-    // drew nowhere in the season.
+    // What the side's events left (`m.cards`, `FUN_00413115` when a mark
+    // stands); `FUN_0065d044`'s six throws drew nowhere in the season.
+    if m.cards != [0, 0] {
+        pass_on_marks(m, clock, records.as_deref_mut(), data, random);
+    }
     let mut roll = random.below(10000) as i16;
     if 6 < m.goals[1] {
         roll <<= 1;
@@ -3043,7 +3146,7 @@ fn open_play(
         if roll < 0x1b4e || 0x1b52 < roll {
             if (8999..=9003).contains(&i32::from(roll)) {
                 if let Some(records) = records.as_deref_mut() {
-                    injury(m, 1, records, random);
+                    injury(m, 1, clock.minute, records, random);
                 }
             }
         } else if let Some(records) = records.as_deref() {
@@ -3054,6 +3157,9 @@ fn open_play(
         if let Some(records) = records.as_deref_mut() {
             book_duel_injuries(records, &d.injuries);
         }
+    }
+    if m.cards != [0, 0] {
+        pass_on_marks(m, clock, records.as_deref_mut(), data, random);
     }
     // FUN_0065d771's six throws drew nowhere, FUN_00614c82 draws nothing,
     // FUN_00614e69's throw and the gate at +0x400 wait with marks the
@@ -4327,6 +4433,19 @@ fn make_swap(m: &mut Match, which: usize, out: usize, bench: usize, kind: u8, cl
         p.set_match_bits(p.match_bits() | SWAPPED_OFF);
     }
     close_grade(&mut m.sides[which], gone, clock.minute);
+    bring_on(m, which, on, clock, records, random);
+    eleven[out] = on;
+    benched[bench] = 0;
+    if let Some(team) = records.team_mut(country, number) {
+        team.set_lineup(eleven);
+        team.set_bench(benched);
+    }
+}
+
+/// The man coming on (`FUN_00414c0a`): his live +0x57 bits, the side's
+/// ledger of men who came on (+0x8e), and the late joker's lift
+/// (`FUN_00658964`).
+fn bring_on(m: &mut Match, which: usize, on: u16, clock: &Clock, records: &mut Records, random: &mut Random) {
     if let Some(p) = records.player_mut(on) {
         p.set_match_bits(p.match_bits() | CAME_ON);
     }
@@ -4337,12 +4456,6 @@ fn make_swap(m: &mut Match, which: usize, out: usize, bench: usize, kind: u8, cl
         if lifts && 0x46 < clock.minute && random.below(5) == 0 {
             side.parts[at] = side.parts[at].wrapping_add(side.parts[at] / 5);
         }
-    }
-    eleven[out] = on;
-    benched[bench] = 0;
-    if let Some(team) = records.team_mut(country, number) {
-        team.set_lineup(eleven);
-        team.set_bench(benched);
     }
 }
 
@@ -6858,9 +6971,11 @@ mod tests {
                 "the line-up's first short names the keeper"
             );
             let pitch: Vec<u16> = side_men(&m, which, &records).iter().map(|p| p.id()).collect();
-            // a man sent off leaves his place empty
+            // a man sent off or hurt leaves his place empty — without the
+            // game's tables nobody comes on
+            let side = &m.sides[which];
             let standing: Vec<u16> =
-                team.lineup().into_iter().filter(|id| !m.sides[which].sent_off.contains(id)).collect();
+                team.lineup().into_iter().filter(|id| !side.sent_off.contains(id) && !side.injured.contains(id)).collect();
             assert_eq!(pitch, standing, "side {which} plays its manager's eleven");
         }
     }
@@ -7886,12 +8001,25 @@ mod tests {
         let spared = |flags| (0..3000).filter(|&s| SPARED_KINDS.contains(&injury_kind(&records, p, flags, &mut Random::new(s)))).count();
         assert!(spared(2) * 2 < spared(0), "{} {}", spared(2), spared(0));
         // the man takes the kind from today for a day at least
-        let (man, kind) = injury(&mut m, 0, &mut records, &mut Random::new(5)).unwrap();
+        let (man, kind) = injury(&mut m, 0, 30, &mut records, &mut Random::new(5)).unwrap();
         assert!(eleven.contains(&man));
         let p = records.player(man).unwrap();
         assert!(matches!(kind, 1..=0x3d | 0x43));
         assert_eq!((p.injury_kind(), p.injured_on()), (kind, records.globals.day()));
         assert!(1 <= crate::load::days_to(&records.globals, p.injured_to()));
+        // he goes off, and the computer's coach brings the bench's man
+        // on into his place as the frame passes the mark on
+        let place = eleven.iter().position(|&id| id == man).unwrap();
+        assert_eq!((pitch_eleven(&m, 0, &records)[place], m.cards[0]), (0, CARD_MARK | CARD_RED));
+        let data = crate::data::Data::load(&game).unwrap();
+        let mut gone = m.clone();
+        (gone.sides[0].talk_max, gone.sides[0].assistant, gone.sides[0].talks) = (3, 1, 0);
+        let bench = records.team(0, 0).unwrap().bench();
+        let clock = Clock { minute: 30, ..Clock::default() };
+        pass_on_marks(&mut gone, &clock, Some(&mut records), Some(&data), &mut Random::new(1));
+        let on = pitch_eleven(&gone, 0, &records)[place];
+        assert!(on != 0 && on != man && bench.contains(&on), "the bench's man {on} comes on");
+        assert_eq!((gone.sides[0].talks, gone.sides[0].came_on.contains(&on), gone.cards), (1, true, [0, 0]));
         // the frame's rolls 900..903 injure a man now and then; without
         // the save nothing happens
         let mut fresh = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
@@ -7901,6 +8029,8 @@ mod tests {
         assert_eq!(hurt(&fresh), 0);
         let mut random = Random::new(9);
         for _ in 0..3000 {
+            // a side with nine men on the pitch or fewer is hurt no more
+            (m.sides[0].injured, m.sides[0].sent_off) = ([0; LEDGER_SLOTS], [0; LEDGER_SLOTS]);
             chance_for(&mut m, 0, 0.0, 60, Some(&mut fresh), None, &mut random);
         }
         assert!(0 < hurt(&fresh));
@@ -8580,7 +8710,10 @@ mod tests {
     /// Day 129 walks past its half: the computer coaches' break
     /// (`FUN_0064ab9b`) lays the tiers its second half reads, and the
     /// parts the break lays anew (`FUN_006f6c20`) part where the
-    /// co-trainer's spots do (days 83 and 87).
+    /// co-trainer's spots do (day 83). A man the chance frame hurts goes
+    /// off and the computer's coach brings the bench's man on in his
+    /// place (`FUN_00412cf2`, `FUN_004145c7`), so day 87's fouls name the
+    /// man who came on.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season run from $ANSTOSS3_ORACLE"]
     fn the_walk_ends_where_the_originals_minutes_start() {
@@ -8721,11 +8854,11 @@ mod tests {
         assert!(days >= 8, "only {days} league days found in the trace");
         assert_eq!(tipped, days, "the celebrity's tip");
         assert!(entered >= 4, "only {entered} days reach the marked match's minutes");
-        assert!(picks >= 210, "only {picks} scorer and assist draws as the original's");
-        assert!(parted_at_pick <= 3, "the scorer's and the assist's weights");
+        assert!(picks >= 236, "only {picks} scorer and assist draws as the original's");
+        assert!(parted_at_pick <= 4, "the scorer's and the assist's weights");
         assert!(kept >= 5, "only {kept} of {entered} marked matches' minutes as the original's");
-        assert!(agreed >= 34, "only {agreed} of {matches} results agree");
-        assert!(coached >= 1, "only {coached} coaches' throws reached");
+        assert!(agreed >= 35, "only {agreed} of {matches} results agree");
+        assert!(coached >= 36, "only {coached} coaches' throws reached");
         assert_eq!(parted_at_coach, 0, "the coaches' substitutions");
     }
     /// The computer sides line up the original's elevens. On every traced
