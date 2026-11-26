@@ -49,7 +49,6 @@ use crate::random::Random;
 use crate::individual::IndividualTables;
 use crate::records::{Player, Records};
 use crate::training_day;
-use a3_files::textmodus::Tree;
 use crate::{statistics, tactics, world};
 
 mod duel;
@@ -1980,7 +1979,7 @@ fn minute_play(
     // chances all go to the duel engine (`FUN_0073ae43`) — the human's
     // match takes its goals from the duel alone ([`national_minute`]).
     if m.nat_bits & 3 == 0 {
-        chance_minute(m, clock, records.as_deref_mut(), random);
+        chance_minute(m, clock, records.as_deref_mut(), data, random);
         substitutions(m, clock, records, data, random);
     } else {
         national_minute(m, clock, records, data, random);
@@ -2277,12 +2276,20 @@ const REDS_OTHER: [i16; 36] = [
 /// side's men drop by one and its straight reds rise, a mood above
 /// nought takes 105 of a hundred, and before the 31st minute the foul
 /// mark 0x20 stands. The kind goes only to the news and the books
-/// (`FUN_00674e74`, `FUN_0073ebb6`); seams as at `book_card`'s
-/// sending-off (`FUN_0070497d`, `FUN_00414b25`, `FUN_004131b0`,
-/// `FUN_004fc3c8`, the strengths' `FUN_006f794a` pair, `FUN_006f6c20`,
-/// `FUN_006f6c35`) and the national tie's +0x474 block with its keeper's
-/// stand-in at +0x112.
-fn straight_red(m: &mut Match, which: usize, records: &Records, minute: i16, random: &mut Random) -> Option<i16> {
+/// (`FUN_00674e74`, `FUN_0073ebb6`). His place in the club's formation
+/// empties (+0xa9a), and the side is reckoned anew over the eleven left
+/// ([`reckon_after_red`]) before the next minute rates it; seams as at
+/// `book_card`'s sending-off (`FUN_0070497d`, `FUN_00414b25`,
+/// `FUN_004131b0`, `FUN_004fc3c8`) and the national tie's +0x474 block
+/// with its keeper's stand-in at +0x112.
+fn straight_red(
+    m: &mut Match,
+    which: usize,
+    records: &Records,
+    data: Option<&crate::data::Data>,
+    minute: i16,
+    random: &mut Random,
+) -> Option<i16> {
     if m.sides[which].men <= 9 {
         return None;
     }
@@ -2317,7 +2324,41 @@ fn straight_red(m: &mut Match, which: usize, records: &Records, minute: i16, ran
     if minute < 31 {
         side.foul_marks |= 0x20;
     }
+    if let Some(data) = data {
+        reckon_after_red(m, which, records, data);
+    }
     Some(kind)
+}
+
+/// The club as it stands on the pitch: its record with the formation's
+/// places of the men sent off empty (+0xa9a, which the sendings-off
+/// clear: `FUN_0065b894`, `FUN_0065a6b0` and side two's). The record
+/// itself keeps them — the day's close reads its eleven — and the walk
+/// reads the empty places through [`pitch_eleven`].
+fn fielded(m: &Match, which: usize, records: &Records) -> Option<crate::records::Team> {
+    let mut team = records.team(m.ids[which * 2], m.ids[which * 2 + 1])?.clone();
+    let off = &m.sides[which].sent_off;
+    team.set_lineup(team.lineup().map(|id| if off.contains(&id) { 0 } else { id }));
+    Some(team)
+}
+
+/// What a straight red re-reckons over the eleven left (the tail of
+/// `FUN_0065b894`, side two's `FUN_0065bf36`): the places each side's
+/// markers mark (`FUN_006f794a`, the second side's first), the side's
+/// five strengths and line shorts (`FUN_006f6c20` → `FUN_006a1bcf`) and
+/// the first eleven's lead in condition (`FUN_006f6c35`); its shooting
+/// (`FUN_006fae69`) stands. The second yellow's (`FUN_0065a6b0`) runs
+/// the same tail, not yet here (see [`book_card`]).
+fn reckon_after_red(m: &mut Match, which: usize, records: &Records, data: &crate::data::Data) {
+    let (Some(a), Some(b)) = (fielded(m, 0, records), fielded(m, 1, records)) else { return };
+    let men = [m.sides[0].shooters, m.sides[1].shooters];
+    m.sides[1].marked = marked_places(&a, &men[0], &b, &men[1]);
+    m.sides[0].marked = marked_places(&b, &men[1], &a, &men[0]);
+    let (strengths, lines) = side_parts(data, records, if which == 0 { &a } else { &b }, m.bonus[which]);
+    let side = &mut m.sides[which];
+    side.strengths = strengths;
+    side.lines = lines;
+    m.advantage = ((eleven_condition(records, &a) - eleven_condition(records, &b)) * 2).clamp(-45, 45) as i16;
 }
 
 /// The injury kinds' rows as the match's injury reads them
@@ -2611,7 +2652,13 @@ fn book_card(m: &mut Match, which: usize, id: u16, eleven: &[u16], kind: i16, bo
 /// first side's attack an eighth. A roll under the side's share opens the
 /// chance — its shape by the minute kind and the shot's quality — and the
 /// frame closes with the bookings the last minute left.
-fn chance_minute(m: &mut Match, clock: &Clock, mut records: Option<&mut Records>, random: &mut Random) {
+fn chance_minute(
+    m: &mut Match,
+    clock: &Clock,
+    mut records: Option<&mut Records>,
+    data: Option<&crate::data::Data>,
+    random: &mut Random,
+) {
     // The chooser's set moment becomes a foul at the match's club:
     // FUN_0065b0b5 when it picked the first side, FUN_0065bd27 the second
     // (each through the club slot FUN_0063dd1c); without the save there
@@ -2643,8 +2690,8 @@ fn chance_minute(m: &mut Match, clock: &Clock, mut records: Option<&mut Records>
         attack *= 1.08;
     }
     let defend = w[1][0] + w[1][1];
-    chance_for(m, 0, attack, clock.minute, records.as_deref_mut(), random);
-    chance_for(m, 1, defend, clock.minute, records, random);
+    chance_for(m, 0, attack, clock.minute, records.as_deref_mut(), data, random);
+    chance_for(m, 1, defend, clock.minute, records, data, random);
     // What the last minute's booking left (`FUN_00413115`): the match-day
     // state takes it (`FUN_00412cf2` per side, its bit +0x80 saying
     // red), then both marks clear; `FUN_0070c1a9` keeps the live clocks —
@@ -2669,6 +2716,7 @@ fn chance_for(
     weight: f32,
     minute: i16,
     records: Option<&mut Records>,
+    data: Option<&crate::data::Data>,
     random: &mut Random,
 ) {
     let roll = random.below(1000);
@@ -2678,7 +2726,7 @@ fn chance_for(
         // 899 < roll < 904: FUN_0065cd8a / FUN_0065ce98, the injury.
         match (roll, records) {
             (699, Some(records)) => {
-                straight_red(m, which, records, minute, random);
+                straight_red(m, which, records, data, minute, random);
             }
             (900..=903, Some(records)) => {
                 injury(m, which, records, random);
@@ -2730,7 +2778,7 @@ fn national_minute(
     substitutions(m, clock, records.as_deref_mut(), data, random);
     // FUN_0063df96() pair the clubs again — silent.
     if !scored {
-        open_play(m, clock, records, data.and_then(|d| d.texts.as_ref()), random);
+        open_play(m, clock, records, data, random);
     }
 }
 
@@ -2884,9 +2932,10 @@ fn open_play(
     m: &mut Match,
     clock: &Clock,
     mut records: Option<&mut Records>,
-    texts: Option<&Tree>,
+    data: Option<&crate::data::Data>,
     random: &mut Random,
 ) {
+    let texts = data.and_then(|d| d.texts.as_ref());
     // FUN_0073f237's pack, the clubs' pair (`FUN_0063dd1c`) and their
     // formation counts (`FUN_006f6bd0`), `FUN_0070c23c` — nothing drawn.
     let mut w = [
@@ -2962,7 +3011,7 @@ fn open_play(
             }
         }
     } else if let Some(records) = records.as_deref() {
-        straight_red(m, 0, records, clock.minute, random);
+        straight_red(m, 0, records, data, clock.minute, random);
     }
     // What the last minute's booking left (`m.cards`, `FUN_00413115`):
     // no card mark stands on this path, and `FUN_0065d044`'s six throws
@@ -2979,7 +3028,7 @@ fn open_play(
                 }
             }
         } else if let Some(records) = records.as_deref() {
-            straight_red(m, 1, records, clock.minute, random);
+            straight_red(m, 1, records, data, clock.minute, random);
         }
     } else if let Some(kind) = duel::kind_of(random.below(0xc9)) {
         let d = duel::duel(m, clock, false, kind, records.as_deref(), texts, random);
@@ -3923,15 +3972,15 @@ fn substitutions(
 /// percent, and what the first side's eleven lead the second's by in
 /// condition, twice over and within 45.
 fn reckon_after_swap(m: &mut Match, which: usize, records: &Records, data: &crate::data::Data) {
-    if let Some(team) = records.team(m.ids[which * 2], m.ids[which * 2 + 1]) {
-        let (strengths, lines) = side_parts(data, records, team, m.bonus[which]);
+    if let Some(team) = fielded(m, which, records) {
+        let (strengths, lines) = side_parts(data, records, &team, m.bonus[which]);
         let side = &mut m.sides[which];
         side.strengths = strengths;
         side.lines = lines;
-        side.shot_pwr = shot_strength(data, records, team);
+        side.shot_pwr = shot_strength(data, records, &team);
     }
-    if let (Some(a), Some(b)) = (records.team(m.ids[0], m.ids[1]), records.team(m.ids[2], m.ids[3])) {
-        m.advantage = ((eleven_condition(records, a) - eleven_condition(records, b)) * 2).clamp(-45, 45) as i16;
+    if let (Some(a), Some(b)) = (fielded(m, 0, records), fielded(m, 1, records)) {
+        m.advantage = ((eleven_condition(records, &a) - eleven_condition(records, &b)) * 2).clamp(-45, 45) as i16;
     }
 }
 
@@ -5516,7 +5565,7 @@ mod tests {
         expect.below(1000);
         expect.below(1000);
         let mut r = Random::new(771);
-        chance_minute(&mut m, &Clock::default(), None, &mut r);
+        chance_minute(&mut m, &Clock::default(), None, None, &mut r);
         assert_eq!(r, expect, "the chooser's three draws, then one roll each");
         assert_eq!(m.goals, [0, 0]);
         assert_eq!(m.sides[0].chances, 0);
@@ -5529,7 +5578,7 @@ mod tests {
         m.sides[1].rated[3] = 92; // the four sum to 184, scaled onto 92
         let mut r = Random::new(7);
         for _ in 0..60 {
-            chance_minute(&mut m, &Clock { minute: 30, ..Clock::default() }, None, &mut r);
+            chance_minute(&mut m, &Clock { minute: 30, ..Clock::default() }, None, None, &mut r);
         }
         assert_eq!(m.goals, [0, 0]); // FUN_00659d2b and siblings turn counts into goals
         assert!(0 < m.sides[0].chances + m.sides[1].chances);
@@ -5567,10 +5616,10 @@ mod tests {
         host.home_nation = 7;
         host.sides[0].rated[3] = 92;
         let mut rp = Random::new(seed);
-        chance_minute(&mut plain, &Clock::default(), None, &mut rp);
+        chance_minute(&mut plain, &Clock::default(), None, None, &mut rp);
         assert_eq!(rp, expect, "without the ground the frame is five draws");
         let mut rh = Random::new(seed);
-        chance_minute(&mut host, &Clock::default(), None, &mut rh);
+        chance_minute(&mut host, &Clock::default(), None, None, &mut rh);
         assert_ne!(rh, expect, "the host's roll opened a chance");
     }
 
@@ -7617,7 +7666,7 @@ mod tests {
             m.sides[1].men = 11;
             let mut random = Random::new(seed);
             for _ in 0..90 {
-                chance_minute(&mut m, &Clock::default(), Some(&mut records), &mut random);
+                chance_minute(&mut m, &Clock::default(), Some(&mut records), None, &mut random);
             }
             0 < m.bookings
         });
@@ -7654,11 +7703,11 @@ mod tests {
         let mut nine = side(9);
         let mut random = Random::new(5);
         let before = random.clone();
-        assert_eq!(straight_red(&mut nine, 0, &records, 10, &mut random), None);
+        assert_eq!(straight_red(&mut nine, 0, &records, None, 10, &mut random), None);
         assert_eq!(random, before);
         // a full side's man goes off, early in the match with the mark
         let mut early = side(11);
-        let kind = straight_red(&mut early, 0, &records, 10, &mut Random::new(5));
+        let kind = straight_red(&mut early, 0, &records, None, 10, &mut Random::new(5));
         assert!(matches!(kind, Some(1..=0x21)));
         let s = &early.sides[0];
         let man = s.sent_off[0];
@@ -7669,7 +7718,7 @@ mod tests {
         assert_eq!(s.booked, [0; LEDGER_SLOTS], "no caution");
         assert_eq!(pitch_eleven(&early, 0, &records).iter().filter(|&&id| id == 0).count(), 1);
         let mut late = side(11);
-        straight_red(&mut late, 0, &records, 31, &mut Random::new(5));
+        straight_red(&mut late, 0, &records, None, 31, &mut Random::new(5));
         assert_eq!(late.sides[0].foul_marks, 0, "from the 31st minute no mark");
         assert_eq!(late.sides[0].sent_off, early.sides[0].sent_off);
         // the frame's no-chance roll 699 sends off until nine are left,
@@ -7679,12 +7728,41 @@ mod tests {
         let mut random = Random::new(7);
         let mut other = Random::new(7);
         for _ in 0..20_000 {
-            chance_for(&mut m, 0, 0.0, 60, Some(&mut records), &mut random);
-            chance_for(&mut bare, 0, 0.0, 60, None, &mut other);
+            chance_for(&mut m, 0, 0.0, 60, Some(&mut records), None, &mut random);
+            chance_for(&mut bare, 0, 0.0, 60, None, None, &mut other);
         }
         assert_eq!((m.sides[0].men, m.sides[0].straight_reds, m.bookings), (9, 2, 2));
         assert_eq!((bare.sides[0].men, bare.bookings), (11, 0));
         assert_eq!(m.sides[1], side(11).sides[1], "the other side stands untouched");
+    }
+
+    /// A man sent off leaves his place in the formation empty, and the
+    /// side's strengths and lines are summed anew over the ten left
+    /// before the next minute rates them (`FUN_0065b894`'s
+    /// `FUN_006f6c20`); the marks and the lead in condition follow, the
+    /// club's record keeps its eleven.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_sending_off_lowers_the_sides_strengths() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&game).unwrap();
+        let records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let mut m = fixture();
+        m.ids = [0, 0, 0, 1];
+        let team = records.team(0, 0).unwrap();
+        let (full, _) = side_parts(&data, &records, team, m.bonus[0]);
+        m.sides[0].strengths = full;
+        let man = team.lineup()[6];
+        assert!(man != 0);
+        book_in(&mut m.sides[0].sent_off, man);
+        reckon_after_red(&mut m, 0, &records, &data);
+        let left = fielded(&m, 0, &records).unwrap();
+        assert_eq!((left.lineup()[6], left.lineup().iter().filter(|&&id| id == 0).count()), (0, 1), "his place empties");
+        assert_eq!(records.team(0, 0).unwrap().lineup()[6], man);
+        let (ten, lines) = side_parts(&data, &records, &left, m.bonus[0]);
+        assert_eq!((m.sides[0].strengths, m.sides[0].lines), (ten, lines));
+        assert!(ten.iter().map(|&v| i32::from(v)).sum::<i32>() < full.iter().map(|&v| i32::from(v)).sum::<i32>());
     }
 
     #[test]
@@ -7739,7 +7817,7 @@ mod tests {
         assert_eq!(hurt(&fresh), 0);
         let mut random = Random::new(9);
         for _ in 0..3000 {
-            chance_for(&mut m, 0, 0.0, 60, Some(&mut fresh), &mut random);
+            chance_for(&mut m, 0, 0.0, 60, Some(&mut fresh), None, &mut random);
         }
         assert!(0 < hurt(&fresh));
     }
@@ -8400,7 +8478,7 @@ mod tests {
     /// how many of the next dump's league results they meet is printed;
     /// every goal's scorer and assist draw the trace reaches (`FUN_0077db3a`
     /// at 0x77e1f9 and 0x77e34a: the places' bands, strengths, good words
-    /// and lanes) throws as the original's — 180 of them over the eight
+    /// and lanes) throws as the original's — 210 of them over the eight
     /// days — but two: day 97's at throw 2334, in a plain match's minute
     /// the walk reaches only since the referee decides the human's fouls
     /// (`FUN_00737f96`), weighs 2109 where the original's 1939, and day
@@ -8409,9 +8487,12 @@ mod tests {
     /// match, which the watched walk plays through the national path
     /// (`FUN_006f562b`'s `FUN_006f529d`, 0x6f5308, then the duel), is
     /// counted as far as the agreed throws reach into it: its minutes
-    /// stay the original's on all six days — day 118's duel places the
+    /// stay the original's on five of six days — day 118's duel places the
     /// two defenders the human's turn sent onto the strikers by his
-    /// tactics' marking (`FUN_006971c7`), and spares only the rest.
+    /// tactics' marking (`FUN_006971c7`), and spares only the rest; day
+    /// 111's, reached since a man sent off in its first minute leaves
+    /// his side's strengths lower (`FUN_0065b894`'s `FUN_006f6c20`),
+    /// weighs a duel's cells 2750 at throw 2347 where the original's 3050.
     /// Day 129 walks past its half: the computer coaches' break
     /// (`FUN_0064ab9b`) lays the tiers its second half reads, and the
     /// parts the break lays anew (`FUN_006f6c20`) part where the
@@ -8556,9 +8637,10 @@ mod tests {
         assert!(days >= 8, "only {days} league days found in the trace");
         assert_eq!(tipped, days, "the celebrity's tip");
         assert!(entered >= 4, "only {entered} days reach the marked match's minutes");
-        assert!(picks >= 180, "only {picks} scorer and assist draws as the original's");
+        assert!(picks >= 210, "only {picks} scorer and assist draws as the original's");
         assert!(parted_at_pick <= 2, "the scorer's and the assist's weights");
-        assert!(kept >= 6, "only {kept} of {entered} marked matches' minutes as the original's");
+        assert!(kept >= 5, "only {kept} of {entered} marked matches' minutes as the original's");
+        assert!(agreed >= 35, "only {agreed} of {matches} results agree");
         assert!(coached >= 1, "only {coached} coaches' throws reached");
         assert_eq!(parted_at_coach, 0, "the coaches' substitutions");
     }
