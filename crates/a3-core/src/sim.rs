@@ -1175,8 +1175,9 @@ fn shot_strength(data: &crate::data::Data, records: &Records, team: &crate::reco
 /// `FUN_006f94e4`, `FUN_00698006` (club +0xb40) and the club-object
 /// halves of `FUN_006f7d4d` — the formation copies the replica reads from
 /// the record, the listed men's freshness and condition averaged into
-/// +0xc0/+0xc2, a human manager's tactics at `DAT_01bdd6d8` — draw nothing
-/// and wait; so do the events 0xc5/0xc6 a human's turn opens.
+/// +0xc0/+0xc2 — draw nothing and wait; so do the events 0xc5/0xc6 a
+/// human's turn opens. A human club's tactics go to its trainer's entry
+/// at `DAT_01bdd6d8` ([`keep_human_tactics`]).
 pub fn kick_off_row(row: &mut [Match], records: &mut Records, data: &crate::data::Data, random: &mut Random) {
     for m in row.iter_mut() {
         kick_off_strengths(m, records, data, random);
@@ -1198,8 +1199,30 @@ pub fn kick_off_row(row: &mut [Match], records: &mut Records, data: &crate::data
                 side.tier = team.hardness();
             }
             side.talk_max = TALKS;
+            keep_human_tactics(records, m.ids[which * 2], m.ids[which * 2 + 1]);
         }
     }
+}
+
+/// A human club's tactics as `FUN_006f7d4d` leaves them for the minutes
+/// (`FUN_006f7c57`, club +0x8a set): its trainer's entry among the four
+/// saved objects at `DAT_01bdd6d8 + (number - 1)·0x38` takes the club's
+/// tilt (+0xa8), stance (+0xa9), tier (+0xaa) and style word (+0xac),
+/// and the marked match's minute lays that tilt back over the side
+/// ([`national_tactic`]) — so the human plays the tactic he went in
+/// with, not the one the save last kept. His standing (`FUN_007701b2`)
+/// into the side's +0xc4 waits.
+fn keep_human_tactics(records: &mut Records, country: u16, number: u16) {
+    let Some(team) = records.team(country, number) else { return };
+    let Some(slot) = team.humans()[0].checked_sub(1) else { return };
+    let (tilt, stance, tier, style) = (team.style(), team.effort(), team.hardness(), team.tactic_flags());
+    let Some(entry) = records.block_mut(&format!("{NATIONAL_TABLE}[{slot}]")).filter(|e| e.len() >= 6) else {
+        return;
+    };
+    entry[0] = tilt;
+    entry[1] = stance;
+    entry[2] = tier;
+    entry[4..6].copy_from_slice(&style.to_le_bytes());
 }
 
 /// The talks a side may hold in a match (+0x10e/+0x302).
@@ -4449,6 +4472,7 @@ pub fn exhibition_kick_off(m: &mut Match, records: &mut Records, data: &crate::d
             side.tier = team.hardness();
         }
         side.talk_max = talks;
+        keep_human_tactics(records, m.ids[which * 2], m.ids[which * 2 + 1]);
     }
 }
 
@@ -6572,6 +6596,43 @@ mod tests {
         assert!(!run);
         assert_eq!(m.goals, [2, 2]);
         assert_eq!(r, Random::new(4), "the empty minute draws no coin");
+    }
+
+    /// A human club goes into the minutes with the tactic it kicked off
+    /// with: the kick-off writes the club's tilt, stance, tier and style
+    /// word into its trainer's entry at `DAT_01bdd6d8` (`FUN_006f7c57`),
+    /// and the marked match's minute lays that tilt over the side
+    /// (`FUN_006fb8f5`) — not the one the save last kept. The walk's day 83
+    /// shot (0x40ba0d) needs it: the human's side shoots on tilt 2.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_human_club_plays_the_tactic_it_kicked_off_with() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let (country, number) = crate::statistics::human_clubs(&records)[0];
+        let (country, number) = (u16::from(country), number as u16);
+        let slot = records.team(country, number).unwrap().humans()[0];
+        assert!(slot > 0, "the human club's trainer");
+        let entry = |r: &Records| r.block(&format!("{NATIONAL_TABLE}[{}]", slot - 1)).unwrap().to_vec();
+        let tilt = (entry(&records)[0] + 2) % 7;
+        let team = records.team_mut(country, number).unwrap();
+        team.set_style(tilt);
+        team.set_effort(2);
+        team.set_hardness(1);
+        team.set_tactic_flags(0x300);
+        keep_human_tactics(&mut records, country, number);
+        let kept = entry(&records);
+        assert_eq!(kept[..3], [tilt, 2, 1]);
+        assert_eq!(u16::from_le_bytes([kept[4], kept[5]]), 0x300);
+        // the marked match's minute lays it back over the human's side
+        let mut m = fixture();
+        m.ids = [country, number, country, number.wrapping_add(1)];
+        m.nat_bits = human_marks(&records, m.ids);
+        assert_eq!((m.nat_bits >> 8) & 7, u16::from(slot), "the side's place is its trainer's number");
+        m.sides[0].tilt = 0x7f;
+        national_tactics(&mut m, Some(&records));
+        assert_eq!(m.sides[0].tilt, tilt);
     }
 
     #[test]
