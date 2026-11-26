@@ -354,12 +354,14 @@ pub fn may_play(s: &Status) -> bool {
 }
 
 /// Whether a player counts as a foreigner: neither of his nations is of the
-/// European Union (`FUN_00706f44`). Without his nations, from a new game,
-/// he does not.
+/// European Union (`FUN_00706f44`: the table `DAT_0089e0b8` at his first
+/// nation, the record's +0x225, then at his second, +0x226, unless that is
+/// 0). The first nation is looked up even at 0 — a man the save leaves
+/// without one counts as a foreigner, as the original's line-ups have him.
 fn foreigner(tables: &Tables, s: &Status) -> bool {
     let european = |n: u8| tables.european.get(usize::from(n)).copied().unwrap_or(false);
     let [first, second] = s.nations;
-    first != 0 && !european(first) && (second == 0 || !european(second))
+    !european(first) && (second == 0 || !european(second))
 }
 
 /// One player on one position, as the co-trainer weighs him.
@@ -480,8 +482,12 @@ pub fn co_trainer(tables: &Tables, club: &mut ClubState, mode: u8) {
                 && c[10] + left >= LEAST_STRIKERS
                 && defence + c[10] + left > LEAST_DEFENCE + LEAST_STRIKERS;
             let mut restart = false;
+            // A back (4, 5) keeps a striker's place more than the
+            // behind's test does (`param_3[4] < c10 + 10 - n` against its
+            // `<=`); a wide midfielder (6, 7) asks the behind's alone.
+            let strikers = c[10] + left > LEAST_STRIKERS;
             let mut side = |mine: i32, other: i32, also: bool| -> bool {
-                if mine < 2 && c[10] + left > LEAST_STRIKERS && also {
+                if mine < 2 && also {
                     if mine > other {
                         pending = true;
                         return false;
@@ -492,15 +498,18 @@ pub fn co_trainer(tables: &Tables, club: &mut ClubState, mode: u8) {
                 false
             };
             let ok = match pos {
-                2 | 3 => c[10] + left > LEAST_STRIKERS,
-                4 => side(left_side, right_side, true),
-                5 => side(right_side, left_side, true),
+                2 | 3 => strikers,
+                4 => side(left_side, right_side, strikers),
+                5 => side(right_side, left_side, strikers),
                 7 => side(left_side, right_side, behind),
                 6 => side(right_side, left_side, behind),
                 8 | 9 => behind,
                 10 => c[10] < MOST_STRIKERS && defence + left > LEAST_DEFENCE,
                 _ => false,
             };
+            if std::env::var_os("XP_TRACE").is_some() {
+                eprintln!("   T i{} p{} pos{} key{} ok{} n{} c{:?} pending{}", i - 1, club.status.get(p).map_or(0, |s| s.id), pos, list[i - 1].key & 0xfff, ok, n, c, pending);
+            }
             if !ok {
                 continue;
             }

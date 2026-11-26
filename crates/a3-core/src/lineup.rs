@@ -73,8 +73,10 @@ const FORWARD_FIT_AT: u32 = 0x8a50ac;
 /// Who plays with both feet.
 const BOTH_FEET: u8 = 3;
 /// The "Allrounder" bit of a player's first traits (text 1154): on any
-/// other position he still brings 80 %.
-pub const ALLROUNDER: i64 = 0x100;
+/// other position he still brings 80 % (`FUN_006a123c`'s `param_6 &
+/// 0x100`, the handle's +0x10 — the record's +0x1c8 word, which keeps the
+/// data file's value halved, so the bit is 0x200 of the player's traits).
+pub const ALLROUNDER: i64 = 0x200;
 const ALLROUNDER_FIT: i32 = 8;
 /// How much a player counts for the goalkeeper, the defence, the midfield
 /// and the attack, in percent, by the line down the pitch he stands on.

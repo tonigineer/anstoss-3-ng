@@ -7442,9 +7442,10 @@ mod tests {
     /// the generator where the minutes' first throw (`FUN_006f6857`, or
     /// a marked match's open play first) finds it. How far the replica's minutes then follow and
     /// how many of the next dump's league results they meet is printed:
-    /// the shot's range (`FUN_0040b8c9`, the attack's rated +0x16 a few
-    /// hundredths low) and the sides' class sum (+0x33, one apart on some
-    /// sides) part them still. The human's match, which the watched walk
+    /// with every computer eleven as the original's, each day parts at its
+    /// first goal's scorer (`FUN_0077e1f9`, whose total runs some four
+    /// times ours: the per-man line weights `FUN_006a1bcf` writes and
+    /// `FUN_0077e590`'s factors). The human's match, which the watched walk
     /// plays through the national path (`FUN_006f562b`'s `FUN_006f529d`,
     /// 0x6f5308, then the duel), throws as the original's for as long as
     /// the plain matches beside it let the trace follow.
@@ -7577,6 +7578,60 @@ mod tests {
         assert!(entered >= 4, "only {entered} days reach the marked match's minutes");
         assert_eq!(kept, entered, "the marked match's minutes");
     }
+    /// The computer sides line up the original's elevens. On every traced
+    /// league day, after [`line_up_row`], each computer side fields the
+    /// very men the original started with that day — its squad's men whose
+    /// `league_matches` byte moved between the day's dump and the next and
+    /// whose first `league_less` did not, a side counted only where that
+    /// leaves eleven. The co-trainer
+    /// (`FUN_0042c802`) weighs a man on a position he does not play by the
+    /// Allrounder bit of his record's +0x1c8 word (0x100, `FUN_006a123c`),
+    /// counts a man without a nation as a foreigner (`FUN_00706f44` looks
+    /// nation 0 up as any other), and lets a wide midfielder in on the
+    /// behind's test alone, without the backs' room for two strikers.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season run from $ANSTOSS3_ORACLE"]
+    fn the_computer_sides_line_up_the_originals_elevens() {
+        use a3_files::an3::Save;
+        let Some((data, _, traced)) = traced_days() else { return };
+        let season = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_ORACLE").unwrap()).join("runs/season");
+        let dump = |day: u16| Save::read(&season.join(format!("day-{day:03}.an3"))).map(|s| Records::from_save(s).unwrap());
+        let (mut sides, mut agreed) = (0, 0);
+        for td in traced.iter() {
+            let Ok(next) = dump(td.day + 1) else { continue };
+            let mut records = dump(td.day).unwrap();
+            line_up_row(&td.row, &mut records, &data);
+            for m in &td.row {
+                for which in 0..2 {
+                    let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
+                    let Some(team) = records.team(country, number).filter(|t| t.humans()[0] == 0) else { continue };
+                    // a man who came on moved his `league_less` too
+                    let played = |r: &Records, id: u16| r.player(id).map(|p| (p.league_matches(), p.league_less()[0]));
+                    let started = |id: u16| {
+                        let (then, now) = (played(&records, id), played(&next, id));
+                        then.zip(now).is_some_and(|(a, b)| a.0 != b.0 && a.1 == b.1)
+                    };
+                    let mut theirs: Vec<u16> = team.players().into_iter().filter(|&id| started(id)).collect();
+                    if theirs.len() != 11 {
+                        continue;
+                    }
+                    let mut ours: Vec<u16> = team.lineup().into_iter().filter(|&id| id != 0).collect();
+                    ours.sort();
+                    theirs.sort();
+                    sides += 1;
+                    if ours == theirs {
+                        agreed += 1;
+                    } else {
+                        eprintln!("day {} side {country}/{number}: lined up {ours:?}, the original {theirs:?}", td.day);
+                    }
+                }
+            }
+        }
+        eprintln!("{agreed} of {sides} computer sides field the original's eleven");
+        assert!(sides > 1000, "only {sides} sides compared");
+        assert_eq!(agreed, sides, "the computer elevens part from the original's");
+    }
+
     /// The kick-off's class sums stand as the original's. A man's class
     /// (`FUN_006f6b7d` over his live +0x10 traits word, the record's
     /// +0x1c8: [`class_of`]) sums over the eleven into the side (+0x33),
