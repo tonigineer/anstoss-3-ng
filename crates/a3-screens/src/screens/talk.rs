@@ -132,15 +132,13 @@ impl TalkScreen {
         }
     }
 
-    /// His reaction, and the talk over: no other topic, the button OK.
+    /// His reaction, and the talk over: the topics stay as they are but answer
+    /// no more (`input`'s `done`), the button OK.
     fn show(&mut self, cx: &Cx, view: &mut View, text: u16) {
         let name =
             cx.state.records.as_ref().and_then(|r| r.known_as(self.player)).unwrap_or_default();
         set(view, cx.dialog, REACTION, cx.game.text(text).replacen("%s", &name, 1));
         self.done = true;
-        if let Some(topics) = control(cx.dialog, TOPIC_LIST).and_then(|c| view.options_mut(c)) {
-            topics.off = vec![true; TOPICS.len()];
-        }
         if let Some(ok) = control(cx.dialog, OK)
             && let ControlState::Button(button) = &mut view.controls[ok].state
         {
