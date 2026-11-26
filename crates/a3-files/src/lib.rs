@@ -12,6 +12,7 @@ pub mod help;
 pub mod interview;
 pub mod iv32;
 pub mod jpeg;
+pub mod map_template;
 pub mod rch;
 pub mod saq;
 pub mod sav;

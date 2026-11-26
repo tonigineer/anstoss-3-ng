@@ -7,6 +7,7 @@ use crate::records::Records;
 
 mod actions;
 mod report;
+pub mod generate;
 
 pub use actions::*;
 pub use report::*;
