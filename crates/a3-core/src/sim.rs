@@ -7577,4 +7577,161 @@ mod tests {
         assert!(entered >= 4, "only {entered} days reach the marked match's minutes");
         assert_eq!(kept, entered, "the marked match's minutes");
     }
+    /// The kick-off's class sums stand as the original's. A man's class
+    /// (`FUN_006f6b7d` over his live +0x10 traits word, the record's
+    /// +0x1c8: [`class_of`]) sums over the eleven into the side (+0x33),
+    /// and the chance chooser rolls its `below(mult * step)` with
+    /// `mult` shrinking in that sum ([`tier_mult`]). Both reads of the
+    /// sums hold:
+    /// * On every traced league day, after [`line_up_row`], each computer
+    ///   side sums its lined-up eleven as the class of the men the original
+    ///   played that day — its squad's men whose `league_matches` byte
+    ///   moved between the day's dump and the next, a side counted only
+    ///   where that leaves eleven (cup and friendly days apart).
+    /// * On every traced day whose window reaches the minutes, every
+    ///   chance the original chose throws its step at `0x6f6871` (the
+    ///   step is `5 * roll + 7`) and the sides' ranges at `0x6f6932` and
+    ///   `0x6f6a5a`; a pair whose ranges divide by the step is the tier's
+    ///   pair [`tier_mult`] gave — and every pair the original threw is
+    ///   one of that day's matches we lined up the same.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season run from $ANSTOSS3_ORACLE"]
+    fn the_class_sums_stand_as_the_originals_at_kick_off() {
+        use a3_files::an3::Save;
+        let Some((data, draws, traced)) = traced_days() else { return };
+        let season = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_ORACLE").unwrap()).join("runs/season");
+        let dump = |day: u16| Records::from_save(Save::read(&season.join(format!("day-{day:03}.an3"))).unwrap()).unwrap();
+        // the elevens the original played
+        let (mut sides, mut agreed) = (0, 0);
+        for td in traced.iter() {
+            let Ok(next_save) = Save::read(&season.join(format!("day-{:03}.an3", td.day + 1))) else {
+                continue;
+            };
+            let next = Records::from_save(next_save).unwrap();
+            let mut records = dump(td.day);
+            line_up_row(&td.row, &mut records, &data);
+            for m in &td.row {
+                for which in 0..2 {
+                    let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
+                    let (Some(then), Some(now)) = (records.team(country, number), next.team(country, number)) else {
+                        continue;
+                    };
+                    if then.humans()[0] != 0 {
+                        continue;
+                    }
+                    let played = |r: &Records, id: u16| u16::from(r.player(id).map_or(0, |p| p.league_matches()));
+                    let theirs: Vec<u16> =
+                        then.players().into_iter().filter(|&id| played(&next, id) != played(&records, id)).collect();
+                    if theirs.len() != 11 {
+                        continue;
+                    }
+                    let ours: Vec<u16> = then.lineup().into_iter().filter(|&id| id != 0).collect();
+                    let sum = |ids: &[u16]| -> i32 {
+                        ids.iter().map(|&id| records.player(id).map_or(0, |p| i32::from(class_of(p)))).sum()
+                    };
+                    sides += 1;
+                    if sum(&ours) == sum(&theirs) {
+                        agreed += 1;
+                    } else {
+                        eprintln!(
+                            "day {} match {:?} side {which}: lined up {ours:?} sum {}, original played {theirs:?} sum {}",
+                            td.day,
+                            m.ids,
+                            sum(&ours),
+                            sum(&theirs)
+                        );
+                    }
+                }
+            }
+        }
+        eprintln!("{agreed} of {sides} computer sides carry the original's class sum at kick-off");
+        assert!(sides > 150, "only {sides} sides compared");
+        assert_eq!(agreed, sides, "the class sums part from the original's elevens");
+        // the chooser's own ranges, throw for throw
+        let kick = |c: u32| (0x6f6fc7..0x6f791a).contains(&c);
+        let tactic = |above: u32| above == 0x6f007e || above == 0x6f009d;
+        let press = |c: u32| (0x6f9656..0x6f9788).contains(&c);
+        let fifth = |d: &(u32, u32, u32, u32)| kick(d.0) || tactic(d.3) || press(d.0);
+        let (mut seg, mut decoded, mut drawn) = (0, 0, 0);
+        let mut parting: Vec<(u16, (i32, i32))> = Vec::new();
+        for TracedDay { day, start, end, state, records, row, .. } in traced {
+            let Some(first) = (start..end).find(|&i| fifth(&draws[i])) else { continue };
+            let mut original = Random::from_state(state.0, state.1);
+            if !draws[start..first].iter().all(|d| original.below(d.1) == d.2) {
+                continue;
+            }
+            let six = first + draws[first..].iter().take_while(|d| fifth(d)).count();
+            let theirs = sixth_loop(&draws, six);
+            if theirs.len() != row.len() {
+                continue;
+            }
+            let (mut records, mut row) = (records, row);
+            for m in row.iter_mut() {
+                m.home_nation = m.ids[0] as u8;
+                m.home_id = m.ids[1];
+            }
+            pre_match(&mut row, Some(&mut records), &mut original.clone());
+            crowd_row(&mut row, &records, &data);
+            line_up_row(&row, &mut records, &data);
+            let mut ours = original.clone();
+            kick_off_row(&mut row, &mut records, &data, &mut ours);
+            for d in &draws[first..six] {
+                original.below(d.1);
+            }
+            if ours != original {
+                continue;
+            }
+            for (m, (_, _, picked, span)) in row.iter_mut().zip(&theirs) {
+                m.doping = *picked;
+                let mut ours = original.clone();
+                ready_row(std::slice::from_mut(m), &mut records, &data, &mut ours);
+                for d in draws[span.clone()].iter() {
+                    original.below(d.1);
+                }
+            }
+            let walk = theirs.last().map_or(six, |t| t.3.end);
+            let tip = draws[walk..].iter().take_while(|d| (0x4cbf59..0x4cc22e).contains(&d.0)).count();
+            let mut ours = original.clone();
+            let _ = celebrity_tip(&row, &records, &mut ours);
+            for d in draws[walk..walk + tip].iter() {
+                original.below(d.1);
+            }
+            let minutes = walk + tip;
+            if ours != original || !(0x6f529d..0x6f6af7).contains(&draws[minutes].0) || minutes + 3 >= end {
+                continue;
+            }
+            seg += 1;
+            let mut dec: std::collections::BTreeSet<(i32, i32)> = std::collections::BTreeSet::new();
+            for i in minutes..end.saturating_sub(1) {
+                if draws[i].0 != 0x6f6871 || draws[i + 1].0 != 0x6f6932 {
+                    continue;
+                }
+                let step = 5 * draws[i].2 as i32 + 7;
+                let mult = |v: u32| -> Option<i32> {
+                    let v = v as i32;
+                    (step > 0 && v % step == 0).then(|| v / step)
+                };
+                if let (Some(m0), Some(m1)) = (mult(draws[i + 1].1), (i + 2 < end && draws[i + 2].0 == 0x6f6a5a).then(|| mult(draws[i + 2].1)).flatten()) {
+                    dec.insert((m0, m1));
+                }
+            }
+            decoded += dec.len();
+            let ours: std::collections::BTreeSet<(i32, i32)> = row
+                .iter()
+                .filter(|m| m.nat_bits == 0)
+                .filter_map(|m| Some((tier_mult(&m.sides[0])?, tier_mult(&m.sides[1])?)))
+                .collect();
+            drawn += ours.iter().filter(|p| dec.contains(p)).count();
+            for m in row.iter().filter(|m| m.nat_bits == 0) {
+                let (Some(m0), Some(m1)) = (tier_mult(&m.sides[0]), tier_mult(&m.sides[1])) else { continue };
+                if !dec.contains(&(m0, m1)) {
+                    eprintln!("day {day}: match {:?} ({m0}, {m1}) lies beyond the window", m.ids);
+                }
+            }
+            parting.extend(dec.difference(&ours).copied().map(|p| (day, p)));
+        }
+        eprintln!("{decoded} pairs of multipliers drawn on {seg} days, {drawn} of our matches' among them");
+        assert!(seg >= 3 && decoded >= 25, "only {seg} days and {decoded} pairs reach the chances");
+        assert!(parting.is_empty(), "chances the original chose at class sums we did not line up: {parting:?}");
+    }
 }
