@@ -11850,7 +11850,7 @@ mod tests {
         // A traced dose is still missed one time in five (`MISSED`): the
         // game's numbers moved on by a few draws after the dose until the
         // control finds one out.
-        let found = (0..8).find_map(|shift| {
+        let found = (0..24).find_map(|shift| {
             let mut runner = on_save(&game, "A", &week)?;
             {
                 let mut state = runner.host.state();
@@ -11865,7 +11865,12 @@ mod tests {
             }
             let result = runner.run(&Script::parse("until dialog 41").unwrap());
             result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
-            assert_eq!(runner.host.state().season.as_ref().unwrap().day, day, "the same control");
+            // numbers moved on further can put a control on another
+            // day's match: only the same control counts
+            let today = runner.host.state().season.as_ref().unwrap().day;
+            if today != day {
+                return None;
+            }
             let rows = [(1380, 1382, 1383, 1384), (1381, 1386, 1387, 1388)].map(|(n, a, b, v)| {
                 [n, a, b, v].map(|id| runner.host.view().text(control(dialog, id).unwrap()).to_owned())
             });
