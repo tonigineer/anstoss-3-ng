@@ -2766,6 +2766,7 @@ fn replace_gone(m: &mut Match, which: usize, gone: bool, clock: &Clock, records:
     if eleven[0] == 0 {
         if let Some(at) = bench_keeper(&bench, records) {
             come_on(m, which, 0, at, clock, records, random);
+            stand_shooter(m, which, 0, records, data);
         }
         return;
     }
@@ -2784,6 +2785,21 @@ fn replace_gone(m: &mut Match, which: usize, gone: bool, clock: &Clock, records:
     }
     let Some(at) = best.0 else { return };
     come_on(m, which, place, at, clock, records, random);
+    stand_shooter(m, which, place, records, data);
+}
+
+/// The man come on into `place` as the shot event's picks weigh him
+/// (`FUN_0077db3a` reads the formation's ids at +0xa9a and the men's
+/// strengths `FUN_006a144e` live at the shot): his place in the side's
+/// shooters takes him, his strength on its spot's kind and his good
+/// word, as [`side_shooters`] reckons the kick-off's. A side the walk
+/// fields without the kick-off keeps standing in by its eleven.
+fn stand_shooter(m: &mut Match, which: usize, place: usize, records: &Records, data: &crate::data::Data) {
+    if m.sides[which].shooters.iter().all(|s| s.id == 0) {
+        return;
+    }
+    let Some(team) = records.team(m.ids[which * 2], m.ids[which * 2 + 1]) else { return };
+    m.sides[which].shooters[place] = side_shooters(data, records, &team)[place];
 }
 
 /// The bench's keeper (`FUN_00414529`, live +3 at one): the strongest
@@ -3517,7 +3533,8 @@ fn marked_places(def: &crate::records::Team, def_men: &[Shooter; 11], att: &crat
 
 /// The side's places as the shot event weighs them: the kick-off's
 /// ([`Side::shooters`]), a man sent off or hurt off leaving his place
-/// empty as the original clears it in the formation, and the man the
+/// empty as the original clears it in the formation, the man come on
+/// standing in it ([`stand_shooter`]), and the man the
 /// side's tactics spare marked so. A walk run without the kick-off has
 /// none; its eleven stand in ([`shooter_of`]).
 fn standing_shooters(m: &Match, which: usize, records: &Records) -> Vec<Shooter> {
@@ -4187,6 +4204,7 @@ fn coach_swap(
     };
     let Some(Swap { out, bench, kind }) = swap else { return false };
     make_swap(m, which, out, bench, kind, clock, records, random);
+    stand_shooter(m, which, out, records, data);
     true
 }
 
@@ -8016,9 +8034,15 @@ mod tests {
         (gone.sides[0].talk_max, gone.sides[0].assistant, gone.sides[0].talks) = (3, 1, 0);
         let bench = records.team(0, 0).unwrap().bench();
         let clock = Clock { minute: 30, ..Clock::default() };
+        gone.sides[0].shooters = side_shooters(&data, &records, &records.team(0, 0).unwrap());
+        assert_eq!(standing_shooters(&gone, 0, &records)[place].id, 0, "his place stands empty");
         pass_on_marks(&mut gone, &clock, Some(&mut records), Some(&data), &mut Random::new(1));
         let on = pitch_eleven(&gone, 0, &records)[place];
         assert!(on != 0 && on != man && bench.contains(&on), "the bench's man {on} comes on");
+        // and he stands among the shot's possible scorers in that place
+        let shooter = standing_shooters(&gone, 0, &records)[place];
+        assert_eq!((shooter.id, shooter.spot), (on, gone.sides[0].shooters[place].spot));
+        assert!(0 < shooter.rating);
         assert_eq!((gone.sides[0].talks, gone.sides[0].came_on.contains(&on), gone.cards), (1, true, [0, 0]));
         // the frame's rolls 900..903 injure a man now and then; without
         // the save nothing happens
