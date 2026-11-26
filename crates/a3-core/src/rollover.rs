@@ -1149,52 +1149,58 @@ pub(crate) fn appointment(day: u8, month: u8, year: u16, kind: u16, value: u16, 
 /// unless the first pre-season stands still, `FUN_005ef56c`) — each in
 /// this year still to come, else in the next.
 pub fn appointments(records: &mut Records, random: &mut Random) {
-    const GERMANY: u8 = 0xe;
     let year = records.globals.start_year();
     // The new season's first day (`FUN_00676992`); the year its
     // `DAT_00b5cbde`, as NewSeason000 has both.
     let today = crate::calendar::date(i32::from(year), 0);
-    let (day, month) = (today.day() as u8, today.month() as u8);
-    let option = records.globals.get::<i16>(0xb5d19a);
     for (slot, held) in records.globals.slots().iter().copied().enumerate() {
         if held == 0 || slot >= 4 {
             continue;
         }
-        let (country, number) = (records.managers[slot].country(), records.managers[slot].team());
-        if country == 0 {
+        club_appointments(records, slot, today, year, random);
+    }
+}
+
+/// One human's club's players' appointments (`FUN_006a810a` on the
+/// club), from `today` on in the game's `year`.
+pub(crate) fn club_appointments(records: &mut Records, slot: usize, today: NaiveDate, year: u16, random: &mut Random) {
+    const GERMANY: u8 = 0xe;
+    let (day, month) = (today.day() as u8, today.month() as u8);
+    let option = records.globals.get::<i16>(0xb5d19a);
+    let (country, number) = (records.managers[slot].country(), records.managers[slot].team());
+    if country == 0 {
+        return;
+    }
+    let quiet = crate::event_text::quiet(records);
+    let mut entries = Vec::new();
+    for id in squad(records, country, number) {
+        let Some(p) = records.player(id).filter(|_| id < 0x4269) else { continue };
+        // `FUN_006a8410`: still to come this year (by day and month).
+        let when = |(d, m): (u8, u8)| if (m, d) >= (month, day) { year } else { year + 1 };
+        if country as u8 == GERMANY && p.nation() == GERMANY && crate::statistics::age_on(p, today) == 19 {
+            if random.below(3) < 2 {
+                entries.push(appointment(14, 7, year, 0x66, 0, id));
+                entries.push(appointment(1, 5, year + 1, 0x67, 0x50, id));
+            }
             continue;
         }
-        let quiet = crate::event_text::quiet(records);
-        let mut entries = Vec::new();
-        for id in squad(records, country, number) {
-            let Some(p) = records.player(id).filter(|_| id < 0x4269) else { continue };
-            // `FUN_006a8410`: still to come this year (by day and month).
-            let when = |(d, m): (u8, u8)| if (m, d) >= (month, day) { year } else { year + 1 };
-            if country as u8 == GERMANY && p.nation() == GERMANY && crate::statistics::age_on(p, today) == 19 {
-                if random.below(3) < 2 {
-                    entries.push(appointment(14, 7, year, 0x66, 0, id));
-                    entries.push(appointment(1, 5, year + 1, 0x67, 0x50, id));
-                }
-                continue;
-            }
-            if random.below(0x28) == 0 {
-                let (d, m) = (p.birth_day(), p.birth_month());
-                if option != 1 || !(7..=8).contains(&m) {
-                    entries.push(appointment(d, m, when((d, m)), 100, 0, id));
-                }
-            }
-            let children = p.children();
-            if children > 0 && random.below(100) == 0 && !quiet {
-                let at = CHILDREN_BIRTHDAYS + 4 * random.below(children as u32) as usize;
-                let (d, m): (u8, u8) = (p.get(at), p.get(at + 1));
-                entries.push(appointment(d, m, when((d, m)), 0x68, 0, id));
+        if random.below(0x28) == 0 {
+            let (d, m) = (p.birth_day(), p.birth_month());
+            if option != 1 || !(7..=8).contains(&m) {
+                entries.push(appointment(d, m, when((d, m)), 100, 0, id));
             }
         }
-        if let Some(block) = records.block_mut(APPOINTMENTS) {
-            let list = &mut block[slot * APPOINTMENT_LIST..(slot + 1) * APPOINTMENT_LIST];
-            for e in entries {
-                add_appointment(list, e);
-            }
+        let children = p.children();
+        if children > 0 && random.below(100) == 0 && !quiet {
+            let at = CHILDREN_BIRTHDAYS + 4 * random.below(children as u32) as usize;
+            let (d, m): (u8, u8) = (p.get(at), p.get(at + 1));
+            entries.push(appointment(d, m, when((d, m)), 0x68, 0, id));
+        }
+    }
+    if let Some(block) = records.block_mut(APPOINTMENTS) {
+        let list = &mut block[slot * APPOINTMENT_LIST..(slot + 1) * APPOINTMENT_LIST];
+        for e in entries {
+            add_appointment(list, e);
         }
     }
 }

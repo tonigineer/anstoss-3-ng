@@ -955,57 +955,63 @@ pub fn next_match(records: &Records, calendar: &crate::calendar::Calendar, team:
 pub fn note_next_matches(records: &mut Records, data: &crate::data::Data, today: usize, random: &mut crate::random::Random) {
     for country in crate::opponent::played_nations(records) {
         for number in 0..records.countries.team_count(usize::from(country)).max(0) as u16 {
-            let Some(team) = records.team(country, number) else { continue };
-            // A club in no league is not looked at; it keeps what it had.
-            if team.level() >= NO_LEAGUE {
-                continue;
-            }
-            let next = next_match(records, &data.calendar, team, today);
-            let human = team.humans() != [0, 0];
-            // The cup, the champion's cup, the UEFA cup or the Intertoto
-            // tie the club's next match is, as the ticket office sees it:
-            // the two clubs with the home one first, the day and the round.
-            // Only a human club keeps a ticket office — the block holds its
-            // own fixtures and no other club's, as the week's
-            // `FUN_0077ca2b` already shows. The world's days are not
-            // noted, and would open nothing ([`crate::presale::open_international`]).
-            let tie = next.filter(|m| human && matches!(m.kind, NEXT_CUP | NEXT_SUPERCUP | NEXT_EUROPE | NEXT_UEFA | NEXT_INTERTOTO));
-            let listed = tie.and_then(|m| listed_ground(records, &data.calendar, team, &m));
-            let own = (team.country(), i16::from(team.number()));
-            // The referee is drawn before the tie's sales record opens.
-            let referee = next
-                .filter(|_| human)
-                .and_then(|m| human_referee(records, &data.calendar, own, &m, listed.is_some(), today as i32, random));
-            let Some(team) = records.team_mut(country, number) else { continue };
-            team.set_next_country(0);
-            team.set_next_number(0);
-            team.set_next_kind(0);
-            team.set_referee(referee.unwrap_or(0));
-            if let Some(m) = next {
-                team.set_next_day(m.day);
-                team.set_next_country(m.opponent.0);
-                team.set_next_number(m.opponent.1);
-                team.set_next_venue(m.venue);
-                team.set_next_kind(m.kind);
-                team.set_next_round(m.round);
-            }
-            if let Some(m) = tie {
-                let own = (team.country(), team.number() as i16);
-                let (home, away) = if m.venue == 0 { (own, m.opponent) } else { (m.opponent, own) };
-                if let Some(ground) = listed {
-                    // `FUN_0062bfc9` pushes 7 for a final and 1 for a
-                    // supercup tie; the stage at +0xb4d never reaches the
-                    // record.
-                    let mark = if m.kind == NEXT_SUPERCUP { crate::presale::LISTED_SUPERCUP } else { crate::presale::LISTED_FINAL };
-                    crate::presale::open_listed(records, i16::from(m.kind), home, away, ground, m.day, mark, today as i32, random, &data.presale);
-                } else if matches!(m.kind, NEXT_EUROPE | NEXT_UEFA | NEXT_INTERTOTO) {
-                    crate::presale::open_international(records, i16::from(m.kind), home, away, m.day, m.round, today as i32, random, &data.presale);
-                } else if m.kind == NEXT_SUPERCUP {
-                    crate::presale::open_supercup(records, home, away, m.day, today as i32, random, &data.presale);
-                } else {
-                    crate::presale::open_cup(records, home, away, m.day, m.round, today as i32, random, &data.presale);
-                }
-            }
+            note_next_match(records, data, country, number, today, random);
+        }
+    }
+}
+
+/// One club's next match noted anew (`FUN_0062bfc9` on the club), as
+/// [`note_next_matches`] does it for each.
+pub fn note_next_match(records: &mut Records, data: &crate::data::Data, country: u16, number: u16, today: usize, random: &mut crate::random::Random) {
+    let Some(team) = records.team(country, number) else { return };
+    // A club in no league is not looked at; it keeps what it had.
+    if team.level() >= NO_LEAGUE {
+        return;
+    }
+    let next = next_match(records, &data.calendar, team, today);
+    let human = team.humans() != [0, 0];
+    // The cup, the champion's cup, the UEFA cup or the Intertoto
+    // tie the club's next match is, as the ticket office sees it:
+    // the two clubs with the home one first, the day and the round.
+    // Only a human club keeps a ticket office — the block holds its
+    // own fixtures and no other club's, as the week's
+    // `FUN_0077ca2b` already shows. The world's days are not
+    // noted, and would open nothing ([`crate::presale::open_international`]).
+    let tie = next.filter(|m| human && matches!(m.kind, NEXT_CUP | NEXT_SUPERCUP | NEXT_EUROPE | NEXT_UEFA | NEXT_INTERTOTO));
+    let listed = tie.and_then(|m| listed_ground(records, &data.calendar, team, &m));
+    let own = (team.country(), i16::from(team.number()));
+    // The referee is drawn before the tie's sales record opens.
+    let referee = next
+        .filter(|_| human)
+        .and_then(|m| human_referee(records, &data.calendar, own, &m, listed.is_some(), today as i32, random));
+    let Some(team) = records.team_mut(country, number) else { return };
+    team.set_next_country(0);
+    team.set_next_number(0);
+    team.set_next_kind(0);
+    team.set_referee(referee.unwrap_or(0));
+    if let Some(m) = next {
+        team.set_next_day(m.day);
+        team.set_next_country(m.opponent.0);
+        team.set_next_number(m.opponent.1);
+        team.set_next_venue(m.venue);
+        team.set_next_kind(m.kind);
+        team.set_next_round(m.round);
+    }
+    if let Some(m) = tie {
+        let own = (team.country(), team.number() as i16);
+        let (home, away) = if m.venue == 0 { (own, m.opponent) } else { (m.opponent, own) };
+        if let Some(ground) = listed {
+            // `FUN_0062bfc9` pushes 7 for a final and 1 for a
+            // supercup tie; the stage at +0xb4d never reaches the
+            // record.
+            let mark = if m.kind == NEXT_SUPERCUP { crate::presale::LISTED_SUPERCUP } else { crate::presale::LISTED_FINAL };
+            crate::presale::open_listed(records, i16::from(m.kind), home, away, ground, m.day, mark, today as i32, random, &data.presale);
+        } else if matches!(m.kind, NEXT_EUROPE | NEXT_UEFA | NEXT_INTERTOTO) {
+            crate::presale::open_international(records, i16::from(m.kind), home, away, m.day, m.round, today as i32, random, &data.presale);
+        } else if m.kind == NEXT_SUPERCUP {
+            crate::presale::open_supercup(records, home, away, m.day, today as i32, random, &data.presale);
+        } else {
+            crate::presale::open_cup(records, home, away, m.day, m.round, today as i32, random, &data.presale);
         }
     }
 }

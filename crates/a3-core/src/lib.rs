@@ -3,6 +3,7 @@
 //! offers and line-ups, the random numbers they draw, and the game cycle
 //! that asks for the screens (see [`cycle`]).
 
+pub mod accept;
 pub mod autolineup;
 pub mod betting;
 pub mod bids;
