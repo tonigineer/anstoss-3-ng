@@ -16,7 +16,7 @@
 //! OK button, or its only button, if it has one, and the log marks it — to
 //! find out which dialogs the original shows on the way.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::thread::sleep;
@@ -39,7 +39,10 @@ const PAUSE: Duration = Duration::from_millis(300);
 const POLL: Duration = Duration::from_millis(100);
 /// How long a dialog may take to move on before the run gives up.
 const MOST: Duration = Duration::from_secs(300);
-/// How often the same dialog may be acted on without moving on.
+/// How often the same dialog may be acted on without moving on. Past that,
+/// its clicks are taken to fall on a window the game is not showing any
+/// more — a stale listing the probe keeps — and the run stops seeing it,
+/// its handle bitten, so that it cannot keep the run from the next dialog.
 const MOST_TURNS: usize = 20;
 /// How long the probe may take to answer before the game counts as gone —
 /// a game that crashed stops in Wine's debugger, probe and all.
@@ -110,6 +113,9 @@ pub struct Original<'a> {
     /// Every screen that came up and every action, in order.
     pub log: Vec<String>,
     logged: Option<Up>,
+    /// Dialogs bitten off the listing: which one (its handle and id), after
+    /// acting on it as many times as [`MOST_TURNS`] without it moving on.
+    bitten: HashSet<(u64, u16)>,
     explore: bool,
     /// Where the last right click fell: the menu it opened is there.
     menu_at: Option<Vec2>,
@@ -132,6 +138,7 @@ impl<'a> Original<'a> {
             once: HashMap::new(),
             log: Vec::new(),
             logged: None,
+            bitten: HashSet::new(),
             explore,
             menu_at: None,
         };
@@ -181,7 +188,7 @@ impl<'a> Original<'a> {
                 return Ok(());
             }
             turns = if last == Some(up) { turns + 1 } else { 0 };
-            if turns > MOST_TURNS {
+            if turns > MOST_TURNS && !self.bitten.insert((up.at, up.id)) {
                 return Err(Error::Stuck(up.id));
             }
             last = Some(up);
@@ -257,7 +264,11 @@ impl<'a> Original<'a> {
             })
             .collect();
         let belongs = |parent: u64| up.iter().any(|(other, _, _)| other.at == parent);
-        let top = up.iter().rev().find(|&&(_, parent, modal)| modal || !belongs(parent));
+        // A bitten handle still owns the panels that belong to it, but it
+        // is never taken for the dialog on top.
+        let top = up.iter().rev().find(|&&(u, parent, modal)| {
+            (modal || !belongs(parent)) && !self.bitten.contains(&(u.at, u.id))
+        });
         // A frame shows as its page.
         let page = |frame: &Up| up.iter().rev().find(|&&(_, parent, _)| parent == frame.at);
         Ok(top.map(|&(top, _, _)| match page(&top) {
