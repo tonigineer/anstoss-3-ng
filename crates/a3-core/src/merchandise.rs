@@ -603,7 +603,8 @@ impl Range {
 /// A human club's fixed articles sold on a sales day (`FUN_0061429a`,
 /// weekdays 1 and 4, for a club of a human slot 1 to 4; `FUN_006120e1`
 /// up to club +0x30c, whose takings it raises). The shirts' sharing out
-/// over the names, the other articles and the rest are not built yet.
+/// over the names follows in [`share_shirts`]; the other articles and the
+/// rest are not built yet.
 pub fn sales_day_fixed(
     records: &mut Records,
     tables: &MerchandiseTables,
@@ -628,6 +629,250 @@ pub fn sales_day_fixed(
     let before = team.get::<i32>(MERCHANDISE_TAKEN) as u32;
     team.put::<i32>(MERCHANDISE_TAKEN, crate::tickets::ftol(f64::from(before) + taken));
     Some(sold)
+}
+
+/// The human clubs' shirt sales by slot (`DAT_00a51ea8`, 0x1b0 each):
+/// after a 0x20-byte header, fifty rows of a player's number, a pad and
+/// the shirts with his name sold (`DAT_00a51ec8`, `FUN_00699351` reads
+/// them in, `FUN_006993e0` back).
+const SHIRT_SALES: &str = "0xa51ea8";
+const SHIRT_ROWS_AT: usize = 0x20;
+const SHIRT_ROWS: usize = 0x32;
+const SHIRT_ROW: usize = 8;
+/// A list's most men (`FUN_00614910`).
+const LIST_MOST: usize = 0x32;
+/// The keeper's main position; the scorers' first position above it
+/// counted in a season's first matchdays (handle +0x3 over 8).
+const KEEPER: u8 = 1;
+const SCORER_FROM: u8 = 8;
+/// The darling of the fans (flags +0x1b0, the handle's +0x20) and the
+/// second trait word's bit of a man the young count with (+0x1ca, the
+/// handle's +0x12).
+const FAVOURITE: u32 = 0x10000;
+const YOUNG_TRAIT: u16 = 0x1000;
+const YOUNG_UNDER: i32 = 0x16;
+const YOUNG_FORM_OVER: i32 = 0xc;
+/// The matchdays below which the scorers count last season's goals.
+const EARLY_MATCHDAYS: usize = 3;
+
+/// One row more of a name's shirts (`FUN_00613fd6`): nothing for no man
+/// or none; else onto his row, or the first empty one.
+fn add_shirts(rows: &mut [u8], id: u16, shirts: i32) {
+    if id == 0 || shirts <= 0 {
+        return;
+    }
+    let mut free = None;
+    for k in 0..SHIRT_ROWS {
+        let at = k * SHIRT_ROW;
+        let Some(row) = rows.get_mut(at..at + SHIRT_ROW) else { return };
+        let who = u16::from_le_bytes([row[0], row[1]]);
+        if who == id {
+            let n = i32::from_le_bytes([row[4], row[5], row[6], row[7]]).wrapping_add(shirts);
+            row[4..8].copy_from_slice(&n.to_le_bytes());
+            return;
+        }
+        if who == 0 && free.is_none() {
+            free = Some(at);
+        }
+    }
+    if let Some(at) = free {
+        rows[at..at + 2].copy_from_slice(&id.to_le_bytes());
+        rows[at + 4..at + 8].copy_from_slice(&shirts.to_le_bytes());
+    }
+}
+
+/// The season slot of a club's league among a player's goals by season
+/// (`FUN_00677bdb`): the main country's by its level (`FUN_006755b8`, to
+/// the second, England's to the third), a further country's its place
+/// among them and four, any other nought.
+fn goals_slot(records: &Records, country: u8, level: u8) -> usize {
+    let country = i16::from(country);
+    if country == records.globals.main_country() {
+        return usize::from(level.min(if country == 0x10 { 3 } else { 2 }));
+    }
+    let count = records.globals.get::<i16>(0xb5cbae).max(0) as usize;
+    (0..count.min(4))
+        .find(|&k| records.globals.get::<i16>(0xb5cbb4 + 2 * k) == country)
+        .map_or(0, |k| k + 4)
+}
+
+/// The shirts a sales day sold shared over the squad's names (the middle
+/// of `FUN_006120e1`). Five groups take their share in hundredths: the
+/// strongest outfield men (handle +0x2, all of the best, by their form
+/// today and one), the fans' darlings, the five in best form, the young
+/// (under 22 in form over 12, or of the trait), and the three best
+/// scorers — in a league's first two matchdays the forwards by last
+/// season's goals in it, else all by this season's. Thirty, twenty,
+/// fifteen, ten and twenty, or without a darling forty, none, fifteen,
+/// ten and thirty; a group without a man keeps its share, which with the
+/// cents rounded off goes shirt by shirt to a man drawn of the squad.
+/// The draws come back as how many shirts went by lot.
+pub fn share_shirts(
+    records: &mut Records,
+    country: u16,
+    number: u16,
+    shirts: i32,
+    random: &mut crate::random::Random,
+) -> Option<i32> {
+    let team = records.team(country, number)?;
+    let slot = usize::from(team.human()).checked_sub(1).filter(|&s| s < 4)?;
+    let squad = team.players();
+    let early = crate::league::matchdays(records, team) < EARLY_MATCHDAYS;
+    let season = goals_slot(records, team.country(), team.level());
+    let today = crate::free_agents::today(records);
+    let (mut leaders, mut darlings, mut young) = (Vec::new(), Vec::new(), Vec::new());
+    let push = |list: &mut Vec<(u16, i16)>, entry| {
+        if list.len() < LIST_MOST {
+            list.push(entry);
+        }
+    };
+    let mut best = 0u8;
+    // The five in form (`local_514`, `local_4e4`) and the three scorers
+    // (`local_4bc`, `local_1f4`), as many entered as came in.
+    let mut form_top = [0i16; 5];
+    let mut form_ids = [0u16; 20];
+    let mut form_count = 0i32;
+    let mut goal_top = [0i32; 3];
+    let mut goal_ids = [0u16; 20];
+    let mut goal_count = 0i32;
+    for &id in &squad {
+        let Some(p) = records.player(id) else { continue };
+        let form = crate::statistics::form_today(p) as i16;
+        let [position, ..] = p.positions();
+        if position != KEEPER {
+            if best < p.strength() {
+                best = p.strength();
+                leaders.clear();
+                push(&mut leaders, (id, form));
+            } else if p.strength() == best {
+                push(&mut leaders, (id, form));
+            }
+        }
+        if p.flags() & FAVOURITE != 0 {
+            push(&mut darlings, (id, form));
+        }
+        if form_top[4] < form {
+            let mut k = 3i32;
+            while k >= 0 && form_top[k as usize] < form {
+                form_top[k as usize + 1] = form_top[k as usize];
+                form_ids[k as usize + 1] = form_ids[k as usize];
+                k -= 1;
+            }
+            form_top[(k + 1) as usize] = form;
+            form_ids[(k + 1) as usize] = id;
+            form_count += 1;
+        }
+        let age = today.map_or(0, |d| crate::statistics::age_on(p, d));
+        if (age < YOUNG_UNDER && i32::from(form) > YOUNG_FORM_OVER) || p.traits()[1] & YOUNG_TRAIT != 0 {
+            push(&mut young, (id, form));
+        }
+        let goals = if early {
+            (position > SCORER_FROM).then(|| i32::from(p.career_goals().get(season).copied().unwrap_or(0)))
+        } else {
+            Some(i32::from(p.goals()[0]))
+        };
+        if let Some(goals) = goals.filter(|&g| goal_top[2] < g) {
+            let mut k = 1i32;
+            while k >= 0 && goal_top[k as usize] < goals {
+                goal_top[k as usize + 1] = goal_top[k as usize];
+                goal_ids[k as usize + 1] = goal_ids[k as usize];
+                k -= 1;
+            }
+            goal_top[(k + 1) as usize] = goals;
+            goal_ids[(k + 1) as usize] = id;
+            goal_count += 1;
+        }
+    }
+    let (mut p_leaders, mut p_darlings, p_form, p_young, mut p_scorers) = (30, 20, 15, 10, 20);
+    if darlings.is_empty() {
+        p_leaders += 10;
+        p_scorers += 10;
+        p_darlings = 0;
+    }
+    let share = |percent: i32| percent * shirts / 100;
+    let (leaders_all, darlings_all, form_all, young_all, scorers_all) =
+        (share(p_leaders), share(p_darlings), share(p_form), share(p_young), share(p_scorers));
+    // The save keeps 0x190 bytes of a slot from its header on, so the
+    // table's last four rows stand outside it and start empty here.
+    let block = records.block(&format!("{SHIRT_SALES}[{slot}]"))?;
+    let kept = block.get(SHIRT_ROWS_AT..)?;
+    let mut rows = vec![0u8; SHIRT_ROWS * SHIRT_ROW];
+    let n = kept.len().min(rows.len());
+    rows[..n].copy_from_slice(&kept[..n]);
+    let mut given = 0;
+    if let Some((&(last, _), rest)) = leaders.split_last() {
+        let weights = leaders.iter().fold(1i16, |t, &(_, f)| t.wrapping_add(f));
+        let mut left = leaders_all;
+        for &(id, form) in rest {
+            let take = (leaders_all * i32::from(form) / i32::from(weights)).min(left);
+            add_shirts(&mut rows, id, take);
+            left -= take;
+        }
+        add_shirts(&mut rows, last, left);
+        given += leaders_all;
+    }
+    if let Some((&(last, _), rest)) = darlings.split_last() {
+        let n = darlings.len() as i32;
+        let mut left = darlings_all;
+        for &(id, _) in rest {
+            let each = darlings_all / n;
+            if left < each {
+                left = 0;
+            }
+            add_shirts(&mut rows, id, each);
+            left -= each;
+        }
+        add_shirts(&mut rows, last, left);
+        given += darlings_all;
+    }
+    // The ids past the five read the zeroed rest of `local_4e4`; past the
+    // twenty its neighbours, which hold no man's number the table takes.
+    let id_of = |ids: &[u16; 20], k: i32| ids.get(k as usize).copied().unwrap_or(0);
+    if 0 < form_count {
+        let mut left = form_all;
+        for k in 0..form_count - 1 {
+            let mut take = form_all / form_count;
+            if form_all % form_count < k {
+                take += 1;
+            }
+            take = take.min(left);
+            add_shirts(&mut rows, id_of(&form_ids, k), take);
+            left -= take;
+        }
+        add_shirts(&mut rows, id_of(&form_ids, form_count - 1), left);
+        given += form_all;
+    }
+    if let Some((&(last, _), rest)) = young.split_last() {
+        let n = young.len() as i32;
+        let mut left = young_all;
+        for &(id, _) in rest {
+            let take = (young_all / n).min(left);
+            add_shirts(&mut rows, id, take);
+            left -= take;
+        }
+        add_shirts(&mut rows, last, left);
+        given += young_all;
+    }
+    if 0 < goal_count {
+        let mut left = scorers_all;
+        for k in 0..goal_count - 1 {
+            let take = (scorers_all / goal_count).min(left);
+            add_shirts(&mut rows, id_of(&goal_ids, k), take);
+            left -= take;
+        }
+        add_shirts(&mut rows, id_of(&goal_ids, goal_count - 1), left);
+        given += scorers_all;
+    }
+    let lots = shirts - given;
+    for _ in 0..lots {
+        let k = random.below(squad.len() as u32) as usize;
+        add_shirts(&mut rows, squad.get(k).copied().unwrap_or(0), 1);
+    }
+    let block = records.block_mut(&format!("{SHIRT_SALES}[{slot}]"))?;
+    let kept = block.get_mut(SHIRT_ROWS_AT..)?;
+    let n = kept.len().min(rows.len());
+    kept[..n].copy_from_slice(&rows[..n]);
+    Some(lots.max(0))
 }
 
 #[cfg(test)]
@@ -678,6 +923,46 @@ mod tests {
         assert_eq!(sold.shirts, after.article(0).unwrap().sold - before.article(0).unwrap().sold);
         let team = records.team(country, number).unwrap();
         assert_eq!(team.get::<i32>(MERCHANDISE_TAKEN), taken_before + taken);
+    }
+
+    /// A's human club shares the shirts its first sales day sold over
+    /// its names: what the five groups leave goes by lot, one draw of the
+    /// squad's size a shirt, and the names' table grows by the shirts.
+    #[test]
+    fn a_sales_day_shares_the_shirts_over_the_names() {
+        let dir = std::env::var("ANSTOSS3_DIR").unwrap_or_default();
+        let game = std::path::Path::new(&dir);
+        if dir.is_empty() || !game.join("saves/A.an3").exists() {
+            eprintln!("no A among the saves; the shirts' sharing goes unchecked");
+            return;
+        }
+        use a3_files::an3::Save;
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let team = (0..records.teams.len()).map(|i| &records.teams[i]).find(|t| (1..=4).contains(&t.human())).unwrap();
+        let (country, number) = (u16::from(team.country()), u16::from(team.number()));
+        let slot = usize::from(team.human()) - 1;
+        let squad = team.players().len() as u32;
+        let total = |records: &Records| -> i64 {
+            let b = records.block(&format!("{SHIRT_SALES}[{slot}]")).unwrap();
+            (0..SHIRT_ROWS)
+                .map(|k| SHIRT_ROWS_AT + k * SHIRT_ROW)
+                .filter(|&at| at + SHIRT_ROW <= b.len())
+                .map(|at| i64::from(i32::from_le_bytes(b[at + 4..at + 8].try_into().unwrap())))
+                .sum()
+        };
+        let before = total(&records);
+        let shirts = 103;
+        let mut random = crate::random::Random::new(7);
+        crate::random::record(true);
+        let lots = share_shirts(&mut records, country, number, shirts, &mut random).unwrap();
+        let draws = crate::random::recorded();
+        crate::random::record(false);
+        assert_eq!(draws.len() as i32, lots);
+        assert!(draws.iter().all(|d| d.range == squad));
+        // with every group manned only the hundredths' cents go by lot
+        assert!((0..=shirts).contains(&lots));
+        let after = total(&records);
+        assert!(before < after && after <= before + i64::from(shirts) + i64::from(lots));
     }
 
     #[test]
