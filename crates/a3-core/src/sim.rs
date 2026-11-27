@@ -2387,14 +2387,18 @@ fn straight_red(
 }
 
 /// The club as it stands on the pitch: its record with the formation's
-/// places of the men sent off empty (+0xa9a, which the sendings-off
-/// clear: `FUN_0065b894`, `FUN_0065a6b0` and side two's). The record
-/// itself keeps them — the day's close reads its eleven — and the walk
-/// reads the empty places through [`pitch_eleven`].
+/// places of the men sent off and hurt off empty (+0xa9a, which the
+/// sendings-off clear: `FUN_0065b894`, `FUN_0065a6b0` and side two's, and
+/// a hurt man's going off: `FUN_0065c8b1`). The record itself keeps them
+/// — the day's close reads its eleven, and a formation stood anew lays
+/// its men gone off into the places it leaves empty — and the walk reads
+/// the empty places through [`pitch_eleven`]; so the side's parts and
+/// shooting after a swap or a stand anew (`FUN_006f6c20`, `FUN_006fae69`
+/// over +0xa9a) count no man hurt off.
 fn fielded(m: &Match, which: usize, records: &Records) -> Option<crate::records::Team> {
     let mut team = records.team(m.ids[which * 2], m.ids[which * 2 + 1])?.clone();
-    let off = &m.sides[which].sent_off;
-    team.set_lineup(team.lineup().map(|id| if off.contains(&id) { 0 } else { id }));
+    let side = &m.sides[which];
+    team.set_lineup(team.lineup().map(|id| if side.sent_off.contains(&id) || side.injured.contains(&id) { 0 } else { id }));
     Some(team)
 }
 
@@ -8566,6 +8570,30 @@ mod tests {
         assert_eq!((m.sides[0].strengths, m.sides[0].lines), (ten, lines));
         assert!(ten.iter().map(|&v| i32::from(v)).sum::<i32>() < full.iter().map(|&v| i32::from(v)).sum::<i32>());
     }
+    /// A man hurt off whom the record still names — a stand anew lays
+    /// its men gone off into the places it leaves empty — stands in no
+    /// place of the club on the pitch (+0xa9a, `FUN_0065c8b1`), so the
+    /// side's shooting (`FUN_006fad6c`) counts him no more.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_man_hurt_off_stands_in_no_place() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&game).unwrap();
+        let records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let mut m = fixture();
+        m.ids = [0, 0, 0, 1];
+        let team = records.team(0, 0).unwrap();
+        let man = team.lineup()[9];
+        assert!(man != 0);
+        book_in(&mut m.sides[0].injured, man);
+        let left = fielded(&m, 0, &records).unwrap();
+        assert_eq!((left.lineup()[9], left.lineup().iter().filter(|&&id| id == 0).count()), (0, 1), "his place empties");
+        let mut ten = team.clone();
+        ten.set_lineup(team.lineup().map(|id| if id == man { 0 } else { id }));
+        assert_eq!(shot_strength(&data, &records, &left), shot_strength(&data, &records, &ten));
+        assert_eq!(records.team(0, 0).unwrap().lineup()[9], man, "the record keeps him");
+    }
 
     /// A second yellow re-reckons the side over the ten left as the
     /// straight red does (`FUN_0065a6b0`'s tail: `FUN_006f794a` twice,
@@ -9428,7 +9456,12 @@ mod tests {
     /// comes as the original's (0x6f5aef, 0x6f5d97) and days 97, 111 and
     /// 118 walk on: day 97 to throw 17273 on a shot after a swap
     /// (0x40ba0d, 246 for 275), day 111 to 33317 (0x40bbc4, 413 for 435),
-    /// day 118 to 18603 (0x77e801, 99 for 101).
+    /// day 118 to 18603 (0x77e801, 99 for 101). A man hurt off stands
+    /// in no place the side's shooting counts (+0xa9a, [`fielded`]), so
+    /// day 97's ten men shoot at a hundred percent after their stand anew
+    /// and walk on to throw 32020, into the marked match's chooser
+    /// (0x6f64c7) where the original throws a plain side's three
+    /// (0x41325d).
     /// Day 129 walks past its half: the computer coaches' break
     /// (`FUN_0064ab9b`) lays the tiers its second half reads, and the
     /// parts the break lays anew (`FUN_006f6c20`) leave a man sent off
@@ -9598,16 +9631,16 @@ mod tests {
         assert_eq!(tipped, days, "the celebrity's tip");
         assert!(followed >= 1, "only {followed} days follow the original's minutes");
         assert!(entered >= 6, "only {entered} days reach the marked match's minutes");
-        assert!(kept >= 2, "only {kept} marked matches' minutes as the original's");
-        assert!(reached >= 165_000, "only {reached} throws of the minutes as the original's");
-        assert!(picks >= 1320, "only {picks} scorer and assist draws as the original's");
+        assert!(kept >= 1, "only {kept} marked matches' minutes as the original's");
+        assert!(reached >= 180_000, "only {reached} throws of the minutes as the original's");
+        assert!(picks >= 1460, "only {picks} scorer and assist draws as the original's");
         assert_eq!(parted_at_pick, 0, "the scorer's and the assist's weights");
         // past the marked match's parting the row's other results agree by
         // chance alone, a few either way as the parting moves
-        assert!(agreed >= 180, "only {agreed} of {matches} results agree");
-        assert!(coached >= 3620, "only {coached} coaches' throws reached");
+        assert!(agreed >= 195, "only {agreed} of {matches} results agree");
+        assert!(coached >= 4330, "only {coached} coaches' throws reached");
         assert_eq!(parted_at_coach, 0, "the coaches' substitutions");
-        assert!(fouled >= 1760 && traited >= 6, "only {fouled} fouls' throws reached, {traited} off the trait table");
+        assert!(fouled >= 1930 && traited >= 6, "only {fouled} fouls' throws reached, {traited} off the trait table");
         assert_eq!(parted_at_foul, 0, "the fouling man and his foul's kind");
     }
     /// The human's club lines up as the original's co-trainer has it. On
