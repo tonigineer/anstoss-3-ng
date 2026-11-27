@@ -49,7 +49,7 @@ use crate::random::Random;
 use crate::individual::IndividualTables;
 use crate::records::{Player, Records};
 use crate::training_day;
-use crate::{statistics, tactics, world};
+use crate::{marking, statistics, tactics, world};
 
 mod duel;
 
@@ -413,6 +413,11 @@ pub struct Side {
     /// +0x40 (+0x9c/+0x290): the places of the side's eleven the foe's
     /// markers mark ([`marked_places`], `FUN_006f794a` at the kick-off).
     pub marked: u16,
+    /// The marking pairs of this side's club (+0xabe/+0xad2, a bit by
+    /// pair) the match cleared ([`marked_places`]'s `FUN_00698404`): the
+    /// original clears them in its live club object, the record keeps
+    /// them, so the later reckonings and the duel's markers skip them.
+    pub unpaired: u16,
     /// The club object's formation at +0xa9a as the shot event's picks
     /// weigh it ([`Shooter`], laid at the kick-off).
     pub shooters: [Shooter; 11],
@@ -1167,14 +1172,15 @@ pub fn kick_off_strengths(m: &mut Match, records: &Records, data: &crate::data::
         side.shot_pwr = shot_strength(data, records, team);
         side.shooters = side_shooters(data, records, team);
         side.marked = 0;
+        side.unpaired = 0;
         conditions[which] = eleven_condition(records, team);
     }
     // each club's markers mark the other's places, the second side's
     // first (`FUN_006f794a`)
     if let (Some(a), Some(b)) = (records.team(m.ids[0], m.ids[1]), records.team(m.ids[2], m.ids[3])) {
         let men = [m.sides[0].shooters, m.sides[1].shooters];
-        m.sides[1].marked = marked_places(&a, &men[0], &b, &men[1]);
-        m.sides[0].marked = marked_places(&b, &men[1], &a, &men[0]);
+        m.sides[1].marked = marked_places(&a, &men[0], &b, &men[1], &mut m.sides[0].unpaired);
+        m.sides[0].marked = marked_places(&b, &men[1], &a, &men[0], &mut m.sides[1].unpaired);
     }
     m.advantage = ((conditions[0] - conditions[1]) * 2).clamp(-45, 45) as i16;
     for side in m.sides.iter_mut() {
@@ -2422,8 +2428,8 @@ fn fielded(m: &Match, which: usize, records: &Records) -> Option<crate::records:
 pub(super) fn reckon_after_red(m: &mut Match, which: usize, records: &Records, data: &crate::data::Data) {
     let (Some(a), Some(b)) = (fielded(m, 0, records), fielded(m, 1, records)) else { return };
     let men = [m.sides[0].shooters, m.sides[1].shooters];
-    m.sides[1].marked = marked_places(&a, &men[0], &b, &men[1]);
-    m.sides[0].marked = marked_places(&b, &men[1], &a, &men[0]);
+    m.sides[1].marked = marked_places(&a, &men[0], &b, &men[1], &mut m.sides[0].unpaired);
+    m.sides[0].marked = marked_places(&b, &men[1], &a, &men[0], &mut m.sides[1].unpaired);
     let (strengths, lines) = side_parts(data, records, if which == 0 { &a } else { &b }, m.bonus[which], Some(&m.sides[which].booked));
     let side = &mut m.sides[which];
     side.strengths = strengths;
@@ -3790,26 +3796,46 @@ fn side_shooters(data: &crate::data::Data, records: &Records, team: &crate::reco
 /// (+0xad2, again eleven: the eleventh the first spot's across at +0xae6)
 /// stands in the attacker's — an empty place answering a nought —, sets
 /// that place's bit when the kinds under their spots let the one mark
-/// the other ([`crate::marking::may_mark`]). A pair that fails is cleared
-/// at runtime (`FUN_00698404`); the record keeps it.
-fn marked_places(def: &crate::records::Team, def_men: &[Shooter; 11], att: &crate::records::Team, att_men: &[Shooter; 11]) -> u16 {
-    let (markers, marked, spots) = (def.markers(), def.marked(), def.spots());
-    let mut by = [0u16; 11];
-    by[..10].copy_from_slice(&markers);
-    by[10] = marked[0];
-    let mut whom = [0u16; 11];
-    whom[..10].copy_from_slice(&marked);
-    whom[10] = spots[0][0] as u16;
+/// the other ([`crate::marking::may_mark`]). A marker gone from his
+/// eleven, or whose man is gone from the foe's, loses every pair he
+/// stands in (`FUN_00698404` on the live club object, the pairs read
+/// after it seeing them clear); `unpaired` gathers them, a bit by pair,
+/// and the pairs a former reckoning cleared stand clear here. The record
+/// keeps them.
+fn marked_places(
+    def: &crate::records::Team,
+    def_men: &[Shooter; 11],
+    att: &crate::records::Team,
+    att_men: &[Shooter; 11],
+    unpaired: &mut u16,
+) -> u16 {
+    let (mut markers, mut marked, spots) = (def.markers(), def.marked(), def.spots());
+    for i in (0..marking::PAIRS).filter(|i| *unpaired & 1 << i != 0) {
+        (markers[i], marked[i]) = (0, 0);
+    }
     let (ours, theirs) = (def.lineup(), att.lineup());
     let mut bits = 0u16;
-    for (&marker, &man) in by.iter().zip(&whom) {
+    for k in 0..11 {
+        let marker = if k < marking::PAIRS { markers[k] } else { marked[0] };
         if marker == 0 {
             continue;
         }
-        let Some(a) = ours.iter().position(|&id| id == marker) else { continue };
-        let Some(b) = theirs.iter().position(|&id| id == man) else { continue };
-        if crate::marking::may_mark(def_men[a].kind, att_men[b].kind) {
-            bits |= 1 << b;
+        let man = if k < marking::PAIRS { marked[k] } else { spots[0][0] as u16 };
+        let a = ours.iter().position(|&id| id == marker);
+        match (a, a.and_then(|_| theirs.iter().position(|&id| id == man))) {
+            (Some(a), Some(b)) => {
+                if crate::marking::may_mark(def_men[a].kind, att_men[b].kind) {
+                    bits |= 1 << b;
+                }
+            }
+            _ => {
+                for i in 0..marking::PAIRS {
+                    if markers[i] == marker {
+                        (markers[i], marked[i]) = (0, 0);
+                        *unpaired |= 1 << i;
+                    }
+                }
+            }
         }
     }
     bits
@@ -6064,6 +6090,35 @@ fn penalty_kick(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A marker gone from his eleven loses his pair for the rest of the
+    /// match (`FUN_006f794a`'s `FUN_00698404`), the pairs after him still
+    /// marking; the record keeps the pair.
+    #[test]
+    fn a_marker_sent_off_loses_his_pair() {
+        let blank = || crate::records::Team::new(&vec![0u8; crate::records::Team::SIZE]).unwrap();
+        let (mut def, mut att) = (blank(), blank());
+        def.set_lineup([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+        att.set_lineup([21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]);
+        def.set_markers([4, 5, 0, 0, 0, 0, 0, 0, 0, 0]);
+        def.set_marked([31, 30, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let mut men = [[Shooter::default(); 11]; 2];
+        for k in [3, 4] {
+            men[0][k].kind = 3;
+        }
+        for k in [9, 10] {
+            men[1][k].kind = 10;
+        }
+        let mut unpaired = 0;
+        assert_eq!(marked_places(&def, &men[0], &att, &men[1], &mut unpaired), 1 << 10 | 1 << 9);
+        assert_eq!(unpaired, 0);
+        def.set_lineup([1, 2, 3, 0, 5, 6, 7, 8, 9, 10, 11]);
+        assert_eq!(marked_places(&def, &men[0], &att, &men[1], &mut unpaired), 1 << 9);
+        assert_eq!(unpaired, 1);
+        def.set_lineup([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+        assert_eq!(marked_places(&def, &men[0], &att, &men[1], &mut unpaired), 1 << 9, "the pair stays clear");
+        assert_eq!(def.markers()[0], 4, "the record keeps the pair");
+    }
 
     /// A plain fixture: both sides alike, one leg, the stance that changes
     /// nothing (index 4 sits at 100 %), the tier a league fixture stands
@@ -9653,8 +9708,11 @@ mod tests {
     /// keeps its place out of the stand anew (+0xb6) and a duel's red lays
     /// the side's parts anew (`FUN_0065b2bf`), so day 118's human side
     /// lines up as the original's at the half and after its second man
-    /// off, and parts at 25702 in a later duel's spare defenders
-    /// (0x735c9f, the original's loop ending first).
+    /// off. A marker sent off loses his marking pair in the live club
+    /// (`FUN_006f794a`'s `FUN_00698404`, [`Side::unpaired`]), so day 118's
+    /// keeper, whose place reads that pair, marks nobody in the duels
+    /// after (0x735c9f) and every day follows all its minutes: all 458
+    /// results agree with the day's dump.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season run from $ANSTOSS3_ORACLE"]
     fn the_walk_ends_where_the_originals_minutes_start() {
@@ -9805,18 +9863,16 @@ mod tests {
         eprintln!("{days} days, {tipped} tips as the original's; {followed} follow its minutes, {agreed} of {matches} results agree; {kept} of {entered} marked matches' minutes as the original's, {reached} throws; {picks} scorer and assist draws as the original's, {parted_at_pick} parted at; {coached} coaches' throws as the original's, {parted_at_coach} parted at; {fouled} fouls' throws as the original's ({traited} kinds off the second trait's table), {parted_at_foul} parted at");
         assert!(days >= 8, "only {days} league days found in the trace");
         assert_eq!(tipped, days, "the celebrity's tip");
-        assert!(followed >= 7, "only {followed} days follow the original's minutes");
+        assert_eq!(followed, days, "the days that follow the original's minutes");
         assert!(entered >= 6, "only {entered} days reach the marked match's minutes");
-        assert!(kept >= 5, "only {kept} marked matches' minutes as the original's");
-        assert!(reached >= 300_000, "only {reached} throws of the minutes as the original's");
-        assert!(picks >= 2140, "only {picks} scorer and assist draws as the original's");
+        assert_eq!(kept, entered, "the marked matches' minutes as the original's");
+        assert!(reached >= 330_000, "only {reached} throws of the minutes as the original's");
+        assert!(picks >= 2270, "only {picks} scorer and assist draws as the original's");
         assert_eq!(parted_at_pick, 0, "the scorer's and the assist's weights");
-        // past the marked match's parting the row's other results agree by
-        // chance alone, a few either way as the parting moves
-        assert!(agreed >= 395, "only {agreed} of {matches} results agree");
-        assert!(coached >= 11_200, "only {coached} coaches' throws reached");
+        assert_eq!(agreed, matches, "the results the day's dump keeps");
+        assert!(coached >= 12_800, "only {coached} coaches' throws reached");
         assert_eq!(parted_at_coach, 0, "the coaches' substitutions");
-        assert!(fouled >= 2970 && traited >= 8, "only {fouled} fouls' throws reached, {traited} off the trait table");
+        assert!(fouled >= 3150 && traited >= 8, "only {fouled} fouls' throws reached, {traited} off the trait table");
         assert_eq!(parted_at_foul, 0, "the fouling man and his foul's kind");
     }
     /// The human's club lines up as the original's co-trainer has it. On

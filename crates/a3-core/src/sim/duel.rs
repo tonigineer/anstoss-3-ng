@@ -627,11 +627,17 @@ fn place(d: &mut Duel, m: &mut Match, clock: &Clock, records: Option<&Records>, 
     let foe = team(them);
     let (eleven, spots) = foe.map_or(([0; 11], [[0; 2]; 11]), |t| (standing(m, them, t.lineup()), t.spots()));
     // the club object's +0xad2, read for eleven men: the eleventh
-    // short is the first spot's across (+0xae6)
+    // short is the first spot's across (+0xae6); the pairs the match
+    // cleared (`FUN_006f794a`'s `FUN_00698404`) stand empty
     let mut marked = [0; 11];
     if let Some(t) = foe {
         marked[..10].copy_from_slice(&t.marked());
         marked[10] = spots[0][0] as u16;
+        for (i, man) in marked[..10].iter_mut().enumerate() {
+            if m.sides[them].unpaired & 1 << i != 0 {
+                *man = 0;
+            }
+        }
     }
     defenders(d, eleven, marked, spots, keeping(foe), random);
     // FUN_007336b9: the defender's side, the match's first or second
