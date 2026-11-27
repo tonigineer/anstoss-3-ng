@@ -1254,10 +1254,11 @@ fn human_slot(records: &Records, country: u8, number: u16) -> Option<usize> {
 /// red) and the country's cup rule (cards::cup); a suspending card marks
 /// the cup's suspension byte (+0x234: 0x80 red, 0x40 yellow-red, else a
 /// yellow accumulation) and holds its man off the next round, where the
-/// tie clears it. The league's 46 matchday rows hold its games alone, so
-/// a cup tie leaves no row there, and the season's cup grade (+0x233)
-/// and the substitutes' shares are the original's match engine, still
-/// unportrayed.
+/// tie clears it. The graded pass grades the eleven by the tie's score
+/// (+0x273, [`sim::match_grade`]) and throws for the tie's best man. The
+/// league's 46 matchday rows hold its games alone, so a cup tie leaves
+/// no row there; the substitutes' shares are the original's match
+/// engine, still unportrayed.
 fn mark_cup(
     records: &mut Records,
     hc: u8,
@@ -1271,6 +1272,7 @@ fn mark_cup(
     random: &mut Random,
 ) -> [Vec<u16>; 2] {
     let mut scorers: [Vec<u16>; 2] = Default::default();
+    let mut graded: Vec<(u8, Vec<u16>)> = Vec::new();
     for (side, (country, team, goals)) in [(hc, hn, full), (ac, an, a_full)].into_iter().enumerate() {
         let nation = u16::from(country);
         let squad = records
@@ -1355,6 +1357,31 @@ fn mark_cup(
                 }
             }
         }
+        // The graded pass over the tie (`FUN_006f86e1` in `FUN_006f8f44`
+        // with the fifth parameter one, a club match's national marker
+        // +0x474 nought), in the squad's order before the wear: every man
+        // of the eleven stood the whole tie, past the twenty minutes a
+        // grade asks and the 44 the best man's list asks, so each takes
+        // his grade (+0x273) by the tie's score, his form at the whistle
+        // still the kick-off's; more than two goals of his (+0xc3) make
+        // him a one, the throw made all the same. The men off the pitch
+        // keep the grade they had.
+        let against = if side == 0 { a_full } else { full };
+        let mut best = (0xffu8, Vec::new());
+        for &id in squad.iter().filter(|id| eleven.contains(id)) {
+            let Some(k) = eleven.iter().position(|&e| e == id) else { continue };
+            let Some(p) = records.player_mut(id) else { continue };
+            let form = statistics::form_today(p);
+            let g = sim::match_grade(form, form, i16::from(goals), i16::from(against), random);
+            let g = if scored[k] > 2 { 2 } else { g };
+            p.set_grade(g);
+            if g < best.0 {
+                best = (g, vec![id]);
+            } else if g == best.0 {
+                best.1.push(id);
+            }
+        }
+        graded.push(best);
         // What the tie leaves on the squad's fitness (`FUN_006f86e1`): the
         // eleven stand the whole tie, extra time's hundred and twenty
         // where it went there, the rest lose a condition step.
@@ -1374,6 +1401,12 @@ fn mark_cup(
                 p.set_cup_ban(0);
             }
         }
+    }
+    // The tie's best man, one throw among both sides' best
+    // (`FUN_0078a810`); his news to a human's club waits.
+    let best = sim::best_men(&graded);
+    if !best.is_empty() {
+        random.below(best.len() as u32);
     }
     scorers
 }
@@ -2227,8 +2260,14 @@ mod supercup_tests {
         let row = data.calendar.row(ENGLAND, 0).unwrap();
         let days: Vec<usize> = (0..364).filter(|&d| data.calendar.entry(row, d) & 0x7f00_0000 == LEAGUE_CUP_CODE).collect();
         assert!(days.len() >= 8, "{days:?}");
+        // England's clubs as the cup names them, by number: its teams
+        // and the forty amateurs behind them, whose records carry no
+        // country byte of England's.
         let booked = |records: &Records| -> i64 {
-            records.teams.iter().filter(|t| u16::from(t.country()) == ENGLAND).map(|t| i64::from(t.get::<i32>(BOOKED_CUP + CLUB_TO_TEAM))).sum()
+            (0..records.countries.team_count(usize::from(ENGLAND)).max(0) as u16 + 40)
+                .filter_map(|n| records.team(ENGLAND, n))
+                .map(|t| i64::from(t.get::<i32>(BOOKED_CUP + CLUB_TO_TEAM)))
+                .sum()
         };
         let before = booked(&records);
         let exe = a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap();
@@ -2298,7 +2337,8 @@ mod supercup_tests {
         // the whole cup.
         let (start, _) = cup_pairings(mode, 6).unwrap();
         let p = &b[PAIRINGS + start * PAIRING..PAIRINGS + (start + 1) * PAIRING];
-        assert_ne!(p[0xd], 0, "the final's winner");
+        assert_ne!(p[0xc] & CUP_PLAYED, 0, "the final decided");
+        assert!(p[0xd] <= 1, "the final's winner one of its sides");
         for (was, pl) in titles.iter().zip(&records.persons) {
             let now = [0x3c, 0x3e, 0x40, 0x42, 0x44].map(|at| pl.get::<i16>(at));
             assert_eq!(now, *was, "the cup of this kind credits no career");
@@ -2455,6 +2495,58 @@ mod two_legs_tests {
         }
         let b = records.block(&name).unwrap();
         assert_eq!(b[0x28 - 0x20], 2, "the second round drawn");
+    }
+
+    /// A cup tie grades the eleven who stood it (`FUN_006f86e1`) by its
+    /// score: on Italy's first drawn tie of NewSeason000 won 4:0, the
+    /// winners' men grade 3 to 7 half steps — a one for three goals of
+    /// his —, the losers' 7 to 11, and the men off the pitch keep theirs.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_cup_tie_grades_its_eleven_by_the_score() {
+        use a3_files::an3::Save;
+        const ITALY: u16 = 28;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut records = Records::from_save(Save::read(&keeps.join("NewSeason000.an3")).unwrap()).unwrap();
+        let data = crate::data::Data::load(&dir).unwrap();
+        let slot = records.countries.slot(usize::from(ITALY));
+        let name = format!("{CUPS_AT:#x}[{slot}]");
+        let mode = usize::from(records.block(&name).unwrap()[0x24 - 0x20]).min(5);
+        let (start, _) = cup_pairings(mode, 1).unwrap();
+        let p = records.block(&name).unwrap()[PAIRINGS + start * PAIRING..PAIRINGS + (start + 1) * PAIRING].to_vec();
+        let sides = [(p[0], u16::from_le_bytes([p[2], p[3]])), (p[4], u16::from_le_bytes([p[6], p[7]]))];
+        let mut elevens = Vec::new();
+        let mut squads = Vec::new();
+        for &(c, n) in &sides {
+            let squad = records.team(u16::from(c), n).unwrap().players();
+            for &id in &squad {
+                records.player_mut(id).unwrap().set_grade(0);
+            }
+            let fit: Vec<u16> = squad
+                .iter()
+                .copied()
+                .filter(|&id| records.player(id).is_some_and(|p| available(&records, id) && p.cup_ban() == 0))
+                .collect();
+            elevens.push(eleven(&fit, &records));
+            squads.push(squad);
+        }
+        assert_eq!(elevens[0].len(), 11);
+        let mut random = Random::new(5);
+        let [(hc, hn), (ac, an)] = sides;
+        let scorers = mark_cup(&mut records, hc, hn, ac, an, 4, 0, false, &data.rules.individual, &mut random);
+        for (side, range) in [(0, 3..=7), (1, 7..=11)] {
+            for &id in &squads[side] {
+                let g = records.player(id).unwrap().grade();
+                if !elevens[side].contains(&id) {
+                    assert_eq!(g, 0, "{id} off the pitch");
+                } else if scorers[side].iter().filter(|&&s| s == id).count() > 2 {
+                    assert_eq!(g, 2, "{id} scored three");
+                } else {
+                    assert!(range.contains(&g), "{id} side {side} graded {g}");
+                }
+            }
+        }
     }
 }
 

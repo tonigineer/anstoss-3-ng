@@ -5697,7 +5697,7 @@ fn defence_mood(own: &Side, other: &Side, scored: i32, conceded: i32, random: &m
 /// (`FUN_006f8f44`, whose two `FUN_006f86e1` share the best grade and
 /// its list): the men of the lowest grade either side holds, the first
 /// side's first.
-fn best_men(graded: &[(u8, Vec<u16>)]) -> Vec<u16> {
+pub(crate) fn best_men(graded: &[(u8, Vec<u16>)]) -> Vec<u16> {
     let best = graded.iter().filter(|g| !g.1.is_empty()).map(|g| g.0).min();
     graded.iter().filter(|g| Some(g.0) == best && !g.1.is_empty()).flat_map(|g| g.1.iter().copied()).collect()
 }
