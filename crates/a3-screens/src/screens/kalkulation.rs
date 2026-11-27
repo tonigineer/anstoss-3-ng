@@ -3,9 +3,9 @@
 //! arrow bar at the bottom of every one; opened from the finances, they
 //! show the season's plan beside what is booked, their plan sliders
 //! hidden. Opened from the season preparation's calculation they plan:
-//! the six with a figure or two per item show their sliders, which set
-//! the plan's figures, and OK or the arrow bar write them; the other
-//! rows' dialogs are not built for planning yet, and the arrow bar
+//! their sliders and spinners show and set the plan's figures, and OK or
+//! the arrow bar write them; the tickets', the sponsors' and the
+//! merchandise's are not built for planning yet, and the arrow bar
 //! steps past them.
 
 use std::collections::HashMap;
@@ -58,8 +58,9 @@ pub(crate) const BUILT: [u16; 13] = [
     OTHER_COSTS,
 ];
 /// The rows whose dialogs plan so far: TV, prizes, other income,
-/// transfers, the stadium and the shares.
-const PLAN_ROWS: [usize; 6] = [1, 2, 5, 6, 10, 12];
+/// transfers, the staff, the players, the running costs, the stadium,
+/// other costs and the shares.
+const PLAN_ROWS: [usize; 10] = [1, 2, 5, 6, 7, 8, 9, 10, 11, 12];
 /// The merchandise's row.
 const MERCHANDISE_ROW: usize = 4;
 /// The arrow bar: back gives 7, on gives 6 (`FUN_004a43cb`).
@@ -377,6 +378,21 @@ fn booked_at(o: usize) -> usize {
     0x228 + o + CLUB_TO_TEAM
 }
 
+fn plan_at(o: usize) -> usize {
+    0x120 + o + CLUB_TO_TEAM
+}
+
+/// A spinner or slider of the plan's, hidden from the finances: shown,
+/// over its range, at its figure's place.
+fn plan_control(view: &mut View, dialog: &Dialog, id: u16, range: (i32, i32), at: i32) {
+    let Some(c) = control(dialog, id) else { return };
+    view.controls[c].hidden = false;
+    if let Some(bar) = view.value_mut(c) {
+        bar.range = range;
+        bar.set(at);
+    }
+}
+
 fn set_picture(view: &mut View, dialog: &Dialog, id: u16, graphic: u16) {
     if let Some(bitmap) = control(dialog, id).and_then(|c| view.bitmap_mut(c)) {
         bitmap.picture = Some(Picture::graphic(graphic));
@@ -385,30 +401,45 @@ fn set_picture(view: &mut View, dialog: &Dialog, id: u16, graphic: u16) {
 
 /// The staff's wages (dialog 447, §6): booked beside planned per post;
 /// from the finances only the groundsman can be raised, by his spinner or
-/// his picture.
+/// his picture; for the plan every post's spinner sets its wage, the
+/// fitness coaches' two their count, the groundsman's his level.
 #[derive(Default)]
 pub struct Staff {
-    /// The groundsman's level and wage as changed, and the level he had.
+    /// Whether this is for the plan (`DAT_0089f034` set).
+    plan: bool,
+    /// The groundsman's level and wage as changed (the plan's for the
+    /// plan), the level he had (nought for the plan), the plan's level.
     level: u8,
     wage: i32,
     floor: u8,
     planned_level: u8,
+    /// The plan's posts' wages and its fitness coaches, as the spinners
+    /// set them (the class's copy of the plan).
+    posts: [i32; STAFF_POSTS.len()],
+    coaches: u8,
 }
 
-/// The posts: booked figure, planned figure, their field.
-const STAFF_POSTS: [(u16, u16, usize); 7] = [
-    (5676, 5677, 0x38),
-    (5678, 5679, 0x3c),
-    (5680, 5681, 0x40),
-    (5686, 5687, 0x54),
-    (5688, 5689, 0x44),
-    (5694, 5695, 0x48),
-    (5690, 5691, 0x4c),
+/// The posts: booked figure, planned figure, their field, the plan's
+/// spinner and its most (`FUN_004e54ac`).
+const STAFF_POSTS: [(u16, u16, usize, u16, i64); 7] = [
+    (5676, 5677, 0x38, 5696, 10 * MIO),
+    (5678, 5679, 0x3c, 5697, 3 * MIO),
+    (5680, 5681, 0x40, 5698, MIO),
+    (5686, 5687, 0x54, 5700, MIO),
+    (5688, 5689, 0x44, 5701, 2 * MIO),
+    (5694, 5695, 0x48, 5702, MIO),
+    (5690, 5691, 0x4c, 5703, MIO),
 ];
-/// The fitness coaches: their count's field, wage each.
+/// The fitness coaches: their count's field, wage each, the most, the
+/// figures and the two spinners, which do not follow each other.
 const COACHES: usize = 0xd8;
 const COACH_WAGE: i32 = 80_000;
+const COACHES_MOST: i32 = 2;
 const COACH_FIGURES: (u16, u16, u16) = (5682, 5683, 5684);
+const COACH_SPINS: [u16; 2] = [5699, 5705];
+/// The team record's count of fitness coaches, which the plan's OK sets
+/// (`FUN_006994eb`, save 0x94).
+const TEAM_COACHES: usize = 0xb4;
 /// The groundsman: level and wage fields, the figures, his spinner and
 /// picture, the wages and pictures by level.
 const GROUNDSMAN: usize = 0xd9;
@@ -429,25 +460,40 @@ impl Screen for Staff {
         &[STAFF]
     }
 
-    /// `FUN_004e54ac` in view mode.
-    fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
+    /// `FUN_004e54ac`.
+    fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
         let (game, dialog) = (cx.game, cx.dialog);
         open_calculation(cx, view, &STAFF_SPINS);
+        self.plan = args == Args::Plan;
         let Some(team) = own_team(cx) else { return };
         let (plan, booked) = (Accounts::plan(team), Accounts::booked(team));
-        for (ist, kalk, o) in STAFF_POSTS {
+        for (k, (ist, kalk, o, spin, most)) in STAFF_POSTS.into_iter().enumerate() {
+            self.posts[k] = plan.i32_(o);
             set(view, dialog, ist, money(game, booked.i32_(o).into()));
-            set(view, dialog, kalk, money(game, plan.i32_(o).into()));
+            set(view, dialog, kalk, money(game, self.posts[k].into()));
+            if self.plan {
+                let scale = PlanScale::Upto(most);
+                plan_control(view, dialog, spin, (0, scale.last()), scale.position(self.posts[k].into()));
+            }
         }
+        self.coaches = plan.i32_(COACHES) as u8;
         let count = |a: &Accounts| i32::from(a.i32_(COACHES) as u8);
         set(view, dialog, COACH_FIGURES.0, money(game, (count(&booked) * COACH_WAGE).into()));
         set(view, dialog, COACH_FIGURES.1, money(game, (count(&plan) * COACH_WAGE).into()));
         set(view, dialog, COACH_FIGURES.2, count(&plan).to_string());
-        self.level = (booked.i32_(GROUNDSMAN) as u8).min(2);
-        self.floor = self.level;
+        if self.plan {
+            for spin in COACH_SPINS {
+                plan_control(view, dialog, spin, (0, COACHES_MOST), self.coaches.into());
+            }
+        }
+        // From the finances the groundsman as booked, never below; for the
+        // plan the plan's, from nought.
+        let accounts = if self.plan { &plan } else { &booked };
+        self.level = (accounts.i32_(GROUNDSMAN) as u8).min(2);
+        self.floor = if self.plan { 0 } else { self.level };
         self.planned_level = (plan.i32_(GROUNDSMAN) as u8).min(2);
-        self.wage = booked.i32_(GROUNDSMAN_WAGE);
-        set(view, dialog, GROUNDSMAN_FIGURES.0, money(game, self.wage.into()));
+        self.wage = accounts.i32_(GROUNDSMAN_WAGE);
+        set(view, dialog, GROUNDSMAN_FIGURES.0, money(game, booked.i32_(GROUNDSMAN_WAGE).into()));
         if let Some(spin) = control(dialog, GROUNDSMAN_SPIN).and_then(|c| view.value_mut(c)) {
             spin.range = (i32::from(self.floor), 2);
             spin.set(self.level.into());
@@ -463,22 +509,43 @@ impl Screen for Staff {
         let dialog = cx.dialog;
         if let Some((outcome, write)) = closing(cx, view, target) {
             if write {
-                self.write(cx);
+                if self.plan { self.write_plan(cx) } else { self.write(cx) }
             }
             return outcome;
         }
         let id = |c: usize| dialog.controls[c].id;
+        let at = |view: &View, c: usize| view.value(c).map_or(0, |v| v.value);
         match target {
+            // A post's spinner, for the plan: its wage at the step
+            // (`FUN_004ea44a` with 1).
+            Target::Spin { control: c, .. }
+                if let Some(k) = STAFF_POSTS.iter().position(|p| Some(p.3) == id(c)) =>
+            {
+                let (_, kalk, _, _, most) = STAFF_POSTS[k];
+                self.posts[k] = PlanScale::Upto(most).value(at(view, c)) as i32;
+                set(view, dialog, kalk, money(cx.game, self.posts[k].into()));
+            }
+            // Either coaches' spinner sets their count (`0x4e609c`,
+            // `0x4e6100`); the other stays where it was.
+            Target::Spin { control: c, .. } if id(c).is_some_and(|i| COACH_SPINS.contains(&i)) => {
+                self.coaches = at(view, c) as u8;
+                set(view, dialog, COACH_FIGURES.2, self.coaches.to_string());
+                let wages = i32::from(self.coaches) * COACH_WAGE;
+                set(view, dialog, COACH_FIGURES.1, money(cx.game, wages.into()));
+            }
             Target::Spin { control: c, .. } if id(c) == Some(GROUNDSMAN_SPIN) => {
-                let v = view.value(c).map_or(0, |v| v.value).max(self.floor.into()) as u8;
+                let v = at(view, c).max(self.floor.into()) as u8;
                 self.level = v;
                 self.wage = GROUNDSMAN_WAGES[usize::from(v)];
                 self.show(cx, view);
             }
             // A click on him raises him, round to where he was; his wage
-            // the plan's level's — the game's slip.
+            // the plan's level's — from the finances the game's slip.
             Target::Control(c) if id(c) == Some(GROUNDSMAN_PICTURE) => {
                 self.level = if self.level + 1 >= 3 { self.floor } else { self.level + 1 };
+                if self.plan {
+                    self.planned_level = self.level;
+                }
                 self.wage = GROUNDSMAN_WAGES[usize::from(self.planned_level)];
                 if let Some(spin) = control(dialog, GROUNDSMAN_SPIN).and_then(|s| view.value_mut(s))
                 {
@@ -512,17 +579,45 @@ impl Staff {
         let coaches = i32::from(team.get::<u8>(booked_at(COACHES))) * COACH_WAGE;
         team.put(booked_at(STAFF_SUM), posts.wrapping_add(coaches));
     }
+
+    /// OK and the arrow bar for the plan (`0x4e6638`): the posts, the
+    /// coaches and the groundsman into the plan, its staff's sum anew
+    /// (`FUN_00674568` on the copy), the coaches' count into the team
+    /// record (`FUN_006994eb`).
+    fn write_plan(&self, cx: &mut Cx) {
+        let (posts, coaches, level, wage) = (self.posts, self.coaches, self.level, self.wage);
+        let Some(team) = own_team_mut(cx) else { return };
+        for (k, (_, _, o, _, _)) in STAFF_POSTS.into_iter().enumerate() {
+            team.put(plan_at(o), posts[k]);
+        }
+        team.put(plan_at(COACHES), coaches);
+        team.put(plan_at(GROUNDSMAN), level);
+        team.put(plan_at(GROUNDSMAN_WAGE), wage);
+        let sum = (STAFF_FIRST..=0x54).step_by(4).fold(0i32, |s, o| s.wrapping_add(team.get::<i32>(plan_at(o))));
+        team.put(plan_at(STAFF_SUM), sum.wrapping_add(i32::from(coaches) * COACH_WAGE));
+        team.put(TEAM_COACHES, coaches);
+    }
 }
 
 /// The players' costs (dialogs 454 and 453, §7): wages, fines, team
 /// bonuses, pre-contracts and, for a club of its own, its support of its
-/// amateurs and its youth, which the finances can raise.
+/// amateurs and its youth, which the finances can raise; for the plan
+/// every slider shows and sets its figure.
 #[derive(Default)]
 pub struct Players {
-    /// The supports as raised, and the salary cap the plan takes.
+    /// Whether this is for the plan (`DAT_0089f034` set).
+    plan: bool,
+    /// The supports as raised (the plan's for the plan), and the salary
+    /// cap the plan takes.
     amateurs: i32,
     youth: i32,
     cap: Option<i32>,
+    /// The plan's wages, fines and pre-contracts as the sliders set them,
+    /// and the wages' slider's ends.
+    wages: i32,
+    fines: i32,
+    pre_contracts: i32,
+    wage_span: (i32, i32),
 }
 
 const WAGES_FIGURES: (u16, u16) = (5729, 5731);
@@ -533,7 +628,16 @@ const AMATEUR_FIGURES: (u16, u16) = (5736, 5738);
 const YOUTH_FIGURES: (u16, u16) = (6180, 6181);
 const AMATEUR_SLIDER: u16 = 5737;
 const YOUTH_SLIDER: u16 = 6182;
-const PLAYER_SLIDERS: [u16; 3] = [5730, 5727, 5734];
+const WAGES_SLIDER: u16 = 5730;
+const FINES_SLIDER: u16 = 5727;
+const PRE_CONTRACT_SLIDER: u16 = 5734;
+const PLAYER_SLIDERS: [u16; 3] = [WAGES_SLIDER, FINES_SLIDER, PRE_CONTRACT_SLIDER];
+/// The wages' slider runs over a hundred steps from three quarters of the
+/// wage bill to five quarters, each in whole thousands
+/// (`FUN_0067575a`, `DAT_00a3b3e4`).
+const WAGE_STEPS: i32 = 100;
+const WAGE_ROUND: i32 = 1000;
+const FINES_MOST: i64 = 1_000_000;
 /// The team bonuses' dialog (118), not built.
 const DETAILS: u16 = 5732;
 const PLANNED_WAGES: usize = 0x5c;
@@ -555,10 +659,10 @@ impl Screen for Players {
         &[PLAYERS, AMATEUR_PLAYERS]
     }
 
-    /// `FUN_004ede84` (453: `FUN_004ece48`) in view mode.
-    fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
+    /// `FUN_004ede84` (453: `FUN_004ece48`).
+    fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
         let (game, dialog) = (cx.game, cx.dialog);
-        *self = Self::default();
+        *self = Self { plan: args == Args::Plan, ..Self::default() };
         open_calculation(cx, view, &PLAYER_SLIDERS);
         let (Some(team), Some(records)) = (own_team(cx), cx.state.records.as_ref()) else { return };
         let (plan, booked) = (Accounts::plan(team), Accounts::booked(team));
@@ -573,11 +677,30 @@ impl Screen for Players {
             planned = cap;
             self.cap = Some(cap);
         }
+        let round = |v: i32| v / WAGE_ROUND * WAGE_ROUND;
+        let lo = round(bill.wrapping_mul(3) / 4);
+        let mut hi = round(bill.wrapping_mul(5) / 4);
+        if cap != 0 && cap < hi {
+            hi = cap;
+        }
+        self.wage_span = (lo, hi);
+        self.wages = planned;
+        self.fines = plan.i32_(FINES);
+        self.pre_contracts = plan.i32_(PRE_CONTRACTS);
         let m = |v: i32| money(game, v.into());
         set(view, dialog, WAGES_FIGURES.0, m(planned));
         set(view, dialog, WAGES_FIGURES.1, m(bill));
         set(view, dialog, FINES_FIGURES.0, m(plan.i32_(FINES)));
         set(view, dialog, FINES_FIGURES.1, m(booked.i32_(FINES)));
+        // For the plan the wages' slider at the plan's share of its span,
+        // nought if the span is under a hundred; the fines' at its step.
+        if self.plan {
+            let span = hi.wrapping_sub(lo);
+            let at = if span / WAGE_STEPS < 1 { 0 } else { planned.wrapping_sub(lo).wrapping_mul(WAGE_STEPS) / span };
+            plan_control(view, dialog, WAGES_SLIDER, (0, WAGE_STEPS), at);
+            let fines = PlanScale::Upto(FINES_MOST);
+            plan_control(view, dialog, FINES_SLIDER, (0, fines.last()), fines.position(self.fines.into()));
+        }
         set(
             view,
             dialog,
@@ -588,19 +711,25 @@ impl Screen for Players {
         if view.id == PLAYERS {
             set(view, dialog, PRE_CONTRACT_FIGURES.0, m(plan.i32_(PRE_CONTRACTS)));
             set(view, dialog, PRE_CONTRACT_FIGURES.1, m(booked.i32_(PRE_CONTRACTS)));
-            self.amateurs = booked.i32_(AMATEUR_SUPPORT);
-            self.youth = booked.i32_(YOUTH_SUPPORT);
-            let steps = a3_core::finances::steps(SUPPORT_MOST);
-            let most = a3_core::finances::step_of(steps, SUPPORT_MOST);
+            // From the finances the supports as booked, only to be
+            // raised; for the plan the plan's, from nought.
+            let accounts = if self.plan { &plan } else { &booked };
+            self.amateurs = accounts.i32_(AMATEUR_SUPPORT);
+            self.youth = accounts.i32_(YOUTH_SUPPORT);
+            let support = PlanScale::Upto(SUPPORT_MOST);
             for (slider, v) in [(AMATEUR_SLIDER, self.amateurs), (YOUTH_SLIDER, self.youth)] {
                 if let Some(bar) = control(dialog, slider).and_then(|c| view.value_mut(c)) {
-                    let at = a3_core::finances::step_of(steps, v.into());
-                    bar.range = (at, most);
+                    let at = support.position(v.into());
+                    bar.range = (if self.plan { 0 } else { at }, support.last());
                     bar.set(at);
                 }
             }
-            set(view, dialog, AMATEUR_FIGURES.1, m(self.amateurs));
-            set(view, dialog, YOUTH_FIGURES.1, m(self.youth));
+            if self.plan {
+                let at = support.position(self.pre_contracts.into());
+                plan_control(view, dialog, PRE_CONTRACT_SLIDER, (0, support.last()), at);
+            }
+            set(view, dialog, AMATEUR_FIGURES.1, m(booked.i32_(AMATEUR_SUPPORT)));
+            set(view, dialog, YOUTH_FIGURES.1, m(booked.i32_(YOUTH_SUPPORT)));
             self.show(cx, view);
         }
         mark_inert(view, dialog, |t| !is_button(dialog, t, DETAILS));
@@ -609,28 +738,50 @@ impl Screen for Players {
     fn input(&mut self, cx: &mut Cx, view: &mut View, target: Target, _: bool) -> Outcome {
         let dialog = cx.dialog;
         if let Some((outcome, write)) = closing(cx, view, target) {
-            if write && view.id == PLAYERS {
+            // 453 writes for the plan alone, 454 either way (`FUN_004eec19`,
+            // `0x4ed52f`).
+            if write && self.plan {
+                self.write_plan(cx, view.id);
+            } else if write && view.id == PLAYERS {
                 self.write(cx);
             }
             return outcome;
         }
         let id = |c: usize| dialog.controls[c].id;
-        let steps = a3_core::finances::steps(SUPPORT_MOST);
-        match target {
-            Target::SliderStep { control: c, .. } | Target::SliderAt { control: c, .. }
-                if matches!(id(c), Some(AMATEUR_SLIDER | YOUTH_SLIDER)) =>
-            {
-                let v = a3_core::finances::amount_at(steps, view.value(c).map_or(0, |v| v.value))
-                    as i32;
-                if id(c) == Some(AMATEUR_SLIDER) {
-                    self.amateurs = v;
+        let (Target::SliderStep { control: c, .. } | Target::SliderAt { control: c, .. } | Target::SliderTrack(c)) =
+            target
+        else {
+            return Outcome::Stay;
+        };
+        let p = view.value(c).map_or(0, |v| v.value);
+        let support = PlanScale::Upto(SUPPORT_MOST);
+        let m = |v: i32| money(cx.game, v.into());
+        match id(c) {
+            Some(AMATEUR_SLIDER) => self.amateurs = support.value(p) as i32,
+            Some(YOUTH_SLIDER) => self.youth = support.value(p) as i32,
+            // The wages by the slider's share of the span: 454 a hundredth
+            // of it a step, 453 the share of it (`0x4eea4c`, `0x4ed3ef`).
+            Some(WAGES_SLIDER) if self.plan => {
+                let (lo, hi) = self.wage_span;
+                let span = hi.wrapping_sub(lo);
+                self.wages = if view.id == PLAYERS {
+                    p.wrapping_mul(span / WAGE_STEPS).wrapping_add(lo)
                 } else {
-                    self.youth = v;
-                }
-                self.show(cx, view);
+                    p.wrapping_mul(span) / WAGE_STEPS + lo
+                };
+                set(view, dialog, WAGES_FIGURES.0, m(self.wages));
             }
-            _ => {}
+            Some(FINES_SLIDER) if self.plan => {
+                self.fines = PlanScale::Upto(FINES_MOST).value(p) as i32;
+                set(view, dialog, FINES_FIGURES.0, m(self.fines));
+            }
+            Some(PRE_CONTRACT_SLIDER) if self.plan => {
+                self.pre_contracts = support.value(p) as i32;
+                set(view, dialog, PRE_CONTRACT_FIGURES.0, m(self.pre_contracts));
+            }
+            _ => return Outcome::Stay,
         }
+        self.show(cx, view);
         Outcome::Stay
     }
 }
@@ -650,7 +801,20 @@ impl Players {
         team.put(booked_at(AMATEUR_SUPPORT), amateurs);
         team.put(booked_at(YOUTH_SUPPORT), youth);
         if let Some(cap) = cap {
-            team.put(0x120 + PLANNED_WAGES + CLUB_TO_TEAM, cap);
+            team.put(plan_at(PLANNED_WAGES), cap);
+        }
+    }
+
+    /// OK and the arrow bar for the plan: the class's copy of the plan
+    /// back, its wages, fines and — 454's — pre-contracts and supports.
+    fn write_plan(&self, cx: &mut Cx, dialog: u16) {
+        let Some(team) = own_team_mut(cx) else { return };
+        team.put(plan_at(PLANNED_WAGES), self.wages);
+        team.put(plan_at(FINES), self.fines);
+        if dialog == PLAYERS {
+            team.put(plan_at(PRE_CONTRACTS), self.pre_contracts);
+            team.put(plan_at(AMATEUR_SUPPORT), self.amateurs);
+            team.put(plan_at(YOUTH_SUPPORT), self.youth);
         }
     }
 }
@@ -658,10 +822,24 @@ impl Players {
 /// The running costs (dialog 459, §8): the squad's insurance, extra
 /// insurance, travel and the medical department; from the finances a
 /// click insures a player or takes his extra insurance off at once, and
-/// the medical budget can be raised.
+/// the medical budget can be raised; for the plan the three sliders set
+/// the extra insurance, the travel and the medical department, the
+/// picture the way of travel, and the all-round package can be taken.
 #[derive(Default)]
 pub struct Running {
+    /// Whether this is for the plan (`DAT_0089f034` set).
+    plan: bool,
+    /// The medical budget as raised (the plan's for the plan).
     medical: i32,
+    /// The plan's extra insurance, travel, way of travel, package and
+    /// compulsory insurance (the class's copy of the plan).
+    extra: i32,
+    travel: [i32; 2],
+    mode: u8,
+    package: u8,
+    compulsory: i32,
+    /// The package's price while its question is asked.
+    asking: Option<i32>,
 }
 
 const INSURANCE_LIST: u16 = 2387;
@@ -672,7 +850,11 @@ const TRAVEL_FIGURES: (u16, u16) = (5760, 5762);
 const MEDICAL_FIGURES: (u16, u16) = (5763, 5764);
 const MEDICAL_SLIDER: u16 = 5765;
 const MEDICAL_MOST: i64 = 2_000_000;
-const RUNNING_SLIDERS: [u16; 2] = [5759, 5761];
+const EXTRA_SLIDER: u16 = 5759;
+const TRAVEL_SLIDER: u16 = 5761;
+const RUNNING_SLIDERS: [u16; 2] = [EXTRA_SLIDER, TRAVEL_SLIDER];
+const EXTRA_MOST: i64 = 10_000_000;
+const TRAVEL_MOST: i64 = 5_000_000;
 const TRAVEL_PICTURE: u16 = 5685;
 const TRAVEL_PICTURES: [u16; 3] = [2943, 2944, 2945];
 const PACKAGE: u16 = 5766;
@@ -682,6 +864,12 @@ const TRAVEL: [usize; 2] = [0x7c, 0x80];
 const MEDICAL_BUDGET: usize = 0x84;
 const TRAVEL_MODE: usize = 0xda;
 const PACKAGE_TAKEN: usize = 0xdb;
+/// The package as taken (`0x4f30b0`), and its question: "Sind Sie
+/// sicher, … Die Kosten pro Saison belaufen sich auf %s."
+const PACKAGE_TAKES: u8 = 3;
+const PACKAGE_QUESTION: u16 = 4622;
+/// The plan's compulsory insurance, which the package's price joins.
+const PLAN_COMPULSORY: usize = 0x74;
 /// R+0x1f4: a player's extra insurance a year, in thousands.
 const EXTRA_INSURANCE: usize = 0x1f4;
 /// The risk icon, drawn on its dark square; the knocks that make a
@@ -698,33 +886,56 @@ impl Screen for Running {
         &[RUNNING]
     }
 
-    /// `FUN_004f2119` in view mode.
-    fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
+    /// `FUN_004f2119`.
+    fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
         let (game, dialog) = (cx.game, cx.dialog);
         open_calculation(cx, view, &RUNNING_SLIDERS);
+        self.plan = args == Args::Plan;
+        self.asking = None;
         let (Some(team), Some(records)) = (own_team(cx), cx.state.records.as_ref()) else { return };
         let (plan, booked) = (Accounts::plan(team), Accounts::booked(team));
         let m = |v: i32| money(game, v.into());
         set(view, dialog, COMPULSORY, m(a3_core::finances::compulsory_insurance(records, team)));
-        set(view, dialog, EXTRA_FIGURES.0, m(plan.i32_(EXTRA)));
+        self.extra = plan.i32_(EXTRA);
+        set(view, dialog, EXTRA_FIGURES.0, m(self.extra));
         set(view, dialog, EXTRA_FIGURES.1, m(booked.i32_(EXTRA)));
         let travel = |a: &Accounts| a.i32_(TRAVEL[0]).wrapping_add(a.i32_(TRAVEL[1]));
+        self.travel = TRAVEL.map(|o| plan.i32_(o));
         set(view, dialog, TRAVEL_FIGURES.0, m(travel(&plan)));
         set(view, dialog, TRAVEL_FIGURES.1, m(travel(&booked)));
-        self.medical = booked.i32_(MEDICAL_BUDGET);
-        set(view, dialog, MEDICAL_FIGURES.1, m(self.medical));
-        let steps = a3_core::finances::steps(MEDICAL_MOST);
+        // From the finances the medical budget as booked, only to be
+        // raised; for the plan the plan's, from nought.
+        self.medical = if self.plan { plan.i32_(MEDICAL_BUDGET) } else { booked.i32_(MEDICAL_BUDGET) };
+        set(view, dialog, MEDICAL_FIGURES.1, m(booked.i32_(MEDICAL_BUDGET)));
+        let medical = PlanScale::Upto(MEDICAL_MOST);
         if let Some(bar) = control(dialog, MEDICAL_SLIDER).and_then(|c| view.value_mut(c)) {
-            let at = a3_core::finances::step_of(steps, self.medical.into());
-            bar.range = (at, a3_core::finances::step_of(steps, MEDICAL_MOST));
+            let at = medical.position(self.medical.into());
+            bar.range = (if self.plan { 0 } else { at }, medical.last());
             bar.set(at);
         }
         set(view, dialog, MEDICAL_FIGURES.0, m(self.medical));
-        let mode = usize::from(plan.i32_(TRAVEL_MODE) as u8).min(2);
-        set_picture(view, dialog, TRAVEL_PICTURE, TRAVEL_PICTURES[mode]);
+        if self.plan {
+            let (extra, travel) = (PlanScale::Upto(EXTRA_MOST), PlanScale::Upto(TRAVEL_MOST));
+            plan_control(view, dialog, EXTRA_SLIDER, (0, extra.last()), extra.position(self.extra.into()));
+            let sum = self.travel[0].wrapping_add(self.travel[1]);
+            plan_control(view, dialog, TRAVEL_SLIDER, (0, travel.last()), travel.position(sum.into()));
+        }
+        self.mode = (plan.i32_(TRAVEL_MODE) as u8).min(2);
+        self.package = plan.i32_(PACKAGE_TAKEN) as u8;
+        self.compulsory = plan.i32_(PLAN_COMPULSORY);
+        set_picture(view, dialog, TRAVEL_PICTURE, TRAVEL_PICTURES[usize::from(self.mode)]);
+        if self.plan
+            && let Some(c) = control(dialog, TRAVEL_PICTURE)
+        {
+            view.set_clickable(c, true);
+        }
+        // The package chosen once taken, and then shut for the plan.
         if let Some(c) = control(dialog, PACKAGE) {
-            let taken = plan.i32_(PACKAGE_TAKEN) as u8 != 0;
+            let taken = self.package != 0;
             view.set_chosen(c, if taken { 0 } else { crate::controls::options::NONE });
+            if let Some(options) = view.options_mut(c).filter(|_| self.plan) {
+                options.dimmed = vec![taken];
+            }
         }
         fill_insurance(cx, view);
         mark_inert(view, dialog, |_| true);
@@ -734,41 +945,61 @@ impl Screen for Running {
         let dialog = cx.dialog;
         if let Some((outcome, write)) = closing(cx, view, target) {
             if write {
-                let medical = self.medical;
-                if let Some(team) = own_team_mut(cx) {
-                    team.put(booked_at(MEDICAL_BUDGET), medical);
-                }
+                self.write(cx);
             }
             return outcome;
         }
         let id = |c: usize| dialog.controls[c].id;
+        let m = |v: i32| money(cx.game, v.into());
         match target {
             Target::SliderStep { control: c, .. } | Target::SliderAt { control: c, .. }
                 if id(c) == Some(MEDICAL_SLIDER) =>
             {
-                let steps = a3_core::finances::steps(MEDICAL_MOST);
-                self.medical =
-                    a3_core::finances::amount_at(steps, view.value(c).map_or(0, |v| v.value))
-                        as i32;
-                set(view, dialog, MEDICAL_FIGURES.0, money(cx.game, self.medical.into()));
+                self.medical = PlanScale::Upto(MEDICAL_MOST).value(view.value(c).map_or(0, |v| v.value)) as i32;
+                set(view, dialog, MEDICAL_FIGURES.0, m(self.medical));
             }
-            // The package is not to be had from the finances: it stays as
-            // it was.
+            Target::SliderStep { control: c, .. } | Target::SliderAt { control: c, .. }
+                if self.plan && id(c) == Some(EXTRA_SLIDER) =>
+            {
+                self.extra = PlanScale::Upto(EXTRA_MOST).value(view.value(c).map_or(0, |v| v.value)) as i32;
+                set(view, dialog, EXTRA_FIGURES.0, m(self.extra));
+            }
+            Target::SliderStep { control: c, .. } | Target::SliderAt { control: c, .. }
+                if self.plan && id(c) == Some(TRAVEL_SLIDER) =>
+            {
+                // Half of it to the away matches, the rest to the camps.
+                let v = PlanScale::Upto(TRAVEL_MOST).value(view.value(c).map_or(0, |v| v.value)) as i32;
+                self.travel = [v - v / 2, v / 2];
+                set(view, dialog, TRAVEL_FIGURES.0, m(v));
+            }
+            // The way of travel, round the three (`0x4f3052`).
+            Target::Control(c) if self.plan && id(c) == Some(TRAVEL_PICTURE) => {
+                self.mode = (self.mode + 1) % 3;
+                set_picture(view, dialog, TRAVEL_PICTURE, TRAVEL_PICTURES[usize::from(self.mode)]);
+            }
+            // For the plan the package is offered at its price
+            // (`0x4f30b0`); from the finances it stays as it was.
             Target::Option { control: c, .. } if id(c) == Some(PACKAGE) => {
-                let taken =
-                    own_team(cx).is_some_and(|t| Accounts::plan(t).i32_(PACKAGE_TAKEN) as u8 != 0);
-                view.set_chosen(c, if taken { 0 } else { crate::controls::options::NONE });
+                if self.plan && self.package == 0 {
+                    let (Some(records), Some(team)) = (cx.state.records.as_ref(), own_team(cx)) else {
+                        return Outcome::Stay;
+                    };
+                    let price = a3_core::finances::full_insurance(records, team);
+                    self.asking = Some(price);
+                    let args = Args::TextForMoney(PACKAGE_QUESTION, price.into());
+                    return Outcome::Popup(a3_core::cycle::Request::with(a3_core::cycle::dialogs::QUESTION, args));
+                }
+                view.set_chosen(c, if self.package != 0 { 0 } else { crate::controls::options::NONE });
             }
             // A click insures him or takes his extra insurance off, at once
-            // and for good (`0x4f2a12`); the injured are refused.
+            // and for good (`0x4f2a12`), unless the package is taken; the
+            // injured are refused.
             Target::Row { control: c, row } if id(c) == Some(INSURANCE_LIST) => {
-                let taken =
-                    own_team(cx).is_some_and(|t| Accounts::plan(t).i32_(PACKAGE_TAKEN) as u8 != 0);
                 let Some(player) = view.list(c).and_then(|l| l.keys.get(l.scroll + row).copied())
                 else {
                     return Outcome::Stay;
                 };
-                if taken {
+                if self.package != 0 {
                     return Outcome::Stay;
                 }
                 let injured = own_club(cx).is_some_and(|club| {
@@ -793,6 +1024,55 @@ impl Screen for Running {
             _ => {}
         }
         Outcome::Stay
+    }
+
+    /// The package's question answered: a yes insures every player
+    /// without an extra insurance at once (`FUN_004f1d72`), takes the
+    /// package into the plan with its price beside the compulsory
+    /// insurance (`FUN_0061fa79`) and shuts it; a no leaves it unchosen.
+    fn answer(&mut self, cx: &mut Cx, view: &mut View, reply: Reply) -> Outcome {
+        let Some(price) = self.asking.take() else { return Outcome::Stay };
+        let Some(c) = control(cx.dialog, PACKAGE) else { return Outcome::Stay };
+        if reply != Reply::Ok {
+            view.set_chosen(c, crate::controls::options::NONE);
+            return Outcome::Stay;
+        }
+        let Some(players) = own_team(cx).map(a3_core::records::Team::players) else { return Outcome::Stay };
+        let Some(records) = cx.state.records.as_mut() else { return Outcome::Stay };
+        a3_core::finances::insure_squad(records, &players);
+        let compulsory = own_team(cx).zip(cx.state.records.as_ref()).map_or(0, |(team, records)| {
+            a3_core::finances::compulsory_insurance(records, team)
+        });
+        self.package = PACKAGE_TAKES;
+        self.compulsory = compulsory.wrapping_add(price);
+        view.set_chosen(c, 0);
+        if let Some(options) = view.options_mut(c) {
+            options.dimmed = vec![true];
+        }
+        fill_insurance(cx, view);
+        Outcome::Stay
+    }
+}
+
+impl Running {
+    /// OK and the arrow bar (`FUN_004f2c4d`): the class's copies back,
+    /// in both modes — from the finances the raised medical budget
+    /// booked, for the plan its figures.
+    fn write(&self, cx: &mut Cx) {
+        let plan = self.plan;
+        let Some(team) = own_team_mut(cx) else { return };
+        if !plan {
+            team.put(booked_at(MEDICAL_BUDGET), self.medical);
+            return;
+        }
+        team.put(plan_at(EXTRA), self.extra);
+        for (o, v) in TRAVEL.into_iter().zip(self.travel) {
+            team.put(plan_at(o), v);
+        }
+        team.put(plan_at(MEDICAL_BUDGET), self.medical);
+        team.put(plan_at(TRAVEL_MODE), self.mode);
+        team.put(plan_at(PACKAGE_TAKEN), self.package);
+        team.put(plan_at(PLAN_COMPULSORY), self.compulsory);
     }
 }
 
@@ -860,13 +1140,20 @@ fn fill_insurance(cx: &Cx, view: &mut View) {
 /// Other costs (dialog 122, §9): lawyers, the statistics and computer
 /// departments, administration and special expenses; from the finances a
 /// better lawyer or a bigger department can be taken, its yearly price
-/// booked at once.
+/// booked at once; for the plan any can, and the spinners set the
+/// hearings expected, the administration and the special expenses.
 #[derive(Default)]
 pub struct OtherCosts {
+    /// Whether this is for the plan (`DAT_0089f034` set).
+    plan: bool,
     lawyer: u8,
     statistics: u8,
     computers: u8,
     hearings: (u16, u16),
+    /// The administration and the special expenses as the spinners set
+    /// them (+0x3d50, +0x3d54).
+    administration: i32,
+    special: i32,
 }
 
 pub(crate) const LAWYERS: [u16; 5] = [2314, 2315, 2316, 2317, 2318];
@@ -880,7 +1167,16 @@ const ADMINISTRATION: u16 = 2307;
 const SPECIAL: u16 = 2309;
 const INTEREST: u16 = 6191;
 const TAXES: u16 = 6192;
-const OTHER_SPINS: [u16; 4] = [2310, 2311, 2312, 2313];
+const RED_SPIN: u16 = 2310;
+const OTHER_SPIN: u16 = 2311;
+const ADMINISTRATION_SPIN: u16 = 2312;
+const SPECIAL_SPIN: u16 = 2313;
+const OTHER_SPINS: [u16; 4] = [RED_SPIN, OTHER_SPIN, ADMINISTRATION_SPIN, SPECIAL_SPIN];
+/// The hearings' spinners run to ten, the administration's to a hundred
+/// steps of 20.000, the special expenses' to ten of 100.000.
+const HEARINGS_MOST: i32 = 10;
+const ADMINISTRATION_STEPS: (i32, i32) = (100, 20_000);
+const SPECIAL_STEPS: i32 = 10;
 /// The lawyers' tariffs a hearing, in thousands: for a red card, for
 /// anything else (0x89e45c); the departments' yearly prices (0x89e450,
 /// 0x89e458).
@@ -894,6 +1190,7 @@ pub(crate) const LAWYER_AT: usize = 0x5e0;
 const STATISTICS_AT: usize = 0x5e1;
 const COMPUTERS_AT: usize = 0x5e2;
 const PLAN_DEPARTMENTS: usize = 0x94;
+const PLAN_LAWYERS: usize = 0x8c;
 const PLAN_ADMINISTRATION: usize = 0x90;
 const PLAN_SPECIAL: usize = 0x98;
 const SPECIAL_UNIT: i32 = 100_000;
@@ -909,10 +1206,11 @@ impl Screen for OtherCosts {
         &[OTHER_COSTS]
     }
 
-    /// `FUN_004ebab8` in view mode.
-    fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
+    /// `FUN_004ebab8`.
+    fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
         let (game, dialog) = (cx.game, cx.dialog);
         open_calculation(cx, view, &OTHER_SPINS);
+        self.plan = args == Args::Plan;
         // This one's caption has the date, as the finances'.
         if let Some(season) = cx.state.season.as_ref() {
             set(
@@ -933,19 +1231,34 @@ impl Screen for OtherCosts {
             .map_or((0, 0), |m| (m.get::<u16>(HEARINGS_AT.0), m.get::<u16>(HEARINGS_AT.1)));
         let (plan, booked) = (Accounts::plan(team), Accounts::booked(team));
         let m = |v: i32| money(game, v.into());
-        set(view, dialog, ADMINISTRATION, m(plan.i32_(PLAN_ADMINISTRATION)));
-        set(view, dialog, SPECIAL, m(plan.i32_(PLAN_SPECIAL) / SPECIAL_UNIT * SPECIAL_UNIT));
+        self.administration = plan.i32_(PLAN_ADMINISTRATION);
+        self.special = plan.i32_(PLAN_SPECIAL) / SPECIAL_UNIT * SPECIAL_UNIT;
+        set(view, dialog, ADMINISTRATION, m(self.administration));
+        set(view, dialog, SPECIAL, m(self.special));
         set(view, dialog, INTEREST, m(booked.i32_(BOOKED_INTEREST)));
         set(view, dialog, TAXES, m(booked.i32_(BOOKED_TAXES)));
         set(view, dialog, HEARINGS_FIGURES.0, self.hearings.0.to_string());
         set(view, dialog, HEARINGS_FIGURES.1, self.hearings.1.to_string());
-        // The choices below the club's own are out of reach.
+        // For the plan the spinners show and every choice is open; from
+        // the finances the choices below the club's own are out of reach.
+        if self.plan {
+            let spins = [
+                (RED_SPIN, HEARINGS_MOST, i32::from(self.hearings.0)),
+                (OTHER_SPIN, HEARINGS_MOST, i32::from(self.hearings.1)),
+                (ADMINISTRATION_SPIN, ADMINISTRATION_STEPS.0, self.administration / ADMINISTRATION_STEPS.1),
+                (SPECIAL_SPIN, SPECIAL_STEPS, self.special / SPECIAL_UNIT),
+            ];
+            for (id, most, at) in spins {
+                plan_control(view, dialog, id, (0, most), at);
+            }
+        }
         for (ids, level) in [
             (&LAWYERS[..], self.lawyer),
             (&STATISTICS[..], self.statistics),
             (&COMPUTER_OPTIONS[..], self.computers),
         ] {
-            for &id in &ids[..usize::from(level)] {
+            let below = if self.plan { 0 } else { usize::from(level) };
+            for &id in &ids[..below] {
                 if let Some(options) = control(dialog, id).and_then(|c| view.options_mut(c)) {
                     options.off = vec![true];
                     if let Some(label) = options.labels.first_mut() {
@@ -963,9 +1276,37 @@ impl Screen for OtherCosts {
         let dialog = cx.dialog;
         if let Some((outcome, write)) = closing(cx, view, target) {
             if write {
-                self.write(cx);
+                if self.plan { self.write_plan(cx) } else { self.write(cx) }
+                self.write_hearings(cx);
             }
             return outcome;
+        }
+        // The plan's spinners (`0x4ec6bb`…): the hearings with the
+        // lawyers' costs, the administration, the special expenses.
+        if let Target::Spin { control: c, .. } = target {
+            let at = view.value(c).map_or(0, |v| v.value);
+            let m = |v: i32| money(cx.game, v.into());
+            match dialog.controls[c].id {
+                Some(RED_SPIN) => {
+                    self.hearings.0 = at as u16;
+                    set(view, dialog, HEARINGS_FIGURES.0, at.to_string());
+                }
+                Some(OTHER_SPIN) => {
+                    self.hearings.1 = at as u16;
+                    set(view, dialog, HEARINGS_FIGURES.1, at.to_string());
+                }
+                Some(ADMINISTRATION_SPIN) => {
+                    self.administration = at * ADMINISTRATION_STEPS.1;
+                    set(view, dialog, ADMINISTRATION, m(self.administration));
+                }
+                Some(SPECIAL_SPIN) => {
+                    self.special = at * SPECIAL_UNIT;
+                    set(view, dialog, SPECIAL, m(self.special));
+                }
+                _ => {}
+            }
+            self.show(cx, view);
+            return Outcome::Stay;
         }
         let Target::Option { control: c, .. } = target else { return Outcome::Stay };
         let Some(id) = dialog.controls[c].id else { return Outcome::Stay };
@@ -992,6 +1333,13 @@ impl OtherCosts {
         COMPUTER_PRICES[usize::from(self.computers)]
     }
 
+    /// The lawyer's tariffs for the hearings expected
+    /// (`FUN_006231e0`).
+    fn lawyers(&self) -> i32 {
+        let (red, other) = TARIFFS[usize::from(self.lawyer)];
+        (i32::from(self.hearings.0) * red + i32::from(self.hearings.1) * other) * 1000
+    }
+
     /// Each group's choice lit, the costs (`FUN_004ec755`, `…9cb`, `…8d2`).
     fn show(&self, cx: &Cx, view: &mut View) {
         let (game, dialog) = (cx.game, cx.dialog);
@@ -1008,10 +1356,7 @@ impl OtherCosts {
                 }
             }
         }
-        let (red, other) = TARIFFS[usize::from(self.lawyer)];
-        let lawyers =
-            (i32::from(self.hearings.0) * red + i32::from(self.hearings.1) * other) * 1000;
-        set(view, dialog, LAWYER_COSTS, money(game, lawyers.into()));
+        set(view, dialog, LAWYER_COSTS, money(game, self.lawyers().into()));
         set(view, dialog, STATISTICS_COSTS, money(game, self.statistics_price().into()));
         set(view, dialog, COMPUTER_COSTS, money(game, self.computers_price().into()));
     }
@@ -1043,6 +1388,30 @@ impl OtherCosts {
         }
         team.put(booked_at(BOOKED_DEPARTMENTS), booked);
     }
+
+    /// OK and the arrow bar for the plan (`FUN_004ec312`): the three
+    /// levels, up or down, and the plan's lawyers, administration,
+    /// special expenses and departments.
+    fn write_plan(&self, cx: &mut Cx) {
+        let (lawyers, departments) = (self.lawyers(), self.statistics_price() + self.computers_price());
+        let Some(team) = own_team_mut(cx) else { return };
+        team.put(STATISTICS_AT + CLUB_TO_TEAM, self.statistics);
+        team.put(COMPUTERS_AT + CLUB_TO_TEAM, self.computers);
+        team.put(LAWYER_AT + CLUB_TO_TEAM, self.lawyer);
+        team.put(plan_at(PLAN_LAWYERS), lawyers);
+        team.put(plan_at(PLAN_ADMINISTRATION), self.administration);
+        team.put(plan_at(PLAN_SPECIAL), self.special);
+        team.put(plan_at(PLAN_DEPARTMENTS), departments);
+    }
+
+    /// Unless cancelled, the hearings expected go back to the manager
+    /// (the carousel, `0x4a47c2`).
+    fn write_hearings(&self, cx: &mut Cx) {
+        let hearings = self.hearings;
+        let Some(manager) = own_manager_mut(cx) else { return };
+        manager.put(HEARINGS_AT.0, hearings.0);
+        manager.put(HEARINGS_AT.1, hearings.1);
+    }
 }
 
 /// The manager's record.
@@ -1050,6 +1419,13 @@ pub(crate) fn own_manager<'a>(cx: &'a Cx) -> Option<&'a a3_core::records::Manage
     let current = cx.state.season.as_ref()?.current;
     let records = cx.state.records.as_ref()?;
     records.managers.get(records.human_slot(current)?)
+}
+
+fn own_manager_mut<'a>(cx: &'a mut Cx) -> Option<&'a mut a3_core::records::Manager> {
+    let current = cx.state.season.as_ref()?.current;
+    let records = cx.state.records.as_mut()?;
+    let slot = records.human_slot(current)?;
+    records.managers.get_mut(slot)
 }
 
 /// A club field past the team record's end, in the club's extra data.

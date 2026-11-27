@@ -14137,4 +14137,131 @@ mod tests {
         let shown = runner.host.view().text(control(&game.dialogs[&PREPARATION], 5049).unwrap()).to_owned();
         assert_eq!(shown, money64(&game, profit));
     }
+
+    /// The plan's costs past SeasonEnd364's turn: from the preparation's
+    /// calculation the staff (447) show every spinner, a step up on the
+    /// trainer and on the fitness coaches names the next figure, and OK
+    /// writes the posts, the coaches, the staff's sum and the team's count
+    /// of coaches; the players' (454) fines' slider steps and the arrow
+    /// bar writes it; the running costs' (459) way of travel turns, the
+    /// travel's slider halves its figure to the away matches, the package
+    /// insures the squad; the other costs' (122) red-card hearings rise
+    /// and the plan's lawyers and the manager's estimate take them.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_preparation_plans_the_costs_on_its_calculation() {
+        use a3_core::finances::{CLUB_TO_TEAM, PlanScale};
+        use crate::screens::playerinfo::money;
+        use crate::screens::season_start::{PREPARATION, TALKS};
+        let game = game();
+        let turn = format!(
+            "on 152 press 2594\non 417 ok\non 301 ok\non 22 ok\non 89 press 1875\non 287 ok\non 321 ok\non 25 ok\n\
+             on 341 ok\non 364 ok\non 120 ok\non 51 ok\non 392 ok\non 435 ok\non 96 ok\non 161 ok\nuntil dialog {TALKS}"
+        );
+        let Some(row) = game.save_games().iter().position(|s| s.name == "SeasonEnd364") else {
+            eprintln!("no SeasonEnd364 among the saves; the oracle's copy has it");
+            return;
+        };
+        let load = LOAD.replace("row 5144 0", &format!("row 5144 {row}")).replace("until dialog 147", &turn);
+        let (mut runner, result) = Runner::play(&game, &Script::parse(&load).unwrap());
+        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        };
+        let team = |runner: &Runner, f: &dyn Fn(&a3_core::records::Team) -> i64| {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let manager = records.humans().next().unwrap();
+            f(records.team(manager.country(), manager.team()).unwrap())
+        };
+        let plan = |runner: &Runner, at: usize| team(runner, &|t| t.get::<i32>(0x120 + at + CLUB_TO_TEAM).into());
+        let plan8 = |runner: &Runner, at: usize| team(runner, &|t| t.get::<u8>(0x120 + at + CLUB_TO_TEAM).into());
+        let text = |runner: &Runner, dialog: u16, id: u16| {
+            runner.host.view().text(control(&game.dialogs[&dialog], id).unwrap()).to_owned()
+        };
+        let value = |runner: &Runner, dialog: u16, id: u16| {
+            let view = runner.host.view();
+            let c = control(&game.dialogs[&dialog], id).unwrap();
+            assert!(!view.controls[c].hidden, "{dialog}'s {id} shows for the plan");
+            view.value(c).unwrap().value
+        };
+        run(&mut runner, &format!("now ok\nuntil dialog {PREPARATION}\nnow press 5052\nuntil dialog 417"));
+        // The staff: the trainer a step up, the coaches one more.
+        run(&mut runner, "now press 5774\nuntil dialog 447");
+        let trainer = PlanScale::Upto(10_000_000);
+        let before = plan(&runner, 0x38);
+        assert_eq!(value(&runner, 447, 5696), trainer.position(before));
+        let coaches = plan8(&runner, 0xd8);
+        assert_eq!(i64::from(value(&runner, 447, 5699)), coaches);
+        run(&mut runner, "now spin 5696 up\nnow spin 5699 up");
+        let stepped = trainer.value(trainer.position(before) + 1);
+        assert_eq!(text(&runner, 447, 5677), money(&game, stepped));
+        let more = (coaches + 1).min(2);
+        assert_eq!(text(&runner, 447, 5684), more.to_string());
+        assert_eq!(plan(&runner, 0x38), before, "nothing written before OK");
+        run(&mut runner, "now press 1\nuntil dialog 417");
+        assert_eq!((plan(&runner, 0x38), plan8(&runner, 0xd8)), (stepped, more));
+        assert_eq!(team(&runner, &|t| t.get::<u8>(0xb4).into()), more, "the team's coaches");
+        let posts: i64 = (0x34..=0x54).step_by(4).map(|o| plan(&runner, o)).sum();
+        assert_eq!(plan(&runner, 0x58), posts + more * 80_000, "the staff's sum anew");
+        // The players: the fines a step up, written by the arrow bar.
+        run(&mut runner, "now press 5775\nuntil dialog 454");
+        let fines = PlanScale::Upto(1_000_000);
+        let before = plan(&runner, 0x64);
+        assert_eq!(value(&runner, 454, 5727), fines.position(before));
+        let _ = value(&runner, 454, 5730);
+        run(&mut runner, "now spin 5727 up\nnow spin 5671 up\nuntil dialog 459");
+        assert_eq!(plan(&runner, 0x64), fines.value(fines.position(before) + 1));
+        // The running costs: the way of travel on, the travel a step up.
+        let mode = plan8(&runner, 0xda);
+        let travel = PlanScale::Upto(5_000_000);
+        let sum = plan(&runner, 0x7c) + plan(&runner, 0x80);
+        assert_eq!(value(&runner, 459, 5761), travel.position(sum));
+        let _ = value(&runner, 459, 5759);
+        run(&mut runner, "now click 5685\nnow spin 5761 up");
+        let v = travel.value(travel.position(sum) + 1);
+        assert_eq!(text(&runner, 459, 5760), money(&game, v));
+        let taken = plan8(&runner, 0xdb) != 0;
+        let price = {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let manager = records.humans().next().unwrap();
+            let t = records.team(manager.country(), manager.team()).unwrap();
+            (a3_core::finances::full_insurance(records, t), a3_core::finances::compulsory_insurance(records, t))
+        };
+        if !taken {
+            run(&mut runner, "now choose 5766 0\nuntil dialog 384\nnow ok\nuntil dialog 459");
+        }
+        run(&mut runner, "now press 1\nuntil dialog 417");
+        assert_eq!(plan8(&runner, 0xda), (mode + 1) % 3);
+        assert_eq!((plan(&runner, 0x7c), plan(&runner, 0x80)), (v - v / 2, v / 2));
+        if !taken {
+            assert_eq!(plan8(&runner, 0xdb), 3);
+            assert_eq!(plan(&runner, 0x74), i64::from(price.1 + price.0));
+            let insured = {
+                let state = runner.host.state();
+                let records = state.records.as_ref().unwrap();
+                let manager = records.humans().next().unwrap();
+                let t = records.team(manager.country(), manager.team()).unwrap();
+                t.players().iter().all(|&id| records.player(id).unwrap().get::<i16>(0x1f4) > 0)
+            };
+            assert!(insured, "every player insured");
+        }
+        // The other costs: a red-card hearing more.
+        run(&mut runner, "now press 5778\nuntil dialog 122");
+        let red = value(&runner, 122, 2310);
+        let other = value(&runner, 122, 2311);
+        run(&mut runner, "now spin 2310 up\nnow press 1\nuntil dialog 417");
+        let hearings = {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let manager = &records.managers[records.human_slot(state.season.as_ref().unwrap().current).unwrap()];
+            manager.get::<u16>(crate::screens::kalkulation::HEARINGS_AT.0)
+        };
+        let red = (red + 1).min(10);
+        assert_eq!(i32::from(hearings), red);
+        let lawyer = team(&runner, &|t| t.get::<i8>(crate::screens::kalkulation::LAWYER_AT + CLUB_TO_TEAM).into());
+        let (r, o) = crate::screens::kalkulation::TARIFFS[lawyer as usize];
+        assert_eq!(plan(&runner, 0x8c), i64::from((red * r + other * o) * 1000));
+    }
 }
