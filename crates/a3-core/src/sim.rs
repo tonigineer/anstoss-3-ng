@@ -2755,9 +2755,15 @@ fn pass_on_marks(m: &mut Match, clock: &Clock, mut records: Option<&mut Records>
 /// The keeper's empty place takes the bench's keeper instead
 /// ([`bench_keeper`]) and nobody else comes on. A man of the eleven into
 /// goal (`FUN_00414cb2`: no bench keeper, no substitution left, or a
-/// mark without a man gone) and the formation stood anew after
-/// (`FUN_0042ef3b`) are seams.
+/// mark without a man gone) is a seam. Whatever came on or not, the
+/// formation stands anew after ([`restand_side`], `FUN_0042ef3b`).
 fn replace_gone(m: &mut Match, which: usize, gone: bool, clock: &Clock, records: &mut Records, data: &crate::data::Data, random: &mut Random) {
+    bring_on_gone(m, which, gone, clock, records, data, random);
+    restand_side(m, which, records, data);
+}
+
+/// [`replace_gone`]'s man coming on, if any.
+fn bring_on_gone(m: &mut Match, which: usize, gone: bool, clock: &Clock, records: &mut Records, data: &crate::data::Data, random: &mut Random) {
     let (eleven, bench) = swap_lists(m, which, records);
     let side = &m.sides[which];
     if !gone || side.talk_max <= i16::from(side.talks) {
@@ -2766,7 +2772,6 @@ fn replace_gone(m: &mut Match, which: usize, gone: bool, clock: &Clock, records:
     if eleven[0] == 0 {
         if let Some(at) = bench_keeper(&bench, records) {
             come_on(m, which, 0, at, clock, records, random);
-            stand_shooter(m, which, 0, records, data);
         }
         return;
     }
@@ -2785,7 +2790,48 @@ fn replace_gone(m: &mut Match, which: usize, gone: bool, clock: &Clock, records:
     }
     let Some(at) = best.0 else { return };
     come_on(m, which, place, at, clock, records, random);
-    stand_shooter(m, which, place, records, data);
+}
+
+/// The side's formation stood anew on the pitch (`FUN_0042ef3b` over
+/// the club object's +0xa9a, [`crate::autolineup::restand`]): the men
+/// standing (a man sent or hurt off an empty place, [`swap_lists`]) laid
+/// out afresh, the places a man was hurt off with no substitution left
+/// (+0xb6, `hurt_places`) kept out; a national side (club +0x103 at
+/// 200) weighs its men without their marks. The record keeps its men
+/// gone off in the places left empty, theirs first, as the walk reads
+/// them empty by name; then every place's man is weighed for the shot
+/// event anew ([`stand_shooter`]).
+fn restand_side(m: &mut Match, which: usize, records: &mut Records, data: &crate::data::Data) {
+    let (eleven, _) = swap_lists(m, which, records);
+    let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
+    let Some(team) = records.team(country, number) else { return };
+    let mut standing = team.clone();
+    standing.set_lineup(eleven);
+    let mut club = crate::load::club_state_of(records, &standing, data);
+    crate::autolineup::restand(&data.rules.pitch, &mut club, m.sides[which].hurt_places, number == NATIONAL_SIDE);
+    let squad = team.players();
+    let mut lineup = club.lineup.field.map(|k| k.and_then(|k| squad.get(k).copied()).unwrap_or(0));
+    let record = team.lineup();
+    let mut gone: Vec<u16> = record.iter().copied().filter(|&id| id != 0 && !lineup.contains(&id)).collect();
+    for place in 0..11 {
+        if lineup[place] == 0 && gone.contains(&record[place]) {
+            lineup[place] = record[place];
+            gone.retain(|&id| id != record[place]);
+        }
+    }
+    for place in 0..11 {
+        if lineup[place] == 0 && !gone.is_empty() {
+            lineup[place] = gone.remove(0);
+        }
+    }
+    let spots = club.lineup.spots.map(|(x, y)| [x, y]);
+    if let Some(team) = records.team_mut(country, number) {
+        team.set_lineup(lineup);
+        team.set_spots(spots);
+    }
+    for place in 0..11 {
+        stand_shooter(m, which, place, records, data);
+    }
 }
 
 /// The man come on into `place` as the shot event's picks weigh him
@@ -4202,9 +4248,13 @@ fn coach_swap(
             .or_else(|| chase_swap(m, which, roll, lead, minute, records, data))
             .or_else(|| fresh_swap(m, which, roll, lead, minute, records, data))
     };
-    let Some(Swap { out, bench, kind }) = swap else { return false };
+    let Some(Swap { out, bench, kind, restand }) = swap else { return false };
     make_swap(m, which, out, bench, kind, clock, records, random);
-    stand_shooter(m, which, out, records, data);
+    if restand {
+        restand_side(m, which, records, data);
+    } else {
+        stand_shooter(m, which, out, records, data);
+    }
     true
 }
 
@@ -4212,11 +4262,14 @@ fn coach_swap(
 const SWAP_SQUAD: usize = 16;
 
 /// A swap the coach settled on: the eleven's place going off, the
-/// bench's place coming on, and the kind the new man plays (live +0x28).
+/// bench's place coming on, the kind the new man plays (live +0x28),
+/// and whether the formation stands anew after (`FUN_0042ef3b`: the
+/// defender for a forward and the forward for a defender).
 struct Swap {
     out: usize,
     bench: usize,
     kind: u8,
+    restand: bool,
 }
 
 /// One man of the club as the coach's rules weigh him: his main position
@@ -4336,9 +4389,8 @@ const HOME_GROWN: u8 = 0x10;
 /// The defender for a forward (`FUN_004136f3`): from the 60th minute, a
 /// side ahead and behind on rated strength, on a throw under 30, the
 /// bench's best defender (2 to 5) for the eleven's weakest forward (9,
-/// 10), who plays on as an 8. The original then stands the eleven anew
-/// on the formation (`FUN_0042ef3b`); the replica keeps the new man on
-/// the old one's spot.
+/// 10), who plays on as an 8; the formation then stands anew
+/// ([`restand_side`], `FUN_0042ef3b`).
 #[allow(clippy::too_many_arguments)]
 fn ahead_swap(m: &Match, which: usize, roll: i32, lead: i32, behind: i32, minute: i16, records: &Records, data: &crate::data::Data) -> Option<Swap> {
     if minute < 0x3c || lead < 1 || behind != 0 || 30 <= roll {
@@ -4348,7 +4400,7 @@ fn ahead_swap(m: &Match, which: usize, roll: i32, lead: i32, behind: i32, minute
     let on = best_on_bench(&bench, 2, 5, records, data)?;
     let kinds = eleven_kinds(m, which, records, data);
     let out = weakest_on_pitch(m, which, &eleven, &kinds, |k| (9..=10).contains(&k), records, data)?;
-    foreigners_fit(m, which, &eleven, out, bench[on], records, data).then_some(Swap { out, bench: on, kind: 8 })
+    foreigners_fit(m, which, &eleven, out, bench[on], records, data).then_some(Swap { out, bench: on, kind: 8, restand: true })
 }
 
 /// The rest (`FUN_00413c24`): from the 70th minute, three or more goals
@@ -4370,7 +4422,7 @@ fn rest_swap(m: &Match, which: usize, roll: i32, lead: i32, minute: i16, records
     let main = records.player(bench[on])?.positions()[0];
     let kinds = eleven_kinds(m, which, records, data);
     let out = weakest_on_pitch(m, which, &eleven, &kinds, |k| k == main, records, data)?;
-    foreigners_fit(m, which, &eleven, out, bench[on], records, data).then_some(Swap { out, bench: on, kind: kinds[out] })
+    foreigners_fit(m, which, &eleven, out, bench[on], records, data).then_some(Swap { out, bench: on, kind: kinds[out], restand: false })
 }
 
 /// The month the season stands in (`DAT_00b5cbdc`).
@@ -4412,7 +4464,7 @@ fn chase_swap(m: &Match, which: usize, roll: i32, lead: i32, minute: i16, record
     if defenders < 3 {
         return None;
     }
-    foreigners_fit(m, which, &eleven, out, bench[on], records, data).then_some(Swap { out, bench: on, kind: 10 })
+    foreigners_fit(m, which, &eleven, out, bench[on], records, data).then_some(Swap { out, bench: on, kind: 10, restand: true })
 }
 
 /// The fresh defender (`FUN_00414019`): from the 51st minute, a side not
@@ -4428,7 +4480,7 @@ fn fresh_swap(m: &Match, which: usize, roll: i32, lead: i32, minute: i16, record
     let main = records.player(bench[on])?.positions()[0];
     let kinds = eleven_kinds(m, which, records, data);
     let out = weakest_on_pitch(m, which, &eleven, &kinds, |k| k == main, records, data)?;
-    foreigners_fit(m, which, &eleven, out, bench[on], records, data).then_some(Swap { out, bench: on, kind: main })
+    foreigners_fit(m, which, &eleven, out, bench[on], records, data).then_some(Swap { out, bench: on, kind: main, restand: false })
 }
 
 /// The swap made: the man going off (`FUN_00414b75`) takes the live
@@ -5901,8 +5953,9 @@ mod tests {
     /// On a kept save, a computer coach a goal up after the hour, his side
     /// behind on rated strength, throws under thirty and brings the
     /// bench's best defender on for the eleven's weakest forward: the
-    /// eleven's place takes him, his bench place empties, the side counts
-    /// the substitution and he cannot go off again.
+    /// eleven, stood anew after (`FUN_0042ef3b`), takes him and lets the
+    /// forward go, his bench place empties, the side counts the
+    /// substitution and he cannot go off again.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn a_coach_ahead_brings_a_defender_on_for_a_forward() {
@@ -5940,7 +5993,7 @@ mod tests {
             let after = records.team(country, number).unwrap();
             let on = bench[swap.bench];
             assert_eq!(m.sides[0].talks, 1);
-            assert_eq!(after.lineup()[swap.out], on);
+            assert!(after.lineup().contains(&on) && !after.lineup().contains(&eleven[swap.out]));
             assert_eq!(after.bench()[swap.bench], 0);
             assert!((2..=5).contains(&records.player(on).unwrap().positions()[0]));
             assert!(eleven.iter().all(|&id| id != on));
@@ -8716,18 +8769,17 @@ mod tests {
     /// how many of the next dump's league results they meet is printed;
     /// every goal's scorer and assist draw the trace reaches (`FUN_0077db3a`
     /// at 0x77e1f9 and 0x77e34a: the places' bands, strengths, good words
-    /// and lanes) throws as the original's — 210 of them over the eight
-    /// days — but two: day 97's at throw 2334, in a plain match's minute
-    /// the walk reaches only since the referee decides the human's fouls
-    /// (`FUN_00737f96`), weighs 2109 where the original's 1939, and day
-    /// 104's at throw 5616, reached since the referee's lean (+0x454)
-    /// lifts the national chooser's step, 1552 where 1390. The human's
+    /// and lanes) throws as the original's — 628 of them over the eight
+    /// days, since a computer side's formation stands anew after a man
+    /// hurt off and after the coach's defender for a forward and forward
+    /// for a defender (`FUN_0042ef3b`) — but one: day 83's at throw
+    /// 18582, 1482 where the original's 1480. The human's
     /// match, which the watched walk plays through the national path
     /// (`FUN_006f562b`'s `FUN_006f529d`, 0x6f5308, then the duel), is
     /// counted as far as the agreed throws reach into it: its minutes
-    /// stay the original's on five of six days — day 118's duel places the
-    /// two defenders the human's turn sent onto the strikers by his
-    /// tactics' marking (`FUN_006971c7`), and spares only the rest; day
+    /// stay the original's on four of six days — day 118's, reached past
+    /// the stood formations, at throw 12056 gives the second side no
+    /// chance where the original's draws its kind (0x6f5d97); day
     /// 111's, reached since a man sent off in its first minute leaves
     /// his side's strengths lower (`FUN_0065b894`'s `FUN_006f6c20`),
     /// weighs a duel's cells 2750 at throw 2347 where the original's 3050.
@@ -8878,11 +8930,11 @@ mod tests {
         assert!(days >= 8, "only {days} league days found in the trace");
         assert_eq!(tipped, days, "the celebrity's tip");
         assert!(entered >= 4, "only {entered} days reach the marked match's minutes");
-        assert!(picks >= 236, "only {picks} scorer and assist draws as the original's");
-        assert!(parted_at_pick <= 4, "the scorer's and the assist's weights");
-        assert!(kept >= 5, "only {kept} of {entered} marked matches' minutes as the original's");
-        assert!(agreed >= 35, "only {agreed} of {matches} results agree");
-        assert!(coached >= 36, "only {coached} coaches' throws reached");
+        assert!(picks >= 620, "only {picks} scorer and assist draws as the original's");
+        assert!(parted_at_pick <= 1, "the scorer's and the assist's weights");
+        assert!(kept >= 4, "only {kept} of {entered} marked matches' minutes as the original's");
+        assert!(agreed >= 55, "only {agreed} of {matches} results agree");
+        assert!(coached >= 600, "only {coached} coaches' throws reached");
         assert_eq!(parted_at_coach, 0, "the coaches' substitutions");
     }
     /// The computer sides line up the original's elevens. On every traced

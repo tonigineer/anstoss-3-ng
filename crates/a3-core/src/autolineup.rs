@@ -241,12 +241,23 @@ pub const FREE: u8 = 4;
 /// system, or the formation as it stands (the club's line-up flags).
 pub const AUTO_FREE: u16 = 2;
 pub const AUTO_OLD: u16 = 4;
-/// How he likes a system (`FUN_004300b0`): strikers at most, —,
-/// midfielders at most, defenders and strikers at least.
-const MOST_STRIKERS: i32 = 3;
-const MOST_MIDFIELD: i32 = 6;
-const LEAST_DEFENCE: i32 = 3;
-const LEAST_STRIKERS: i32 = 2;
+/// How a system is liked: strikers at most, midfielders at most,
+/// defenders and strikers at least (a table of five shorts, the second
+/// unread).
+#[derive(Clone, Copy)]
+struct Likes {
+    most_strikers: i32,
+    most_midfield: i32,
+    least_defence: i32,
+    least_strikers: i32,
+}
+/// The co-trainer's (`FUN_004300b0`: 3, 5, 6, 3, 2).
+const CO_TRAINER_LIKES: Likes = Likes { most_strikers: 3, most_midfield: 6, least_defence: 3, least_strikers: 2 };
+/// The formation stood anew in a match (`FUN_004306e0` with 3, 5, 1, 4
+/// into 4, 5, 6, 3, 1).
+const RESTAND_LIKES: Likes = Likes { most_strikers: 4, most_midfield: 6, least_defence: 3, least_strikers: 1 };
+/// The strikers the closing count tops up to.
+const FILLED_STRIKERS: i32 = 3;
 const MOST_FOREIGNERS: i32 = 3;
 /// The keeper's spot in a system he chooses.
 const KEEPER_SPOT: (i16, i16) = (198, 216);
@@ -464,67 +475,9 @@ pub fn co_trainer(tables: &Tables, club: &mut ClubState, mode: u8) {
             c[1] = 1;
             take_foreigner(&mut list, &mut foreigners, keeper);
         }
-        let most = &tables.co_trainer.most;
-        let (mut n, mut pending) = (0i32, false);
-        let mut i = 0;
-        while i < list.len() {
-            let (p, pos) = (list[i].player, usize::from(list[i].position));
-            i += 1;
-            if list[i - 1].dropped || c[pos] >= i32::from(most.get(pos).copied().unwrap_or(0)) {
-                continue;
-            }
-            let left = 10 - n;
-            let defence = c[2] + c[3] + c[4] + c[5];
-            let midfield = c[6] + c[7] + c[8] + c[9];
-            let (left_side, right_side) = (c[4] + c[7], c[5] + c[6]);
-            let behind = midfield < MOST_MIDFIELD
-                && defence + left > LEAST_DEFENCE
-                && c[10] + left >= LEAST_STRIKERS
-                && defence + c[10] + left > LEAST_DEFENCE + LEAST_STRIKERS;
-            let mut restart = false;
-            // A back (4, 5) keeps a striker's place more than the
-            // behind's test does (`param_3[4] < c10 + 10 - n` against its
-            // `<=`); a wide midfielder (6, 7) asks the behind's alone.
-            let strikers = c[10] + left > LEAST_STRIKERS;
-            let mut side = |mine: i32, other: i32, also: bool| -> bool {
-                if mine < 2 && also {
-                    if mine > other {
-                        pending = true;
-                        return false;
-                    }
-                    restart = mine < other && pending;
-                    return true;
-                }
-                false
-            };
-            let ok = match pos {
-                2 | 3 => strikers,
-                4 => side(left_side, right_side, strikers),
-                5 => side(right_side, left_side, strikers),
-                7 => side(left_side, right_side, behind),
-                6 => side(right_side, left_side, behind),
-                8 | 9 => behind,
-                10 => c[10] < MOST_STRIKERS && defence + left > LEAST_DEFENCE,
-                _ => false,
-            };
-            if std::env::var_os("XP_TRACE").is_some() {
-                eprintln!("   T i{} p{} pos{} key{} ok{} n{} c{:?} pending{}", i - 1, club.status.get(p).map_or(0, |s| s.id), pos, list[i - 1].key & 0xfff, ok, n, c, pending);
-            }
-            if !ok {
-                continue;
-            }
-            drop_player(&mut list, p);
-            n += 1;
-            c[pos] += 1;
-            take_foreigner(&mut list, &mut foreigners, p);
-            if n >= 10 {
-                break;
-            }
-            if restart {
-                pending = false;
-                i = 0;
-            }
-        }
+        let mut n = pick_kinds(&mut list, &tables.co_trainer.most, CO_TRAINER_LIKES, &mut c, |list, p| {
+            take_foreigner(list, &mut foreigners, p);
+        });
         if c[1] == 0 {
             // No keeper: the best left keeps goal.
             if let Some(first) = list.iter().find(|e| !e.dropped).map(|e| e.player) {
@@ -532,20 +485,7 @@ pub fn co_trainer(tables: &Tables, club: &mut ClubState, mode: u8) {
                 c[1] = 1;
             }
         }
-        if n < 10 && c[2] == 0 {
-            c[2] = 1;
-            n += 1;
-        }
-        if n < 10 && c[10] < MOST_STRIKERS {
-            c[10] += 1;
-            n += 1;
-        }
-        for k in (6..=9).rev() {
-            if n < 10 && c[k] < 2 {
-                c[k] += 1;
-                n += 1;
-            }
-        }
+        fill_kinds(&mut c, &mut n);
         // The system's spots, from slot 1 on: defence, midfield, attack.
         let mut slot = 1;
         let mut put = |part: &[(i16, i16)]| {
@@ -608,6 +548,216 @@ pub fn co_trainer(tables: &Tables, club: &mut ClubState, mode: u8) {
         }
         drop_player(&mut list, p);
         take_foreigner(&mut list, &mut foreigners, p);
+    }
+    club.strengths = None;
+}
+
+/// The walk over the sorted list that settles how many of each kind
+/// play (`FUN_0042c802` at 0x42cc4e, `FUN_0042ef3b` at 0x42f17c): an
+/// entry is taken while its kind has room in `most` (0x8784f0) and the
+/// system can still close as `likes` asks — with `left` of the ten field
+/// places open, defence D = c2..c5, midfield M = c6..c9, a left side
+/// c4 + c7 and a right side c5 + c6:
+/// - 2, 3: c10 + left > least strikers;
+/// - 4 / 5: its side under two and as 2; a side above the other is put
+///   off (pending), one below it after a put-off starts the walk anew;
+/// - 7 / 6: as 4 / 5 but asking what 8 and 9 ask;
+/// - 8, 9: M < most midfield, D + left > least defence, c10 + left at
+///   least the least strikers and D + c10 + left > both leasts;
+/// - 10: c10 < most strikers and D + left > least defence.
+///
+/// A taken entry drops its man's entries (`taken` sees him after) and
+/// the walk ends at ten. Returns the count taken.
+fn pick_kinds(list: &mut [Entry], most: &[i16], likes: Likes, c: &mut [i32; FIELD], mut taken: impl FnMut(&mut [Entry], usize)) -> i32 {
+    let (mut n, mut pending) = (0i32, false);
+    let mut i = 0;
+    while i < list.len() {
+        let (p, pos) = (list[i].player, usize::from(list[i].position));
+        i += 1;
+        if list[i - 1].dropped || c[pos] >= i32::from(most.get(pos).copied().unwrap_or(0)) {
+            continue;
+        }
+        let left = 10 - n;
+        let defence = c[2] + c[3] + c[4] + c[5];
+        let midfield = c[6] + c[7] + c[8] + c[9];
+        let (left_side, right_side) = (c[4] + c[7], c[5] + c[6]);
+        let behind = midfield < likes.most_midfield
+            && defence + left > likes.least_defence
+            && c[10] + left >= likes.least_strikers
+            && defence + c[10] + left > likes.least_defence + likes.least_strikers;
+        let mut restart = false;
+        // A back (4, 5) keeps a striker's place more than the
+        // behind's test does (`param_3[4] < c10 + 10 - n` against its
+        // `<=`); a wide midfielder (6, 7) asks the behind's alone.
+        let strikers = c[10] + left > likes.least_strikers;
+        let mut side = |mine: i32, other: i32, also: bool| -> bool {
+            if mine < 2 && also {
+                if mine > other {
+                    pending = true;
+                    return false;
+                }
+                restart = mine < other && pending;
+                return true;
+            }
+            false
+        };
+        let ok = match pos {
+            2 | 3 => strikers,
+            4 => side(left_side, right_side, strikers),
+            5 => side(right_side, left_side, strikers),
+            7 => side(left_side, right_side, behind),
+            6 => side(right_side, left_side, behind),
+            8 | 9 => behind,
+            10 => c[10] < likes.most_strikers && defence + left > likes.least_defence,
+            _ => false,
+        };
+        if std::env::var_os("XP_TRACE").is_some() {
+            eprintln!("   T i{} p{} pos{} key{} ok{} n{} c{:?} pending{}", i - 1, p, pos, list[i - 1].key & 0xfff, ok, n, c, pending);
+        }
+        if !ok {
+            continue;
+        }
+        list.iter_mut().filter(|e| e.player == p).for_each(|e| e.dropped = true);
+        n += 1;
+        c[pos] += 1;
+        taken(list, p);
+        if n >= 10 {
+            break;
+        }
+        if restart {
+            pending = false;
+            i = 0;
+        }
+    }
+    n
+}
+
+/// The closing count: a centre back if none, a striker up to three, then
+/// a man more on each of 9 down to 6 under two, while under ten.
+fn fill_kinds(c: &mut [i32; FIELD], n: &mut i32) {
+    if *n < 10 && c[2] == 0 {
+        c[2] = 1;
+        *n += 1;
+    }
+    if *n < 10 && c[10] < FILLED_STRIKERS {
+        c[10] += 1;
+        *n += 1;
+    }
+    for k in (6..=9).rev() {
+        if *n < 10 && c[k] < 2 {
+            c[k] += 1;
+            *n += 1;
+        }
+    }
+}
+
+/// The formation stood anew in a match (`FUN_0042ef3b`, after a
+/// computer's replacement `FUN_004145c7` and the coach's swaps
+/// `FUN_004136f3`, `FUN_004138df`): the keeper's spot set; each man of
+/// the places 1..10 weighed on the kinds 2..10 as the co-trainer weighs
+/// (`FUN_006a144e`, a fifth when not fresh at all, half under 30 %, the
+/// "always" and "never" marks but for a national side), sorted; the
+/// kinds counted as [`pick_kinds`] does with 4, 6, 3, 1 and topped up
+/// ([`fill_kinds`]); the defence (sum 1..5, 0x877530..) and the midfield
+/// (2..6, 0x877890..) rows laid from place 1 on past the places in
+/// `kept` (`FUN_00430730`, `FUN_004307b0`), the attack's straight after
+/// (`FUN_00430130`); then the places 1..10 cleared and those not kept,
+/// grouped by the kind under their spot (`FUN_00696cc5`) in place order,
+/// filled from the list as the co-trainer fills.
+pub(crate) fn restand(tables: &Tables, club: &mut ClubState, kept: u16, national: bool) {
+    let status = |p: usize| club.status.get(p).copied().unwrap_or_default();
+    let fitness = |p: usize| crate::lineup::fitness_of(&club.fitness, p);
+    let mut spots = club.lineup.spots;
+    spots[0] = KEEPER_SPOT;
+    let mut list: Vec<Entry> = Vec::new();
+    for place in 1..FIELD {
+        let Some(p) = club.lineup.field[place] else { continue };
+        let Some(player) = club.players.get(p) else { continue };
+        for position in 2..FIELD as u8 {
+            let mut value = tables.strength_at(player, fitness(p), position);
+            let fresh = fresh_percent(fitness(p).freshness);
+            if fresh == 0 {
+                value /= 5;
+            } else if fresh < 30 {
+                value /= 2;
+            }
+            let s = status(p);
+            let mark = if national {
+                0
+            } else if s.always {
+                ALWAYS_KEY
+            } else if s.never {
+                NEVER_KEY
+            } else {
+                NORMAL_KEY
+            };
+            let key = i32::from((value | mark) as i16);
+            let at = list.iter().position(|e| e.key < key).unwrap_or(list.len());
+            list.insert(at, Entry { player: p, position, key, dropped: false });
+        }
+    }
+    let mut c = [0i32; FIELD];
+    let mut n = pick_kinds(&mut list, &tables.co_trainer.most, RESTAND_LIKES, &mut c, |_, _| {});
+    fill_kinds(&mut c, &mut n);
+    let pick = |rows: &[Part], wanted: [i32; 4]| -> Vec<(i16, i16)> {
+        rows.iter()
+            .find(|r| r.counts[0] == LAST_ROW || r.counts.map(i32::from) == wanted)
+            .map_or_else(Vec::new, |r| r.spots.clone())
+    };
+    let mut slot = 1;
+    let mut lay = |part: &[(i16, i16)], skip: u16| {
+        let mut j = 0;
+        while j < part.len() && slot < FIELD {
+            if skip & (1 << slot) == 0 {
+                spots[slot] = part[j];
+                j += 1;
+            }
+            slot += 1;
+        }
+    };
+    let defence = (c[2] + c[3] + c[4] + c[5]) as usize;
+    if let Some(rows) = defence.checked_sub(1).and_then(|d| tables.co_trainer.every_defence.get(d)) {
+        lay(&pick(rows, [c[2], c[3], c[4], c[5]]), kept);
+    }
+    let midfield = (c[6] + c[7] + c[8] + c[9]) as usize;
+    if (2..=6).contains(&midfield)
+        && let Some(rows) = tables.co_trainer.every_midfield.get(midfield - 1)
+    {
+        lay(&pick(rows, [c[6], c[7], c[8], c[9]]), kept);
+    }
+    // The attack's row ignores the kept places; past the tenth place the
+    // original writes on beyond the spots.
+    if let Some(attack) = (c[10] as usize).checked_sub(1).and_then(|a| tables.co_trainer.attacks.get(a)) {
+        lay(attack, 0);
+    }
+    list.iter_mut().for_each(|e| e.dropped = false);
+    club.lineup.spots = spots;
+    let mut free: Vec<Vec<usize>> = vec![Vec::new(); FIELD];
+    for place in 0..FIELD {
+        if 0 < place {
+            club.lineup.field[place] = None;
+        }
+        if kept & (1 << place) == 0
+            && let Some(group) = free.get_mut(usize::from(tables.kind_under(spots[place])))
+        {
+            group.push(place);
+        }
+    }
+    let mut filled = [0; FIELD];
+    let mut i = 0;
+    while i < list.len() {
+        let (p, pos) = (list[i].player, usize::from(list[i].position));
+        let dropped = list[i].dropped;
+        i += 1;
+        if dropped || filled[pos] >= free[pos].len() {
+            continue;
+        }
+        club.lineup.field[free[pos][filled[pos]]] = Some(p);
+        filled[pos] += 1;
+        if filled[pos] >= free[pos].len() {
+            list.iter_mut().filter(|e| usize::from(e.position) == pos).for_each(|e| e.dropped = true);
+        }
+        list.iter_mut().filter(|e| e.player == p).for_each(|e| e.dropped = true);
     }
     club.strengths = None;
 }
@@ -730,5 +880,45 @@ mod computer_tests {
             }
         }
         assert!(clubs > 200 && elevens * 2 > clubs && strengths * 4 > clubs, "{elevens} elevens, {strengths} strengths of {clubs}");
+    }
+
+    /// A formation stood anew in a match (`FUN_0042ef3b`) over the
+    /// original's save A: each computer club of the first league as its
+    /// co-trainer lines it up, its place 4 emptied as by a man hurt off
+    /// with no substitution left, keeps its keeper, the keeper's spot and
+    /// the empty place on its spot, and stands its nine others again in
+    /// the places 1..10.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_formation_stood_anew_keeps_its_men() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut records = crate::records::Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let data = crate::data::Data::load(&dir).unwrap();
+        let tables = &data.rules.pitch;
+        let mut stood = 0;
+        for number in 0..18 {
+            line_up_computer(&mut records, &data, 14, number);
+            let Some(team) = records.team(14, number) else { continue };
+            if team.humans()[0] != 0 || team.players().len() < FIELD {
+                continue;
+            }
+            let mut club = crate::load::club_state_of(&records, team, &data);
+            let hurt = 4;
+            let spot = club.lineup.spots[hurt];
+            club.lineup.field[hurt] = None;
+            let mut men: Vec<usize> = club.lineup.field[1..].iter().flatten().copied().collect();
+            let keeper = club.lineup.field[0];
+            restand(tables, &mut club, 1 << hurt, false);
+            let mut after: Vec<usize> = club.lineup.field[1..].iter().flatten().copied().collect();
+            men.sort();
+            after.sort();
+            assert_eq!(after, men, "club {number} stands the same men");
+            assert_eq!((club.lineup.field[0], club.lineup.spots[0]), (keeper, KEEPER_SPOT));
+            assert_eq!((club.lineup.field[hurt], club.lineup.spots[hurt]), (None, spot));
+            stood += 1;
+        }
+        assert!(stood > 10, "only {stood} clubs stood anew");
     }
 }
