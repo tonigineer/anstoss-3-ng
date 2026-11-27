@@ -58,15 +58,16 @@ on 319 press 4153
 on 4 press 1176
 on 359 press 4575
 on 331 press 4303
-# The training exam: answer its six questions (first row each), then pass.
-once 65 click at 165 330
-once 65 click at 165 330
-once 65 click at 165 330
-once 65 click at 165 330
-once 65 click at 165 330
-once 65 click at 165 330
-on 65 press 1650
+# The training exam: its six questions, each answered with the first row
+# once the last one's verdict has passed (a click before that is dropped),
+# and then its OK, which shows only after the sixth answer.
+on 65 click at 165 330; press 1650
 on 423 ok
+# The board's dismissal (day ~288) and, out of work, the jobs at risk and
+# the pictures of the finals.
+on 49 press 1443
+on 77 ok
+on 508 ok
 on 1 click at 320 357
 on 375 click at 617 182; press 4715
 on 461 ok
