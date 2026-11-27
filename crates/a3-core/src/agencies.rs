@@ -1,5 +1,5 @@
 //! The fan article agencies' offers the season start makes a human club
-//! (`FUN_00715be2`, the start dialog's `FUN_006720d8`), and the talks of
+//! (`FUN_00715be2`, drawn in [`crate::start_offers`]), and the talks of
 //! the plan's merchandise (dialog 115) about them (dialog 112,
 //! `CKalkFanagenturVerhandeln`).
 
@@ -16,46 +16,6 @@ pub struct Offer {
     pub years: u8,
     pub rounds: u8,
     pub sum: i32,
-}
-
-/// The agencies the two offers are drawn from, two different ones
-/// (`FUN_00675698(2, 10)`).
-const AGENCIES: u32 = 10;
-/// Gates of last season below this count as 2000 for the offers.
-const FEWEST_GATES: i32 = 501;
-const FEW_GATES: i32 = 2000;
-
-/// The two offers (`FUN_00715be2`'s fourth part): two agencies drawn
-/// apart, each offer as the shirt's and the television's
-/// (`FUN_007174c2`), by the crowd of `local_74` — in the game's first
-/// season the league's figure (`DAT_008a7b04`), after it last season's
-/// home gates' average, 2000 when below 501 (a league of fewer than two
-/// clubs, `FUN_00635a8a`, would take the league's figure). The sponsors',
-/// boards' and outfitters' offers the original draws first are not made
-/// yet, so the draws here come earlier in the stream than there.
-pub fn draw(team: &Team, system: usize, second: bool, random: &mut Random) -> [Offer; 2] {
-    let crowd = if second {
-        let average = crate::settlement::home_average(team);
-        if average < FEWEST_GATES { FEW_GATES } else { average }
-    } else {
-        crate::settlement::FIRST_CROWDS[usize::from(team.level().min(2))]
-    };
-    let picks = distinct(random);
-    picks.map(|pick| {
-        let (years, sum) = crate::settlement::offer(team, system, crowd, random);
-        Offer { agency: pick + 1, years, rounds: 0, sum }
-    })
-}
-
-fn distinct(random: &mut Random) -> [u8; 2] {
-    let first = random.below(AGENCIES);
-    let second = loop {
-        let v = random.below(AGENCIES);
-        if v != first {
-            break v;
-        }
-    };
-    [first as u8, second as u8]
 }
 
 /// The sum as the talks show and sign it (`FUN_007169f0`).

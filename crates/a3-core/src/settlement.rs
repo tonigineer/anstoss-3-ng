@@ -645,9 +645,9 @@ pub fn clear_bookings(records: &mut Records, random: &mut Random) {
 /// the compulsory one, the fixed sum at +0x5e4 gone with +0x1fb.
 /// Not built: the clearing's +0x164 to +0x16c, +0x19c and +0x1a0 of
 /// their own (the last season's take their place a season after the
-/// first), the licence's conditions (`FUN_0069476e`, drawn for German
-/// clubs) and of the season start's offers (`FUN_00715be2`) all but the
-/// fan agencies' ([`crate::agencies::draw`]).
+/// first) and the licence's conditions (`FUN_0069476e`, drawn for German
+/// clubs). The season start's offers (`FUN_00715be2`) come before the
+/// insurance ([`crate::start_offers::draw`]).
 pub fn start_human_season(records: &mut Records, i: usize, random: &mut Random) {
     let Some(m) = manager_of(records, i) else { return };
     let second = records.globals.seasons() > 1;
@@ -752,7 +752,7 @@ pub fn start_human_season(records: &mut Records, i: usize, random: &mut Random) 
     if conditions & crate::licence::TRANSFER_SURPLUS != 0 {
         put::<i32>(team, 0x150, 0);
     }
-    records.agency_offers = crate::agencies::draw(&records.teams[i], system, second, random);
+    crate::start_offers::draw(records, i, system, second, skill, random);
     let cover = insurance(records, &records.teams[i]);
     let fixed = records.extras[m].get::<i32>(crate::finances::LAST_SEASON_BLOCK + FIXED_INSURANCE - CASH);
     let team = &mut records.teams[i];
@@ -1087,7 +1087,7 @@ fn youth_salaries(records: &Records, team: &Team) -> i32 {
 }
 
 /// The places of the club's stadium (its record's +0x3c), nought with none.
-fn stadium_capacity(records: &Records, i: usize) -> i32 {
+pub(crate) fn stadium_capacity(records: &Records, i: usize) -> i32 {
     records
         .block(&format!("{STADIUMS}[{i}]"))
         .and_then(|b| b.get(STADIUM_CAPACITY..STADIUM_CAPACITY + 4))
@@ -1407,11 +1407,34 @@ pub(crate) fn round_by_size(v: i32) -> i32 {
 }
 
 fn sign_main_sponsor(team: &mut Team, system: usize, skill: i64, held: u8, capacity: i32, second: bool, random: &mut Random) {
+    let gates = expected_crowd(team, second);
+    let offer = sponsor_offer(team, system, held, gates, capacity, second, random);
+    let pull = skill * 3 + 150;
+    for (k, &v) in offer.sums.iter().enumerate() {
+        let scaled = (i64::from(v) / 100 * pull) as i32;
+        put::<i32>(team, 0x510 + k * 4, round_by_size(scaled));
+    }
+    put::<u8>(team, 0x509, offer.years);
+    put::<u8>(team, 0x50a, offer.cut);
+    put::<i32>(team, 0x52c, offer.gate);
+    let booked = club::<i32>(team, 0x510);
+    put::<i32>(team, 0x2f4, booked);
+    // The plan's sponsors (`FUN_0061f483`): the contract's money and
+    // +0x1fc times the rate; twelve months of perimeter advertising
+    // (`FUN_0061ffe4`) the walk adds.
+    let rate = i32::from(club::<u16>(team, 0x1fc) as i16).wrapping_mul(club::<i32>(team, 0x504));
+    put::<i32>(team, 0x1ec, if offer.years != 0 { booked } else { 0 }.wrapping_add(rate));
+}
+
+/// A main sponsor's offer (`FUN_00716be0`) for the crowd it goes by
+/// (`gates`), the club holding the European cup `held` and a stadium of
+/// `capacity` places: the years, the cut, the seven sums each rounded by
+/// its size and the gate, as above.
+pub(crate) fn sponsor_offer(team: &Team, system: usize, held: u8, gates: i32, capacity: i32, second: bool, random: &mut Random) -> crate::start_offers::SponsorOffer {
     let level = team.level();
     let place = i32::from(team.league_place());
     let flags = team.get::<u16>(FLAGS_AT);
     let promoted = flags & 4 != 0;
-    let gates = expected_crowd(team, second);
     let cut = ((place / 5).min(2) + 1 + random.below(2) as i32) * 10;
     let mut years: u8 = match random.below(100) {
         0..20 => 1,
@@ -1492,22 +1515,21 @@ fn sign_main_sponsor(team: &mut Team, system: usize, skill: i64, held: u8, capac
     for v in &mut sums[from..to] {
         *v = *v * tenths / 10;
     }
-    let pull = skill * 3 + 150;
-    for (k, v) in sums.iter_mut().enumerate() {
-        let first = round_by_size(*v);
-        let scaled = (i64::from(first) / 100 * pull) as i32;
-        put::<i32>(team, 0x510 + k * 4, round_by_size(scaled));
+    crate::start_offers::SponsorOffer {
+        years,
+        cut: cut as u8,
+        sums: sums.map(round_by_size),
+        gate,
+        ..Default::default()
     }
-    put::<u8>(team, 0x509, years);
-    put::<u8>(team, 0x50a, cut as u8);
-    put::<i32>(team, 0x52c, gate);
-    let booked = club::<i32>(team, 0x510);
-    put::<i32>(team, 0x2f4, booked);
-    // The plan's sponsors (`FUN_0061f483`): the contract's money and
-    // +0x1fc times the rate; twelve months of perimeter advertising
-    // (`FUN_0061ffe4`) the walk adds.
-    let rate = i32::from(club::<u16>(team, 0x1fc) as i16).wrapping_mul(club::<i32>(team, 0x504));
-    put::<i32>(team, 0x1ec, if years != 0 { booked } else { 0 }.wrapping_add(rate));
+}
+
+/// Which European cup's holder the club is, one to three, or nought
+/// (`FUN_0042419d`).
+pub(crate) fn holder_of(records: &Records, i: usize) -> u8 {
+    let holders = records.block(HOLDERS).unwrap_or_default();
+    let first = usize::try_from(records.countries.first_team(usize::from(records.teams[i].country()))).unwrap_or(0);
+    holder(holders, records.teams[i].country(), i.wrapping_sub(first))
 }
 
 /// The main sponsor the walk signs a planned club with (`FUN_00716a87`):
@@ -1569,7 +1591,7 @@ fn plan_price(team: &mut Team, system: usize, random: &mut Random) {
 /// boards' sum at +0x1f0 and +0x2f8 (`FUN_0061f4e6`). Measured on the
 /// original's first new-season day: all 147 planned clubs hold a year's
 /// package of their row's four sums.
-const BOARD_ROWS: [i32; 24] = [140, 40, 25, 140, 40, 25, 120, 35, 15, 180, 50, 10, 160, 50, 10, 100, 35, 25, 100, 35, 25, 70, 35, 25];
+pub(crate) const BOARD_ROWS: [i32; 24] = [140, 40, 25, 140, 40, 25, 120, 35, 15, 180, 50, 10, 160, 50, 10, 100, 35, 25, 100, 35, 25, 70, 35, 25];
 const BOARD_UNIT: i32 = 800;
 
 fn sign_boards(team: &mut Team, system: usize, random: &mut Random) {

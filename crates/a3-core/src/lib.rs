@@ -100,6 +100,7 @@ pub mod stadium;
 pub mod staff_aging;
 pub mod staff_hires;
 pub mod staff_market;
+pub mod start_offers;
 pub mod statistics;
 pub mod state;
 pub mod supercup;

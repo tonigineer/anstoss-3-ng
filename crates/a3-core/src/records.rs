@@ -1878,6 +1878,10 @@ pub struct Records {
     /// made ([`crate::agencies`], `DAT_01be0e18`, `DAT_01be0e20`).
     /// Runtime only: no save keeps them, so after a load they are nought.
     pub agency_offers: [crate::agencies::Offer; 2],
+    /// The sponsors', boards', boards agencies' and outfitters' offers
+    /// the last human season start made ([`crate::start_offers`]).
+    /// Runtime only, like the agencies'.
+    pub start_offers: crate::start_offers::StartOffers,
     pub luck: Luck,
     /// The pool of names the players' names point into.
     pub names: Vec<String>,
@@ -1958,6 +1962,7 @@ impl Records {
             notes,
             abilities_week: (0..MANAGERS).map(|_| Vec::new()).collect(),
             agency_offers: Default::default(),
+            start_offers: Default::default(),
             manager_lists: HashMap::new(),
             luck,
             names,

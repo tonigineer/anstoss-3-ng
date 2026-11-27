@@ -32,6 +32,11 @@ pub const INSURED: usize = 0x1fb;
 /// sponsor, no fan articles ordered, no statistics nor computer
 /// department, no statistics department, no computer department.
 pub const NO_SPONSOR: u16 = 3119;
+pub const NO_BOARDS: u16 = 3120;
+/// The boards agency's years and the fourteen boards (club +0x5a1, +0x530).
+const BOARDS_AGENCY_YEARS: usize = 0x5a1;
+const BOARDS: usize = 0x530;
+const SOLD_BOARDS: usize = 14;
 pub const NO_ARTICLES: u16 = 4805;
 pub const NO_DEPARTMENTS: u16 = 3121;
 pub const NO_STATISTICS: u16 = 3122;
@@ -169,14 +174,24 @@ impl Preparation {
 /// (`FUN_005c8c22`): without a main sponsor for the new season; without
 /// a fan article agency and with nothing of the range in stock or on
 /// order (`FUN_00610e48` over `FUN_00614089`'s copy); without one or both
-/// of the departments. The boards' question (3120: fewer than all
-/// fourteen sold while an agency's offer for them stands, `DAT_01be0e39`)
-/// waits for the season start's offers (`FUN_00715be2`), which the
-/// replica does not make, so it never comes.
+/// of the departments. Between the first two the boards' (3120): without
+/// a boards agency (+0x5a1), fewer than fourteen boards sold over the
+/// fourteen places with years (+0x530, eight bytes each: +1 the years,
+/// +2 the count) while one of the season start's board offers stands
+/// (`DAT_01be0e39`, [`crate::start_offers`]).
 pub fn questions(records: &Records, team: &Team) -> Vec<u16> {
     let mut asked = Vec::new();
     if club::<u8>(team, SPONSOR_YEARS) == 0 {
         asked.push(NO_SPONSOR);
+    }
+    if club::<u8>(team, BOARDS_AGENCY_YEARS) == 0 {
+        let sold: u32 = (0..SOLD_BOARDS)
+            .filter(|k| club::<u8>(team, BOARDS + 8 * k + 1) != 0)
+            .map(|k| u32::from(club::<u8>(team, BOARDS + 8 * k + 2)))
+            .sum();
+        if sold < SOLD_BOARDS as u32 && crate::start_offers::a_board_offered(records) {
+            asked.push(NO_BOARDS);
+        }
     }
     if club::<u8>(team, AGENCY_YEARS) == 0
         && !crate::merchandise::Range::of(records, team).is_some_and(|r| r.has_goods())

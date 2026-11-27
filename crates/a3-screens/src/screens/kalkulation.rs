@@ -2226,11 +2226,12 @@ impl Sponsors {
 
 /// The sponsor search (dialog 124, `CKalkulationSponsoren`, §4.2), for
 /// the plan without a main sponsor: the sponsors' offers, made at the
-/// season's start and not kept in a save (0x1be10b8; the replica makes
-/// none yet, so their logos stay hidden), the sponsor pool, whose
+/// season's start and not kept in a save (0x1be10b8,
+/// [`a3_core::start_offers`]), those with years closed up each by its
+/// logo (`FUN_004efed4`, `FUN_006960ed`), the sponsor pool, whose
 /// spinners set the club's fee and members at once, the boards and the
-/// outfitter. Comparing the offers (247) and the boards' and the
-/// outfitter's details are not built.
+/// outfitter. The offers' talks, comparing them (247) and the boards'
+/// and the outfitter's details are not built.
 #[derive(Default)]
 pub struct SponsorSearch;
 
@@ -2252,9 +2253,22 @@ impl Screen for SponsorSearch {
     fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
         let dialog = cx.dialog;
         open_calculation(cx, view, &[]);
-        for id in OFFER_LOGOS {
-            if let Some(c) = control(dialog, id) {
-                view.controls[c].hidden = true;
+        // The offers with years, closed up, each its sponsor's logo; the
+        // buttons past them hidden.
+        let offers: Vec<i16> = cx
+            .state
+            .records
+            .as_ref()
+            .map(|r| r.start_offers.sponsors.iter().filter(|o| o.years != 0).map(|o| o.number).collect())
+            .unwrap_or_default();
+        for (k, id) in OFFER_LOGOS.into_iter().enumerate() {
+            match offers.get(k) {
+                Some(&number) => sponsor_logo(view, dialog, id, number),
+                None => {
+                    if let Some(c) = control(dialog, id) {
+                        view.controls[c].hidden = true;
+                    }
+                }
             }
         }
         // The fee kept within its bounds, in the club.
@@ -2267,6 +2281,7 @@ impl Screen for SponsorSearch {
         self.show(cx, view);
         let mut unbuilt = boards_and_outfitter(cx, view, true, false);
         unbuilt.push(COMPARE_OFFERS);
+        unbuilt.extend(OFFER_LOGOS);
         mark_unbuilt(view, dialog, &unbuilt);
     }
 

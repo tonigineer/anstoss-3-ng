@@ -14439,11 +14439,25 @@ mod tests {
         assert_eq!(text(&runner, 115, 2216), money(&game, income.into()));
         run(&mut runner, "now press 2214\nuntil dialog 417");
         // Without a main sponsor, the search.
+        // The season start found a main sponsor, so it offered none;
+        // three offers as a start without one makes them, the second
+        // gone: the others closed up, each by its logo.
         with(&runner, |t, _| t.put::<u8>(0x509 + CLUB_TO_TEAM, 0));
+        {
+            use a3_core::start_offers::SponsorOffer;
+            let mut state = runner.host.state();
+            let offers = &mut state.records.as_mut().unwrap().start_offers.sponsors;
+            *offers = [(41, 2), (42, 0), (43, 1)].map(|(number, years)| SponsorOffer { number, years, ..Default::default() }).to_vec();
+        }
         run(&mut runner, "now press 5770\nuntil dialog 124");
         let view = runner.host.view();
-        for id in [2328, 2329, 2330, 2331] {
-            assert!(view.controls[control(&game.dialogs[&124], id).unwrap()].hidden, "no offer {id}");
+        for (id, logo) in [(2328, Some(41)), (2329, Some(43)), (2330, None), (2331, None)] {
+            let c = control(&game.dialogs[&124], id).unwrap();
+            assert_eq!(view.controls[c].hidden, logo.is_none(), "offer {id}");
+            if let Some(logo) = logo {
+                let picture = view.bitmap(c).and_then(|b| b.picture.as_ref()).map(|p| p.source.clone());
+                assert_eq!(picture, Some(crate::controls::bitmap::PictureSource::File(format!("Banden/Kom{logo}.bmp"))), "logo {id}");
+            }
         }
         let fee = long(&runner, 0x504);
         assert!((5000..=50_000).contains(&fee));
