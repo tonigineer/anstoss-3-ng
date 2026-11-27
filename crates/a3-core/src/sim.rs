@@ -3264,8 +3264,10 @@ fn national_chooser(m: &Match, random: &mut Random) -> u8 {
 /// together against their own sum, the pair times ten a side as its
 /// weight, the hold and the support pair summed whole in the minute's
 /// totals, the ground's owner lifting the first side's weight a twelfth,
-/// and a side ahead of the other's total by 60, 40 or 20 lifting its own
-/// weight 1.2, 1.15 or 1.1. Then both sides' formation men throw
+/// a side with fewer men on the pitch losing 1.15 a man, a side ahead of
+/// the other's total by 60, 40 or 20 lifting its own weight 1.2, 1.15 or
+/// 1.1, and the side of the lower attitude lifting its weight five percent
+/// a step. Then both sides' formation men throw
 /// ([`formation_throws`]), and each side's gate: a throw of ten thousand —
 /// doubled past six goals for the side — against its weight. A miss runs
 /// the red's window (6990..6994, `straight_red`) and the injury's
@@ -3316,11 +3318,18 @@ fn open_play(
     } else if m.home_nation == m.ids[0] as u8 && m.home_id == m.ids[1] {
         weight[0] += weight[0] / 12.5;
     }
-    // `FUN_006f6bd0`'s counts stand at eleven a side — the walk's eleven —
-    // so the 1.15-per-man difference finds nothing; the sent-off man's
-    // empty slot waits with the sending-off event. The attitude bytes'
-    // five percent (+0x14e/+0x342 delta clamped to ±4) multiplies by a
-    // denormal constant in the original and finds nothing — not ported.
+    // `FUN_006f6bd0`'s counts of each side's men on the pitch (the club's
+    // eleven at +0xa9a, a man sent off gone from it): the difference,
+    // held to three, divides the short side's weight by 1.15 per man
+    // (0x6f5807..0x6f5899).
+    if let Some(records) = records.as_deref() {
+        let men = [0, 1].map(|w| pitch_eleven(m, w, records).iter().filter(|&&id| id != 0).count() as i32);
+        let short = (men[0] - men[1]).clamp(-3, 3);
+        if short != 0 {
+            let side = usize::from(short > 0);
+            weight[side] = (f64::from(weight[side]) / 1.15f64.powi(short.abs())) as f32;
+        }
+    }
     if t[0] >= t[1] + 60.0 {
         weight[0] *= 1.2;
     } else if t[0] >= t[1] + 40.0 {
@@ -3333,6 +3342,15 @@ fn open_play(
         weight[1] *= 1.15;
     } else if t[1] >= t[0] + 20.0 {
         weight[1] *= 1.1;
+    }
+    // 0x6f5966..0x6f5a0e: the sides' attitudes (+0x14e less +0x342, held
+    // to four) lift the lower side's weight five percent a step — the
+    // double 0.05 at 0x833f10
+    let lean = (i32::from(m.sides[0].attitude) - i32::from(m.sides[1].attitude)).clamp(-4, 4);
+    if lean < 0 {
+        weight[0] = (f64::from(weight[0]) - f64::from(weight[0]) * 0.05 * f64::from(lean)) as f32;
+    } else if lean > 0 {
+        weight[1] = (f64::from(weight[1]) * 0.05 * f64::from(lean) + f64::from(weight[1])) as f32;
     }
     formation_throws(m, 0, clock.minute, records.as_deref(), random);
     formation_throws(m, 1, clock.minute, records.as_deref(), random);
@@ -9404,14 +9422,13 @@ mod tests {
     /// (0x739845, one apart) — past where they parted while the human's
     /// side stood the eleven its dump saved: his co-trainer lines it up
     /// in his turn ([`crate::autolineup::line_up_human`]), so the man
-    /// whose good word tripled a block there sits out — day 97 at 14821
-    /// (0x6f5aef); day 118's, reached past
-    /// the stood formations, at throw 12056 gives the second side no
-    /// chance where the original's draws its kind (0x6f5d97); day
-    /// 111's, reached since a man sent off in its first minute leaves
-    /// his side's strengths lower (`FUN_0065b894`'s `FUN_006f6c20`),
-    /// draws its chooser at throw 5407 out of 10000 where the original's
-    /// 201 (0x6f5aef).
+    /// whose good word tripled a block there sits out. Open play's weights
+    /// (`FUN_006f562b`) lift the side of the lower attitude five percent a
+    /// step (+0x14e/+0x342, the double 0.05 at 0x833f10), so its chance
+    /// comes as the original's (0x6f5aef, 0x6f5d97) and days 97, 111 and
+    /// 118 walk on: day 97 to throw 17273 on a shot after a swap
+    /// (0x40ba0d, 246 for 275), day 111 to 33317 (0x40bbc4, 413 for 435),
+    /// day 118 to 18603 (0x77e801, 99 for 101).
     /// Day 129 walks past its half: the computer coaches' break
     /// (`FUN_0064ab9b`) lays the tiers its second half reads, and the
     /// parts the break lays anew (`FUN_006f6c20`) leave a man sent off
@@ -9581,15 +9598,16 @@ mod tests {
         assert_eq!(tipped, days, "the celebrity's tip");
         assert!(followed >= 1, "only {followed} days follow the original's minutes");
         assert!(entered >= 6, "only {entered} days reach the marked match's minutes");
-        assert!(reached >= 128_000, "only {reached} throws of the minutes as the original's");
-        assert!(picks >= 1050, "only {picks} scorer and assist draws as the original's");
+        assert!(kept >= 2, "only {kept} marked matches' minutes as the original's");
+        assert!(reached >= 165_000, "only {reached} throws of the minutes as the original's");
+        assert!(picks >= 1320, "only {picks} scorer and assist draws as the original's");
         assert_eq!(parted_at_pick, 0, "the scorer's and the assist's weights");
         // past the marked match's parting the row's other results agree by
         // chance alone, a few either way as the parting moves
-        assert!(agreed >= 130, "only {agreed} of {matches} results agree");
-        assert!(coached >= 2580, "only {coached} coaches' throws reached");
+        assert!(agreed >= 180, "only {agreed} of {matches} results agree");
+        assert!(coached >= 3620, "only {coached} coaches' throws reached");
         assert_eq!(parted_at_coach, 0, "the coaches' substitutions");
-        assert!(fouled >= 1440 && traited >= 5, "only {fouled} fouls' throws reached, {traited} off the trait table");
+        assert!(fouled >= 1760 && traited >= 6, "only {fouled} fouls' throws reached, {traited} off the trait table");
         assert_eq!(parted_at_foul, 0, "the fouling man and his foul's kind");
     }
     /// The human's club lines up as the original's co-trainer has it. On
