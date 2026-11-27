@@ -851,11 +851,31 @@ pub fn sales_day_others(
     Some(taken)
 }
 
-/// A human club's fixed articles sold on a sales day (`FUN_0061429a`,
-/// weekdays 1 and 4, for a club of a human slot 1 to 4; `FUN_006120e1`
-/// up to club +0x30c, whose takings it raises). The shirts' sharing out
-/// over the names follows in [`share_shirts`]; the other articles and the
-/// rest are not built yet.
+/// The sales day of a human club (`FUN_0061429a`, from `FUN_0064f981`'s
+/// second club loop on weekdays 1 and 4, 0x650383): for a club of a
+/// human slot 1 to 4 (+0x11de) `FUN_006120e1` sells the fixed articles,
+/// shares the shirts sold over the names and sells the other articles,
+/// in that order; any other day or club draws nothing.
+pub fn sales_day(
+    records: &mut Records,
+    tables: &MerchandiseTables,
+    league: &crate::league::LeagueTables,
+    (country, number): (u16, u16),
+    weekday: i16,
+    random: &mut crate::random::Random,
+) {
+    if weekday != 1 && weekday != 4 {
+        return;
+    }
+    let Some(fixed) = sales_day_fixed(records, tables, country, number, weekday, random) else { return };
+    share_shirts(records, country, number, fixed.shirts, random);
+    sales_day_others(records, tables, league, country, number, fixed, weekday, random);
+}
+
+/// A human club's fixed articles sold on a sales day (`FUN_006120e1` up
+/// to club +0x30c, whose takings it raises). The shirts' sharing out
+/// over the names follows in [`share_shirts`], the other articles in
+/// [`sales_day_others`]; [`sales_day`] runs the three.
 pub fn sales_day_fixed(
     records: &mut Records,
     tables: &MerchandiseTables,
@@ -1260,6 +1280,53 @@ mod tests {
         assert!((0..=shirts).contains(&lots));
         let after = total(&records);
         assert!(before < after && after <= before + i64::from(shirts) + i64::from(lots));
+    }
+
+    /// A's next day, 64, is a first weekday: its human club's sales day runs the
+    /// fixed articles, the shirts' sharing and the other articles one
+    /// after the other on the same dice, as the three parts do alone; on
+    /// a weekday other than 1 and 4 it draws nothing and sells nothing.
+    #[test]
+    fn a_sales_day_runs_its_three_parts_in_order() {
+        let dir = std::env::var("ANSTOSS3_DIR").unwrap_or_default();
+        let game = std::path::Path::new(&dir);
+        if dir.is_empty() || !game.join("saves/A.an3").exists() {
+            eprintln!("no A among the saves; the sales day's order goes unchecked");
+            return;
+        }
+        use a3_files::an3::Save;
+        let exe = Exe::open(&game.join("anstoss3.exe")).unwrap();
+        let tables = MerchandiseTables::load(&exe).unwrap();
+        let league = crate::league::LeagueTables::load(&exe).unwrap();
+        let load = || Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let mut records = load();
+        let team = (0..records.teams.len()).map(|i| &records.teams[i]).find(|t| (1..=4).contains(&t.human())).unwrap();
+        let club = (u16::from(team.country()), u16::from(team.number()));
+        let taken_before = team.get::<i32>(MERCHANDISE_TAKEN);
+        let mut random = crate::random::Random::new(11);
+        crate::random::record(true);
+        sales_day(&mut records, &tables, &league, club, 1, &mut random);
+        let whole: Vec<u32> = crate::random::recorded().iter().map(|d| d.range).collect();
+        crate::random::record(false);
+        let mut parts = load();
+        let mut by_parts = crate::random::Random::new(11);
+        crate::random::record(true);
+        let fixed = sales_day_fixed(&mut parts, &tables, club.0, club.1, 1, &mut by_parts).unwrap();
+        share_shirts(&mut parts, club.0, club.1, fixed.shirts, &mut by_parts).unwrap();
+        sales_day_others(&mut parts, &tables, &league, club.0, club.1, fixed, 1, &mut by_parts).unwrap();
+        let split: Vec<u32> = crate::random::recorded().iter().map(|d| d.range).collect();
+        crate::random::record(false);
+        assert_eq!(&whole[..6], &[4; 6]);
+        assert_eq!(whole, split);
+        let taken = |r: &Records| r.team(club.0, club.1).unwrap().get::<i32>(MERCHANDISE_TAKEN);
+        assert_eq!(taken(&records), taken(&parts));
+        assert_ne!(taken(&records), taken_before);
+        let mut idle = load();
+        crate::random::record(true);
+        sales_day(&mut idle, &tables, &league, club, 2, &mut crate::random::Random::new(11));
+        assert!(crate::random::recorded().is_empty());
+        crate::random::record(false);
+        assert_eq!(taken(&idle), taken_before);
     }
 
     #[test]

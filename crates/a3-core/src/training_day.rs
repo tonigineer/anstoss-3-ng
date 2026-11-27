@@ -651,7 +651,9 @@ pub fn refresh_individual(records: &Records, clubs: &mut BTreeMap<(usize, usize)
 /// reports, `controls` where a reported club's positive control goes
 /// (event 0xcb) and `questions` where the question over a fine goes
 /// ([`crate::fine_question`], food's case 4). (The town's share in the
-/// stadium's building after a youth's quiet week is not built.)
+/// stadium's building after a youth's quiet week is not built.) `each`
+/// runs for every human club after its news, told, gated out or quiet
+/// alike: the rest of its turn in the same loop.
 pub fn news(
     records: &mut Records,
     today: i32,
@@ -664,81 +666,86 @@ pub fn news(
     plan: &dyn Fn((u16, u16)) -> [u8; training::SESSIONS],
     (reported, controls, questions): (&mut Reports, &mut Vec<crate::doping_control::Control>, &mut Vec<crate::fine_question::Question>),
     random: &mut Random,
+    each: &mut dyn FnMut(&mut Records, (u16, u16), &mut Random),
 ) -> Vec<Posted> {
     let mut posted = Vec::new();
-    if crate::event_text::quiet(records) {
-        return posted;
-    }
+    let quiet = crate::event_text::quiet(records);
     for (k, (country, number)) in statistics::human_clubs(records).into_iter().enumerate() {
-        if slots.get(k) != Some(&(today.rem_euclid(7) as i16)) {
-            continue;
-        }
         let club = (u16::from(country), number as u16);
-        let squad = records.team(club.0, club.1).map_or(0, |team| team.player_count());
-        let units = plan(club);
-        let planned = units.iter().any(|&u| u != training::FREE);
-        // The gates before the pick: the waiting appointments
-        // (`FUN_006a700a`, whose return keeps only the sign of its
-        // count in the high half, so it never ends the news), the rest
-        // gate (above), the association's points for repeated doping,
-        // the reports of doping against the trainer, and the group
-        // news of a club below 100 of mood — its 400-roll and
-        // fan-group pick end the day told or not (`FUN_005e3885`).
-        crate::news::appointments(records, club, planned, &mut posted, random);
-        crate::news::doping_penalty(records, club, &mut posted);
-        if crate::news::doping_reports(records, club, reported, controls, &mut posted, random) {
-            continue;
-        }
-        if crate::news::fan_clubs(records, club, &mut posted, random) {
-            continue;
-        }
-        let code = crate::news::pick(random);
-        let told = match code {
-            0 => false,
-            1 => crate::news::children(records, club, recent, &mut posted, random),
-            2 => crate::news::service(records, club, today, recent, tables, &mut posted, random),
-            3 => crate::news::single(records, club, today, recent, tables, &mut posted, random),
-            4 => crate::news::with_girlfriend(records, club, recent, tables, &mut posted, random),
-            5 => crate::news::married(records, club, today, recent, &mut posted, random),
-            6 => crate::news::suspicion(records, club, &mut posted, random),
-            7 => crate::news::affair_known(records, club, &mut posted, random),
-            8 => crate::news::family(records, club, today, league, &mut posted, random),
-            9 => crate::news::engaged(records, club, recent, random),
-            10 => crate::news::low_spirits(records, club, planned, &mut posted, random),
-            11 => crate::news::at_odds(records, club, today, &mut posted, random),
-            12 => crate::news::new_affair(records, club, &mut posted, random),
-            50 => crate::news::bootlicker(records, club, today, planned, (league, mood), recent, &mut posted, random),
-            51 => crate::news::informer(records, club, &mut posted, random),
-            52 => crate::news::moles(records, club, random),
-            55 => crate::news::habits(records, club, league, &mut posted, random),
-            18 => {
-                crate::news::new_hobby(records, club, tables, &mut posted, random);
-                true
+        'news: {
+            if quiet || slots.get(k) != Some(&(today.rem_euclid(7) as i16)) {
+                break 'news;
             }
-            19 => crate::news::about_a_player(records, club, today, planned, league, (&mut posted, questions), random),
-            20 => crate::news::press_on_a_player(records, club, league, random),
-            21 => crate::news::revolt(records, club, today, units, league, (recent, &mut posted), random),
-            22 => crate::news::first_months(records, club, &mut posted, random),
-            23 => crate::news::school_days(records, club, &mut posted, random),
-            24 => crate::news::far_from_home(records, club, nation_kinds, tables, &mut posted, random),
-            25 => crate::news::in_the_team(records, club, today, tables, &mut posted, random),
-            _ => true,
-        };
-        if told {
-            continue;
+            let squad = records.team(club.0, club.1).map_or(0, |team| team.player_count());
+            let units = plan(club);
+            let planned = units.iter().any(|&u| u != training::FREE);
+            // The gates before the pick: the waiting appointments
+            // (`FUN_006a700a`, whose return keeps only the sign of its
+            // count in the high half, so it never ends the news), the rest
+            // gate (above), the association's points for repeated doping,
+            // the reports of doping against the trainer, and the group
+            // news of a club below 100 of mood — its 400-roll and
+            // fan-group pick end the day told or not (`FUN_005e3885`).
+            crate::news::appointments(records, club, planned, &mut posted, random);
+            crate::news::doping_penalty(records, club, &mut posted);
+            if crate::news::doping_reports(records, club, reported, controls, &mut posted, random) {
+                break 'news;
+            }
+            if crate::news::fan_clubs(records, club, &mut posted, random) {
+                break 'news;
+            }
+            let code = crate::news::pick(random);
+            let told = match code {
+                0 => false,
+                1 => crate::news::children(records, club, recent, &mut posted, random),
+                2 => crate::news::service(records, club, today, recent, tables, &mut posted, random),
+                3 => crate::news::single(records, club, today, recent, tables, &mut posted, random),
+                4 => crate::news::with_girlfriend(records, club, recent, tables, &mut posted, random),
+                5 => crate::news::married(records, club, today, recent, &mut posted, random),
+                6 => crate::news::suspicion(records, club, &mut posted, random),
+                7 => crate::news::affair_known(records, club, &mut posted, random),
+                8 => crate::news::family(records, club, today, league, &mut posted, random),
+                9 => crate::news::engaged(records, club, recent, random),
+                10 => crate::news::low_spirits(records, club, planned, &mut posted, random),
+                11 => crate::news::at_odds(records, club, today, &mut posted, random),
+                12 => crate::news::new_affair(records, club, &mut posted, random),
+                50 => crate::news::bootlicker(records, club, today, planned, (league, mood), recent, &mut posted, random),
+                51 => crate::news::informer(records, club, &mut posted, random),
+                52 => crate::news::moles(records, club, random),
+                55 => crate::news::habits(records, club, league, &mut posted, random),
+                18 => {
+                    crate::news::new_hobby(records, club, tables, &mut posted, random);
+                    true
+                }
+                19 => crate::news::about_a_player(records, club, today, planned, league, (&mut posted, questions), random),
+                20 => crate::news::press_on_a_player(records, club, league, random),
+                21 => crate::news::revolt(records, club, today, units, league, (recent, &mut posted), random),
+                22 => crate::news::first_months(records, club, &mut posted, random),
+                23 => crate::news::school_days(records, club, &mut posted, random),
+                24 => crate::news::far_from_home(records, club, nation_kinds, tables, &mut posted, random),
+                25 => crate::news::in_the_team(records, club, today, tables, &mut posted, random),
+                _ => true,
+            };
+            if told {
+                break 'news;
+            }
+            let told = if random.below(PLAYER_NEWS) < u32::from(squad) {
+                crate::news::player_news(records, club, today, planned, league, recent, &mut posted, random)
+            } else if random.below(OTHER_NEWS) < u32::from(squad) {
+                crate::news::manager_news(records, club, planned, recent, &mut posted, random)
+            } else {
+                records.globals.half_weeks() % 3 == number as u16 % 3
+                    && crate::youth_week::walk(records, (country, number as u16), true, random, &mut posted)
+            };
+            // (Else the town's share in the stadium's building is not built.)
+            if !told && records.team(club.0, club.1).is_some_and(|t| t.humans()[1] != 0) {
+                crate::private_news::day(records, club, today, (league, mood, planned), recent, &mut posted, random);
+            }
         }
-        let told = if random.below(PLAYER_NEWS) < u32::from(squad) {
-            crate::news::player_news(records, club, today, planned, league, recent, &mut posted, random)
-        } else if random.below(OTHER_NEWS) < u32::from(squad) {
-            crate::news::manager_news(records, club, planned, recent, &mut posted, random)
-        } else {
-            records.globals.half_weeks() % 3 == number as u16 % 3
-                && crate::youth_week::walk(records, (country, number as u16), true, random, &mut posted)
-        };
-        // (Else the town's share in the stadium's building is not built.)
-        if !told && records.team(club.0, club.1).is_some_and(|t| t.humans()[1] != 0) {
-            crate::private_news::day(records, club, today, (league, mood, planned), recent, &mut posted, random);
-        }
+        // The rest of the club's turn in `FUN_0064f981`'s second loop
+        // (0x650365 on): its sales day among them (`FUN_0061429a`), run
+        // whether the club's news came or not.
+        each(records, club, random);
     }
     posted
 }

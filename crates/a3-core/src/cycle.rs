@@ -1456,6 +1456,19 @@ impl Cycle {
                                 &|club| crate::training_day::units_today(&season.clubs, &self.data.world, club, today),
                                 (&mut season.reported, &mut news_controls, &mut fine_questions),
                                 &mut season.random,
+                                // Each human club's sales day comes right
+                                // after its own news, before the next
+                                // club's (`FUN_0064f981` 0x6503a3).
+                                &mut |records, club, random| {
+                                    crate::merchandise::sales_day(
+                                        records,
+                                        &self.data.rules.merchandise,
+                                        &self.data.rules.league,
+                                        club,
+                                        today.rem_euclid(7) as i16,
+                                        random,
+                                    )
+                                },
                             );
                         }
                         // The day's league games, behind its routine and
