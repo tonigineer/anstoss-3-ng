@@ -14590,9 +14590,10 @@ mod tests {
     /// and his team's next match moved into the week (`FUN_0064e40f`
     /// posting 0xc1 behind the club's turn, `FUN_00653bab`): the club's
     /// whistle opens the national team's line-up under the national bar —
-    /// nine symbols of 0x8a3760, the line-up's pressed, all but it and the
-    /// whistle crossed out — its squad from the team's block, the nation in
-    /// the caption; the national whistle ends it, the turn's word at 3.
+    /// nine symbols of 0x8a3760, the line-up's pressed, the tactics' and
+    /// the announcement's crossed out — its squad from the team's block,
+    /// the nation in the caption; the national whistle ends it, the turn's
+    /// word at 3.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn a_national_coach_gets_his_week_turn_under_the_national_bar() {
@@ -14630,10 +14631,10 @@ mod tests {
         assert_eq!(bar.chosen, 0);
         assert_eq!(bar.tips.len(), 9);
         assert_eq!(bar.tips[0], game.text(game.rules.national_bar_tips[0] as u16));
-        for item in 1..8 {
-            assert!(view.inert.contains(&Target::Option { control: national_bar, item }), "symbol {item}");
+        for item in 0..9 {
+            let inert = view.inert.contains(&Target::Option { control: national_bar, item });
+            assert_eq!(inert, [2, 4].contains(&item), "symbol {item}");
         }
-        assert!(!view.inert.contains(&Target::Option { control: national_bar, item: 8 }));
         let caption = crate::screens::control(dialog, 9920).unwrap();
         assert!(view.text(caption).contains("(Deutschland)"), "{}", view.text(caption));
         // The comparison stands for the national team, its eleven empty in
@@ -14723,6 +14724,72 @@ mod tests {
         let season = state.season.as_ref().unwrap();
         assert_eq!((season.national_turn, season.before_match), (None, false), "{}", runner.log.join("\n"));
         assert!(!season.clubs.contains_key(&(a3_core::season::NATIONAL_SLOT, 14)));
+        drop(state);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The national bar's symbols through a national coach's week turn,
+    /// the job poked into a copy of A as for his turn above
+    /// (`FUN_00653bab`'s cases): the comparison, the short training, the
+    /// planner, the statistics and the dressing room each open under the
+    /// national bar with their own symbol pressed (`FUN_0068458b`), the
+    /// nation in their captions; the tactics' and the announcement's stay
+    /// crossed out; the line-up's leads back. A tick the training keeps
+    /// goes into the national team's block as the turn ends
+    /// (`FUN_0063adba`).
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_national_coachs_bar_opens_his_screens() {
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        if on_save(&game(), "A", "").is_none() {
+            return;
+        }
+        let mut flags = 0;
+        let root = patched(&dir, "A", "nationalbar", |records| {
+            let slot = records.human_slot(0).unwrap();
+            records.managers[slot].put(0x1f72, 14i16);
+            records.globals.put::<u8>(0xb5d172 + (slot + 1) * 8, 14);
+            records.globals.put::<u16>(0xb5d174 + (slot + 1) * 8, 200);
+            let team = records.block_mut("0xa9d660[14]").unwrap();
+            team[0x88..0x8a].fill(1);
+            let soon = records.globals.week_start() + 1;
+            records.block_mut("0xa9d660[14]").unwrap()[0x230..0x232].copy_from_slice(&soon.to_le_bytes());
+            flags = a3_core::national::team(records, 14).unwrap().training_flags();
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let national_bar = crate::screens::hub::NATIONAL_BAR_ID;
+        let mut script = "now click bar 18\nuntil dialog 147".to_owned();
+        for (symbol, screen, pressed) in [(1, 78, 1), (4, 346, 3), (7, 413, 5), (14, 18, 6), (17, 302, 7), (0, 147, 0)] {
+            script.push_str(&format!("\nnow click bar {symbol}\nuntil dialog {screen}"));
+            let runner = on_save(&game, "nationalbar", &script).unwrap();
+            let view = runner.host.view();
+            assert_eq!(view.id, screen, "{}", runner.log.join("\n"));
+            let dialog = &game.dialogs[&screen];
+            let (club, own) = (control(dialog, 9930).unwrap(), control(dialog, national_bar).unwrap());
+            assert!(view.controls[club].hidden && !view.controls[own].hidden, "dialog {screen}");
+            let bar = view.bar(own).unwrap();
+            assert_eq!(bar.chosen, pressed, "dialog {screen}");
+            for item in [2, 4] {
+                assert!(view.inert.contains(&Target::Option { control: own, item }), "dialog {screen}: {item}");
+            }
+            for item in [0, 1, 3, 5, 6, 7, 8] {
+                assert!(!view.inert.contains(&Target::Option { control: own, item }), "dialog {screen}: {item}");
+            }
+            // The planner's frame keeps its own title.
+            if let Some(caption) = dialog.controls.iter().position(|c| matches!(c.id, Some(9920 | 9926 | 9935))) {
+                let caption = view.text(caption);
+                assert!(caption.contains("Deutschland"), "dialog {screen}: {caption}");
+            }
+            assert_eq!(runner.host.state().season.as_ref().unwrap().national_turn, Some(14));
+        }
+        let training = "now click bar 18\nuntil dialog 147\nnow click bar 4\nuntil dialog 346\nnow click 4441\nnow click bar 18";
+        let mut runner = on_save(&game, "nationalbar", training).unwrap();
+        runner.settle().unwrap();
+        let state = runner.host.state();
+        assert_eq!(state.season.as_ref().unwrap().national_turn, None, "{}", runner.log.join("\n"));
+        let team = a3_core::national::team(state.records.as_ref().unwrap(), 14).unwrap();
+        assert_eq!(team.training_flags() ^ flags, a3_core::training::MEETING);
         drop(state);
         let _ = std::fs::remove_dir_all(&root);
     }

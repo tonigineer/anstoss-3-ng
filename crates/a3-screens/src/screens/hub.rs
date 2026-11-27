@@ -140,10 +140,20 @@ pub(crate) const NATIONAL_BAR_ID: u16 = 9931;
 const NATIONAL_SYMBOL_WIDTH: f32 = 34.0;
 const NATIONAL_SYMBOL_TOP: f32 = 2.0;
 const NATIONAL_SYMBOL_BOTTOM: f32 = 31.0;
-/// The national bar's whistle, and the symbols that work yet: the
-/// line-up's and the whistle.
+/// The national bar's whistle, and the codes of its symbols whose screens
+/// the turns open (`FUN_00653bab`, `FUN_0065427a`): the line-up, the
+/// comparison, the short training, the planner, the statistics and the
+/// dressing room, which the turn before a match sends to the line-up.
 const NATIONAL_WHISTLE: u32 = 1900;
-const NATIONAL_BAR_WORKS: [usize; 2] = [0, 8];
+const NATIONAL_SCREENS: [(u32, u16); 6] = [
+    (100, LINEUP),
+    (200, COMPARISON),
+    (500, SHORT_TRAINING),
+    (800, WEEK_PLANNER),
+    (1500, a3_core::cycle::dialogs::STATISTICS),
+    (1800, DRESSING_ROOM),
+];
+const NATIONAL_DRESSING: u32 = 1800;
 /// The line-up's segments the national team greys out: the youth, the
 /// amateurs, the opponent's info.
 const NATIONAL_DIMMED: [usize; 3] = [YOUTH_ITEM, AMATEURS_ITEM, OPPONENT_ITEM];
@@ -389,9 +399,7 @@ pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>, rules: &Rules) {
             dialog.controls.push(menu_control());
         }
         add_bar(dialog, rules);
-        if line_up(id) {
-            add_national_bar(dialog, rules);
-        }
+        add_national_bar(dialog, rules);
     }
 }
 
@@ -439,8 +447,9 @@ pub(crate) fn add_bar(dialog: &mut Dialog, rules: &Rules) {
 /// The national team's bar (`CLeisteNat`), which the line-up shows in its
 /// coach's turns instead of the club's (request +0x28): nine symbols from
 /// where the table at 0x8a3760 starts them, 0x22 wide and from 2 down to
-/// 0x1f (`FUN_0068458b`).
-fn add_national_bar(dialog: &mut Dialog, rules: &Rules) {
+/// 0x1f (`FUN_0068458b`). The comparison, the short training, the
+/// planner, the statistics and the dressing room call it too.
+pub(crate) fn add_national_bar(dialog: &mut Dialog, rules: &Rules) {
     let items = rules
         .national_bar_symbols
         .iter()
@@ -461,12 +470,13 @@ fn add_national_bar(dialog: &mut Dialog, rules: &Rules) {
     });
 }
 
-/// One of the two bars of the line-up as it opens: the club's, or in a
-/// national turn the national team's — the line-up's symbol pressed (the
-/// one whose code over a hundred, less one, is the club bar's line-up),
-/// none off in the week, the options' before a match (the table at
-/// 0x8a373c), its tips.
-fn open_national_turn_bar(cx: &Cx, view: &mut View, national: bool) {
+/// One of the two bars of a screen as it opens: the club's, or in a
+/// national turn the national team's — the screen's symbol pressed (the
+/// one whose code over a hundred, less one, is the club bar's `symbol`,
+/// as `FUN_0068458b` takes it), none off in the week, the options' before
+/// a match (the table at 0x8a373c), its tips.
+pub(crate) fn open_turn_bar(cx: &Cx, view: &mut View, symbol: usize) {
+    let national = cx.state.season.as_ref().is_some_and(|s| s.national_turn.is_some());
     let (Some(club), Some(own)) = (control(cx.dialog, BAR_ID), control(cx.dialog, NATIONAL_BAR_ID)) else { return };
     view.controls[club].hidden = national;
     view.controls[own].hidden = !national;
@@ -479,7 +489,7 @@ fn open_national_turn_bar(cx: &Cx, view: &mut View, national: bool) {
     state.chosen = rules
         .national_bar_codes
         .iter()
-        .position(|&code| code / 100 == LINEUP_SYMBOL as u32 + 1)
+        .position(|&code| code / 100 == symbol as u32 + 1)
         .unwrap_or(0);
     let before_match = cx.state.season.as_ref().is_some_and(|s| s.before_match);
     state.off = match before_match {
@@ -489,31 +499,69 @@ fn open_national_turn_bar(cx: &Cx, view: &mut View, national: bool) {
     state.tips = rules.national_bar_tips.iter().map(|&t| cx.game.text(t as u16).to_owned()).collect();
 }
 
-/// A symbol of the national bar clicked: the whistle (code 1900, past
-/// every case of `FUN_00653bab`) ends the turn as the club's does — the
-/// turn before a match (`FUN_0065427a`) asks nothing of the training —;
-/// the line-up's own stays; the others' screens are not built for the
-/// national team yet.
-fn national_bar_click(cx: &Cx, item: usize) -> Outcome {
+/// The screen a code of the national bar leads to in the turn: the
+/// dressing room only in the week's (`FUN_005b09f5`), the turn before a
+/// match sending its code to the line-up.
+fn national_screen(cx: &Cx, code: u32) -> Option<u16> {
+    let before_match = cx.state.season.as_ref().is_some_and(|s| s.before_match);
+    if code == NATIONAL_DRESSING && before_match {
+        return Some(LINEUP);
+    }
+    NATIONAL_SCREENS.iter().find(|&&(c, _)| c == code).map(|&(_, screen)| screen)
+}
+
+/// Whether a symbol of the national bar does something yet.
+fn national_works(cx: &Cx, item: usize) -> bool {
+    let code = cx.game.rules.national_bar_codes.get(item).copied().unwrap_or(0);
+    code == NATIONAL_WHISTLE || national_screen(cx, code).is_some()
+}
+
+/// A symbol of the national bar clicked on the screen of the club bar's
+/// `symbol`: the whistle (code 1900, past every case of `FUN_00653bab`)
+/// ends the turn as the club's does — the turn before a match
+/// (`FUN_0065427a`) asks nothing of the training —; the screen's own
+/// stays; the others close it on their screens.
+fn national_bar_click(cx: &Cx, item: usize, symbol: usize) -> Outcome {
     let before_match = cx.state.season.as_ref().is_some_and(|s| s.before_match);
     match cx.game.rules.national_bar_codes.get(item) {
         Some(&NATIONAL_WHISTLE) if before_match => Outcome::Close(Reply::Ok),
         Some(&NATIONAL_WHISTLE) => whistle(cx),
-        Some(&code) => {
-            info!("national bar code {code}: not built yet");
-            Outcome::Stay
-        }
+        Some(&code) if code / 100 == symbol as u32 + 1 => Outcome::Stay,
+        Some(&code) => match national_screen(cx, code) {
+            Some(screen) => Outcome::Close(Reply::Goto(screen)),
+            None => {
+                info!("national bar code {code}: not built yet");
+                Outcome::Stay
+            }
+        },
         None => Outcome::Stay,
     }
 }
 
-/// The line-up's title in a national turn: the national team in the
-/// brackets, where the hub's club stands (`FUN_00730fed`'s club + 2).
-fn national_title(game: &Game, season: &Season, caption: u16, nation: u16) -> String {
-    let Some(manager) = season.manager() else { return String::new() };
-    let date = date_text(game, season.date());
-    let who = format!("{} {} {}", game.text(caption), manager.first_name, manager.last_name);
-    format!("{who} ({}), {date}", game.world.nation(nation))
+/// A click on whichever bar a screen shows, the club's or the national
+/// team's, on the screen of the club bar's `symbol`.
+pub(crate) fn bars_click(cx: &Cx, view: &View, target: Target, symbol: usize) -> Option<Outcome> {
+    match target {
+        Target::Option { control: c, item } if cx.dialog.controls[c].id == Some(NATIONAL_BAR_ID) => {
+            Some(national_bar_click(cx, item, symbol))
+        }
+        Target::Option { control: c, item } if cx.dialog.controls[c].id == Some(BAR_ID) => {
+            Some(bar_click(cx, view, item, symbol))
+        }
+        _ => None,
+    }
+}
+
+/// Whether a target does something yet, if it is a symbol of either bar.
+pub(crate) fn bars_work(cx: &Cx, target: Target) -> bool {
+    match target {
+        Target::Option { control: c, item } => match cx.dialog.controls[c].id {
+            Some(BAR_ID) => bar_works(item),
+            Some(NATIONAL_BAR_ID) => national_works(cx, item),
+            _ => true,
+        },
+        _ => true,
+    }
 }
 
 /// The bar as a screen opens: its own symbol chosen, the symbols the
@@ -659,14 +707,10 @@ impl Screen for MenuBar {
         }
         let caption = if line_up(view.id) { LINEUP_CAPTION } else { DRESSING_CAPTION };
         let national = season.national_turn;
-        let title = match national {
-            Some(nation) => national_title(game, season, caption, nation),
-            None => manager_title(game, season, caption),
-        };
-        set(view, dialog, CAPTION_ID, title);
+        set(view, dialog, CAPTION_ID, manager_title(game, season, caption));
 
         open_bar(cx, view, own_symbol(view.id));
-        open_national_turn_bar(cx, view, national.is_some());
+        open_turn_bar(cx, view, own_symbol(view.id));
         for id in [SPECIAL, DUTIES, DRESSING_OPTIONS] {
             if let Some(options) = control(dialog, id).and_then(|i| view.options_mut(i)) {
                 options.actions = true;
@@ -724,7 +768,7 @@ impl Screen for MenuBar {
             let Target::Option { control: c, item } = target else { return false };
             match dialog.controls[c].id {
                 Some(BAR_ID) => bar_works(item),
-                Some(NATIONAL_BAR_ID) => NATIONAL_BAR_WORKS.contains(&item),
+                Some(NATIONAL_BAR_ID) => national_works(cx, item),
                 // The national team's special settings and its takers
                 // live in the coach's block, its doctor nowhere yet.
                 Some(SPECIAL) if national.is_some() => item != SPECIAL_ITEM,
@@ -1013,7 +1057,7 @@ impl Screen for MenuBar {
             return Outcome::Popup(Request::new(settings));
         }
         if cx.dialog.controls[c].id == Some(NATIONAL_BAR_ID) {
-            return national_bar_click(cx, item);
+            return national_bar_click(cx, item, own_symbol(view.id));
         }
         if cx.dialog.controls[c].id != Some(BAR_ID) {
             if let Kind::Options { items, .. } = &cx.dialog.controls[c].kind {
@@ -1160,15 +1204,18 @@ pub(crate) fn manager_title(game: &Game, season: &Season, caption: u16) -> Strin
     manager_title_of(game, season, game.text(caption))
 }
 
-/// The same with a caption of its own.
+/// The same with a caption of its own. In a national turn the national
+/// team stands in the brackets, where the screen's club does
+/// (`FUN_00730fed`'s club + 2).
 pub(crate) fn manager_title_of(game: &Game, season: &Season, caption: &str) -> String {
     let Some(manager) = season.manager() else { return String::new() };
     let club = manager.club.and_then(|(slot, c)| game.world.country(slot)?.clubs.get(c));
     let date = date_text(game, season.date());
     let who = format!("{caption} {} {}", manager.first_name, manager.last_name);
-    match club {
-        Some(club) => format!("{who} ({}), {date}", club.name),
-        None => format!("{who}, {date}"),
+    match (season.national_turn, club) {
+        (Some(nation), _) => format!("{who} ({}), {date}", game.world.nation(nation)),
+        (None, Some(club)) => format!("{who} ({}), {date}", club.name),
+        (None, None) => format!("{who}, {date}"),
     }
 }
 

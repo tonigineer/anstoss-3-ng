@@ -13,8 +13,10 @@ use a3_core::cycle::dialogs::{
     LISTING_DEMAND, LOAN_CONDITIONS, MARKET_VALUES, NEXT_SQUAD, NO_DATE, NORACSA_REQUEST,
     NORACSA_SEARCH, RELATIONS, TRANSFER_LIST, WATCH_LIST, WORLDS_BEST, YOUTH_POACHING, YOUTH_TEAM,
 };
-use a3_core::records::Team;
-use a3_core::season::Rules;
+use std::borrow::Cow;
+
+use a3_core::records::{Records, Team};
+use a3_core::season::{ClubState, NATIONAL_SLOT, Rules};
 use a3_core::{lineup, squadlist};
 use a3_files::rch::Dialog;
 use tracing::info;
@@ -210,6 +212,51 @@ pub(crate) fn own_team<'a>(cx: &'a Cx) -> Option<&'a Team> {
     let (slot, number) = cx.state.season.as_ref()?.manager()?.club?;
     let nation = cx.game.world.country(slot)?.nation;
     cx.state.records.as_ref()?.team(nation, u16::try_from(number).ok()?)
+}
+
+/// A team's record by its key: a club's, or under [`NATIONAL_SLOT`] a
+/// national team's block, which keeps a club's fields where a club's
+/// team does (`FUN_0063a88f`).
+pub(crate) fn team_of<'a>(cx: &Cx, records: &'a Records, (slot, club): (usize, usize)) -> Option<Cow<'a, Team>> {
+    if slot == NATIONAL_SLOT {
+        return a3_core::national::team(records, i16::try_from(club).ok()?).map(Cow::Owned);
+    }
+    let nation = cx.game.world.country(slot)?.nation;
+    records.team(nation, u16::try_from(club).ok()?).map(Cow::Borrowed)
+}
+
+/// The key of the team a record names as its next opponent (+0x252,
+/// +0x254): a national team's, number 200, under [`NATIONAL_SLOT`].
+pub(crate) fn opponent_key(cx: &Cx, team: &Team) -> Option<(usize, usize)> {
+    let country = team.next_country();
+    if country == 0 {
+        return None;
+    }
+    if team.next_number() == a3_core::national::TEAM {
+        return Some((NATIONAL_SLOT, usize::from(country)));
+    }
+    Some((cx.game.world.slot_of(country.into())?, usize::try_from(team.next_number()).ok()?))
+}
+
+/// A team's name: a national team's its nation's, whose block keeps
+/// none; a club's as its record has it, else as the data files do.
+pub(crate) fn name_of(cx: &Cx, team: Option<&Team>, (slot, club): (usize, usize)) -> String {
+    if slot == NATIONAL_SLOT {
+        return u16::try_from(club).map_or_else(|_| String::new(), |n| cx.game.world.nation(n).to_owned());
+    }
+    team.map(Team::name)
+        .or_else(|| Some(cx.game.world.country(slot)?.clubs.get(club)?.name.clone()))
+        .unwrap_or_default()
+}
+
+/// A team as its record has it, a national team's as its week turn
+/// loads it (`FUN_0063dd1c`).
+pub(crate) fn club_of(cx: &Cx, records: &Records, key: (usize, usize)) -> Option<ClubState> {
+    let data = &cx.game.data;
+    if key.0 == NATIONAL_SLOT {
+        return a3_core::national::club_state(records, data, i16::try_from(key.1).ok()?);
+    }
+    a3_core::load::club(records, data, key)
 }
 
 /// The manager's club's team record, to change.

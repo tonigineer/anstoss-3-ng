@@ -1972,6 +1972,7 @@ pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>, rules: &Rules) {
         ink: [0; 3],
     });
     hub::add_bar(dialog, rules);
+    hub::add_national_bar(dialog, rules);
 }
 
 #[derive(Default)]
@@ -2854,7 +2855,7 @@ impl Statistics {
                 t.graph = None;
             }
         }
-        mark_inert(view, dialog, |t| hub::on_bar(dialog, t).is_none_or(hub::bar_works));
+        mark_inert(view, dialog, |t| hub::bars_work(cx, t));
         if let (false, Some(c)) = (built, table) {
             view.inert.push(Target::Control(c));
         }
@@ -7940,6 +7941,7 @@ impl Screen for Statistics {
     fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
         let (game, dialog) = (cx.game, cx.dialog);
         hub::open_bar(cx, view, STATISTICS_SYMBOL);
+        hub::open_turn_bar(cx, view, STATISTICS_SYMBOL);
         if let Some(season) = cx.state.season.as_ref() {
             let caption = hub::manager_title_of(game, season, game.text(CAPTION));
             set(view, dialog, CAPTION_ID, caption);
@@ -7958,8 +7960,7 @@ impl Screen for Statistics {
 
     fn input(&mut self, cx: &mut Cx, view: &mut View, target: Target, _: bool) -> Outcome {
         let dialog = cx.dialog;
-        if let Some(item) = hub::on_bar(dialog, target) {
-            let outcome = hub::bar_click(cx, view, item, STATISTICS_SYMBOL);
+        if let Some(outcome) = hub::bars_click(cx, view, target, STATISTICS_SYMBOL) {
             self.whistle = matches!(outcome, Outcome::Popup(_));
             return outcome;
         }

@@ -233,7 +233,7 @@ fn coach_record(records: &Records, nation: i16) -> Option<&[u8]> {
 
 /// The national team's block as a team record: the national club's
 /// fields stand where a club's do (`FUN_0063a88f`, `FUN_00636101`).
-fn team(records: &Records, nation: i16) -> Option<crate::records::Team> {
+pub fn team(records: &Records, nation: i16) -> Option<crate::records::Team> {
     crate::records::Team::new(team_block(records, nation)?).ok()
 }
 
@@ -384,6 +384,11 @@ pub fn match_turn_due(records: &Records, nation: i16) -> bool {
 /// The number a national team goes by beside its nation.
 pub const TEAM: i16 = 200;
 
+/// A national team's will to win, the same whatever its block holds:
+/// `FUN_0069ee6d` answers 0x96 for a club whose id has any of its top
+/// three bits set, as a national club's has.
+pub const WILL: i16 = 0x96;
+
 /// A player record's national shirt number.
 const NATIONAL_SHIRT: usize = 0x224;
 
@@ -412,9 +417,24 @@ pub fn store_line_up(records: &mut Records, data: &crate::data::Data, nation: i1
         .unwrap_or_else(|| data.rules.pitch.parts(&club.lineup, &club.players, &club.fitness));
     team.set_strengths(parts.map(|p| p as i16));
     club.marking.write(&mut team);
+    // What the comparison and the short training change: the areas, who
+    // goes forward at set pieces, the passing and the training's flags
+    // into the team (`FUN_0063adba` copying the club back), the training
+    // plan into the coach's block (club +0xc0a to his +0x84).
+    team.set_areas(club.areas);
+    team.set_set_piece(club.set_piece);
+    team.set_passing(club.tactics.passing);
+    team.set_training_flags(club.training.flags);
     if let Some(block) = records.block_mut(&format!("{NATIONAL_TEAMS:#x}[{nation}]")) {
         let n = block.len().min(team.bytes().len());
         block[..n].copy_from_slice(&team.bytes()[..n]);
+    }
+    let coach = usize::from(coach_number(records, nation));
+    if (1..=4).contains(&coach)
+        && let Some(block) = records.block_mut(&format!("{COACH_RECORDS:#x}[{}]", coach - 1))
+        && let Some(plan) = block.get_mut(COACH_PLAN..COACH_PLAN + crate::training::PLAN)
+    {
+        plan.copy_from_slice(&club.training.plan());
     }
 }
 
