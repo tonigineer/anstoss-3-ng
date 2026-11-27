@@ -1753,9 +1753,9 @@ const SUB_MINUTE: i32 = 70;
 /// what the saves read. The fitness its men keep follows the graded
 /// pass ([`crate::sim::competition_wear`]). A match the day's row walked
 /// (`walked`) stands the eleven the walk entered, its booked takers'
-/// goals counted already ([`sim::post_match_books`]) and its eleven worn
-/// ([`sim::post_match_wear`]), so only the men off its pitch take their
-/// sat-out step.
+/// goals counted already ([`sim::post_match_books`]) and the men its
+/// minutes stood worn ([`sim::post_match_wear`]), so only the men off its
+/// pitch take their sat-out step.
 fn mark_match(
     records: &mut Records,
     nation: u16,
@@ -1964,9 +1964,11 @@ fn mark_match(
         minutes.extend(ins.iter().map(|&id| (id, 90 - SUB_MINUTE)));
         let club = (u8::try_from(nation).unwrap_or(0), team);
         match walked {
+            // the walk wore the men its minutes stood
+            // ([`sim::stood_men`]); one of none sits out
+            // (`FUN_006f86e1`'s `FUN_006f8d88`)
             Some(m) => {
-                let mut stood = sim::kick_off_eleven(m, which, records);
-                stood.extend(minutes.iter().map(|&(id, _)| id));
+                let stood: Vec<u16> = sim::stood_men(m, which, records).into_iter().map(|(id, _)| id).collect();
                 sim::sat_out_rest(records, club, &stood);
             }
             None => sim::competition_wear(records, club, &minutes, false),

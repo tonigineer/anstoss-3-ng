@@ -4180,10 +4180,9 @@ pub(crate) fn saved_eleven(m: &Match, which: usize, records: &Records) -> Vec<u1
 
 /// The eleven the side kicked off with: the record's as the walk found
 /// it ([`Side::started`]), a match not walked the record's as it stands.
-/// The day's passes over the men who stood the match read these — the
-/// original weighs the played flags at +0x57 (`FUN_006f8dc7`), whose
-/// minutes for a substitute wait — so a man who came on stays untouched
-/// and the man he replaced stands his ninety.
+/// The day's passes weigh each man's minutes by them and the walk's
+/// ledger ([`stood_minutes`], `FUN_006f8dc7` over the played flags at
+/// +0x57).
 pub(crate) fn kick_off_eleven(m: &Match, which: usize, records: &Records) -> Vec<u16> {
     let started = m.sides[which].started;
     if started.iter().any(|&id| id != 0) {
@@ -5091,11 +5090,8 @@ fn wear_band(fatigue: i16, extra: bool) -> usize {
 /// his minutes band scaled by ten through the side's multiplier lifts his
 /// condition, kept at 0..10000 by `FUN_00654ff0`, and moves the three
 /// freshness values, kept by `FUN_006fc330` at 0..10000 on the first and
-/// −10000..10000 on the other two. The original halves the multiplier for
-/// the men at player byte +0x28 == 1, and takes it down to eight tenths
-/// when the man the manager's tactics spare — the human slot's first
-/// tactics pick at `DAT_00a58402` (+0x11de), asked by `FUN_0069bec0`,
-/// [`tactics::SPARE`] — is exactly this man; both wait, seam here.
+/// −10000..10000 on the other two. The multiplier comes already halved
+/// for the keeper and cut for the spared man ([`post_match_wear`]).
 fn wear_man(p: &mut Player, minutes: i32, mult: i32) {
     wear_by_rows(p, minutes, mult, &WEAR_ROWS);
 }
@@ -5130,24 +5126,64 @@ fn wear_by_rows(p: &mut Player, minutes: i32, mult: i32, rows: &[[i32; 4]; 5]) {
 /// pass the day loop runs over every finished match before the graded one
 /// (`FUN_006f8f44` with the fifth parameter nought, its `FUN_006f8e73`
 /// walking each club's squad at +0xb50). Nothing is drawn here — the wear
-/// is arithmetic on the save. The original weighs each man's minutes byte
-/// at +0x58, which `FUN_006f8dc7` fills from the played flags at +0x57:
-/// the eleven stand ninety minutes, a hundred and twenty with extra time,
-/// and a substitute at minute m plays ninety minus m; the replica's pass
-/// knows no substitutions yet, so the eleven the side kicked off with
-/// stands whole ([`kick_off_eleven`]) and its bench — the saved seven at
-/// the record's +0x15e — stays untouched.
+/// is arithmetic on the save. Each man weighs the minutes `FUN_006f8dc7`
+/// fills from the played flags at +0x57 ([`stood_men`]): the eleven stand
+/// ninety minutes, a hundred and twenty with extra time, a substitute at
+/// minute m ninety less m, a man taken or sent off what his leaving
+/// wrote; one of none takes nothing. `FUN_006f8b3f` halves the side's
+/// multiplier for the man who plays in goal (live +0x28 one) and takes
+/// it down to eight tenths for the man the human club's tactics spare
+/// (`FUN_0069bec0`: the club's human slot at +0x11de, its first tactics
+/// pick at `DAT_00a58402`, [`tactics::SPARE`]); a national side's own
+/// pick (`DAT_00a559ec`) answers nought here. Its closing
+/// `FUN_0069faf8`, which lays the human's saved formation back over the
+/// club, is the formation's business, not the men's.
 pub fn post_match_wear(m: &Match, records: &mut Records) {
     let extra = m.flags & EXTRA != 0;
-    let minutes = if extra { 120 } else { 90 };
     for which in 0..2 {
-        let mult = WEAR_MULT[wear_band(m.sides[which].fatigue, extra)];
-        for id in kick_off_eleven(m, which, records) {
+        let band = WEAR_MULT[wear_band(m.sides[which].fatigue, extra)];
+        let spared = tactics_pick(m, which, records, tactics::SPARE);
+        let started = kick_off_eleven(m, which, records);
+        for (id, minutes) in stood_men(m, which, records) {
+            let (_, kind, _) = live_man(m, which, &started, id, records);
+            let mut mult = band;
+            if kind == world::GOALKEEPER {
+                mult /= 2;
+            }
+            if spared == id {
+                mult = (mult << 3) / 10;
+            }
             if let Some(p) = records.player_mut(id) {
-                wear_man(p, minutes, mult);
+                wear_man(p, i32::from(minutes), mult);
             }
         }
     }
+}
+
+/// The side's men a walked match stood on its pitch, each with his minutes
+/// ([`stood_minutes`], `FUN_006f8dc7`), in the club's squad order at
+/// +0xb50 the day's passes walk; one of no minutes is left out — he is
+/// the one the graded pass sets a sat-out step (`FUN_006f8d88`). A
+/// national side's squad has no record here, so its men are the eleven
+/// it kicked off with and those its ledger marks.
+pub fn stood_men(m: &Match, which: usize, records: &Records) -> Vec<(u16, u8)> {
+    let at = which * 2;
+    let full = if m.flags & EXTRA != 0 { 120 } else { 90 };
+    let started = kick_off_eleven(m, which, records);
+    let squad: Vec<u16> = match records.team(m.ids[at], m.ids[at + 1]).filter(|_| !national_side(m.ids[at + 1])) {
+        Some(team) => team.players(),
+        None => {
+            let mut men = started.clone();
+            men.extend(m.sides[which].stood.iter().map(|e| e.0).filter(|id| !started.contains(id)));
+            men
+        }
+    };
+    squad
+        .into_iter()
+        .filter(|&id| id != 0)
+        .map(|id| (id, stood_minutes(&m.sides[which], &started, id, full)))
+        .filter(|&(_, minutes)| minutes != 0)
+        .collect()
 }
 
 /// What the plain pass leaves on a walked game of the day's own list
@@ -7402,6 +7438,69 @@ mod tests {
             .iter()
             .zip(&before)
             .any(|(id, (c, _))| records.player(*id).unwrap().condition() != *c));
+    }
+
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_match_wears_each_man_by_the_minutes_his_ledger_stood() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        // the club stands in the first human's slot (club +0x11de)
+        records.team_mut(0, 0).unwrap().set_human(1);
+        let team = records.team(0, 0).unwrap();
+        let human = usize::from(team.human());
+        let lineup: Vec<u16> = team.lineup().into_iter().collect();
+        let bench: Vec<u16> = team.players().into_iter().filter(|id| *id != 0 && !lineup.contains(id)).collect();
+        let (keeper, off, spared, on, idle) = (lineup[0], lineup[5], lineup[7], bench[0], bench[1]);
+        // the human club's tactics spare one of the eleven (`FUN_0069bec0`)
+        let mut picks = records.extras[human - 1].picks();
+        picks[tactics::SPARE] = spared;
+        records.extras[human - 1].set_picks(picks);
+        let mut m = Match::default();
+        m.ids = [0, 0, 0, 500];
+        m.sides[0].fatigue = 9000; // the multiplier ten
+        m.sides[0].started.copy_from_slice(&lineup[..11]);
+        m.sides[0].started_kinds[0] = world::GOALKEEPER;
+        mark_off(&mut m.sides[0], off, 60);
+        mark_on(&mut m.sides[0], on, 60, 8);
+        let before = |r: &Records, id: u16| {
+            let p = r.player(id).unwrap();
+            (i32::from(p.condition()), p.freshness().map(i32::from))
+        };
+        let men = [keeper, off, spared, on, idle, lineup[1]];
+        let was: Vec<_> = men.iter().map(|&id| before(&records, id)).collect();
+        assert_eq!(
+            stood_men(&m, 0, &records).iter().filter(|(id, _)| [off, on, idle].contains(id)).copied().collect::<Vec<_>>(),
+            {
+                let mut v = vec![(off, 60), (on, 30)];
+                v.sort_by_key(|(id, _)| records.team(0, 0).unwrap().players().iter().position(|x| x == id));
+                v
+            }
+        );
+        post_match_wear(&m, &mut records);
+        // each man: his minutes' row times his multiplier over ten
+        let worn = |(c, f): (i32, [i32; 3]), row: [i32; 4], mult: i32| {
+            (
+                (c + row[0] * mult / 10).clamp(0, 10_000),
+                [
+                    (f[0] + row[1] * mult / 10).clamp(0, 10_000),
+                    (f[1] + row[2] * mult / 10).clamp(-10_000, 10_000),
+                    (f[2] + row[3] * mult / 10).clamp(-10_000, 10_000),
+                ],
+            )
+        };
+        let expect = [
+            worn(was[0], WEAR_ROWS[3], 5),
+            worn(was[1], WEAR_ROWS[2], 10),
+            worn(was[2], WEAR_ROWS[3], 8),
+            worn(was[3], WEAR_ROWS[1], 10),
+            was[4],
+            worn(was[5], WEAR_ROWS[3], 10),
+        ];
+        for ((&id, want), name) in men.iter().zip(expect).zip(["keeper", "off", "spared", "on", "idle", "back"]) {
+            assert_eq!(before(&records, id), want, "{name} {id}");
+        }
     }
 
     #[test]
