@@ -243,10 +243,11 @@ fn card(d: &mut Duel, a: &mut Attack, id: u16) {
 /// blocks' kind (+0x3bc): a man standing in the side's eleven goes off —
 /// his place empties, the side's men drop by one and its straight reds
 /// rise — and the side's mood rises by a twentieth of itself, either
-/// way of nought. The man joins the duel's list, standing or not.
-/// Seams: the news (`FUN_006fcc39`, `FUN_006fabf0`), his ban
+/// way of nought, and his club stands marked (`FUN_004131b0`,
+/// [`super::super::CARD_MARK`]). The man joins the duel's list, standing
+/// or not. Seams: the news (`FUN_006fcc39`, `FUN_006fabf0`), his ban
 /// (`FUN_00674e74`), the sending-off's own calls (`FUN_0070497d`,
-/// `FUN_00414b25`, `FUN_004131b0`, `FUN_004fc3c8`), the strengths
+/// `FUN_00414b25`, `FUN_004fc3c8`), the strengths
 /// recomputed (`FUN_006f794a` twice, `FUN_006f6c20`, `FUN_006f6c35`) and
 /// the national tie's keeper's stand-in at +0x112, as at
 /// [`book_card`]'s sending-off.
@@ -271,6 +272,7 @@ fn send_off(m: &mut Match, which: usize, id: u16, eleven: &[u16]) {
     side.men = side.men.wrapping_sub(1);
     side.straight_reds += 1;
     side.morale = if side.morale < 1 { side.morale - side.morale / 20 } else { side.morale + side.morale / 20 };
+    m.cards[which] = super::super::CARD_MARK;
 }
 
 #[cfg(test)]

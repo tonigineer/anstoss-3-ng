@@ -2298,10 +2298,10 @@ const REDS_OTHER: [i16; 36] = [
 /// mark 0x20 stands. The kind goes only to the news and the books
 /// (`FUN_00674e74`, `FUN_0073ebb6`). His place in the club's formation
 /// empties (+0xa9a), and the side is reckoned anew over the eleven left
-/// ([`reckon_after_red`]) before the next minute rates it; seams as at
-/// `book_card`'s sending-off (`FUN_0070497d`, `FUN_00414b25`,
-/// `FUN_004131b0`, `FUN_004fc3c8`) and the national tie's +0x474 block
-/// with its keeper's stand-in at +0x112.
+/// ([`reckon_after_red`]) before the next minute rates it, and his club
+/// stands marked as at [`book_card`]'s sending-off ([`CARD_MARK`]);
+/// seams as there (`FUN_0070497d`, `FUN_00414b25`, `FUN_004fc3c8`) and
+/// the national tie's +0x474 block with its keeper's stand-in at +0x112.
 fn straight_red(
     m: &mut Match,
     which: usize,
@@ -2344,6 +2344,7 @@ fn straight_red(
     if minute < 31 {
         side.foul_marks |= 0x20;
     }
+    m.cards[which] = CARD_MARK;
     if let Some(data) = data {
         reckon_after_red(m, which, records, data);
     }
@@ -2608,7 +2609,12 @@ pub(super) fn hurt_off(m: &mut Match, booked: usize, club: usize, id: u16, minut
     }
 }
 /// The mark a man's going off leaves his club (`FUN_004131b0`), its
-/// 0x80 a man off (the replica's `m.cards`).
+/// 0x80 a man off (the replica's `m.cards`). A man sent off marks it
+/// without the 0x80 (`FUN_004131b0(0, ..)` in `FUN_0065a6b0`,
+/// `FUN_0065b2bf`, `FUN_0065b894` and side two's), so the computer's
+/// replacement brings nobody on but stands the formation anew over the
+/// ten left (`FUN_004145c7`'s `FUN_0042ef3b`) and weighs its shooting
+/// again (`FUN_006fae69`); the parts wait for the next lay, the half's.
 const CARD_MARK: u16 = 1;
 const CARD_RED: u16 = 0x80;
 
@@ -2635,12 +2641,13 @@ fn close_grade(side: &mut Side, id: u16, minute: i16) {
 /// eleven lifts the match's bookings at +0x45a. His first card cautions
 /// him and lifts the side's counters, the kinds 4 and 12 its hard
 /// fouls; a cautioned man goes off: his place empties, the side's men
-/// drop by one, its reds rise, and a mood above nought takes 105 of a
-/// hundred (an x87 division the integer one matches). Seams: the
+/// drop by one, its reds rise, a mood above nought takes 105 of a
+/// hundred (an x87 division the integer one matches), and his club
+/// stands marked ([`CARD_MARK`]). Seams: the
 /// national tie's news and books (`FUN_0073e712`, `FUN_0073e963`,
 /// `FUN_006fcbba`, `FUN_006fabf0`, `FUN_00702eee`) and its keeper's
 /// stand-in at +0x112, the sending-off's own calls (`FUN_0070492e`,
-/// `FUN_00414b25`, `FUN_004131b0`, `FUN_006fad22`, `FUN_004fc3c8`); the
+/// `FUN_00414b25`, `FUN_006fad22`, `FUN_004fc3c8`); the
 /// two sides' strengths recomputed (`FUN_006f794a` twice,
 /// `FUN_006f6c20`, `FUN_006f6c35`) [`booking`] runs after it.
 fn book_card(m: &mut Match, which: usize, id: u16, eleven: &[u16], kind: i16, booked: bool) {
@@ -2667,6 +2674,7 @@ fn book_card(m: &mut Match, which: usize, id: u16, eleven: &[u16], kind: i16, bo
         if kind == 4 || kind == 12 {
             side.foul_marks |= 0x10;
         }
+        m.cards[which] = CARD_MARK;
     }
 }
 
@@ -4604,7 +4612,8 @@ fn penalties(m: &mut Match, records: Option<&Records>, today: NaiveDate, random:
 /// for every match a watched walk plays and every unmarked one else):
 /// each computer club (club +0x8a nought) takes the computer's break
 /// ([`computer_break`]), the first side first; then both sides' parts
-/// are laid anew over the club's eleven (`FUN_006f6c20`, [`side_parts`]),
+/// are laid anew over the club's formation as it stands, a man sent off
+/// an empty place (+0xa9a, [`fielded`]; `FUN_006f6c20`, [`side_parts`]),
 /// the first eleven's lead in condition again (`FUN_006f6c35`), and both
 /// press windows from the 45th minute (`FUN_006f9656`). A human club's
 /// break — the talk line its dialog kept (`FUN_006f7c57`, `FUN_0064ad03`
@@ -4620,11 +4629,11 @@ fn half_time_break(m: &mut Match, records: &mut Records, data: &crate::data::Dat
     }
     let mut conditions = [0i32; 2];
     for which in 0..2 {
-        let Some(team) = records.team(m.ids[which * 2], m.ids[which * 2 + 1]) else { continue };
-        let (strengths, lines) = side_parts(data, records, team, m.bonus[which], Some(&m.sides[which].booked));
+        let Some(team) = fielded(m, which, records) else { continue };
+        let (strengths, lines) = side_parts(data, records, &team, m.bonus[which], Some(&m.sides[which].booked));
         m.sides[which].strengths = strengths;
         m.sides[which].lines = lines;
-        conditions[which] = eleven_condition(records, team);
+        conditions[which] = eleven_condition(records, &team);
     }
     m.advantage = ((conditions[0] - conditions[1]) * 2).clamp(-45, 45) as i16;
     for which in 0..2 {
@@ -8053,6 +8062,46 @@ mod tests {
         assert!(ten.iter().map(|&v| i32::from(v)).sum::<i32>() < full.iter().map(|&v| i32::from(v)).sum::<i32>());
     }
 
+    /// A man sent off marks his club without the 0x80 (`FUN_004131b0`
+    /// with nought): the frame's pass brings nobody on but stands the
+    /// formation anew over the ten left (`FUN_004145c7`'s `FUN_0042ef3b`),
+    /// his name kept in an empty place; and the half lays the side's
+    /// parts over the formation as it stands, not over the record's
+    /// eleven (`FUN_0064987a`'s `FUN_006f6c20`).
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_man_sent_off_stays_out_of_the_formation_and_the_half() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&game).unwrap();
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let mut m = fixture();
+        m.ids = [0, 0, 0, 1];
+        (m.sides[0].men, m.sides[0].talk_max) = (11, 3);
+        let team = records.team(0, 0).unwrap().clone();
+        assert_eq!(team.humans()[0], 0, "a computer club");
+        let man = team.lineup()[6];
+        book_in(&mut m.sides[0].booked, man);
+        let eleven = pitch_eleven(&m, 0, &records);
+        book_card(&mut m, 0, man, &eleven, 2, true);
+        assert_eq!(m.cards, [CARD_MARK, 0], "the second yellow marks his club");
+        m.sides[0].shooters = side_shooters(&data, &records, &team);
+        let clock = Clock { minute: 30, ..Clock::default() };
+        pass_on_marks(&mut m, &clock, Some(&mut records), Some(&data), &mut Random::new(1));
+        let after = records.team(0, 0).unwrap();
+        assert_eq!((m.cards, m.sides[0].talks), ([0, 0], 0), "nobody comes on");
+        assert!(after.lineup().contains(&man) && !pitch_eleven(&m, 0, &records).contains(&man));
+        assert_eq!(pitch_eleven(&m, 0, &records).iter().filter(|&&id| id == 0).count(), 1, "ten stand");
+        let ten = fielded(&m, 0, &records).unwrap();
+        assert_eq!(m.sides[0].shot_pwr, shot_strength(&data, &records, &ten));
+        half_time_break(&mut m, &mut records, &data, &mut Random::new(1));
+        let ten = fielded(&m, 0, &records).unwrap();
+        let laid = side_parts(&data, &records, &ten, m.bonus[0], Some(&m.sides[0].booked));
+        assert_eq!((m.sides[0].strengths, m.sides[0].lines), laid);
+        let whole = side_parts(&data, &records, records.team(0, 0).unwrap(), m.bonus[0], Some(&m.sides[0].booked));
+        assert_ne!(laid.0, whole.0, "the half leaves him out");
+    }
+
     /// The kick-off's parts toll a man the record still shows cautioned
     /// from his last match (`FUN_006f7b67`: `FUN_006f6c20` before the
     /// squad's reset `FUN_006f7af1`); the parts laid anew mid-match toll
@@ -8830,9 +8879,11 @@ mod tests {
     /// eleven by the exe's danger table (days 97 and 104). The human's
     /// match, which the watched walk plays through the national path
     /// (`FUN_006f562b`'s `FUN_006f529d`, 0x6f5308, then the duel), is
-    /// counted as far as the agreed throws reach into it: its minutes
-    /// stay the original's on two of six days — days 97 (throw 14821,
-    /// 0x6f5aef) and 104 (throw 16164, 0x739845) part in it; day 118's, reached past
+    /// counted as far as the agreed throws reach into it: all six days'
+    /// throws reach into it and part there — day 83 at throw 28803, its
+    /// side's shot after the coach's swap (0x40ba0d, 167 for our 165),
+    /// day 90 at 29488 and day 104 at 16164 on a duel text's weights
+    /// (0x739845), day 97 at 14821 (0x6f5aef); day 118's, reached past
     /// the stood formations, at throw 12056 gives the second side no
     /// chance where the original's draws its kind (0x6f5d97); day
     /// 111's, reached since a man sent off in its first minute leaves
@@ -8840,8 +8891,14 @@ mod tests {
     /// weighs a duel's cells 2750 at throw 2347 where the original's 3050.
     /// Day 129 walks past its half: the computer coaches' break
     /// (`FUN_0064ab9b`) lays the tiers its second half reads, and the
-    /// parts the break lays anew (`FUN_006f6c20`) part where the
-    /// co-trainer's spots do (day 83). A man the chance frame hurts goes
+    /// parts the break lays anew (`FUN_006f6c20`) leave a man sent off
+    /// out; a sending-off marks his club (`FUN_004131b0`), whose frame's
+    /// pass stands the formation anew over the ten left (`FUN_004145c7`'s
+    /// `FUN_0042ef3b`), so day 87 follows all its minutes — its graded
+    /// pass then draws among five best men where ours four (0x6f8fbe,
+    /// each man's minutes) — and days 83 and 90 reach their human's
+    /// match; day 129's side ten men after a second yellow and a stood
+    /// formation holds 428 at throw 4945 where ours 438. A man the chance frame hurts goes
     /// off and the computer's coach brings the bench's man on in his
     /// place (`FUN_00412cf2`, `FUN_004145c7`), so day 87's fouls name the
     /// man who came on. Every foul the trace reaches — the man, the hundred
@@ -8859,7 +8916,7 @@ mod tests {
         let press = |c: u32| (0x6f9656..0x6f9788).contains(&c);
         let fifth = |d: &(u32, u32, u32, u32)| kick(d.0) || tactic(d.3) || press(d.0);
         let (mut days, mut tipped, mut followed, mut matches, mut agreed) = (0, 0, 0, 0, 0);
-        let (mut entered, mut kept) = (0, 0);
+        let (mut entered, mut kept, mut reached) = (0, 0, 0);
         let (mut picks, mut parted_at_pick) = (0, 0);
         let (mut coached, mut parted_at_coach) = (0, 0);
         let (mut fouled, mut parted_at_foul, mut traited) = (0, 0, 0);
@@ -8934,6 +8991,7 @@ mod tests {
             let mine = crate::random::recorded();
             crate::random::record(false);
             let part = mine.iter().zip(&draws[minutes..]).position(|(a, d)| (a.range, a.result) != (d.1, d.2));
+            reached += part.unwrap_or(mine.len());
             // the goals' scorer and assist draws (`FUN_0077db3a`'s two
             // `FUN_0078a810`) the trace passed, and whether it parts at one
             let reached = &draws[minutes..minutes + part.map_or(mine.len(), |k| k + 1)];
@@ -8994,17 +9052,17 @@ mod tests {
                 agreed += usize::from(written == [m.goals[0] as u8, m.goals[1] as u8, m.half[0], m.half[1]]);
             }
         }
-        eprintln!("{days} days, {tipped} tips as the original's; {followed} follow its minutes, {agreed} of {matches} results agree; {kept} of {entered} marked matches' minutes as the original's; {picks} scorer and assist draws as the original's, {parted_at_pick} parted at; {coached} coaches' throws as the original's, {parted_at_coach} parted at; {fouled} fouls' throws as the original's ({traited} kinds off the second trait's table), {parted_at_foul} parted at");
+        eprintln!("{days} days, {tipped} tips as the original's; {followed} follow its minutes, {agreed} of {matches} results agree; {kept} of {entered} marked matches' minutes as the original's, {reached} throws; {picks} scorer and assist draws as the original's, {parted_at_pick} parted at; {coached} coaches' throws as the original's, {parted_at_coach} parted at; {fouled} fouls' throws as the original's ({traited} kinds off the second trait's table), {parted_at_foul} parted at");
         assert!(days >= 8, "only {days} league days found in the trace");
         assert_eq!(tipped, days, "the celebrity's tip");
-        assert!(entered >= 4, "only {entered} days reach the marked match's minutes");
-        assert!(picks >= 810, "only {picks} scorer and assist draws as the original's");
+        assert!(entered >= 6, "only {entered} days reach the marked match's minutes");
+        assert!(reached >= 114_500, "only {reached} throws of the minutes as the original's");
+        assert!(picks >= 960, "only {picks} scorer and assist draws as the original's");
         assert_eq!(parted_at_pick, 0, "the scorer's and the assist's weights");
-        assert!(kept >= 2, "only {kept} of {entered} marked matches' minutes as the original's");
-        assert!(agreed >= 58, "only {agreed} of {matches} results agree");
-        assert!(coached >= 860, "only {coached} coaches' throws reached");
+        assert!(agreed >= 135, "only {agreed} of {matches} results agree");
+        assert!(coached >= 2110, "only {coached} coaches' throws reached");
         assert_eq!(parted_at_coach, 0, "the coaches' substitutions");
-        assert!(fouled >= 1080 && traited >= 1, "only {fouled} fouls' throws reached, {traited} off the trait table");
+        assert!(fouled >= 1280 && traited >= 1, "only {fouled} fouls' throws reached, {traited} off the trait table");
         assert_eq!(parted_at_foul, 0, "the fouling man and his foul's kind");
     }
     /// The computer sides line up the original's elevens. On every traced
