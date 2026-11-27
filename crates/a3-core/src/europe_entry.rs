@@ -261,6 +261,22 @@ pub fn qualify(records: &mut Records, random: &mut Random) {
     enter(records, random, None);
 }
 
+/// The countries give their places a first time as the season's flags
+/// are taken (`FUN_00422b88(0)` in `FUN_006b2e88`, between the all-time
+/// tables and the flags): the kept countries draw their cup winners, the
+/// played ones place by the flags as they stand. The entry clears them
+/// and gives them anew ([`qualify`]), so what lasts of this pass is its
+/// draws.
+pub fn give_places(records: &mut Records, random: &mut Random) {
+    let Some(block) = records.block(ENTRANTS).map(<[u8]>::to_vec) else { return };
+    let mut e = Entrants { block, records };
+    places(&mut e, random, None);
+    let block = e.block;
+    if let Some(b) = records.block_mut(ENTRANTS) {
+        b.copy_from_slice(&block);
+    }
+}
+
 /// A new game enters its first season's European cups (`FUN_0041ac69(1)`,
 /// in the calculation's case 0): the kept countries' places from their
 /// winners, the played ones' by their clubs' honours, the lists by the

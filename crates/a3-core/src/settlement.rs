@@ -39,13 +39,17 @@
 //! first day after: with the season's end before it as the cycle runs it —
 //! the flags ([`crate::promotion::flag`]), the retirements, the agreed
 //! transfers ([`crate::deals`]) and the free agents
-//! ([`crate::free_agents`], the youths leaving the youth among them) — 183
-//! of the 212 clubs settle to the euro (86 with none of them, 109 with the
-//! flags alone, 165 without the free agents, 175 without the youths). The
-//! others pay their bonuses on a squad a man or two off the original's,
-//! or rose in a more country by the draw: both follow the random draws
-//! (the development, the free agents' leagues, the risers), which the
-//! replica makes with its own generator.
+//! ([`crate::free_agents`], the youths leaving the youth among them) — and
+//! the generator started from the state the last day keeps, all 212 clubs
+//! settle to the euro: the chain draws what the original's does, draw for
+//! draw (19,537 of them against the oracle's trace from its season end's
+//! first draw to its settlement), so the risers, the development and the
+//! free agents' clubs come out the same. The save's state stands at the
+//! season end's start: a game loaded from it plays the day's matches and
+//! club walks first (33,210 draws), which the session that kept it had
+//! behind it, so the oracle's own turn from that save parts in 31 clubs —
+//! from its dump at the season end's start (day 368) the chain meets its
+//! new season on all 212 as well.
 
 use chrono::{Datelike, NaiveDate};
 
@@ -5002,6 +5006,68 @@ mod tests {
             }
         }
         assert!(classed > 200 && reserves == 8, "{loans} loans, {classed} clubs, {reserves} reserves");
+    }
+
+    /// The season's settlement over the original's pair, the chain fed by
+    /// the original's own generator: from the state the SeasonEnd364 save
+    /// keeps (0x89dcc0, 0x89dcc4) the season end's steps run in the
+    /// cycle's order — the risers' draw, the development, the retirements,
+    /// the countries' places twice (the flags' pass and the entry's), the
+    /// free agents, the deals, the clubs' close and the placements — and
+    /// draw what the original draws, so every club of the countries played
+    /// pays its bonuses on the original's squad and reads the same newest
+    /// result as NewSeason000.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_season_end_settles_every_club_as_the_original() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let (Ok(closed), Ok(opened)) =
+            (Save::read(&keeps.join("SeasonEnd364.an3")), Save::read(&keeps.join("NewSeason000.an3")))
+        else {
+            eprintln!("no SeasonEnd364 and NewSeason000 among the saves kept");
+            return;
+        };
+        let word = |save: &Save, name: &str| {
+            i64::from(i32::from_le_bytes(save.block(name).unwrap().data[..4].try_into().unwrap()))
+        };
+        let mut random = Random::from_state(word(&closed, "0x89dcc0"), word(&closed, "0x89dcc4"));
+        let (mut ours, theirs) = (Records::from_save(closed).unwrap(), Records::from_save(opened).unwrap());
+        let data = crate::data::Data::load(&dir).unwrap();
+        let exe = a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap();
+        let tables = LeagueTables::load(&exe).unwrap();
+        let _drawn = crate::promotion::draw(&mut ours, &mut random);
+        crate::promotion::count(&mut ours);
+        crate::statistics::archive_strengths(&mut ours);
+        crate::development::develop_played(&mut ours, false, &mut random);
+        crate::rollover::retire_announced(&mut ours, &mut random);
+        crate::statistics::archive_leagues(&mut ours);
+        crate::statistics::fold_eternal(&mut ours);
+        crate::europe_entry::give_places(&mut ours, &mut random);
+        crate::promotion::flag(&mut ours, &data.rules.forecast.tickets);
+        crate::europe_entry::qualify(&mut ours, &mut random);
+        crate::rollover::count_first_seasons(&mut ours);
+        let mut agents = crate::free_agents::release(&mut ours, &mut random);
+        crate::deals::execute_with(&mut ours, &mut random, &mut agents);
+        crate::season::close_goals(&mut ours, &data.rules);
+        crate::rollover::close_played(&mut ours, &mut random);
+        crate::rollover::close_kept(&mut ours, &mut random);
+        crate::free_agents::place(&mut ours, &agents, (&data.rules.contract, &data.rules.value), &mut random);
+        settle_season(&mut ours, &tables);
+        let (mut same, mut all) = (0, 0);
+        for country in crate::opponent::played_nations(&ours) {
+            for n in 0..ours.countries.team_count(usize::from(country)).max(0) as u16 {
+                let (a, b) = (ours.team(country, n).unwrap(), theirs.team(country, n).unwrap());
+                all += 1;
+                if a.get::<i64>(PAST_RESULTS[0]) == b.get::<i64>(PAST_RESULTS[0]) {
+                    same += 1;
+                } else {
+                    eprintln!("{country}/{n}: ours {}, theirs {}", a.get::<i64>(PAST_RESULTS[0]), b.get::<i64>(PAST_RESULTS[0]));
+                }
+            }
+        }
+        assert_eq!((same, all), (212, 212), "the season's newest results");
     }
 }
 

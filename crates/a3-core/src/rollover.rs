@@ -110,6 +110,18 @@ fn kept_clubs(records: &Records) -> Vec<(u16, u16)> {
         .collect()
 }
 
+/// The players an amateur club of a country lists, `k` counted from its
+/// teams' end (`0x1a1a698[slot][k]`: the count at the record's +0x37, the
+/// ids from +0x38; `FUN_0063d949`, `FUN_006362a0`).
+fn amateur_squad(records: &Records, country: u16, k: u16) -> Vec<u16> {
+    const COUNT: usize = 0x17;
+    const IDS: usize = 0x18;
+    let slot = records.countries.slot(usize::from(country));
+    let Some(b) = records.block(&format!("0x1a1a698[{slot}][{k}]")) else { return Vec::new() };
+    let n = usize::from(b.get(COUNT).copied().unwrap_or(0));
+    (0..n).filter_map(|i| b.get(IDS + 2 * i..IDS + 2 * i + 2)).map(|w| u16::from_le_bytes([w[0], w[1]])).collect()
+}
+
 /// The squad of a club, by id.
 fn squad(records: &Records, country: u16, number: u16) -> Vec<u16> {
     records.team(country, number).map_or_else(Vec::new, |t| t.players())
@@ -210,7 +222,9 @@ pub fn close_played(records: &mut Records, random: &mut Random) {
             if first >= 0 {
                 continue;
             }
-            let clubs = std::iter::once(number).chain(u16::try_from(reserve).ok());
+            let count = records.countries.team_count(usize::from(country)).max(0) as u16;
+            let reserve = u16::try_from(reserve).ok();
+            let clubs = std::iter::once(number).chain(reserve.filter(|&r| r < count));
             for club in clubs.collect::<Vec<_>>() {
                 if let Some(team) = records.team_mut(country, club) {
                     for at in TEAM_SEASON_WORDS {
@@ -224,7 +238,17 @@ pub fn close_played(records: &mut Records, random: &mut Random) {
                     }
                 }
             }
-            if reserve < 0 {
+            // A reserve past the country's teams is one of its amateur
+            // clubs (`FUN_0063dd1c` loading it by `FUN_0063d949`): its
+            // listed players close their season, nothing else of it.
+            if let Some(k) = reserve.and_then(|r| r.checked_sub(count)) {
+                for id in amateur_squad(records, country, k) {
+                    if let Some(player) = records.player_mut(id) {
+                        close_player(player, year, random);
+                    }
+                }
+            }
+            if reserve.is_none() {
                 retire_amateurs(records, country as u8, number, random);
             }
             close_youths(records, country as u8, number);

@@ -1806,6 +1806,7 @@ impl Cycle {
                 crate::rollover::retire_announced(records, &mut season.random);
                 crate::statistics::archive_leagues(records);
                 crate::statistics::fold_eternal(records);
+                crate::europe_entry::give_places(records, &mut season.random);
                 crate::promotion::flag(records, &self.data.rules.forecast.tickets);
                 crate::europe_entry::qualify(records, &mut season.random);
                 crate::rollover::count_first_seasons(records);
