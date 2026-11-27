@@ -15,8 +15,8 @@ use a3_files::textmodus::Block;
 use super::steps::Attack;
 use super::{weights, Duel, CELLS};
 use crate::sim::{
-    book_card, book_event, book_in, book_keeper, book_shot, pitch_eleven, shift_grades, tally, Match, DUELS_LOST,
-    DUELS_WON, FOULS_MADE, LEDGER_SHOT, SHOTS, TOUCHES,
+    book_card, book_event, book_in, book_keeper, book_shot, mark_sent_off, pitch_eleven, shift_grades, tally, Match, DUELS_LOST,
+    DUELS_WON, FOULS_MADE, LEDGER_SHOT, SHOTS, STRAIGHT_RED, TOUCHES,
 };
 
 /// The conditions of a block's five men (+0x2f on, `FUN_0073fc40`):
@@ -232,7 +232,7 @@ fn card(d: &mut Duel, a: &mut Attack, id: u16) {
     for which in 0..2 {
         let eleven = pitch_eleven(a.m, which, records);
         let booked = a.m.sides[which].booked.contains(&id);
-        book_card(a.m, which, id, &eleven, i16::from(d.foul), booked);
+        book_card(a.m, which, id, &eleven, i16::from(d.foul), booked, a.clock.minute);
     }
     if a.m.sides.iter().any(|s| s.sent_off.contains(&id)) && d.carded_off.len() < LISTED {
         d.carded_off.push((id, d.foul));
@@ -255,7 +255,7 @@ fn red(d: &mut Duel, a: &mut Attack, id: u16) {
     if let Some(records) = a.records {
         for which in 0..2 {
             let eleven = pitch_eleven(a.m, which, records);
-            send_off(a.m, which, id, &eleven);
+            send_off(a.m, which, id, &eleven, a.clock.minute);
         }
     }
     if d.shown_red.len() < LISTED {
@@ -263,12 +263,13 @@ fn red(d: &mut Duel, a: &mut Attack, id: u16) {
     }
 }
 
-fn send_off(m: &mut Match, which: usize, id: u16, eleven: &[u16]) {
+fn send_off(m: &mut Match, which: usize, id: u16, eleven: &[u16], minute: i16) {
     if !eleven.iter().take(11).any(|&x| x == id) {
         return;
     }
     let side = &mut m.sides[which];
     book_in(&mut side.sent_off, id);
+    mark_sent_off(side, id, STRAIGHT_RED, minute);
     side.men = side.men.wrapping_sub(1);
     side.straight_reds += 1;
     side.morale = if side.morale < 1 { side.morale - side.morale / 20 } else { side.morale + side.morale / 20 };
@@ -351,8 +352,8 @@ mod tests {
         let mut m = Match::default();
         m.sides[1].men = 11;
         m.sides[1].morale = -40;
-        send_off(&mut m, 1, 9, &[1, 9]);
-        send_off(&mut m, 0, 9, &[1, 2]);
+        send_off(&mut m, 1, 9, &[1, 9], 10);
+        send_off(&mut m, 0, 9, &[1, 2], 10);
         assert_eq!((m.sides[1].men, m.sides[1].straight_reds, m.sides[1].morale), (10, 1, -38));
         assert_eq!(m.sides[1].sent_off[0], 9);
         assert_eq!(m.sides[0].straight_reds, 0);
