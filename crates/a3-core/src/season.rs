@@ -68,6 +68,10 @@ pub const BAR_SYMBOLS: usize = 19;
 const NATIONAL_BAR_SYMBOLS_AT: u32 = 0x8a3760;
 const NATIONAL_BAR_TIPS_AT: u32 = 0x8a3718;
 const NATIONAL_BAR_CODES_AT: u32 = 0x8a3798;
+/// The symbols the national bar switches off before a match
+/// (`FUN_00683e66`'s copy of 0x8a373c, which `FUN_0068458b` makes when
+/// its line-up opens in that turn): the options'.
+const NATIONAL_BAR_OFF_AT: u32 = 0x8a373c;
 pub const NATIONAL_BAR_SYMBOLS: usize = 9;
 /// The key a national team stands under among the season's clubs, its
 /// nation beside it: no country slot of the world.
@@ -116,6 +120,8 @@ pub struct Rules {
     pub national_bar_symbols: Vec<u16>,
     pub national_bar_tips: Vec<u32>,
     pub national_bar_codes: Vec<u32>,
+    /// Which of its symbols are off in the turn before a match.
+    pub national_bar_off: Vec<bool>,
     /// What players are worth.
     pub value: crate::value::ValueTables,
     /// What the screens call a player's things.
@@ -195,6 +201,11 @@ impl Rules {
             national_bar_symbols: exe.u16s(NATIONAL_BAR_SYMBOLS_AT, NATIONAL_BAR_SYMBOLS)?,
             national_bar_tips: exe.u32s(NATIONAL_BAR_TIPS_AT, NATIONAL_BAR_SYMBOLS)?,
             national_bar_codes: exe.u32s(NATIONAL_BAR_CODES_AT, NATIONAL_BAR_SYMBOLS)?,
+            national_bar_off: exe
+                .u32s(NATIONAL_BAR_OFF_AT, NATIONAL_BAR_SYMBOLS)?
+                .into_iter()
+                .map(|off| off != 0)
+                .collect(),
             value: crate::value::ValueTables::load(exe)?,
             first_season: crate::first_season::Tables::load(exe)?,
             words: crate::words::Words::load(exe)?,

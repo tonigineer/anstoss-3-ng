@@ -14663,4 +14663,67 @@ mod tests {
         drop(state);
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// A national coach's turn before his team's match, the job poked
+    /// into a copy of A, his team's next match moved to the week's next
+    /// day and his week turn's word set (`FUN_006ef296` posting 0xc0 for
+    /// the national side, `FUN_0065427a`): the walk stops on that day
+    /// before the matches on the national team's line-up under the
+    /// national bar, the options' symbol off (0x8a373c); the whistle ends
+    /// it without asking of the training, the day walking on.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_national_coach_gets_his_turn_before_the_match() {
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        if on_save(&game(), "A", "").is_none() {
+            return;
+        }
+        let mut match_day = 0;
+        let root = patched(&dir, "A", "nationalmatch", |records| {
+            let slot = records.human_slot(0).unwrap();
+            records.managers[slot].put(0x1f72, 14i16);
+            records.globals.put::<u8>(0xb5d172 + (slot + 1) * 8, 14);
+            records.globals.put::<u16>(0xb5d174 + (slot + 1) * 8, 200);
+            a3_core::national::set_turn_word(records, slot + 1, a3_core::national::NATIONAL_TURN_DONE);
+            let team = records.block_mut("0xa9d660[14]").unwrap();
+            team[0x88..0x8a].fill(1);
+            match_day = records.globals.get::<i16>(0xb5cbd4) + 1;
+            records.block_mut("0xa9d660[14]").unwrap()[0x230..0x232].copy_from_slice(&match_day.to_le_bytes());
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        assert_eq!(game.rules.national_bar_off, [false, false, false, false, false, false, false, true, false]);
+        let national_bar = crate::screens::control(&game.dialogs[&147], crate::screens::hub::NATIONAL_BAR_ID).unwrap();
+        let club = on_save(&game, "nationalmatch", "").unwrap();
+        assert!(club.host.view().controls[national_bar].hidden, "the club's turn comes first");
+        assert!(club.host.state().season.as_ref().unwrap().day < match_day as usize);
+        drop(club);
+        let walk = "now click bar 18\non 2 wait\non 270 ok\non 381 wait\non 477 ok\non 96 ok\non 41 ok\n\
+                    on 51 ok\non 93 press 1943\non 383 click at 460 210\non 308 choose 4095 0\non 384 press 4741\n\
+                    on 99 press 2\non 307 click at 320 240\non 310 click at 320 240\non 331 press 4303\n\
+                    on 65 click at 165 330\non 423 ok\non 422 ok\non 420 ok\non 421 ok\non 419 ok\nuntil dialog 147";
+        let runner = on_save(&game, "nationalmatch", walk).unwrap();
+        let view = runner.host.view();
+        assert!(!view.controls[national_bar].hidden, "{}", runner.log.join("\n"));
+        let bar = view.bar(national_bar).unwrap();
+        assert_eq!(bar.off, game.rules.national_bar_off);
+        let state = runner.host.state();
+        let season = state.season.as_ref().unwrap();
+        assert_eq!((season.day, season.national_turn, season.before_match), (match_day as usize, Some(14), true));
+        let records = state.records.as_ref().unwrap();
+        let team = &season.clubs[&(a3_core::season::NATIONAL_SLOT, 14)];
+        for k in team.lineup.field.iter().chain(&team.lineup.bench).flatten() {
+            assert!(a3_core::national::may_play(records, &team.status[*k], 14));
+        }
+        drop(state);
+        drop(runner);
+        let mut runner = on_save(&game, "nationalmatch", &format!("{walk}\nnow click bar 18")).unwrap();
+        runner.settle().unwrap();
+        let state = runner.host.state();
+        let season = state.season.as_ref().unwrap();
+        assert_eq!((season.national_turn, season.before_match), (None, false), "{}", runner.log.join("\n"));
+        assert!(!season.clubs.contains_key(&(a3_core::season::NATIONAL_SLOT, 14)));
+        drop(state);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -1036,6 +1036,60 @@ impl Cycle {
     /// announcement (201), the bans and the marking are not built; the
     /// line-up opens at once, as for a manager on the bar.
     fn national_week_turn(&self, manager: usize, nation: u16) -> Result<bool, Gone> {
+        let ended = self.national_turn(manager, nation, false)?;
+        self.turn_played(manager, national::NATIONAL_TURN_DONE);
+        Ok(ended)
+    }
+
+    /// A national coach's turn before his team's match
+    /// (`CMyStartDialog::FUN_0065427a`, event 0xc0, which `FUN_006ef296`
+    /// posts at 0x6efde8 while `FUN_006ef262` holds): the national club
+    /// loaded with the bans for the match and the marking laid
+    /// ([`national::match_club_state`]), its line-up under the national
+    /// bar with the options' symbol off (the table at 0x8a373c; their code
+    /// 1800 leads back to the line-up), on until the whistle, which asks
+    /// nothing of the training; then the club written back. It leaves the
+    /// turn's word as it is. The office and the text menu first, and the
+    /// line-up's check on the whistle for a manager who asked for it
+    /// (manager +0x22 bit 1, `FUN_00510b3b`, `FUN_00510c62`), are not built.
+    fn national_match_turn(&self, manager: usize, nation: u16) -> Result<bool, Gone> {
+        let before = self.season(|s| std::mem::replace(&mut s.before_match, true)).unwrap_or(false);
+        let ended = self.national_turn(manager, nation, true);
+        self.season(|s| s.before_match = before);
+        ended
+    }
+
+    /// The national coaches' turns before today's matches, by manager
+    /// (`FUN_006ef296`'s first loop, event 0xc0 for each human national
+    /// side), when the day's reports and turns are live (`FUN_006ef262`).
+    fn national_match_turns(&self) -> Result<bool, Gone> {
+        let due: Vec<(usize, u16)> = {
+            let guard = self.state();
+            let (Some(season), Some(records)) = (guard.season.as_ref(), guard.records.as_ref()) else {
+                return Ok(true);
+            };
+            if !crate::prematch::live(records, season.day) {
+                return Ok(true);
+            }
+            season
+                .managers
+                .iter()
+                .enumerate()
+                .filter_map(|(m, manager)| Some((m, manager.national_team?)))
+                .filter(|&(_, nation)| national::match_turn_due(records, nation as i16))
+                .collect()
+        };
+        for (manager, nation) in due {
+            if !self.national_match_turn(manager, nation)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The national club's turn of either kind: loaded, its line-up until
+    /// the turn ends, written back.
+    fn national_turn(&self, manager: usize, nation: u16, before_match: bool) -> Result<bool, Gone> {
         if self.state().leaving.iter().any(|&(n, _)| n == manager) {
             return Ok(true);
         }
@@ -1047,7 +1101,11 @@ impl Cycle {
                 return Ok(true);
             };
             season.current = manager;
-            let club = national::club_state(records, &self.data, nation as i16);
+            let club = if before_match {
+                national::match_club_state(records, &self.data, nation as i16)
+            } else {
+                national::club_state(records, &self.data, nation as i16)
+            };
             let loaded = club.is_some();
             if let Some(club) = club {
                 season.clubs.insert(key, club);
@@ -1077,7 +1135,6 @@ impl Cycle {
                 }
             }
         }
-        self.turn_played(manager, national::NATIONAL_TURN_DONE);
         ended
     }
 
@@ -1522,6 +1579,7 @@ impl Cycle {
                 let mut news = Vec::new();
                 let mut news_controls = Vec::new();
                 let mut fine_questions = Vec::new();
+                let mut walk = None;
                 {
                     let mut guard = self.state();
                     let state = &mut *guard;
@@ -1593,14 +1651,14 @@ impl Cycle {
                             &self.data.calendar,
                             season.day,
                         );
-                        let mut pages = if crate::prematch::live(records, season.day) {
+                        let pages = if crate::prematch::live(records, season.day) {
                             crate::prematch::pages(records, &self.data, season, &fixtures)
                         } else {
                             Vec::new()
                         };
                         // The breaks at half time likewise, one for
                         // each human side (`FUN_0064987a`).
-                        let mut breaks = crate::halftime::breaks(records, season.day, &fixtures);
+                        let breaks = crate::halftime::breaks(records, season.day, &fixtures);
                         // A camp booked before the match works on
                         // each side as the day's matches begin, home
                         // first (`FUN_006ef296`'s `FUN_0059a2ea`).
@@ -1616,6 +1674,21 @@ impl Cycle {
                                 );
                             }
                         }
+                        walk = Some((listed, pages, breaks));
+                    }
+                }
+                // The national coaches' turns before their matches come
+                // in the matches' walk, before any is played (`FUN_006ef296`
+                // posting event 0xc0).
+                if !self.national_match_turns()? {
+                    return Ok(());
+                }
+                {
+                    let mut guard = self.state();
+                    let state = &mut *guard;
+                    if let (Some(season), Some(records), Some((listed, mut pages, mut breaks))) =
+                        (state.season.as_mut(), state.records.as_mut(), walk.take())
+                    {
                         let mut played = crate::matches::play_day(records, &self.data, season, &listed);
                         news.append(&mut played.posted);
                         crate::prematch::crowds(&mut pages, &played.faced);

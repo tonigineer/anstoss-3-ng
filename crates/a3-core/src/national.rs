@@ -247,6 +247,101 @@ fn team(records: &Records, nation: i16) -> Option<crate::records::Team> {
 /// `FUN_0042c802` with 6 or 2, the bench by `FUN_0042a828`).
 pub fn club_state(records: &Records, data: &crate::data::Data, nation: i16) -> Option<crate::season::ClubState> {
     use crate::autolineup::{AUTO_FREE, AUTO_OLD, FOREIGNERS, FREE};
+    let mut club = loaded_club(records, data, nation)?;
+    if club.line_up_flags & (AUTO_FREE | AUTO_OLD) != 0 {
+        let mode = if club.line_up_flags & AUTO_OLD != 0 { FOREIGNERS } else { FREE | FOREIGNERS };
+        crate::autolineup::co_trainer(&data.rules.pitch, &mut club, mode);
+        crate::autolineup::bench(&data.rules.pitch, &mut club);
+    }
+    Some(club)
+}
+
+/// The national club as the turn before its match loads it
+/// (`CMyStartDialog::FUN_0065427a`, event 0xc0): as the loader leaves it,
+/// no co-trainer lining it up; each man's ban for the match's kind set
+/// anew (`FUN_0062f609(club, −1)`), whoever may not play for his nation
+/// off the eleven and the bench (`FUN_00696631`), and the tactics'
+/// marking laid against the opponent's eleven as its block keeps it
+/// (`FUN_006971c7`). The original lines a computer opponent up first
+/// (`FUN_0042a76e`), which the replica has no national line-up for.
+pub fn match_club_state(records: &Records, data: &crate::data::Data, nation: i16) -> Option<crate::season::ClubState> {
+    let mut club = loaded_club(records, data, nation)?;
+    let own = team(records, nation)?;
+    if NATIONAL_KINDS.contains(&own.next_kind()) {
+        for status in &mut club.status {
+            status.suspended = national_ban(records, status.nations[0], status.id);
+        }
+    }
+    for p in 0..club.players.len() {
+        let free = club.status.get(p).is_some_and(|s| may_play(records, s, nation as u8));
+        if !free {
+            club.lineup.remove(p);
+        }
+    }
+    let opponent = next_opponent(records, nation).and_then(|(land, number, _)| match number {
+        TEAM => team(records, i16::from(land)).map(|t| (t.lineup(), t.spots())),
+        _ => records.team(u16::from(land), number as u16).map(|t| (t.lineup(), t.spots())),
+    });
+    if let Some((their_ids, their_spots)) = opponent {
+        let pitch = &data.rules.pitch;
+        let eleven = |ids: [u16; 11], spots: [[i16; 2]; 11]| -> [(u16, u8, i16); 11] {
+            std::array::from_fn(|k| (ids[k], pitch.kind_under((spots[k][0], spots[k][1])), spots[k][0]))
+        };
+        let ids = club.lineup.field.map(|k| k.and_then(|k| club.status.get(k)).map_or(0, |s| s.id));
+        let ours = eleven(ids, club.lineup.spots.map(|(x, y)| [x, y]));
+        club.marking.by_tactics(own.passing(), &ours, &eleven(their_ids, their_spots));
+    }
+    Some(club)
+}
+
+/// The kinds of a national team's matches (`FUN_0062f66d`'s 12 to 15),
+/// whose bans the nation's own list keeps.
+const NATIONAL_KINDS: std::ops::RangeInclusive<u8> = 12..=15;
+
+/// The nations' ban lists (`0x1ba149e + nation × 0x64`, in the block of
+/// `0x1ba07c0` whose data starts at 0x1ba07e0): 25 entries of four bytes,
+/// a man's id and his ban (`FUN_006b871a`).
+const BAN_LISTS: usize = 0x1ba149e - 0x1ba07e0;
+const BAN_LIST: usize = 0x64;
+const BAN_ENTRY: usize = 4;
+const BAN_ENTRIES: usize = 25;
+
+/// A man's ban for his nation's matches (`FUN_006b871a` on the list of
+/// his first nation, the player's +0x24): his entry's byte, none when the
+/// list does not name him.
+pub fn national_ban(records: &Records, nation: u8, id: u16) -> u8 {
+    let Some(block) = records.block(&format!("{DATE_ENTRIES:#x}")) else { return 0 };
+    let list = BAN_LISTS + usize::from(nation) * BAN_LIST;
+    (0..BAN_ENTRIES)
+        .filter_map(|k| block.get(list + k * BAN_ENTRY..list + k * BAN_ENTRY + 3))
+        .find(|e| u16::from_le_bytes([e[0], e[1]]) == id)
+        .map_or(0, |e| e[2])
+}
+
+/// A record's byte beside the away kind (L+0x66, R+0x26b) that marks a
+/// man away from his national team (L+0x67).
+const NATIONAL_AWAY_KIND: usize = 0x26c;
+const MARKED_AWAY: u8 = 0x10;
+
+/// Whether a man may play for the national team of `nation`
+/// (`FUN_0069692b` with club +0x103 at 200): of that nation (his +0x24
+/// the club's +0x104), not banned, not hurt for a week, not away from
+/// the national team (L+0x6c, the record's +0x1e8) nor marked so (L+0x67),
+/// no long absence; a club's contract does not count.
+pub fn may_play(records: &Records, status: &crate::season::Status, nation: u8) -> bool {
+    let Some(record) = records.player(status.id) else { return false };
+    let away = load::days_to(&records.globals, record.national_to());
+    status.nations[0] == nation
+        && status.suspended == 0
+        && (status.injured < FIT_DAYS || status.injected)
+        && away == 0
+        && record.get::<u8>(NATIONAL_AWAY_KIND) & MARKED_AWAY == 0
+        && status.long == 0
+}
+
+/// The national club as both turns load it, before the week turn's
+/// co-trainer.
+fn loaded_club(records: &Records, data: &crate::data::Data, nation: i16) -> Option<crate::season::ClubState> {
     let mut team = team(records, nation)?;
     // No human club's extra data behind a national team.
     team.set_human(0);
@@ -270,12 +365,20 @@ pub fn club_state(records: &Records, data: &crate::data::Data, nation: i16) -> O
             club.line_up_flags = u16::from_le_bytes([flags[0], flags[1]]);
         }
     }
-    if club.line_up_flags & (AUTO_FREE | AUTO_OLD) != 0 {
-        let mode = if club.line_up_flags & AUTO_OLD != 0 { FOREIGNERS } else { FREE | FOREIGNERS };
-        crate::autolineup::co_trainer(&data.rules.pitch, &mut club, mode);
-        crate::autolineup::bench(&data.rules.pitch, &mut club);
-    }
     Some(club)
+}
+
+/// Whether the coach of `nation` gets his turn before its match today
+/// (`FUN_006ef296` 0x6efde8 posting event 0xc0 for a national side whose
+/// club +0x8a names a human, under `FUN_006ef262`): a human coaches the
+/// team, its next match is today and against someone. The replica's day
+/// list holds no national matches, so the team's next day stands for it.
+pub fn match_turn_due(records: &Records, nation: i16) -> bool {
+    let Some(block) = team_block(records, nation) else { return false };
+    let next = i16::from_le_bytes([block[NEXT_DAY], block[NEXT_DAY + 1]]);
+    coach_number(records, nation) != 0
+        && next == records.globals.get::<i16>(0xb5cbd4)
+        && next_opponent(records, nation).is_some()
 }
 
 /// The number a national team goes by beside its nation.
@@ -308,6 +411,7 @@ pub fn store_line_up(records: &mut Records, data: &crate::data::Data, nation: i1
         .strengths
         .unwrap_or_else(|| data.rules.pitch.parts(&club.lineup, &club.players, &club.fitness));
     team.set_strengths(parts.map(|p| p as i16));
+    club.marking.write(&mut team);
     if let Some(block) = records.block_mut(&format!("{NATIONAL_TEAMS:#x}[{nation}]")) {
         let n = block.len().min(team.bytes().len());
         block[..n].copy_from_slice(&team.bytes()[..n]);

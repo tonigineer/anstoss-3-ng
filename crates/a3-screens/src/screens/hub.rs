@@ -464,8 +464,8 @@ fn add_national_bar(dialog: &mut Dialog, rules: &Rules) {
 /// One of the two bars of the line-up as it opens: the club's, or in a
 /// national turn the national team's — the line-up's symbol pressed (the
 /// one whose code over a hundred, less one, is the club bar's line-up),
-/// none off in the week (the table at 0x8a373c only before a match), its
-/// tips.
+/// none off in the week, the options' before a match (the table at
+/// 0x8a373c), its tips.
 fn open_national_turn_bar(cx: &Cx, view: &mut View, national: bool) {
     let (Some(club), Some(own)) = (control(cx.dialog, BAR_ID), control(cx.dialog, NATIONAL_BAR_ID)) else { return };
     view.controls[club].hidden = national;
@@ -481,16 +481,23 @@ fn open_national_turn_bar(cx: &Cx, view: &mut View, national: bool) {
         .iter()
         .position(|&code| code / 100 == LINEUP_SYMBOL as u32 + 1)
         .unwrap_or(0);
-    state.off = vec![false; rules.national_bar_codes.len()];
+    let before_match = cx.state.season.as_ref().is_some_and(|s| s.before_match);
+    state.off = match before_match {
+        true => rules.national_bar_off.clone(),
+        false => vec![false; rules.national_bar_codes.len()],
+    };
     state.tips = rules.national_bar_tips.iter().map(|&t| cx.game.text(t as u16).to_owned()).collect();
 }
 
 /// A symbol of the national bar clicked: the whistle (code 1900, past
-/// every case of `FUN_00653bab`) ends the turn as the club's does; the
-/// line-up's own stays; the others' screens are not built for the
+/// every case of `FUN_00653bab`) ends the turn as the club's does — the
+/// turn before a match (`FUN_0065427a`) asks nothing of the training —;
+/// the line-up's own stays; the others' screens are not built for the
 /// national team yet.
 fn national_bar_click(cx: &Cx, item: usize) -> Outcome {
+    let before_match = cx.state.season.as_ref().is_some_and(|s| s.before_match);
     match cx.game.rules.national_bar_codes.get(item) {
+        Some(&NATIONAL_WHISTLE) if before_match => Outcome::Close(Reply::Ok),
         Some(&NATIONAL_WHISTLE) => whistle(cx),
         Some(&code) => {
             info!("national bar code {code}: not built yet");
