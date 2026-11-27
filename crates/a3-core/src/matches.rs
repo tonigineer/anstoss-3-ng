@@ -55,7 +55,7 @@ const GOAL_UNITS: i32 = 200;
 pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Season, listed: &[Listed]) -> MatchDay {
     let (world, calendar, individual) = (&data.world, &data.calendar, &data.rules.individual);
     let day = season.day;
-    let (day_row, spans, posted) = walk_day(records, data, day, season.date(), listed, &mut season.random);
+    let (day_row, spans, mut posted) = walk_day(records, data, day, season.date(), listed, &mut season.random);
     let mut played = Vec::new();
     let mut faced = Vec::new();
     let mut controls = Vec::new();
@@ -92,8 +92,9 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     // (`FUN_0062a325`'s 0x10000000, [`crate::promotion::play_day`]).
     crate::promotion::play_day(records, calendar, day, &mut season.random);
     // The European cups' games of a European day on the first row
-    // (`FUN_0062a325`'s 0x50000000, [`crate::europe_day::play_day`]).
-    crate::europe_day::play_day(records, data, day, &mut season.random);
+    // (`FUN_0062a325`'s 0x50000000, [`crate::europe_day::play_day`]),
+    // walked and played in their own row.
+    posted.extend(crate::europe_day::play_day(records, data, day, season.date(), &mut season.random));
     crate::training_day::refresh_individual(records, &mut season.clubs, world);
     let reported = faced.iter().map(|f| f.club).collect();
     MatchDay { leagues: played, reported, faced, controls, cups, posted }

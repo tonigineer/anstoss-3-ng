@@ -530,18 +530,7 @@ pub(crate) fn league_crowd(
     t: &PresaleTables,
 ) -> Option<(i32, i32)> {
     let (h, a) = (Side::of(records, home.0, home.1)?, Side::of(records, away.0, away.1)?);
-    let sale = records.block(SALES_AT).and_then(|block| {
-        (0..SALES).find_map(|k| {
-            let r = block.get(k * SALE..(k + 1) * SALE)?;
-            let (first, second, day) = ((r[0], word(r, 2)), (r[4], word(r, 6)), word(r, SALE_DAY));
-            let found = if word(r, SALE_OPEN) == 0 {
-                first == home && second == away && day == today
-            } else {
-                day == today && ((first == home && second == away) || (first == away && second == home))
-            };
-            if found { read(block, k) } else { None }
-        })
-    });
+    let sale = sale_today(records, home, away, today);
     let (prices, sold) = match &sale {
         Some(sale) => (sale.prices, sale.sold),
         None => {
@@ -570,6 +559,63 @@ pub(crate) fn league_crowd(
         }
     }
     Some((fans, guests))
+}
+
+/// The record the pair sells on today (`FUN_0077c9c2`/`FUN_0077bd10`):
+/// an unopened one in its order, an open one either way round.
+fn sale_today(records: &Records, home: (u8, i16), away: (u8, i16), today: i16) -> Option<Sale> {
+    records.block(SALES_AT).and_then(|block| {
+        (0..SALES).find_map(|k| {
+            let r = block.get(k * SALE..(k + 1) * SALE)?;
+            let (first, second, day) = ((r[0], word(r, 2)), (r[4], word(r, 6)), word(r, SALE_DAY));
+            let found = if word(r, SALE_OPEN) == 0 {
+                first == home && second == away && day == today
+            } else {
+                day == today && ((first == home && second == away) || (first == away && second == home))
+            };
+            if found { read(block, k) } else { None }
+        })
+    })
+}
+
+/// The price of every place at a European final (`DAT_00a3b418`).
+const FINAL_PRICE: i16 = 20;
+
+/// The crowd of a European tie on its day (`FUN_0078b26c`'s last branch,
+/// the kinds outside the leagues', the cups' and the friendlies'): the
+/// record the pair sells on today ([`sale_today`]), else one of the
+/// match's own, its round the listing's stage (+0x26) and its ground the
+/// match's (+0x28), priced at the home club's international column
+/// (club +0x4a0 …, `FUN_0077bf84` on that record alone); a final's
+/// record, found or not, at twenty a place. The demand is the
+/// international tie's ([`international_halves`], `FUN_0078f369`), its
+/// halves as they come: the home fans, the visitors; and the prices the
+/// ground takes them at.
+pub(crate) fn european_crowd(
+    records: &Records,
+    home: (u8, i16),
+    away: (u8, i16),
+    ground: (u8, i16),
+    stage: i16,
+    today: i16,
+    t: &PresaleTables,
+) -> Option<((i32, i32), [i16; 4])> {
+    let (h, a) = (Side::of(records, home.0, home.1)?, Side::of(records, away.0, away.1)?);
+    let mut sale = sale_today(records, home, away, today).unwrap_or(Sale {
+        at: 0,
+        home,
+        away,
+        issuer: ground,
+        day: 0,
+        kind: 0,
+        extra: stage,
+        sold: 0,
+        prices: h.international_prices(),
+    });
+    if stage == FINAL {
+        sale.prices = [FINAL_PRICE; 4];
+    }
+    Some((international_halves(records, &h, &a, &sale, sale.issuer, t), sale.prices))
 }
 
 /// A side's demand at the ground: the home row when the side's club
@@ -667,16 +713,14 @@ fn cup_demand(home: &Side, away: &Side, sale: &Sale, issuer: (u8, i16), t: &Pres
 
 /// How the distance to the ground carries a side's fans
 /// (`FUN_0078f76b` by `FUN_0067792f`): as between clubs, from the
-/// coordinates of a played country's clubs, nought elsewhere.
+/// coordinates of a played country's clubs, both ends of a country not
+/// played at the map's origin ([`crate::europe_day::distance`]) — a club
+/// of one at its own ground stands at nought.
 fn distance_to(records: &Records, side: &Side, ground: (u8, i16)) -> f32 {
     if side.country != ground.0 {
         return 0.125;
     }
-    let at = Side::of(records, ground.0, ground.1)
-        .filter(|g| records.globals.played(i16::from(g.country)))
-        .map_or((0, 0), |g| g.at());
-    let (x1, y1) = side.at();
-    let d = ftol(f64::from((x1 - at.0) * (x1 - at.0) + (y1 - at.1) * (y1 - at.1)).sqrt() * 1.0);
+    let d = crate::europe_day::distance(records, (side.country, i16::from(side.number)), ground);
     match d {
         ..3 => 3.0,
         3..10 => 2.5,

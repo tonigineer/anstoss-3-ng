@@ -372,7 +372,7 @@ mod tests {
             if code(d) & KIND != EUROPEAN {
                 continue;
             }
-            crate::europe_day::play_day(&mut r, &data, d, &mut random);
+            crate::europe_day::play_on(&mut r, &data, d, &mut random);
             let id_ = code(d) & 0x3f;
             if code(d) & KIND_RETURN == EUROPEAN_RETURN && UEFA_DAYS.contains(&id_) && id_ != 3 && id_ != 7 {
                 // The round's winners, all of them, make the next round.
@@ -482,7 +482,7 @@ mod tests {
         let (cl, uefa) = (r.block(CHAMPIONS).unwrap().to_vec(), r.block(UEFA_CUP).unwrap().to_vec());
         let mut random = Random::new(5);
         for d in intertoto_days(&data) {
-            crate::europe_day::play_day(&mut r, &data, d, &mut random);
+            crate::europe_day::play_on(&mut r, &data, d, &mut random);
         }
         let e = r.block(ENTRANTS).unwrap();
         for k in 0..30 {
@@ -510,7 +510,7 @@ mod tests {
         let mut first = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
         let e = first.block(ENTRANTS).unwrap().to_vec();
         for d in intertoto_days(&data) {
-            crate::europe_day::play_day(&mut first, &data, d, &mut random);
+            crate::europe_day::play_on(&mut first, &data, d, &mut random);
         }
         assert_eq!(first.block(ENTRANTS).unwrap(), &e[..]);
     }

@@ -84,6 +84,7 @@ fn word(sub: &Sub, at: usize) -> i32 {
 struct Ground<'a> {
     sub: &'a Sub,
     m: [[i32; 4]; 8],
+    prices: [i16; 4],
 }
 
 impl Ground<'_> {
@@ -175,7 +176,7 @@ impl Ground<'_> {
         for (s, row) in rows.iter().enumerate() {
             for (c, &n) in row.iter().enumerate() {
                 let roof = if self.roofed(s) && c < 3 { 4.0 } else { 3.0 };
-                let x = f64::from(n) * 1.0 * f64::from(GATE_PRICES[c]) / 3.0 * f64::from(roof as f32);
+                let x = f64::from(n) * 1.0 * f64::from(self.prices[c]) / 3.0 * f64::from(roof as f32);
                 acc = (x + f64::from(acc)) as f32;
             }
         }
@@ -191,7 +192,14 @@ fn seat_column(s: usize) -> usize {
 /// The ground takes the home fans `h` and the visitors `a` (`FUN_0078d3e0`
 /// with no season tickets and no free tickets, the day's mark plain).
 pub(crate) fn fill(sub: &Sub, h: i32, a: i32) -> Gate {
-    let mut g = Ground { sub, m: [[0; 4]; 8] };
+    fill_at(sub, h, a, GATE_PRICES, CLASS, DEDUCTION)
+}
+
+/// The same at the game's own prices (the reckoning's +0x20 … +0x26:
+/// standing, side seats, main seats, boxes), the class its shares weigh
+/// (+0x2c) and the percent kept off what pays (+0x2a).
+pub(crate) fn fill_at(sub: &Sub, h: i32, a: i32, prices: [i16; 4], class: i32, deduction: f64) -> Gate {
+    let mut g = Ground { sub, m: [[0; 4]; 8], prices };
     let home_stand = usize::from(sub.0[HOME_STAND]).min(3);
     let mut away_stand = usize::from(sub.0[AWAY_STAND]).min(3);
     if home_stand == away_stand {
@@ -205,10 +213,10 @@ pub(crate) fn fill(sub: &Sub, h: i32, a: i32) -> Gate {
         (f64::from(h.wrapping_mul(100)) / f64::from(h + a)) as f32
     };
     // The four shares' weights by the gate's prices.
-    let c = f64::from(2 * CLASS);
+    let c = f64::from(2 * class);
     let (wv, wm, ws) = ((c + 3.0) as f32, (c + 30.0) as f32, (c + 10.0) as f32);
     let wt = (((100.0 - f64::from(wv)) - f64::from(ws)) - f64::from(wm)) as f32;
-    let w = |price: usize, base: f32| (f64::from(weight(GATE_PRICES[price], REFERENCES[price])) * f64::from(base)) as f32;
+    let w = |price: usize, base: f32| (f64::from(weight(prices[price], REFERENCES[price])) * f64::from(base)) as f32;
     let (wv, wm, ws, wt) = (w(3, wv), w(2, wm), w(1, ws), w(0, wt));
     // The visitors first, into their own stand, then on.
     let cap = i32::from_le_bytes(sub.0[AWAY_CAP..AWAY_CAP + 4].try_into().unwrap_or_default());
@@ -284,12 +292,29 @@ pub(crate) fn fill(sub: &Sub, h: i32, a: i32) -> Gate {
     let stands: [i32; 4] = std::array::from_fn(|s| g.m[s].iter().sum());
     Gate {
         crowd: stands.iter().sum(),
-        gate: (f64::from(paying) * (100.0 - DEDUCTION) / 100.0) as i32,
+        gate: (f64::from(paying) * (100.0 - deduction) / 100.0) as i32,
         gross,
         home,
         away,
         stands,
     }
+}
+
+/// A European tie's share weights' class (club +0x11e0, team +0x875) and
+/// the percent its gate keeps off what pays (`FUN_0078b26c`'s `local_15a`).
+const EUROPEAN_CLASS: usize = 0x875;
+const EUROPEAN_DEDUCTION: f64 = 5.0;
+
+/// A European tie's gate, the match's +0x38 (`FUN_0078b26c`'s last branch
+/// → `FUN_0078d3e0`): the ground's first stadium takes the home fans and
+/// the visitors at the record's prices, its shares weighed by the home
+/// club's class, five percent off what pays. Nothing is drawn.
+pub(crate) fn european_gate(records: &Records, home: (u8, i16), ground: (u8, i16), [h, a]: [i32; 2], prices: [i16; 4]) -> i32 {
+    let team = |c: (u8, i16)| u16::try_from(c.1).ok().and_then(|n| records.team(c.0.into(), n));
+    let class = team(home).map_or(0, |t| i32::from(t.get::<u8>(EUROPEAN_CLASS)));
+    let Ok(number) = u16::try_from(ground.1) else { return 0 };
+    let Some(subs) = crate::stadium::subs(records, ground.0, number) else { return 0 };
+    fill_at(&subs[0], h, a, prices, class, EUROPEAN_DEDUCTION).gate
 }
 
 /// A club's class for the demand's cut (`FUN_006755b8` with
@@ -398,14 +423,13 @@ fn asked(
 /// +0x28 against club +0x104/+0x103) it wears by a throw under its
 /// chance (`DAT_008ad2c8` by club +0x301), on another always; the
 /// stadium as the game found it goes back to the sub-record the ground
-/// club names (`FUN_0063865c`).
+/// club names (`FUN_0063865c`). The throw stands whether or not the save
+/// keeps the ground's stadium, which a club of a country not played (a
+/// European visitor's) lacks.
 pub(crate) fn wear(records: &mut Records, home: (u8, i16), ground: (u8, i16), random: &mut Random) {
     fn team(records: &Records, c: (u8, i16)) -> Option<&crate::records::Team> {
         u16::try_from(c.1).ok().and_then(|n| records.team(c.0.into(), n))
     }
-    let Ok(number) = u16::try_from(ground.1) else { return };
-    let Some(mut subs) = crate::stadium::subs(records, ground.0, number) else { return };
-    let mut sub = subs[0].clone();
     let worn = if ground == home {
         let index = team(records, home).map_or(0, |t| t.get::<u8>(WEAR_INDEX + crate::finances::CLUB_TO_TEAM));
         let chance = WEAR_CHANCES.get(usize::from(index)).copied().unwrap_or(i32::MAX);
@@ -413,6 +437,9 @@ pub(crate) fn wear(records: &mut Records, home: (u8, i16), ground: (u8, i16), ra
     } else {
         true
     };
+    let Ok(number) = u16::try_from(ground.1) else { return };
+    let Some(mut subs) = crate::stadium::subs(records, ground.0, number) else { return };
+    let mut sub = subs[0].clone();
     if worn {
         sub.0[WEAR] = sub.0[WEAR].wrapping_add(1);
     }

@@ -566,6 +566,15 @@ pub struct Match {
     /// (`FUN_0078b26c`'s locals, before the stadium takes them): the home
     /// fans and the visitors.
     pub fans: [i32; 2],
+    /// +0x26: the stage a European tie's listing lays (`FUN_00420e8d`'s
+    /// fourth argument): 0 the qualifiers, 1 and 2 the Champions League's
+    /// group stages, the UEFA cup's rounds by its table, 5 and 6 the
+    /// quarter- and semi-finals, 7 a final. Its crowd reads it.
+    pub stage: i16,
+    /// +0x38: the gate the walk's crowd books for a European tie
+    /// (`FUN_0078d3e0`), which the matchday's end adds to the home club's
+    /// European gates (`FUN_00421d45`).
+    pub gate: i32,
     /// +0x24: a game of the day's own list — a friendly (`FUN_00625310`
     /// lays 1) or a tournament's (`FUN_00625974` lays 2). The plain pass then wears its men by
     /// the friendly rows ([`FRIENDLY_WEAR_ROWS`]), no graded pass follows
@@ -891,15 +900,36 @@ fn marked_referee(m: &mut Match, records: &mut Records, random: &mut Random) {
 /// whose top bits are nought), [`crate::presale::league_crowd`] on the
 /// day, the pitch it wears (the tail's throw at 0x78c97a, the league
 /// ground being the home club's own: [`crate::crowd::wear`]) and the
-/// lean it leaves at +0x446 ([`crowd_lean`]). The cups' and the
+/// lean it leaves at +0x446 ([`crowd_lean`]). A European tie's or an
+/// Intertoto game's (the branch for the kinds the others leave,
+/// 0x50000000 and 0x20000000 among them) takes the international tie's
+/// demand ([`crate::presale::european_crowd`]) and books its gate at
+/// +0x38 ([`crate::crowd::european_gate`]); its pitch wears at the
+/// match's ground (+0x28), its lean as the league's. The cups' and the
 /// friendlies' branches wait with their rows.
 pub fn crowd_row(row: &mut [Match], records: &mut Records, data: &crate::data::Data, random: &mut Random) {
     let today = records.globals.day() as i16;
     for m in row.iter_mut() {
-        if m.kind & 0x7f00_0000 != 0 || national_side(m.ids[1]) || national_side(m.ids[3]) {
+        if national_side(m.ids[1]) || national_side(m.ids[3]) {
             continue;
         }
         let side = |which: usize| (m.ids[which * 2] as u8, m.ids[which * 2 + 1] as i16);
+        let kind = m.kind & 0x7f00_0000;
+        if kind == EUROPEAN_KIND || kind == INTERTOTO_KIND {
+            let ground = (m.home_nation, m.home_id as i16);
+            if let Some(((home, away), prices)) =
+                crate::presale::european_crowd(records, side(0), side(1), ground, m.stage, today, &data.presale)
+            {
+                m.fans = [home, away];
+                m.gate = crate::crowd::european_gate(records, side(0), ground, m.fans, prices);
+                m.form = crowd_lean(home, away);
+            }
+            crate::crowd::wear(records, side(0), ground, random);
+            continue;
+        }
+        if kind != 0 {
+            continue;
+        }
         let matchday = (m.kind & 0x3f) as i32 + 1;
         if let Some((home, away)) =
             crate::presale::league_crowd(records, side(0), side(1), matchday, today, &data.presale)
@@ -910,6 +940,10 @@ pub fn crowd_row(row: &mut [Match], records: &mut Records, data: &crate::data::D
         crate::crowd::wear(records, side(0), side(0), random);
     }
 }
+
+/// The kinds of a European tie and of an Intertoto game (+0x20's top bits).
+const EUROPEAN_KIND: u32 = 0x5000_0000;
+const INTERTOTO_KIND: u32 = 0x2000_0000;
 
 /// The crowd's lean (`FUN_0078b26c`'s tail): the more fans' side against
 /// the fewer, twice the more over the fewer under a root, times twice the
@@ -1510,10 +1544,11 @@ const FLOWN_IN: i16 = 95;
 /// over `FUN_006a421a`'s list), which waits with the manager objects;
 /// the home club's gate (`FUN_00678021`), the human manager's man at
 /// +0x74/+0x268 (`FUN_0069c1a2`), the weighted lists' counts at
-/// +0x462/+0x463 (`FUN_00767686`), `FUN_006fb1d1` and the bonus at
-/// +0x244/+0x438 — club +0xb0, a word the team record does not keep —
-/// draw nothing and wait. What the marked matches tell the human clubs
-/// comes back.
+/// +0x462/+0x463 (`FUN_00767686`), `FUN_006fb1d1` and a league match's
+/// bonus at +0x244/+0x438 — club +0xb0, a word the team record does not
+/// keep — draw nothing and wait; a European tie's bonus and the sides'
+/// spirit by it stand ([`european_bonus`]). What the marked matches tell
+/// the human clubs comes back.
 pub fn ready_row(
     row: &mut [Match],
     records: &mut Records,
@@ -1548,6 +1583,11 @@ pub fn ready_row(
                 *s = (i32::from(*s) * i32::from(FLOWN_IN) / 100) as i16;
             }
         }
+        if m.kind & 0x7f00_0000 == EUROPEAN_KIND {
+            for which in 0..2 {
+                european_bonus(m, which, records);
+            }
+        }
         if m.doping {
             for which in 0..2 {
                 let men = crate::doping_control::pick(records, m.ids[which * 2], m.ids[which * 2 + 1], random);
@@ -1565,6 +1605,60 @@ pub fn ready_row(
         m.flags &= !MINUTE_UP;
     }
     posted
+}
+
+/// A club's European cup bonus a man and game (club +0x4cc) and the
+/// money unit its expectation is reckoned in (`DAT_00a3b420`).
+const CUP_BONUS: usize = 0x4cc + crate::finances::CLUB_TO_TEAM;
+const MONEY_UNIT: i32 = 10;
+
+/// A European tie's bonus and the side's spirit by it (`FUN_006faead`,
+/// the walk's sixth loop for the kind 0x50000000): what the squad
+/// expects, its men's appearance bonus (record +0x152) summed, times
+/// ten and three more for each stage past the first (+0x26), in tens,
+/// a man's share; a computer club (no human at +0x8a/+0x8b) offers just
+/// that as its cup bonus (club +0x4cc). The side plays for the club's
+/// special bonus (+0xb0, a human's) and the cup bonus (+0x244/+0x438),
+/// and its mental byte (+0x7a/+0x26e) stands by how that meets the
+/// expectation: twice it or more 1, at least it 2, under a half 3,
+/// under a fifth 4, else nought. A squad of none plays for nothing, at
+/// 3.
+fn european_bonus(m: &mut Match, which: usize, records: &mut Records) {
+    let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
+    let Some(team) = records.team(country, number) else { return };
+    let squad = team.players();
+    if squad.is_empty() {
+        m.bonus[which] = 0;
+        m.sides[which].mental = 3;
+        return;
+    }
+    let sum = squad.iter().filter_map(|&id| records.player(id)).fold(0i32, |a, p| a.wrapping_add(i32::from(p.appearance_bonus())));
+    let stage = (i32::from(m.stage) - 1) * 3 + 10;
+    let expected = (sum.wrapping_mul(stage).wrapping_mul(MONEY_UNIT) / squad.len() as i32).max(0);
+    let computer = team.humans() == [0, 0];
+    let special = usize::from(team.human()).checked_sub(1).and_then(|x| records.extras.get(x)).map_or(0, |x| x.special_bonus());
+    let Some(team) = records.team_mut(country, number) else { return };
+    if computer {
+        team.put::<i32>(CUP_BONUS, expected);
+    }
+    let bonus = special.wrapping_add(team.get::<i32>(CUP_BONUS));
+    m.bonus[which] = bonus;
+    let side = &mut m.sides[which];
+    side.mental = 0;
+    if expected > 0 {
+        let ratio = (f64::from(bonus) / f64::from(expected)) as f32;
+        side.mental = if ratio >= 2.0 {
+            1
+        } else if ratio >= 1.0 {
+            2
+        } else if f64::from(ratio) < 0.2 {
+            4
+        } else if f64::from(ratio) < 0.5 {
+            3
+        } else {
+            0
+        };
+    }
 }
 
 /// The perimeter boards a match record keeps (+0x478), two rows of
@@ -5825,8 +5919,28 @@ fn sat_out(p: &mut Player) {
 /// the match's short at +0x24 stands nought — [`play_matches`] passes a
 /// game of the day's own list by (`Match::exhibition`); as with the
 /// wear, the replica stands national ties off the books through the
-/// tie's `nat_bits`. Nothing here draws a number.
+/// tie's `nat_bits`. Outside the gate the scorer takes his mark alone
+/// and, in a European tie (`FUN_00704e51`), his season's and career's
+/// European goals (+0x23e, +0x240); the cup's and the national sides'
+/// counters (`FUN_00704d10`, `FUN_00704a1c`) wait with their walks.
+/// Nothing here draws a number.
 pub fn post_match_books(m: &Match, records: &mut Records) {
+    let kind = m.kind & 0x7f00_0000;
+    if kind >= 0x3f && kind != 0x1000_0000 {
+        for side in &m.sides {
+            for &(id, _) in side.goal_book.iter().take_while(|&&(id, _)| id != 0) {
+                let Some(p) = records.player_mut(id) else { continue };
+                p.set_scorer_marks(p.scorer_marks().wrapping_add(1));
+                if kind == EUROPEAN_KIND {
+                    let mut goals = p.goals();
+                    goals[2] = goals[2].wrapping_add(1);
+                    p.set_goals(goals);
+                    p.set_career_europe_goals(p.career_europe_goals().wrapping_add(1));
+                }
+            }
+        }
+        return;
+    }
     for which in 0..2 {
         // the club's season pair counts the side's attempts and its
         // scored kinds; the club lift stands at the shot and at the

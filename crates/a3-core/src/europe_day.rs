@@ -57,10 +57,10 @@ use crate::data::Data;
 use crate::mood::MoodTables;
 use crate::europe_entry::{CHAMPIONS, ENTRANTS, INTERTOTO_TIES, UEFA_CUP, UEFA_TIES};
 use crate::finances::CLUB_TO_TEAM;
-use crate::matches::{EVEN, score_tie};
 use crate::opponent::PAIRING;
 use crate::random::Random;
 use crate::records::Records;
+use crate::sim;
 
 /// The first row's European day (`& 0x7f000000`).
 const EUROPEAN: u32 = 0x5000_0000;
@@ -95,14 +95,35 @@ const FIRST_PLAYED: u8 = 0x20;
 const SECOND_PLAYED: u8 = 0x30;
 const OVERTIME: u8 = 0xc0;
 
+/// The listing's own bits of a game's kind (`FUN_00420e8d`'s first
+/// argument less the run's first pairing): the Champions League's, the
+/// UEFA cup's, the Intertoto's.
+const CL_LISTED: u32 = 0x5000_0400;
+const UEFA_LISTED: u32 = 0x5000_0100;
+/// The stages a listing lays at the match's +0x26.
+const GROUPS_1: i16 = 1;
+const GROUPS_2: i16 = 2;
+const QUARTER_FINALS_STAGE: i16 = 5;
+const SEMI_FINALS_STAGE: i16 = 6;
+const FINAL_STAGE: i16 = 7;
+/// The match's +0x1d bits that settle a game whatever its goals
+/// (`FUN_004228a9`): 4 the home side loses it, 2 the visitor.
+const HOME_LOSES: u8 = 4;
+const AWAY_LOSES: u8 = 2;
+
 /// A run of pairings the day lists: the object's block, where its
-/// pairings start in it, the first and how many, and the list's code.
+/// pairings start in it, the first and how many, and the list's code;
+/// what the listing (`FUN_00420e8d`) ors into each game's kind, the
+/// object's bits it adds the pairing's number to, and the stage it lays.
 struct Run {
     block: &'static str,
     base: usize,
     first: usize,
     count: usize,
     code: u32,
+    or: u32,
+    listed: u32,
+    stage: i16,
 }
 
 /// The day's runs (`FUN_00420b94`): the Champions League's first, then
@@ -116,7 +137,16 @@ fn runs(records: &Records, code: u32) -> Vec<Run> {
         if records.globals.seasons() > 1 && leg < INTERTOTO_LEGS {
             let (first, count) = INTERTOTO_ROUNDS[leg as usize / 2];
             let turned = if leg & 1 == 1 { SECOND_LEG | DECIDES } else { 0 };
-            runs.push(Run { block: ENTRANTS, base: INTERTOTO_TIES, first, count, code: INTERTOTO | turned | first as u32 });
+            runs.push(Run {
+                block: ENTRANTS,
+                base: INTERTOTO_TIES,
+                first,
+                count,
+                code: INTERTOTO | turned | first as u32,
+                or: turned,
+                listed: INTERTOTO,
+                stage: 0,
+            });
         }
         return runs;
     }
@@ -131,15 +161,25 @@ fn runs(records: &Records, code: u32) -> Vec<Run> {
                 .and_then(|w| usize::try_from(i32::from_le_bytes(w.try_into().ok()?)).ok())
                 .unwrap_or(0)
         };
-        let cl = |first: usize, count: usize, code: u32| Run { block: CHAMPIONS, base: 0, first, count, code };
+        let cl = |first: usize, count: usize, code: u32, stage: i16| Run {
+            block: CHAMPIONS,
+            base: 0,
+            first,
+            count,
+            code,
+            or: code,
+            listed: CL_LISTED,
+            stage,
+        };
+        // `FUN_0041deb5`, `FUN_0041def1`, `FUN_0041e051`
         let run = match id {
-            0 | 1 => Some(cl(0, end(0), day)),
-            CL_FINAL_ID => Some(cl(end(4), 1, CL_FINAL)),
+            0 | 1 => Some(cl(0, end(0), day, 0)),
+            CL_FINAL_ID => Some(cl(end(4), 1, CL_FINAL, FINAL_STAGE)),
             _ => match id - 2 {
-                p @ 0..6 => Some(cl(end(0) + p as usize * 16, 16, CL_GROUPS)),
-                p @ 6..12 => Some(cl(end(1) + (p as usize - 6) * 8, 8, CL_GROUPS)),
-                12 | 13 => Some(cl(end(2), 4, day)),
-                14 | 15 => Some(cl(end(3), 2, day)),
+                p @ 0..6 => Some(cl(end(0) + p as usize * 16, 16, CL_GROUPS, GROUPS_1)),
+                p @ 6..12 => Some(cl(end(1) + (p as usize - 6) * 8, 8, CL_GROUPS, GROUPS_2)),
+                12 | 13 => Some(cl(end(2), 4, day, QUARTER_FINALS_STAGE)),
+                14 | 15 => Some(cl(end(3), 2, day, SEMI_FINALS_STAGE)),
                 _ => None,
             },
         };
@@ -151,17 +191,27 @@ fn runs(records: &Records, code: u32) -> Vec<Run> {
                 .and_then(|w| usize::try_from(i32::from_le_bytes(w.try_into().ok()?)).ok())
                 .unwrap_or(0)
         };
-        let uefa = |first: usize, count: usize, code: u32| Run { block: UEFA_CUP, base: UEFA_TIES, first, count, code };
+        let uefa = |first: usize, count: usize, code: u32, stage: i16| Run {
+            block: UEFA_CUP,
+            base: UEFA_TIES,
+            first,
+            count,
+            code,
+            or: code,
+            listed: UEFA_LISTED,
+            stage,
+        };
+        // `FUN_00420319`, `FUN_004203eb` (its stage the round's), `FUN_00420382`
         let run = match id {
             2 | 3 => {
                 let count = if records.globals.seasons() < 2 { UEFA_QUALIFIERS } else { UEFA_QUALIFIERS_LATER };
-                Some(uefa(0, count, day))
+                Some(uefa(0, count, day, 0))
             }
             4..=9 | 0xc..=0x11 => {
                 let s = usize::try_from(UEFA_STAGES[(id & 0x3f) as usize]).unwrap_or(0);
-                Some(uefa(start(s), start(s + 1).saturating_sub(start(s)), day))
+                Some(uefa(start(s), start(s + 1).saturating_sub(start(s)), day, s as i16))
             }
-            UEFA_FINAL_ID => Some(uefa(start(7), 1, UEFA_FINAL)),
+            UEFA_FINAL_ID => Some(uefa(start(7), 1, UEFA_FINAL, FINAL_STAGE)),
             _ => None,
         };
         runs.extend(run);
@@ -169,52 +219,91 @@ fn runs(records: &Records, code: u32) -> Vec<Run> {
     runs
 }
 
-/// Play the European games of the season's day into their pairings.
-pub fn play_day(records: &mut Records, data: &Data, day: usize, random: &mut Random) {
+/// A listed pairing as `FUN_00420e8d` lays it in the day's row: the
+/// home side first — on a return leg the pairing's second, the first
+/// leg's goals carried (+0x08/+0x09) —, the ground the home side's
+/// (+0x28; a final's the neutral one its list writes), the kind the
+/// run's code or'd with the object's bits and the pairing's number, and
+/// the stage (+0x26).
+fn listing(run: &Run, k: usize, tie: &[u8; PAIRING], final_ground: Option<(u8, i16)>) -> sim::Match {
+    let side = |s: usize| (tie[s], u16::from_le_bytes([tie[s + 2], tie[s + 3]]));
+    let turned = run.or & SECOND_LEG != 0;
+    let (home, away) = if turned { (side(4), side(0)) } else { (side(0), side(4)) };
+    let mut m = sim::Match::default();
+    m.ids = [u16::from(home.0), home.1, u16::from(away.0), away.1];
+    if turned {
+        m.leg = [tie[8], tie[9]];
+    }
+    (m.home_nation, m.home_id) = (home.0, home.1);
+    if let Some((nation, id)) = final_ground {
+        (m.home_nation, m.home_id) = (nation, id as u16);
+    }
+    m.kind = (run.or | (run.listed + run.first as u32)) + (k - run.first) as u32;
+    m.stage = run.stage;
+    m
+}
+
+/// Play the European games of the season's day into their pairings: the
+/// day's list ([`runs`], [`listing`]) stands in one row the pre-match
+/// walk and the minutes play together (`FUN_00710839` → `FUN_006f38b0`:
+/// `FUN_006ef296`, then `FUN_006f352e`), the day's `today` the date the
+/// fixtures stand on; then each game writes its goals back into its
+/// pairing ([`settle`]) and books what it brings. What the walk told the
+/// human clubs.
+pub fn play_day(records: &mut Records, data: &Data, day: usize, today: chrono::NaiveDate, random: &mut Random) -> Vec<crate::event_text::Posted> {
     let (calendar, mood) = (&data.calendar, &data.rules.discipline.mood);
-    for run in runs(records, calendar.entry(0, day)) {
+    let runs = runs(records, calendar.entry(0, day));
+    let mut listed = Vec::new();
+    let mut row = Vec::new();
+    for (r, run) in runs.iter().enumerate() {
         for k in run.first..run.first + run.count {
             let at = run.base + k * PAIRING;
-            let Some(mut tie) = records.block(run.block).and_then(|b| b.get(at..at + PAIRING)).and_then(|p| <[u8; PAIRING]>::try_from(p).ok()) else {
+            let Some(tie) = records.block(run.block).and_then(|b| b.get(at..at + PAIRING)).and_then(|p| <[u8; PAIRING]>::try_from(p).ok()) else {
                 continue;
             };
             if tie[0] == 0 || tie[4] == 0 {
                 continue;
             }
-            let sides = tie;
-            let strength = |side: usize| {
-                let number = i16::from_le_bytes([sides[side + 2], sides[side + 3]]);
-                u16::try_from(number)
-                    .ok()
-                    .and_then(|n| records.team(u16::from(sides[side]), n))
-                    .map(|t| t.strengths())
-                    .filter(|s| *s != [0; 4])
-                    .unwrap_or(EVEN)
+            let final_ground = match run.code {
+                CL_FINAL => Some(crate::year::european_final_ground(records, true)),
+                UEFA_FINAL => Some(crate::year::european_final_ground(records, false)),
+                _ => None,
             };
-            play(&mut tie, run.code, strength(0), strength(4), random);
-            let (sides, goals) = game(&tie, run.code);
-            // `FUN_00422775`: the Intertoto's games book nothing.
-            if run.block == ENTRANTS {
-                intertoto_records(records, sides, goals);
-            } else {
-                before_money(records, sides, goals);
-                book_money(records, mood, run.block == CHAMPIONS, k, run.code, &tie, random);
-            }
-            if run.block == UEFA_CUP {
-                uefa_honours(records, mood, k, run.code, &tie);
-                ranking_points(records, k, run.code, &tie);
-            }
-            if run.block != ENTRANTS {
-                let ground = match run.code {
-                    CL_FINAL => crate::year::european_final_ground(records, true),
-                    UEFA_FINAL => crate::year::european_final_ground(records, false),
-                    _ => club(sides[0]).unwrap_or_default(),
-                };
-                after_honours(records, ground, sides, goals);
-            }
-            if let Some(p) = records.block_mut(run.block).and_then(|b| b.get_mut(at..at + PAIRING)) {
-                p.copy_from_slice(&tie);
-            }
+            row.push(listing(run, k, &tie, final_ground));
+            listed.push((r, k, at, tie));
+        }
+    }
+    let mut posted = Vec::new();
+    if !row.is_empty() {
+        posted = sim::pre_match_walk(&mut row, records, data, random);
+        sim::play_matches(&mut row, true, Some(records), None, Some(data), today, random);
+    }
+    // The matchday's end (`FUN_007108d3`) over the row in its order.
+    for ((r, k, at, mut tie), m) in listed.into_iter().zip(&row) {
+        let run = &runs[r];
+        settle(&mut tie, m);
+        let (sides, goals) = game(&tie, run.code);
+        // `FUN_00422775`: the Intertoto's games book nothing.
+        if run.block == ENTRANTS {
+            intertoto_records(records, sides, goals);
+        } else {
+            before_money(records, sides, goals);
+            book_money(records, mood, run.block == CHAMPIONS, k, run.code, &tie, m.gate);
+        }
+        if run.block == UEFA_CUP {
+            uefa_honours(records, mood, k, run.code, &tie);
+            ranking_points(records, k, run.code, &tie);
+        }
+        if run.block != ENTRANTS {
+            let ground = match run.code {
+                CL_FINAL => crate::year::european_final_ground(records, true),
+                UEFA_FINAL => crate::year::european_final_ground(records, false),
+                _ => club(sides[0]).unwrap_or_default(),
+            };
+            after_honours(records, ground, sides, goals);
+        }
+        if let Some(p) = records.block_mut(run.block).and_then(|b| b.get_mut(at..at + PAIRING)) {
+            p.copy_from_slice(&tie);
         }
     }
     // Then the day's results page: the group tables and the draws
@@ -222,6 +311,14 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, random: &mut Ran
     crate::europe_groups::results_day(records, calendar.entry(0, day), random);
     crate::europe_rounds::results_day(records, calendar.entry(0, day), random);
     crate::europe_rounds::intertoto_results(records, calendar, calendar.entry(0, day), random);
+    posted
+}
+
+/// [`play_day`] on the date the season's year gives the day.
+#[cfg(test)]
+pub(crate) fn play_on(records: &mut Records, data: &Data, day: usize, random: &mut Random) {
+    let today = crate::calendar::date(records.globals.start_year().into(), day);
+    play_day(records, data, day, today, random);
 }
 
 /// The club's season's European gates (club +0x238, `f_238`), its TV
@@ -245,23 +342,19 @@ const CENTRAL_TV_MONEY: i32 = 2_000_000;
 
 /// A game's money as `FUN_00421d45` books it, after the pairing is
 /// written: the home club (the second side on a return leg) adds the
-/// match's gate (+0x38) to its European gates unless the game is a final,
-/// the crowd and its money reckoned as the cups' ([`crate::matches`]).
+/// match's gate (+0x38, the walk's crowd reckoned it) to its European
+/// gates unless the game is a final.
 /// In the UEFA cup (code 0x100) the home club then takes its TV deal's
 /// signing sum and sum per game, the signing sum cleared — or the central
 /// sum where Germany markets the round —, and at the final the other
 /// club takes the home club's sum per game as well. The Champions
 /// League books its own ([`cl_money`]).
-fn book_money(records: &mut Records, mood: &MoodTables, cl: bool, index: usize, code: u32, tie: &[u8; PAIRING], random: &mut Random) {
+fn book_money(records: &mut Records, mood: &MoodTables, cl: bool, index: usize, code: u32, tie: &[u8; PAIRING], gate: i32) {
     let side = |s: usize| (tie[s], u16::try_from(i16::from_le_bytes([tie[s + 2], tie[s + 3]])).ok());
     let (home, away) = if code & SECOND_LEG != 0 { (side(4), side(0)) } else { (side(0), side(4)) };
     let (country, Some(number)) = home else { return };
     let last = if cl { CL_FINAL_TIE } else { UEFA_FINAL_TIE };
     if index < last {
-        let gate = records.team(u16::from(country), number).map_or(0, |t| {
-            let att = crate::matches::attendance(t, crate::matches::capacity(records, u16::from(country), number), random);
-            crate::tickets::booked_gate(records, t, att, 0)
-        });
         if let Some(t) = records.team_mut(u16::from(country), number) {
             t.put::<i32>(BOOKED_EUROPE, t.get::<i32>(BOOKED_EUROPE).wrapping_add(gate));
         }
@@ -883,22 +976,62 @@ fn shift(records: &mut Records, mood: &MoodTables, side: Side, [will, by, respec
     }
 }
 
-/// One game of a pairing as `FUN_004228a9` writes it: `first` and
-/// `second` the pairing's sides' strengths, the code's second leg putting
-/// the second at home.
-fn play(tie: &mut [u8; PAIRING], code: u32, first: [i16; 4], second: [i16; 4], random: &mut Random) {
-    let turned = code & SECOND_LEG != 0;
-    let decides = turned || code & DECIDES != 0;
-    let (home, away) = if turned { (second, first) } else { (first, second) };
-    let winner = tie[0xd];
-    let (.., flags, _) = score_tie(tie, home, away, [turned, false, false, decides], random);
-    if turned {
-        tie[0xc] = flags & OVERTIME | SECOND_PLAYED;
-    } else {
-        tie[0xc] = (if decides { flags & OVERTIME } else { 0 }) | FIRST_PLAYED;
-        if !decides {
-            tie[0xd] = winner;
+/// Two legs' winner (`FUN_00677ed4`(+8, +0xa, +9, +0xb)): 1 the
+/// pairing's first side by the sum, or level on it by the away goals, 2
+/// the second, 0 level on both.
+fn decided(tie: &[u8; PAIRING]) -> i32 {
+    let (a, b, c, d) = (i32::from(tie[8]), i32::from(tie[0xa]), i32::from(tie[9]), i32::from(tie[0xb]));
+    if c + d < a + b {
+        1
+    } else if a + b == c + d {
+        if b < c {
+            2
+        } else if c < b {
+            1
+        } else {
+            0
         }
+    } else {
+        2
+    }
+}
+
+/// One walked game written into its pairing: the walk's end copies its
+/// goals over the record's (`FUN_006f0efd`: a first leg's or a single
+/// game's to +0x08/+0x09, a return leg's to +0x0a/+0x0b the pairing's
+/// way round), and `FUN_004228a9` writes them into the pairing — a game
+/// that decides (+0x20's 0x80000) its winner at +0xd (0 the first side;
+/// level, which the penalties' goals leave none, the second) and its
+/// extra time's and penalties' bits (0xc0), a return leg its winner by
+/// the sum, then the away goals ([`decided`]). The match's bits 4 and 2
+/// settle it against its home side or its visitor first.
+fn settle(tie: &mut [u8; PAIRING], m: &sim::Match) {
+    let flags = m.flags;
+    if m.kind & SECOND_LEG == 0 {
+        (tie[8], tie[9]) = (m.goals[0] as u8, m.goals[1] as u8);
+        tie[0xc] = 0;
+        if m.kind & DECIDES != 0 {
+            tie[0xd] = if flags & HOME_LOSES != 0 {
+                1
+            } else if flags & AWAY_LOSES != 0 {
+                0
+            } else {
+                u8::from(tie[8] <= tie[9])
+            };
+            tie[0xc] = flags & OVERTIME;
+        }
+        tie[0xc] |= FIRST_PLAYED;
+    } else {
+        (tie[0xa], tie[0xb]) = (m.goals[1] as u8, m.goals[0] as u8);
+        tie[0xd] = u8::from(decided(tie) != 1);
+        if flags & HOME_LOSES != 0 {
+            tie[0xd] = 0;
+        } else if flags & AWAY_LOSES != 0 {
+            tie[0xd] = 1;
+        } else {
+            tie[0xc] = flags & OVERTIME;
+        }
+        tie[0xc] |= SECOND_PLAYED;
     }
 }
 
@@ -906,40 +1039,57 @@ fn play(tie: &mut [u8; PAIRING], code: u32, first: [i16; 4], second: [i16; 4], r
 mod tests {
     use super::*;
 
-    /// A first leg stands alone, the second decides on the sum and then
-    /// the away goals, and a final decides in its one game.
+    /// A walked game goes into its pairing as `FUN_006f0efd` and
+    /// `FUN_004228a9` write it: a first leg stands alone, the return leg
+    /// (the pairing's second side at home) decides on the sum and then
+    /// the away goals, a final in its one game; extra time's and the
+    /// penalties' bits ride along where the game decides, the listing's
+    /// own match in its row as the walk takes it.
     #[test]
-    fn the_legs_write_their_pairing_as_the_original() {
-        let mut random = Random::new(7);
-        for _ in 0..200 {
-            let mut tie = [0u8; PAIRING];
-            tie[0] = 14;
-            tie[4] = 6;
-            tie[0xd] = 0;
-            play(&mut tie, 0x5000_0400, EVEN, EVEN, &mut random);
-            assert_eq!(tie[0xc], FIRST_PLAYED);
-            assert_eq!(tie[0xd], 0);
-            let (a1, b1) = (tie[8], tie[9]);
-            play(&mut tie, 0xd000_0400, EVEN, EVEN, &mut random);
-            assert_eq!(tie[0xc] & !OVERTIME, SECOND_PLAYED);
-            assert_eq!((tie[8], tie[9]), (a1, b1), "the first leg stays");
-            let (a, b) = (u16::from(a1) + u16::from(tie[0xa]), u16::from(b1) + u16::from(tie[0xb]));
-            if tie[0xc] & OVERTIME == 0 {
-                // `FUN_00677ed4`: the sum, then the away goals.
-                let won_a = a > b || a == b && tie[0xa] > b1;
-                assert!(a != b || tie[0xa] != b1, "a level tie goes on");
-                assert_eq!(tie[0xd], u8::from(!won_a), "{a1}:{b1} {}:{}", tie[0xa], tie[0xb]);
-            }
-            let mut fin = [0u8; PAIRING];
-            fin[0] = 14;
-            fin[4] = 6;
-            play(&mut fin, CL_FINAL, EVEN, EVEN, &mut random);
-            assert_eq!(fin[0xc] & !OVERTIME, FIRST_PLAYED);
-            if fin[0xc] & OVERTIME == 0 {
-                assert_ne!(fin[8], fin[9]);
-                assert_eq!(fin[0xd], u8::from(fin[8] < fin[9]));
-            }
-        }
+    fn the_walked_legs_write_their_pairing_as_the_original() {
+        let game = |kind: u32, goals: [i16; 2], flags: u8| {
+            let mut m = sim::Match::default();
+            (m.kind, m.goals, m.flags) = (kind, goals, flags);
+            m
+        };
+        let mut tie = [0u8; PAIRING];
+        (tie[0], tie[4]) = (14, 6);
+        settle(&mut tie, &game(0x5000_0400, [2, 1], sim::OVER));
+        assert_eq!((tie[8], tie[9], tie[0xc], tie[0xd]), (2, 1, FIRST_PLAYED, 0));
+        // 2:1 and 1:2 back, the second side's away goal deciding
+        let mut back = tie;
+        settle(&mut back, &game(0xd008_0400, [2, 1], sim::OVER));
+        assert_eq!((back[8], back[9], back[0xa], back[0xb]), (2, 1, 1, 2), "the first leg stays");
+        assert_eq!((back[0xc], back[0xd]), (SECOND_PLAYED, 1));
+        // 0:1 back: the first side through; 1:0 back, level on the sum,
+        // the second side on its away goal
+        let mut back = tie;
+        settle(&mut back, &game(0xd008_0400, [0, 1], sim::OVER));
+        assert_eq!((back[0xa], back[0xb], back[0xd]), (1, 0, 0));
+        let mut back = tie;
+        settle(&mut back, &game(0xd008_0400, [1, 0], sim::OVER));
+        assert_eq!((back[0xa], back[0xb], back[0xd]), (0, 1, 1));
+        // level after extra time, the shootout's goals in the score
+        let mut back = tie;
+        settle(&mut back, &game(0xd008_0400, [2 + 4, 1 + 3], sim::OVER | sim::PENS | sim::EXTRA));
+        assert_eq!((back[0xc], back[0xd]), (SECOND_PLAYED | OVERTIME, 1));
+        // a final decides in its game, a level one for the second side
+        let mut fin = [0u8; PAIRING];
+        (fin[0], fin[4]) = (14, 6);
+        settle(&mut fin, &game(CL_FINAL, [0, 1], sim::OVER | sim::EXTRA));
+        assert_eq!((fin[8], fin[9], fin[0xc], fin[0xd]), (0, 1, FIRST_PLAYED | sim::EXTRA, 1));
+        settle(&mut fin, &game(CL_FINAL, [1, 0], sim::OVER));
+        assert_eq!((fin[0xc], fin[0xd]), (FIRST_PLAYED, 0));
+        // the listing: a return leg's home the second side, the first
+        // leg carried, its kind the run's code with the pairing's number
+        let run = Run { block: UEFA_CUP, base: UEFA_TIES, first: 2, count: 3, code: 0xd008_0003, or: 0xd008_0003 & 0xffff_ff00, listed: UEFA_LISTED, stage: 0 };
+        let m = listing(&run, 3, &tie, None);
+        assert_eq!((m.ids, m.leg, m.home_nation, m.home_id), ([6, 0, 14, 0], [2, 1], 6, 0));
+        assert_eq!((m.kind, m.stage), (0xd008_0103, 0));
+        let fin = Run { block: CHAMPIONS, base: 0, first: 166, count: 1, code: CL_FINAL, or: CL_FINAL, listed: CL_LISTED, stage: FINAL_STAGE };
+        let m = listing(&fin, 166, &tie, Some((0x0e, 3)));
+        assert_eq!((m.ids, m.leg, m.home_nation, m.home_id), ([14, 0, 6, 0], [0, 0], 0x0e, 3));
+        assert_eq!((m.kind, m.stage), (0x5008_04a6, FINAL_STAGE));
     }
 
     /// The new season's Champions League qualifiers, as the original drew
@@ -966,10 +1116,10 @@ mod tests {
             (0..16).map(|k| b[k * PAIRING..(k + 1) * PAIRING].try_into().unwrap()).collect()
         };
         assert!(ties(&ours).iter().all(|t| t[0] != 0 && t[4] != 0 && t[0xc] == 0), "drawn and unplayed");
-        play_day(&mut ours, &data, days[0], &mut random);
+        play_on(&mut ours, &data, days[0], &mut random);
         assert!(ties(&ours).iter().all(|t| t[0xc] == FIRST_PLAYED));
         assert!(ours.block(CHAMPIONS).unwrap()[16 * PAIRING..] == before[16 * PAIRING..], "only the qualifiers moved");
-        play_day(&mut ours, &data, days[1], &mut random);
+        play_on(&mut ours, &data, days[1], &mut random);
         for t in ties(&ours) {
             assert_eq!(t[0xc] & !OVERTIME, SECOND_PLAYED);
             assert!(t[0xd] < 2);
@@ -1012,7 +1162,7 @@ mod tests {
         a.swap_with_slice(z);
         let (homes, aways) = (sides(&ours, 0), sides(&ours, 4));
         let before: Vec<_> = homes.iter().chain(&aways).map(|&c| money(&ours, c)).collect();
-        play_day(&mut ours, &data, day, &mut Random::new(5));
+        play_on(&mut ours, &data, day, &mut Random::new(5));
         let after: Vec<_> = homes.iter().chain(&aways).map(|&c| money(&ours, c)).collect();
         let gates: i32 = (0..16).map(|k| after[k][0] - before[k][0]).sum();
         assert!(after[k][0] > before[k][0], "the host's gate booked");
@@ -1025,7 +1175,7 @@ mod tests {
         ours.team_mut(h.0, h.1).unwrap().put::<i32>(TV_SIGNING, 300_000);
         ours.team_mut(h.0, h.1).unwrap().put::<i32>(TV_PER_GAME, 50_000);
         let b = money(&ours, h);
-        book_money(&mut ours, &data.rules.discipline.mood, false, 0, 0, &tie, &mut Random::new(1));
+        book_money(&mut ours, &data.rules.discipline.mood, false, 0, 0, &tie, 0);
         let a = money(&ours, h);
         assert_eq!(a[1], b[1] + 350_000, "the TV money");
         assert_eq!(a[2], 0, "the signing sum paid once");
@@ -1294,7 +1444,7 @@ mod tests {
         let ties: Vec<[u8; PAIRING]> = (0..16).map(|k| ours.block(CHAMPIONS).unwrap()[k * PAIRING..(k + 1) * PAIRING].try_into().unwrap()).collect();
         let at = |t: &[u8; PAIRING], s: usize| (t[s], u16::from_le_bytes([t[s + 2], t[s + 3]]));
         let before: Vec<[i32; 2]> = ties.iter().map(|t| [0, 4].map(|s| travelled(&ours, at(t, s)))).collect();
-        play_day(&mut ours, &data, day, &mut Random::new(5));
+        play_on(&mut ours, &data, day, &mut Random::new(5));
         let mut abroad = 0;
         for (t, was) in ties.iter().zip(&before) {
             let (home, away) = (at(t, 0), at(t, 4));
