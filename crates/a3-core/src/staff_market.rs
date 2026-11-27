@@ -269,9 +269,9 @@ pub(crate) fn pick(market: &[(i16, i16)], least: i16, most: i16, random: &mut Ra
 /// trainer's level — five tries for one no club took before it this
 /// opening. The club's extra data names him (`FUN_0069ce99`,
 /// `FUN_0069cf54`; the original's arrays of those taken hold five and
-/// four, past which it writes over its own loop). As NewSeason000 has it
-/// he stands at the club with a year's contract if he had none, and a
-/// co-trainer leaves his market, by a step not traced.
+/// four, past which it writes over its own loop). The season's
+/// preparation proposes him and its OK hires him ([`proposals`],
+/// [`hire`]).
 fn fill_human_posts(records: &mut Records, random: &mut Random) {
     let mut buckets: Vec<Vec<(i32, (u8, i16))>> = vec![Vec::new(); 5];
     for club in crate::statistics::human_clubs(records) {
@@ -285,7 +285,7 @@ fn fill_human_posts(records: &mut Records, random: &mut Random) {
     let mut taken: [Vec<i16>; 2] = [Vec::new(), Vec::new()];
     for (k, country) in slots(records) {
         let names = [market_name(CO_MARKET, records, country), market_name(KEEPER_MARKET, records, country)];
-        let mut markets = [read_market(records, &names[0]), read_market(records, &names[1])];
+        let markets = [read_market(records, &names[0]), read_market(records, &names[1])];
         for &(_, (nation, number)) in buckets.get(k).map_or(&[][..], Vec::as_slice) {
             let (nation, number) = (u16::from(nation), number as u16);
             let Some(team) = records.team(nation, number) else { continue };
@@ -319,19 +319,68 @@ fn fill_human_posts(records: &mut Records, random: &mut Random) {
                 if let Some(extra) = slot.checked_sub(1).filter(|&s| s < 4).and_then(|s| records.extras.get_mut(s)) {
                     extra.put::<i16>([EXTRA_CO, EXTRA_KEEPER][post], hired);
                 }
-                if let Some(team) = records.team_mut(nation, number) {
-                    match post {
-                        0 => team.set_co_trainer(hired),
-                        _ => team.set_second_coach(hired),
-                    }
-                }
-                edit(records, [CO_POOL, KEEPER_POOL][post], hired, |b| b[YEARS] = b[YEARS].max(1));
-                if post == 0 {
-                    markets[0].retain(|&(id, _)| id != hired);
-                    write_market(records, &names[0], &markets[0]);
-                }
             }
         }
+    }
+}
+
+/// The co-trainer and the goalkeeping trainer a human club's extra data
+/// proposes (`FUN_0069cef7`, `FUN_0069cfb2`: its slot one to four, the
+/// club object's +0x11de; a club whose id has the top bits 0xe000, which
+/// the save keeps no word of, has none).
+pub fn proposals(records: &Records, team: &crate::records::Team) -> [i16; 2] {
+    let Some(extra) = usize::from(team.human()).checked_sub(1).filter(|&s| s < 4).and_then(|s| records.extras.get(s)) else {
+        return [0, 0];
+    };
+    [extra.get::<i16>(EXTRA_CO), extra.get::<i16>(EXTRA_KEEPER)]
+}
+
+/// A trainer's competence as his pool block holds it (the copy's +6 of
+/// `FUN_006317c6`, `FUN_00631a0e`): post 0 a co-trainer, 1 a goalkeeping
+/// trainer.
+pub fn competence(records: &Records, post: usize, id: i16) -> i8 {
+    records
+        .block(&format!("{}[{id}]", [CO_POOL, KEEPER_POOL][post.min(1)]))
+        .and_then(|b| b.get(COMPETENCE))
+        .map_or(0, |&c| c as i8)
+}
+
+/// The preparation's OK hiring a proposed trainer into an empty post
+/// (`FUN_004870e1` with `FUN_006318f4` for the co-trainer, `FUN_0059239a`
+/// with `FUN_00631b30` for the goalkeeping trainer): the club's post
+/// (+0x84, +0x86) takes him, his record a year's contract if he had none,
+/// as NewSeason000 has it, and a co-trainer leaves his country's market
+/// (`FUN_0040ae22`). The predecessor's way back to the market
+/// (`FUN_0040ae73`) and his costs never come into it, the preparation
+/// proposing only for an empty post.
+/// Every human club's two proposals hired, as each preparation's OK
+/// hires them: where a save taken after the season start stands.
+#[cfg(test)]
+pub(crate) fn hire_proposed(records: &mut Records) {
+    for (nation, number) in crate::statistics::human_clubs(records) {
+        let side = (u16::from(nation), number as u16);
+        let Some(team) = records.team(side.0, side.1) else { continue };
+        for (post, id) in proposals(records, team).into_iter().enumerate() {
+            hire(records, side, post, id);
+        }
+    }
+}
+
+pub fn hire(records: &mut Records, (nation, number): (u16, u16), post: usize, id: i16) {
+    if id < 1 {
+        return;
+    }
+    let Some(team) = records.team_mut(nation, number) else { return };
+    match post {
+        0 => team.set_co_trainer(id),
+        _ => team.set_second_coach(id),
+    }
+    edit(records, [CO_POOL, KEEPER_POOL][post.min(1)], id, |b| b[YEARS] = b[YEARS].max(1));
+    if post == 0 {
+        let name = market_name(CO_MARKET, records, nation);
+        let mut market = read_market(records, &name);
+        market.retain(|&(k, _)| k != id);
+        write_market(records, &name, &market);
     }
 }
 
@@ -396,10 +445,11 @@ mod tests {
     }
 
     /// SeasonEnd364's human club lets its co-trainer and its goalkeeper
-    /// trainer go at the season's end; the opening gives it a man of each
-    /// market, as the original gives it 261 and 16: within the competence
-    /// its first division asks if the market has one, named in its extra
-    /// data, under a contract, the co-trainer gone from his market.
+    /// trainer go at the season's end; the opening proposes it a man of
+    /// each market and the preparation's OK hires them, as the original
+    /// gives it 261 and 16: within the competence its first division asks
+    /// if the market has one, named in its extra data, under a contract,
+    /// the co-trainer gone from his market.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn the_human_club_takes_its_posts_from_the_markets() {
@@ -408,6 +458,10 @@ mod tests {
             if seed != 0 {
                 crate::rollover::close_played(&mut r, &mut Random::new(seed));
                 open_season(&mut r, &mut Random::new(seed));
+                let (nation, number) = crate::statistics::human_clubs(&r)[0];
+                let team = r.team(u16::from(nation), number as u16).unwrap();
+                assert_eq!([team.co_trainer(), team.second_coach()], [0, 0], "seed {seed}: proposed, not hired");
+                hire_proposed(&mut r);
             }
             let (nation, number) = crate::statistics::human_clubs(&r)[0];
             let team = r.team(u16::from(nation), number as u16).unwrap();

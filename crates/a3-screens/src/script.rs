@@ -12523,7 +12523,7 @@ mod tests {
         let Some(runner) = on_save(&game, "season-start", &to(PREPARATION)) else { return };
         assert_eq!(runner.host.view().id, PREPARATION, "{}", runner.log.join("\n"));
         let money = control(&game.dialogs[&PREPARATION], 5048).unwrap();
-        assert_eq!(runner.host.view().text(money), "", "no sample figure");
+        assert_ne!(runner.host.view().text(money), "500.000 DM", "no sample figure");
         drop(runner);
         let Some(mut runner) = on_save(&game, "season-start", &to(OVERVIEWS)) else { return };
         assert_eq!(runner.host.view().id, OVERVIEWS, "{}", runner.log.join("\n"));
@@ -12534,10 +12534,11 @@ mod tests {
     /// (dialog 421, `CSaisonvorbereitungAuswirkungen`): its lines name
     /// the sponsor with its Grundbetrag, the outfitter and the fan
     /// articles as the contracts stand for the new season, the
-    /// co-trainer and the goalkeeping trainer as the staff stands, and
-    /// the captain as the first name of his list still in the squad;
-    /// the youth trainer's line stays empty. Its OK opens the
-    /// overviews.
+    /// co-trainer and the goalkeeping trainer as the staff stands — one
+    /// the preparation proposed for an empty post hired with his salary
+    /// —, and the captain as the first name of his list still in the
+    /// squad, elected; the youth trainer's line stays empty. Its OK opens
+    /// the overviews.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn the_season_plan_is_summed_up_behind_the_preparation() {
@@ -12557,6 +12558,21 @@ mod tests {
              until dialog 417\nnow press 1\nuntil dialog {PREPARATION}\nnow press 1\n\
              until dialog {SUMMARY}"
         );
+        // The preparation proposes for the posts empty as it opens.
+        let to_preparation = then.replace(&format!("\nnow press 1\nuntil dialog {SUMMARY}"), "");
+        let Some(runner) = on_save(&game, "season-summary", &to_preparation) else {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        };
+        let hired: [bool; 2] = {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let (slot, number) = state.season.as_ref().unwrap().manager().unwrap().club.unwrap();
+            let team = records.team(game.world.country(slot).unwrap().nation, number as u16).unwrap();
+            let proposed = a3_core::staff_market::proposals(records, team);
+            [team.co_trainer() == 0 && proposed[0] != 0, team.second_coach() == 0 && proposed[1] != 0]
+        };
+        drop(runner);
         let Some(runner) = on_save(&game, "season-summary", &then) else {
             let _ = std::fs::remove_dir_all(&root);
             return;
@@ -12600,6 +12616,10 @@ mod tests {
         assert_eq!(
             line(5820),
             if co == 0 { game.text(4223).to_owned() }
+            else if hired[0] {
+                let pay = money(&game, i64::from(a3_core::settlement::person_salary(records, co)));
+                game.text(4221).replacen("%s", &records.person_name(co as u16), 1).replacen("%s", &pay, 1)
+            }
             else { game.text(4222).replacen("%s", &records.person_name(co as u16), 1) },
         );
         assert_eq!(line(5821), "");
@@ -12616,7 +12636,12 @@ mod tests {
                     (0, one) | (one, 0) => records.name(one).to_owned(),
                     (first, last) => format!("{} {}", records.name(first), records.name(last)),
                 };
-                game.text(4225).replacen("%s", &who, 1)
+                if hired[1] {
+                    let pay = money(&game, i64::from(a3_core::settlement::other_person_salary(records, keeper)));
+                    game.text(4224).replacen("%s", &who, 1).replacen("%s", &pay, 1)
+                } else {
+                    game.text(4225).replacen("%s", &who, 1)
+                }
             },
         );
         // The captain, elected by the team as the preparation's OK has
@@ -12638,6 +12663,128 @@ mod tests {
         let Some(mut runner) = on_save(&game, "season-summary", &further) else { return };
         let log = runner.log.join("\n");
         assert_eq!(runner.host.view().id, OVERVIEWS, "{log}");
+        let _ = runner.settle();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    /// The season's preparation (dialog 419) past A's turn into season
+    /// 2: the club's fortune, the four investments as the club plans
+    /// them, the fitness coaches, each trainer — the club's own as
+    /// standing, else the one its extra data proposes, with his
+    /// competence —, the shirt numbers as last season and the captain
+    /// elected, the statistics department in its combo. A step up of the
+    /// talent scouts writes ten thousand more into the plan and takes as
+    /// much off the season's reckoned profit; a click on the shirt
+    /// numbers' way turns it to "nach Stärke". OK, its questions taken,
+    /// hires the trainers proposed, and the summary names each with his
+    /// salary.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_preparation_shows_its_figures_and_hires_its_proposals() {
+        use a3_core::finances::CLUB_TO_TEAM;
+        use crate::screens::finances::money64;
+        use crate::screens::playerinfo::money;
+        use crate::screens::season_start::{PREPARATION, SUMMARY};
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        let root = patched(&dir, "A", "season-preparation", |records| {
+            records.globals.set_day(320);
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let to = format!(
+            "on 384 press 4741\non 2 wait\non 381 wait\non 379 ok\non 314 ok\non 356 press 4542\n\
+             now click bar 9\nuntil dialog 417\nnow click bar 18\n\
+             until dialog 417\nnow press 1\nuntil dialog {PREPARATION}"
+        );
+        let club = |at: usize| at + CLUB_TO_TEAM;
+        let dialog = &game.dialogs[&PREPARATION];
+        let profit_of = |runner: &Runner| {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let (slot, number) = state.season.as_ref().unwrap().manager().unwrap().club.unwrap();
+            let index = records.team_index(game.world.country(slot).unwrap().nation, number as u16).unwrap();
+            a3_core::forecast::Forecast::new(records, index, &game.rules.forecast, &game.calendar).unwrap().preparation_profit()
+        };
+        let team_of = |runner: &Runner| {
+            let state = runner.host.state();
+            let (slot, number) = state.season.as_ref().unwrap().manager().unwrap().club.unwrap();
+            let nation = game.world.country(slot).unwrap().nation;
+            state.records.as_ref().unwrap().team(nation, number as u16).unwrap().clone()
+        };
+        let Some(runner) = on_save(&game, "season-preparation", &to) else {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        };
+        let view = runner.host.view();
+        assert_eq!(view.id, PREPARATION, "{}", runner.log.join("\n"));
+        let line = |view: &crate::view::View, id: u16| view.text(control(dialog, id).unwrap()).to_owned();
+        let team = team_of(&runner);
+        let state = runner.host.state();
+        let records = state.records.as_ref().unwrap();
+        assert_eq!(line(view, 5048), money64(&game, team.get::<i64>(club(0x210))));
+        for (id, at) in [(5106, 0x1a8), (5107, 0x18c), (5108, 0x174), (5109, 0x164)] {
+            assert_eq!(line(view, id), money(&game, i64::from(team.get::<i32>(club(at)))), "{id}");
+        }
+        assert_eq!(line(view, 5111), team.get::<u8>(club(0x1f8)).to_string());
+        let proposed = a3_core::staff_market::proposals(records, &team);
+        let held = [team.co_trainer(), team.second_coach()];
+        assert!(held.iter().zip(proposed).any(|(&h, p)| h == 0 && p != 0), "a post to fill on A's turn");
+        for post in 0..2 {
+            let id = if held[post] != 0 { held[post] } else { proposed[post] };
+            if id == 0 {
+                assert_eq!(line(view, 5120 + post as u16), "-");
+                continue;
+            }
+            let name = if post == 0 {
+                records.person_name(id as u16)
+            } else {
+                let block = records.block(&format!("0xbe17f8[{id}]")).unwrap();
+                let index = |k: usize| u16::from_le_bytes(block[k..k + 2].try_into().unwrap());
+                format!("{} {}", records.name(index(0)), records.name(index(2))).trim().to_owned()
+            };
+            let competence = a3_core::staff_market::competence(records, post, id);
+            assert_eq!(line(view, 5120 + post as u16), format!("{name} ({competence})"), "post {post}");
+            if held[post] != 0 {
+                assert_eq!(line(view, 5812 + post as u16), game.text(0x10d7));
+            }
+        }
+        assert_eq!(line(view, 5815), game.text(4080));
+        assert_eq!(line(view, 5816), game.text(4083));
+        let combo = view.combo(control(dialog, 5113).unwrap()).unwrap();
+        assert_eq!(combo.items.len(), 4);
+        assert_eq!(combo.selected, usize::try_from(team.get::<i8>(club(0x5e1))).ok());
+        drop(state);
+        let profit = profit_of(&runner);
+        assert_eq!(line(view, 5049), money64(&game, profit));
+        drop(runner);
+        // A step of the talent scouts and a click on the shirt numbers.
+        let stepped = format!("{to}\nnow spin 5047 up\nnow click 5815");
+        let Some(runner) = on_save(&game, "season-preparation", &stepped) else { return };
+        let view = runner.host.view();
+        let scouts = team.get::<i32>(club(0x164));
+        assert!(scouts < 2_000_000, "room for a step");
+        assert_eq!(team_of(&runner).get::<i32>(club(0x164)), scouts + 10_000);
+        assert_eq!(line(view, 5109), money(&game, i64::from(scouts + 10_000)));
+        assert_eq!(profit_of(&runner), profit - 10_000);
+        assert_eq!(line(view, 5049), money64(&game, profit - 10_000));
+        assert_eq!(line(view, 5815), game.text(4081));
+        drop(runner);
+        // OK hires the proposed, and the summary says so.
+        let hire = format!("{to}\nnow press 1\nuntil dialog {SUMMARY}");
+        let Some(mut runner) = on_save(&game, "season-preparation", &hire) else { return };
+        assert_eq!(runner.host.view().id, SUMMARY, "{}", runner.log.join("\n"));
+        let after = team_of(&runner);
+        let summary = &game.dialogs[&SUMMARY];
+        if held[0] == 0 && proposed[0] != 0 {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            assert_eq!(after.co_trainer(), proposed[0]);
+            let pay = money(&game, i64::from(a3_core::settlement::person_salary(records, proposed[0])));
+            let want = game.text(4221).replacen("%s", &records.person_name(proposed[0] as u16), 1).replacen("%s", &pay, 1);
+            assert_eq!(runner.host.view().text(control(summary, 5820).unwrap()), want);
+        }
+        if held[1] == 0 && proposed[1] != 0 {
+            assert_eq!(after.second_coach(), proposed[1]);
+        }
         let _ = runner.settle();
         let _ = std::fs::remove_dir_all(&root);
     }

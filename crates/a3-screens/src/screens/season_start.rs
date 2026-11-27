@@ -18,20 +18,31 @@
 //! stations bid ([`a3_core::settlement::tv_bids`]); "Verhandeln" raises a
 //! station's bid until its patience runs out and it breaks off
 //! ([`a3_core::settlement::tv_bargain`]), "Unterschreiben" signs it and
-//! ends the talks. The preparation's figures and choices and the
-//! overviews are not built, so the value fields the original fills stay
-//! empty and every other control is inert. The summary names the seven
-//! lines the original fills: its sponsor with the Grundbetrag, the
-//! outfitter, the fan article agency, the co-trainer, the goalkeeping
-//! trainer and the captain, each as the contract or hire standing for
-//! the new season says, and says so when one of them is not there; the
-//! youth trainer's line the original always leaves empty.
+//! ends the talks. The preparation shows the club's fortune, the
+//! season's reckoned profit and what it can invest, the four investments
+//! and the fitness coaches on their spinners, the trainers proposed for
+//! the empty posts, the shirt numbers' and the captain's ways, the
+//! departments and the journeys in their combos and the prices of the
+//! computer department and the insurance in their boxes
+//! ([`a3_core::preparation`]); spinners, combos and the two ways set the
+//! plan, and OK asks its questions, hires the trainers proposed, gives
+//! out the shirt numbers and writes the plan. Its buttons to the
+//! calculation, the shirts and the staff, and its two boxes, are inert;
+//! the overviews are not built, so their fields stay empty. The summary
+//! names the seven lines the original fills: its sponsor with the
+//! Grundbetrag, the outfitter, the fan article agency, the co-trainer,
+//! the goalkeeping trainer and the captain, each as the contract or hire
+//! standing for the new season says — a trainer the preparation hired
+//! with his salary, the captain elected or named as it left him —, and
+//! says so when one of them is not there; the youth trainer's line the
+//! original always leaves empty.
 
 use std::collections::HashMap;
 
 use a3_core::cycle::dialogs;
 use a3_core::duties::Duty;
 use a3_core::finances::{CLUB_TO_TEAM, season_talks};
+use a3_core::preparation::{self, Done, Preparation};
 use a3_core::records::Records;
 use a3_core::settlement::{TV_PATIENCE, TvBid, sign_tv_bid, tv_bargain, tv_bids, tv_terms};
 use a3_files::rch::Dialog;
@@ -96,6 +107,42 @@ const EURO_TV_BOX: u16 = 0x179c;
 /// proposals for the trips and the shirts, the club's money, its
 /// reckoned profit and its credit limit.
 const PREPARATION_VALUES: [u16; 12] = [5120, 5121, 5111, 5106, 5107, 5108, 5109, 5816, 5815, 5048, 5049, 5050];
+/// The club's fortune, the season's reckoned profit and what the club can
+/// invest (`FUN_005c85b2`, `FUN_005c97ef`).
+const FORTUNE: u16 = 5048;
+const PROFIT: u16 = 5049;
+const INVESTABLE: u16 = 5050;
+/// The four investments' figures and spinners, the fitness coaches'
+/// count and spinner (`FUN_005c9264`, `OnVScroll_005c9a8c`).
+const INVESTMENT_FIGURES: [u16; 4] = [5106, 5107, 5108, 5109];
+const INVESTMENT_SPINS: [u16; 4] = [5044, 5045, 5046, 5047];
+const HANDS_FIGURE: u16 = 5111;
+const HANDS_SPIN: u16 = 5110;
+/// The co-trainer and the goalkeeping trainer, "%s (%d)" with his
+/// competence or "-" (`DAT_0088cd88`, `DAT_0088cd90`), and their labels,
+/// which say "derzeitig:" (text 0x10d7) where the club has one.
+const TRAINERS: [u16; 2] = [5120, 5121];
+const TRAINER_LABELS: [u16; 2] = [5812, 5813];
+const CURRENT: u16 = 0x10d7;
+const NOBODY: &str = "-";
+/// The shirt numbers' way and the captain's, clicked round
+/// (`DAT_0088cd1c`, `DAT_0088cd24`).
+const SHIRTS: u16 = 5815;
+const SHIRT_WAYS: [u16; 4] = [4085, 4080, 4081, 4082];
+const CAPTAIN: u16 = 5816;
+const CAPTAIN_WAYS: [u16; 2] = [4083, 4084];
+/// The statistics department's combo and the journeys' (`DAT_0088cd28`,
+/// `DAT_0088cd30`).
+const STATISTICS_COMBO: u16 = 5113;
+const STATISTICS_ITEMS: [u16; 4] = [4267, 4265, 4266, 4358];
+const JOURNEYS_COMBO: u16 = 5114;
+const JOURNEY_ITEMS: [u16; 3] = [4276, 4277, 4278];
+/// The computer department's box, NORACSA for two hundred thousand
+/// (`DAT_0089e45a` times `DAT_00a3b37c`), and the insurance's, their
+/// labels' "%s" the price.
+const COMPUTERS_BOX: u16 = 5043;
+const COMPUTERS_PRICE: i64 = 200_000;
+const INSURANCE_BOX: u16 = 5112;
 
 pub const SUMMARY: u16 = dialogs::SEASON_SUMMARY;
 /// The summary's lines (`CSaisonvorbereitungAuswirkungen::FUN_0053b73f`):
@@ -119,14 +166,17 @@ const SUMMARY_SAMPLES: [u16; 4] = [SUMMARY_CO, SUMMARY_YOUTH, SUMMARY_KEEPER, SU
 /// (`FUN_00732d1c`'s table `0x8a8ac8`).
 const NO_OUTFITTER: u16 = 4279;
 const NO_AGENCY: u16 = 4218;
+const CO_HIRED: u16 = 4221;
 const CO_WORKING: u16 = 4222;
 const NO_CO: u16 = 4223;
+const KEEPER_HIRED: u16 = 4224;
 const KEEPER_WORKING: u16 = 4225;
 const NO_KEEPER: u16 = 4226;
-/// The team elected its captain itself, as the preparation's OK has it
-/// do whenever its election box went unused (`FUN_005c8c22` sets the
-/// flag `FUN_0053b73f` reads for 4219).
+/// The team elected its captain, as the preparation leaves it unless the
+/// manager names him (`FUN_005c8c22` sets the flag `FUN_0053b73f` reads
+/// for 4219), or the manager named him (4220).
 const CAPTAIN_ELECTED: u16 = 4219;
+const CAPTAIN_NAMED: u16 = 4220;
 const AGENCY_NAMES: u16 = 1627;
 const AGENCIES: u8 = 10;
 /// The goalkeeping trainers' persons, one block each (`FUN_00631a0e`,
@@ -142,6 +192,9 @@ pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
     if let Some(dialog) = dialogs.get_mut(&EURO_TV) {
         dialog.controls.insert(0, super::caption(dialog.frame, CAPTION_ID, dialog.title.clone()));
     }
+    if let Some(dialog) = dialogs.get_mut(&PREPARATION) {
+        dialog.controls.insert(0, super::caption(dialog.frame, CAPTION_ID, dialog.title.clone()));
+    }
     for id in [TALKS, PREPARATION, SUMMARY, OVERVIEWS, EURO_TV] {
         let Some(dialog) = dialogs.get_mut(&id) else { continue };
         for c in &mut dialog.controls {
@@ -153,6 +206,8 @@ pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
             };
             if c.id.is_some_and(|i| samples.contains(&i)) {
                 c.text.clear();
+            } else if id == PREPARATION && matches!(c.id, Some(COMPUTERS_BOX | INSURANCE_BOX)) {
+                // The two boxes keep their "%s" for the price.
             } else if c.id == Some(EURO_TV_BOX) {
                 c.text = c.text.replace("%s", "");
             } else if id != SUMMARY && c.id.is_some() && c.text.contains("%s") {
@@ -168,6 +223,10 @@ pub struct SeasonStart {
     bids: [TvBid; 3],
     /// What the open popup's answer leads to.
     pending: Pending,
+    /// The preparation as it stands, and the questions its OK has still
+    /// to ask.
+    preparation: Preparation,
+    questions: Vec<u16>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -179,6 +238,8 @@ enum Pending {
     BrokenOff(usize),
     /// A station's bid is signed.
     Signed(usize),
+    /// One of the preparation's questions before its OK.
+    Question,
 }
 
 impl Screen for SeasonStart {
@@ -186,7 +247,7 @@ impl Screen for SeasonStart {
         &[TALKS, PREPARATION, SUMMARY, OVERVIEWS, EURO_TV]
     }
 
-    fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
+    fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
         let dialog = cx.dialog;
         // The European television's talks name the manager and his club
         // after their title.
@@ -203,7 +264,11 @@ impl Screen for SeasonStart {
         // The summary reads the contracts and hires standing for the
         // new season.
         if view.id == SUMMARY {
-            self.open_summary(cx, view);
+            let done = if let Args::Summary(done) = args { done } else { Done::default() };
+            self.open_summary(cx, view, done);
+        }
+        if view.id == PREPARATION {
+            self.open_preparation(cx, view);
         }
         // Only the negotiations hold the boxes.
         let talks = control(dialog, TALK_BOXES[0])
@@ -217,10 +282,14 @@ impl Screen for SeasonStart {
                 }
             }
         }
+        let id = |c: usize| dialog.controls[c].id.unwrap_or(0);
         mark_inert(view, dialog, |t| match t {
-            Target::Button(c) => dialog.controls[c].id == Some(OK),
-            Target::Check(c) => dialog.controls[c].id.is_some_and(|i| TALK_BOXES.contains(&i)),
-            Target::Option { control: c, .. } => dialog.controls[c].id.is_some_and(|i| TV_GROUPS.contains(&i)),
+            Target::Button(c) => id(c) == OK,
+            Target::Check(c) => TALK_BOXES.contains(&id(c)),
+            Target::Option { control: c, .. } => TV_GROUPS.contains(&id(c)),
+            Target::Spin { control: c, .. } => INVESTMENT_SPINS.contains(&id(c)) || id(c) == HANDS_SPIN,
+            Target::Combo(c) | Target::Row { control: c, .. } => matches!(id(c), STATISTICS_COMBO | JOURNEYS_COMBO),
+            Target::Control(c) => matches!(id(c), SHIRTS | CAPTAIN),
             _ => false,
         });
     }
@@ -242,7 +311,21 @@ impl Screen for SeasonStart {
                 self.pending = Pending::Leave;
                 Outcome::Popup(Request::with(dialogs::QUESTION, Args::Text(EURO_TV_LEAVE)))
             }
+            // The preparation's OK asks its questions first
+            // (`FUN_005c8c22`).
+            Target::Button(c) if control(cx.dialog, OK) == Some(c) && view.id == PREPARATION => {
+                let (Some(team), Some(records)) = (own_team(cx), cx.state.records.as_ref()) else {
+                    return Outcome::Stay;
+                };
+                self.questions = preparation::questions(records, team);
+                self.questions.reverse();
+                self.next_question(cx)
+            }
             Target::Button(c) if control(cx.dialog, OK) == Some(c) => Outcome::Close(Reply::Ok),
+            _ if view.id == PREPARATION => {
+                self.preparation_input(cx, view, target);
+                Outcome::Stay
+            }
             Target::Option { control: c, item } if view.id == EURO_TV => {
                 let Some(k) = TV_GROUPS.iter().position(|&id| control(cx.dialog, id) == Some(c)) else {
                     return Outcome::Stay;
@@ -259,6 +342,8 @@ impl Screen for SeasonStart {
     /// bid is the club's and the talks close with OK (`FUN_005ba88c`).
     fn answer(&mut self, cx: &mut Cx, view: &mut View, reply: Reply) -> Outcome {
         match std::mem::take(&mut self.pending) {
+            Pending::Question if reply == Reply::Ok => self.next_question(cx),
+            Pending::Question => Outcome::Stay,
             Pending::Leave if reply == Reply::Ok => Outcome::Close(Reply::Ok),
             Pending::Leave => Outcome::Stay,
             Pending::BrokenOff(k) => {
@@ -324,14 +409,207 @@ impl SeasonStart {
         Outcome::Stay
     }
 
+    /// The preparation's opening (`CVorbereitung::FUN_005c85b2`): its
+    /// title with the manager and his club, the proposals and the
+    /// investments ([`Preparation::open`]), the spinners' ranges, the two
+    /// combos' items, the boxes' prices — the computer department's, and
+    /// the squad's insurance ([`a3_core::finances::full_insurance`]) —
+    /// and the figures; the two ways' labels clickable.
+    fn open_preparation(&mut self, cx: &mut Cx, view: &mut View) {
+        let (game, dialog) = (cx.game, cx.dialog);
+        self.pending = Pending::Leave;
+        self.questions.clear();
+        if let Some(season) = cx.state.season.as_ref() {
+            set(view, dialog, CAPTION_ID, super::hub::manager_title_of(game, season, &dialog.title));
+        }
+        let (Some(team), Some(records)) = (own_team(cx), cx.state.records.as_ref()) else { return };
+        self.preparation = Preparation::open(records, team);
+        for (k, id) in INVESTMENT_SPINS.into_iter().enumerate() {
+            if let Some(spin) = control(dialog, id).and_then(|c| view.value_mut(c)) {
+                spin.range = (0, preparation::MOST[k] / preparation::STEP);
+            }
+        }
+        if let Some(spin) = control(dialog, HANDS_SPIN).and_then(|c| view.value_mut(c)) {
+            spin.range = (0, preparation::HANDS_MOST);
+        }
+        for (id, items) in [(STATISTICS_COMBO, &STATISTICS_ITEMS[..]), (JOURNEYS_COMBO, &JOURNEY_ITEMS[..])] {
+            if let Some(combo) = control(dialog, id).and_then(|c| view.combo_mut(c)) {
+                combo.items = items.iter().map(|&t| game.text(t).to_owned()).collect();
+            }
+        }
+        let insurance = i64::from(a3_core::finances::full_insurance(records, team));
+        for (id, price) in [(COMPUTERS_BOX, COMPUTERS_PRICE), (INSURANCE_BOX, insurance)] {
+            let Some(c) = control(dialog, id) else { continue };
+            let label = dialog.controls[c].text.replacen("%s", &super::playerinfo::money(game, price), 1);
+            if let Some(check) = view.check_mut(c) {
+                check.text = label;
+            }
+        }
+        for id in [SHIRTS, CAPTAIN] {
+            if let Some(c) = control(dialog, id) {
+                view.set_clickable(c, true);
+            }
+        }
+        self.show_preparation(cx, view);
+    }
+
+    /// The preparation's figures (`FUN_005c9264`, with the fortune and the
+    /// investable sum of `FUN_005c85b2`): the investments by their
+    /// spinners, the fitness coaches, each trainer — the club's own
+    /// labelled as standing, or the one proposed, or "-" —, the two
+    /// ways, the combos as the club's departments and journeys stand,
+    /// the insurance's box ticked and shut once taken, the computer
+    /// department's ticked with one, and the profit.
+    fn show_preparation(&self, cx: &Cx, view: &mut View) {
+        let (game, dialog) = (cx.game, cx.dialog);
+        let (Some(team), Some(records)) = (own_team(cx), cx.state.records.as_ref()) else { return };
+        let p = &self.preparation;
+        let club = |at: usize| at + CLUB_TO_TEAM;
+        let money64 = |v: i64| super::finances::money64(game, v);
+        set(view, dialog, FORTUNE, money64(team.get::<i64>(club(0x210))));
+        let figures = a3_core::finances::Balance::of(team, records.globals.fund_prices(), &records.agreed());
+        set(view, dialog, INVESTABLE, money64(figures.investable()));
+        for k in 0..4 {
+            set(view, dialog, INVESTMENT_FIGURES[k], super::playerinfo::money(game, i64::from(p.investments[k])));
+            if let Some(spin) = control(dialog, INVESTMENT_SPINS[k]).and_then(|c| view.value_mut(c)) {
+                spin.set(p.investments[k] / preparation::STEP);
+            }
+        }
+        let hands = team.get::<u8>(club(preparation::HANDS));
+        set(view, dialog, HANDS_FIGURE, hands.to_string());
+        if let Some(spin) = control(dialog, HANDS_SPIN).and_then(|c| view.value_mut(c)) {
+            spin.set(i32::from(hands));
+        }
+        let held = [team.co_trainer(), team.second_coach()];
+        for post in 0..2 {
+            let id = if held[post] != 0 { held[post] } else { p.proposals[post] };
+            let line = if id == 0 {
+                NOBODY.to_owned()
+            } else {
+                let name = if post == 0 { records.person_name(id as u16) } else { keeper_name(records, id) };
+                format!("{name} ({})", a3_core::staff_market::competence(records, post, id))
+            };
+            set(view, dialog, TRAINERS[post], line);
+            if held[post] != 0 {
+                set(view, dialog, TRAINER_LABELS[post], game.text(CURRENT).to_owned());
+            }
+        }
+        set(view, dialog, SHIRTS, game.text(SHIRT_WAYS[usize::from(p.shirts.min(3))]).to_owned());
+        set(view, dialog, CAPTAIN, game.text(CAPTAIN_WAYS[usize::from(!p.elected)]).to_owned());
+        for (id, at, count) in [(STATISTICS_COMBO, preparation::STATISTICS, 4), (JOURNEYS_COMBO, preparation::JOURNEYS, 3)] {
+            let v = team.get::<i8>(club(at));
+            if let Some(combo) = control(dialog, id).and_then(|c| view.combo_mut(c)) {
+                combo.selected = usize::try_from(v).ok().filter(|&v| v < count);
+            }
+        }
+        if team.get::<u8>(club(preparation::INSURED)) != 0
+            && let Some(check) = control(dialog, INSURANCE_BOX).and_then(|c| view.check_mut(c))
+        {
+            (check.checked, check.disabled) = (true, true);
+        }
+        if let Some(check) = control(dialog, COMPUTERS_BOX).and_then(|c| view.check_mut(c)) {
+            check.checked = team.get::<i8>(club(preparation::COMPUTERS)) > 0;
+        }
+        self.show_profit(cx, view);
+    }
+
+    /// The season's reckoned profit as the plan now stands (`FUN_005c97ef`).
+    fn show_profit(&self, cx: &Cx, view: &mut View) {
+        let Some((records, index)) = super::finances::own_index(cx.game, cx) else { return };
+        let forecast = a3_core::forecast::Forecast::new(records, index, &cx.game.rules.forecast, &cx.game.calendar);
+        let profit = forecast.map_or(0, |f| f.preparation_profit());
+        set(view, cx.dialog, PROFIT, super::finances::money64(cx.game, profit));
+    }
+
+    /// A spinner, a combo or a way of the preparation: an investment
+    /// stepped by ten thousand, or the fitness coaches, each written into
+    /// the plan at once (`OnVScroll_005c9a8c`); the statistics department
+    /// chosen, every figure anew (`OnSelChange_IDC_SAISONS_EINST_COMBO_STAT`);
+    /// the journeys chosen (`OnSelChange_IDC_SAISONS_EINST_COMBO_ANREISE`);
+    /// the shirt numbers' way round, the captain's turned over
+    /// (`OnClicked_IDC_SAISONS_EINST_TEXT_RUECKENNR`, `…_TEXT_KAPITAEN`).
+    fn preparation_input(&mut self, cx: &mut Cx, view: &mut View, target: Target) {
+        let dialog = cx.dialog;
+        let id = |c: usize| dialog.controls[c].id.unwrap_or(0);
+        let club = |at: usize| at + CLUB_TO_TEAM;
+        match target {
+            Target::Spin { control: c, .. } if INVESTMENT_SPINS.contains(&id(c)) || id(c) == HANDS_SPIN => {
+                let v = view.value(c).map_or(0, |v| v.value);
+                if let Some(k) = INVESTMENT_SPINS.iter().position(|&s| s == id(c)) {
+                    self.preparation.investments[k] = v * preparation::STEP;
+                    set(view, dialog, INVESTMENT_FIGURES[k], super::playerinfo::money(cx.game, i64::from(v * preparation::STEP)));
+                } else {
+                    if let Some(team) = own_team_mut(cx) {
+                        team.put::<u8>(club(preparation::HANDS), v as u8);
+                    }
+                    set(view, dialog, HANDS_FIGURE, v.to_string());
+                }
+                let p = self.preparation.clone();
+                if let Some(team) = own_team_mut(cx) {
+                    p.write_plan(team);
+                }
+                self.show_profit(cx, view);
+            }
+            Target::Row { control: c, .. } if matches!(id(c), STATISTICS_COMBO | JOURNEYS_COMBO) => {
+                let Some(row) = view.combo(c).and_then(|combo| combo.selected) else { return };
+                let at = if id(c) == STATISTICS_COMBO { preparation::STATISTICS } else { preparation::JOURNEYS };
+                if let Some(team) = own_team_mut(cx) {
+                    team.put::<u8>(club(at), row as u8);
+                }
+                if id(c) == STATISTICS_COMBO {
+                    self.show_preparation(cx, view);
+                }
+            }
+            Target::Control(c) if id(c) == SHIRTS => {
+                self.preparation.next_shirts();
+                self.show_preparation(cx, view);
+            }
+            Target::Control(c) if id(c) == CAPTAIN => {
+                self.preparation.elected = !self.preparation.elected;
+                self.show_preparation(cx, view);
+            }
+            _ => {}
+        }
+    }
+
+    /// The preparation's next question, or, all of them taken with OK,
+    /// what its OK does ([`Preparation::finish`]); the summary follows
+    /// with what it did.
+    fn next_question(&mut self, cx: &mut Cx) -> Outcome {
+        if let Some(text) = self.questions.pop() {
+            self.pending = Pending::Question;
+            return Outcome::Popup(Request::with(dialogs::QUESTION, Args::Text(text)));
+        }
+        let Some(index) = super::finances::own_index(cx.game, cx).map(|(_, i)| i) else {
+            return Outcome::Close(Reply::Ok);
+        };
+        let state = &mut *cx.state;
+        let (Some(records), Some(season)) = (state.records.as_mut(), state.season.as_mut()) else {
+            return Outcome::Close(Reply::Ok);
+        };
+        let done = self.preparation.finish(records, index, &mut season.random);
+        // The squad the season follows wears the numbers given out.
+        let key = season.manager().and_then(|m| m.club);
+        if let Some(club) = key.and_then(|k| season.clubs.get_mut(&k)) {
+            for (player, status) in club.players.iter_mut().zip(&club.status) {
+                if let Some(p) = records.player(status.id) {
+                    player.shirt = p.shirt();
+                }
+            }
+        }
+        Outcome::Close(Reply::Choice(done.bits()))
+    }
+
     /// The summary's opening (`CSaisonvorbereitungAuswirkungen::FUN_0053b73f`):
     /// the three contract lines sprintfed with their partner and sum as
     /// the club's contracts for the new season stand, then the co-trainer
-    /// and the goalkeeping trainer as the club's staff stands, the youth
-    /// trainer's line left empty as the original's empty string leaves it
+    /// and the goalkeeping trainer as the club's staff stands — hired by
+    /// the preparation with his salary —, the youth trainer's line left
+    /// empty as the original's empty string leaves it
     /// (`SetText(&DAT_008eefbc)`), and the captain as the first name of
-    /// his list that is still in the squad.
-    fn open_summary(&self, cx: &Cx, view: &mut View) {
+    /// his list that is still in the squad, elected or named as the
+    /// preparation left it.
+    fn open_summary(&self, cx: &Cx, view: &mut View, done: Done) {
         let (Some(team), Some(records)) = (own_team(cx), cx.state.records.as_ref()) else { return };
         let club = |offset: usize| offset + CLUB_TO_TEAM;
         let money = |v: i32| super::playerinfo::money(cx.game, i64::from(v));
@@ -366,6 +644,8 @@ impl SeasonStart {
         } else {
             set(view, cx.dialog, SUMMARY_FANS, cx.game.text(NO_AGENCY).to_owned());
         }
+        // A trainer the preparation hired comes with his yearly salary
+        // (the copy's +0x10).
         let co = team.co_trainer();
         set(
             view,
@@ -373,6 +653,9 @@ impl SeasonStart {
             SUMMARY_CO,
             if co == 0 {
                 cx.game.text(NO_CO).to_owned()
+            } else if done.co_hired {
+                let pay = money(a3_core::settlement::person_salary(records, co));
+                cx.game.text(CO_HIRED).replacen("%s", &records.person_name(co as u16), 1).replacen("%s", &pay, 1)
             } else {
                 cx.game.text(CO_WORKING).replacen("%s", &records.person_name(co as u16), 1)
             },
@@ -385,6 +668,9 @@ impl SeasonStart {
             SUMMARY_KEEPER,
             if keeper == 0 {
                 cx.game.text(NO_KEEPER).to_owned()
+            } else if done.keeper_hired {
+                let pay = money(a3_core::settlement::other_person_salary(records, keeper));
+                cx.game.text(KEEPER_HIRED).replacen("%s", &keeper_name(records, keeper), 1).replacen("%s", &pay, 1)
             } else {
                 cx.game.text(KEEPER_WORKING).replacen("%s", &keeper_name(records, keeper), 1)
             },
@@ -402,7 +688,8 @@ impl SeasonStart {
             cx.dialog,
             SUMMARY_CAPTAIN,
             captain.map_or_else(String::new, |id| {
-                cx.game.text(CAPTAIN_ELECTED).replacen("%s", &records.known_as(id).unwrap_or_default(), 1)
+                let words = if done.elected { CAPTAIN_ELECTED } else { CAPTAIN_NAMED };
+                cx.game.text(words).replacen("%s", &records.known_as(id).unwrap_or_default(), 1)
             }),
         );
     }

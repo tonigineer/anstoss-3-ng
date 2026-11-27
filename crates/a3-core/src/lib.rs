@@ -77,6 +77,7 @@ pub mod noracsa;
 pub mod opponent;
 pub mod playtime;
 pub mod prematch;
+pub mod preparation;
 pub mod random;
 pub mod records;
 pub mod referee_booking;

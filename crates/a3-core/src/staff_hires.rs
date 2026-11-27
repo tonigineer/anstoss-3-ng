@@ -445,6 +445,7 @@ mod tests {
         crate::staff_aging::close_season(&mut ours, &mut random);
         close_season(&mut ours, &mut Vec::new(), &mut random);
         crate::settlement::open_season(&mut ours, &mut random);
+        crate::staff_market::hire_proposed(&mut ours);
         let mut counts = Vec::new();
         for (k, r) in [&theirs, &ours].into_iter().enumerate() {
             let (mut held, mut hired) = (std::collections::HashSet::new(), 0);

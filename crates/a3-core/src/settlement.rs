@@ -441,6 +441,22 @@ pub fn number_shirts(records: &mut Records, random: &mut Random) {
     }
 }
 
+/// One club's shirt numbers given out again (`FUN_006d924a(club, fresh,
+/// 0)`): as [`number_shirts`] does it, or, fresh, every number taken
+/// first and the squad numbered anew (the human club's way past
+/// `FUN_006d9238`, which answers at once, changes nothing).
+pub fn renumber_shirts(records: &mut Records, index: usize, fresh: bool, random: &mut Random) {
+    let Some(team) = records.teams.get(index) else { return };
+    let squad: Vec<usize> =
+        team.players().into_iter().filter(|&id| id != 0 && usize::from(id) < records.players.len()).map(usize::from).collect();
+    if fresh {
+        for &id in &squad {
+            records.players[id].put::<u8>(0x223, 0);
+        }
+    }
+    number_squad(records, &squad, random);
+}
+
 fn number_squad(records: &mut Records, squad: &[usize], random: &mut Random) {
     let shirt = |r: &Records, id: usize| r.players[id].get::<u8>(0x223);
     let strength = |r: &Records, id: usize| r.players[id].strength();
@@ -971,7 +987,7 @@ const MANAGER_ONLY: u8 = 3;
 
 /// The yearly salary of a person (`FUN_006317c6`'s +0x10), and of one of
 /// the second persons' table (`FUN_00631a0e`'s +0x10).
-fn person_salary(records: &Records, id: i16) -> i32 {
+pub fn person_salary(records: &Records, id: i16) -> i32 {
     let Ok(id) = u16::try_from(id) else { return 0 };
     if id == 0 || id > LAST_PERSON {
         return 0;
@@ -979,7 +995,7 @@ fn person_salary(records: &Records, id: i16) -> i32 {
     records.persons.get(usize::from(id)).map_or(0, |p| p.get::<i32>(PERSON_SALARY))
 }
 
-fn other_person_salary(records: &Records, id: i16) -> i32 {
+pub fn other_person_salary(records: &Records, id: i16) -> i32 {
     let Ok(id) = u16::try_from(id) else { return 0 };
     if id == 0 || id > LAST_OTHER_PERSON {
         return 0;
@@ -4963,6 +4979,8 @@ mod new_game {
         crate::tournament::open_preseason(&mut ours, &mut random);
         assert_eq!(random, Random::from_state(1_390_654_199, 816_249_522));
         assert_eq!(draws(&start, &random, 1000), Some(144));
+        // The human's preparation OK hires the two proposed.
+        crate::staff_market::hire_proposed(&mut ours);
         let mut names: Vec<String> = vec!["0x1c4be78".into()];
         names.extend((0..5).flat_map(|k| [format!("0x8e27a0[{k}]"), format!("0x8e2490[{k}]")]));
         names.extend((1..1500).map(|k| format!("0xbe3920[{k}]")));

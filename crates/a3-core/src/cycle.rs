@@ -494,6 +494,9 @@ pub enum Args {
     /// (`CVertragskonditionenNeu`): its flag, set on a promotion and
     /// clear on a relegation.
     NewTerms { promoted: bool },
+    /// What the season's preparation did, for the summary behind it
+    /// (dialog 421's +0xa80, +0xa84, +0xa8c).
+    Summary(crate::preparation::Done),
     /// The nations offering a human their team at an even year's turn,
     /// each with its first terms (dialog 356's rows).
     NationalOffers { terms: [crate::national::Terms; crate::national::OFFERS_MOST], count: u8 },
@@ -2020,11 +2023,26 @@ impl Cycle {
                 self.ask(Request::new(EURO_TV_TALKS))?;
                 self.on_club(manager, crate::settlement::book_european_tv);
             }
-            if !quick {
-                self.ask(Request::new(SEASON_PREPARATION))?;
+            if quick {
+                // The computer hires the proposed co-trainer, and only him
+                // (`FUN_00409d99`).
+                self.on_club(manager, |records, i| {
+                    let team = &records.teams[i];
+                    let side = (u16::from(team.country()), u16::from(team.number()));
+                    let proposed = crate::staff_market::proposals(records, team)[0];
+                    if team.co_trainer() == 0 && proposed != 0 {
+                        crate::staff_market::hire(records, side, 0, proposed);
+                    }
+                });
+            } else {
                 // Its OK's last step opens the summary of the calculation
-                // (`CVorbereitung::FUN_005c8c22`, dialog 421).
-                self.ask(Request::new(SEASON_SUMMARY))?;
+                // with what it did (`CVorbereitung::FUN_005c8c22`, dialog
+                // 421).
+                let done = match self.ask(Request::new(SEASON_PREPARATION))? {
+                    Reply::Choice(bits) => crate::preparation::Done::from_bits(bits),
+                    _ => crate::preparation::Done::default(),
+                };
+                self.ask(Request::with(SEASON_SUMMARY, Args::Summary(done)))?;
             }
             // The plan's rest over what they set (`FUN_00673566`).
             self.plan_human_season(manager, true);

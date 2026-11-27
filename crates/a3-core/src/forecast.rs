@@ -26,6 +26,8 @@ const YEAR: i64 = 12;
 const JULY: usize = 7;
 /// Figures are rounded down to this.
 const ROUND: i64 = 10_000;
+/// What a fitness coach costs a season (`DAT_00a3b380`).
+const PREPARATION_HAND: i32 = 80_000;
 /// A staff member's yearly pay at their record's +0x30; the second table
 /// of persons, by id up to 100.
 const PERSON_PAY: usize = 0x30;
@@ -408,6 +410,69 @@ impl<'a> Forecast<'a> {
         let o = self.operations();
         let least = self.i32_(0x194).wrapping_add(self.i32_(0x19c)).wrapping_add(self.i32_(0x1a0));
         i64::from(if least < o { o } else { least }.wrapping_add(self.i32_(0x2ac)))
+    }
+
+    /// The season's profit as the plan and the contracts reckon it, the
+    /// preparation's "Kalkulierter Gewinn/Saison" (`FUN_00622065`): the
+    /// plan's tickets, television and prizes; the sponsors (the main
+    /// sponsor's money where he signed, +0x1fc times the rate, a year of
+    /// perimeter advertising, `FUN_0061f483`), the boards
+    /// (`FUN_0061f4e6`), the outfitter's (`FUN_0061f572`) and the shirt's
+    /// (`FUN_0061f593`) sums, the transfer surplus at +0x150; less the
+    /// merchandise bought (+0x308, taken as unsigned), the plan's stadium
+    /// in 64 bits, the staff (`FUN_0061f5dd`: +0x154 to +0x174 and the
+    /// fitness coaches at `DAT_00a3b380` each), the plan's players, the
+    /// match and training sums +0x194 to +0x1a4 (`FUN_0061f97d`) and the
+    /// plan's other costs with the departments (`FUN_006743db`); and the
+    /// plan's other income (`FUN_006744b1`). Each part an int of its own,
+    /// summed in 64 bits.
+    pub fn preparation_profit(&self) -> i64 {
+        let club = |at: usize| self.i32_(at);
+        let plan = |at: usize| self.plan.i32_(at);
+        let sum = |ats: &[usize], of: &dyn Fn(usize) -> i32| ats.iter().fold(0i32, |s, &at| s.wrapping_add(of(at)));
+        let tv = sum(&[0x18, 0x1c], &plan);
+        let prizes = sum(&[0x20, 0x24, 0x28], &plan);
+        let main = if self.team.get::<u8>(0x509 + finances::CLUB_TO_TEAM) != 0 { club(0x510) } else { 0 };
+        let rate = i32::from(self.team.get::<i16>(0x1fc + finances::CLUB_TO_TEAM)).wrapping_mul(club(0x504));
+        let sponsors = main.wrapping_add(rate).wrapping_add(self.perimeter.wrapping_mul(12));
+        let boards = if self.team.get::<u8>(0x5a1 + finances::CLUB_TO_TEAM) == 0 {
+            (0..14).fold(0i32, |s, k| {
+                let at = 0x531 + k * 8 + finances::CLUB_TO_TEAM;
+                if self.team.get::<u8>(at) == 0 {
+                    s
+                } else {
+                    s.wrapping_add(self.team.get::<i32>(at + 3).wrapping_mul(i32::from(self.team.get::<u8>(at + 1))))
+                }
+            })
+        } else {
+            club(0x5a4)
+        };
+        let outfitter = if self.team.get::<u8>(0x5b1 + finances::CLUB_TO_TEAM) == 0 { 0 } else { club(0x5b4) };
+        let shirt = if self.team.get::<u8>(0x5a9 + finances::CLUB_TO_TEAM) == 0 { club(0x204) } else { club(0x5ac) };
+        let hands = PREPARATION_HAND.wrapping_mul(i32::from(self.team.get::<u8>(0x1f8 + finances::CLUB_TO_TEAM)));
+        let staff = sum(&[0x154, 0x158, 0x15c, 0x160], &club)
+            .wrapping_add(hands)
+            .wrapping_add(sum(&[0x164, 0x168, 0x16c, 0x170, 0x174], &club));
+        let players = sum(&[0x5c, 0x60], &plan).wrapping_sub(plan(0x64)).wrapping_add(sum(&[0x68, 0x6c, 0x88], &plan));
+        let operations = sum(&[0x194, 0x198, 0x19c, 0x1a0, 0x1a4], &club);
+        let other_costs = sum(&[0x90, 0x98, 0xa0, 0xe8], &plan).wrapping_add(self.departments).wrapping_add(plan(0x8c));
+        let other_income = sum(&[0x9c, 0x2c, 0xa4, 0xec, 0x70], &plan);
+        let s = i64::from;
+        self.planned_tickets()
+            + s(tv)
+            + s(prizes)
+            + s(sponsors)
+            + s(boards)
+            + s(outfitter)
+            - i64::from(self.u32_(0x308))
+            + s(shirt)
+            + s(club(0x150))
+            - self.plan.stadium()
+            - s(staff)
+            - s(players)
+            - s(operations)
+            - s(other_costs)
+            + s(other_income)
     }
 
     /// The plan's tickets: its league gates, cup, European and other

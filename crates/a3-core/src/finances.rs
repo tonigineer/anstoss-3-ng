@@ -1166,6 +1166,21 @@ pub fn insurance_premium(salary: u16, knocks: u16) -> i16 {
     premium.max(1) as i16
 }
 
+/// What insuring every player of the squad comes to, the preparation's
+/// offer (`FUN_004f1c6c`): each his own extra insurance where he has one
+/// (player +0x1f4, the object's +0xbc), else his premium
+/// ([`insurance_premium`]), in thousands.
+pub fn full_insurance(records: &Records, team: &Team) -> i32 {
+    const OWN: usize = 0x1f4;
+    const UNIT: i32 = 1000;
+    let premiums = team.players().into_iter().filter_map(|id| records.player(id)).fold(0i32, |s, p| {
+        let own = p.get::<i16>(OWN);
+        let premium = if own == 0 { insurance_premium(p.salary(), p.knocks()) } else { own };
+        s.wrapping_add(i32::from(premium))
+    });
+    premiums.wrapping_mul(UNIT)
+}
+
 /// The insurance every German club must pay for its squad: 120 for each
 /// thousand of a player's salary, in hundreds (`FUN_0061fa79`).
 pub fn compulsory_insurance(records: &Records, team: &Team) -> i32 {

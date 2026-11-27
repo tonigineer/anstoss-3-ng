@@ -239,6 +239,16 @@ impl Range {
         })
     }
 
+    /// Whether any article of the range has pieces in stock or on order
+    /// in any of the four weeks (`FUN_00610e48`).
+    pub fn has_goods(&self) -> bool {
+        (0..ARTICLES).any(|place| {
+            let at = place * ARTICLE;
+            self.0.get(at + ACTIVE).is_some_and(|&b| b != 0)
+                && ((0..4).any(|w| self.i32_(at + ORDERED + 4 * w) != 0) || self.i32_(at + STOCK) != 0)
+        })
+    }
+
     /// The place of the range's first article of a kind (`FUN_0061201f`).
     pub fn place_of(&self, kind: i16) -> Option<usize> {
         (0..ARTICLES).find(|&p| self.0.get(p * ARTICLE + ACTIVE).is_some_and(|&b| b != 0) && self.i16_(p * ARTICLE + KIND) == kind)
