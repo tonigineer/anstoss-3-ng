@@ -349,6 +349,13 @@ pub struct Side {
     /// read together with `entries` by `book_event`, `own_goal_mark` and
     /// the halftime talk's dialog.
     pub ledger: [u8; LEDGER_SLOTS],
+    /// +0x19c (record +0x1f8/+0x3ec): each entered man's condition as he
+    /// was entered (`FUN_00457e00`), which the marked match's [`wear`]
+    /// reads.
+    pub conditions: [u8; LEDGER_SLOTS],
+    /// +0x1d2 (record +0x22e/+0x422): the minute each entered man came on,
+    /// nought for those who kicked off (`FUN_00658964`).
+    pub came_at: [u8; LEDGER_SLOTS],
     /// The side's goal assisters in order — the men the original hands to
     /// `FUN_00740dc4`, which lifts their live player objects' two assist
     /// bytes +0x48 and +0x4b at the goal's moment. The replica keeps no
@@ -1380,7 +1387,7 @@ fn at_home(m: &Match, which: usize) -> bool {
 /// fifty the part is seventy times his strength, and a second side's man
 /// with the first trait word's 0x800 (live +0x10) not on an off day
 /// stands at eighty. Each place's grade byte enters at 0x23
-/// ([`Side::grades`]); his condition at +0x1f8 waits with the live man.
+/// ([`Side::grades`]), his condition at +0x1f8 ([`Side::conditions`]).
 fn enter_sides(m: &mut Match, records: &Records, data: &crate::data::Data, random: &mut Random) {
     enter_men(m, records, data, &mut || random.below(100));
 }
@@ -1411,6 +1418,7 @@ fn enter_men(m: &mut Match, records: &Records, data: &crate::data::Data, throw: 
                 None => p.positions()[0],
             };
             let strength = pitch.strength_at(&crate::load::player(records, p), crate::load::fitness(p), kind) as i16;
+            m.sides[which].conditions[slot] = crate::lineup::condition(crate::load::fitness(p)) as u8;
             let off = throw() as i32 > i32::from(p.get::<u8>(STEADINESS)) * 5 + 50;
             let percent = if off {
                 OFF_DAY
@@ -3108,13 +3116,11 @@ fn chance_for(
 }
 
 /// The marked match's minute tail, the national half of `FUN_006f4744`:
-/// the clubs' pair and their day state (`FUN_00658b30` per side) and block
-/// (`FUN_006fbc5e`) — nothing drawn; the day state would wear the parts
-/// (+0x11e) of the men the club object lists at +0xa9a once they stood
-/// their byte +0x19c and ten minutes more, by (200 less it) / 10 a
-/// minute, and waits with the club objects — then the set pieces
-/// ([`set_pieces`]), the trailing side's talk (`FUN_0041321d`), and open
-/// play ([`open_play`]) when the set piece came to nothing.
+/// the clubs' pair, each side's men worn ([`wear`], `FUN_00658b30`, the
+/// first side first) and the block (`FUN_006fbc5e`) — nothing drawn —,
+/// then the set pieces ([`set_pieces`]), the trailing side's talk
+/// (`FUN_0041321d`), and open play ([`open_play`]) when the set piece
+/// came to nothing.
 fn national_minute(
     m: &mut Match,
     clock: &Clock,
@@ -3122,11 +3128,34 @@ fn national_minute(
     data: Option<&crate::data::Data>,
     random: &mut Random,
 ) {
+    if let Some(records) = records.as_deref() {
+        for which in 0..2 {
+            wear(m, which, clock, records);
+        }
+    }
     let scored = set_pieces(m, clock, records.as_deref(), data, random);
     substitutions(m, clock, records.as_deref_mut(), data, random);
     // FUN_0063df96() pair the clubs again — silent.
     if !scored {
         open_play(m, clock, records, data, random);
+    }
+}
+
+/// A marked match's men tiring (`FUN_00658b30`): each man of the club's
+/// formation (+0xa9a, a man sent off or hurt off an empty place) whose
+/// minutes since he came on (+0x1d2) pass his condition at entry
+/// (+0x19c) by more than ten loses (200 less that condition) / 10 of his
+/// part (+0x11e) a minute, down to nought.
+fn wear(m: &mut Match, which: usize, clock: &Clock, records: &Records) {
+    let eleven = pitch_eleven(m, which, records);
+    let side = &mut m.sides[which];
+    for id in eleven.into_iter().filter(|&id| id != 0) {
+        let Some(at) = side.entries.iter().position(|&e| e == id) else { continue };
+        let condition = i32::from(side.conditions[at]);
+        if condition + 10 < i32::from(clock.minute) - i32::from(side.came_at[at]) {
+            let by = ((200 - condition) / 10) as i16;
+            side.parts[at] = if side.parts[at] < by { 0 } else { side.parts[at] - by };
+        }
     }
 }
 
@@ -4714,6 +4743,7 @@ fn bring_on(m: &mut Match, which: usize, on: u16, kind: u8, clock: &Clock, recor
         if lifts && 0x46 < clock.minute && random.below(5) == 0 {
             side.parts[at] = side.parts[at].wrapping_add(side.parts[at] / 5);
         }
+        side.came_at[at] = clock.minute as u8;
     }
 }
 
@@ -6505,6 +6535,34 @@ mod tests {
             }
         }
         assert!(seen.iter().any(|&s| s), "no computer club with a coach in the save");
+    }
+
+    /// A marked match wears its men (`FUN_00658b30`): from the minute his
+    /// condition and ten more lie behind his coming on, a man of the
+    /// formation loses (200 less his condition) / 10 of his part each
+    /// minute, never below nought; a man on the bench keeps his.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_marked_match_wears_its_men_past_their_condition() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let mut m = Match { ids: [14, 84, 14, 84], ..Match::default() };
+        let eleven = pitch_eleven(&m, 0, &records);
+        assert_eq!(eleven.iter().filter(|&&id| id != 0).count(), 11);
+        let bench = records.team(14, 84).unwrap().bench()[0];
+        let side = &mut m.sides[0];
+        side.entries[..3].copy_from_slice(&[eleven[0], eleven[1], bench]);
+        side.parts[..3].copy_from_slice(&[5740, 10, 5740]);
+        side.conditions[..3].copy_from_slice(&[24, 50, 0]);
+        side.came_at[1] = 20;
+        let at = |minute| Clock { minute, ..Clock::default() };
+        wear(&mut m, 0, &at(34), &records);
+        assert_eq!(m.sides[0].parts[..3], [5740, 10, 5740]);
+        wear(&mut m, 0, &at(35), &records);
+        assert_eq!(m.sides[0].parts[..3], [5723, 10, 5740]);
+        wear(&mut m, 0, &at(81), &records);
+        assert_eq!(m.sides[0].parts[..3], [5706, 0, 5740]);
     }
 
     /// On a kept save, a computer coach a goal up after the hour, his side
