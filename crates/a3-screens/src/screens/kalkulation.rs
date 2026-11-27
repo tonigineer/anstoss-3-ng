@@ -4,9 +4,9 @@
 //! show the season's plan beside what is booked, their plan sliders
 //! hidden. Opened from the season preparation's calculation they plan:
 //! their sliders and spinners show and set the plan's figures, and OK or
-//! the arrow bar write them; the tickets', the sponsors' and the
-//! merchandise's are not built for planning yet, and the arrow bar
-//! steps past them.
+//! the arrow bar write them; the tickets' row opens the plan's gate
+//! (133) instead. The sponsors' and the merchandise's are not built for
+//! planning yet, and the arrow bar steps past them.
 
 use std::collections::HashMap;
 
@@ -57,10 +57,10 @@ pub(crate) const BUILT: [u16; 13] = [
     RUNNING,
     OTHER_COSTS,
 ];
-/// The rows whose dialogs plan so far: TV, prizes, other income,
+/// The rows whose dialogs plan so far: the tickets, TV, prizes, other income,
 /// transfers, the staff, the players, the running costs, the stadium,
 /// other costs and the shares.
-const PLAN_ROWS: [usize; 10] = [1, 2, 5, 6, 7, 8, 9, 10, 11, 12];
+const PLAN_ROWS: [usize; 11] = [0, 1, 2, 5, 6, 7, 8, 9, 10, 11, 12];
 /// The merchandise's row.
 const MERCHANDISE_ROW: usize = 4;
 /// The arrow bar: back gives 7, on gives 6 (`FUN_004a43cb`).
@@ -75,7 +75,7 @@ const CLUB_TO_TEAM: usize = 0x278;
 /// Their captions: the ticket office's, the sponsors', the agency's and
 /// the contract's the file's.
 pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
-    let more = [STAFF, PLAYERS, AMATEUR_PLAYERS, RUNNING, OTHER_COSTS, MERCHANDISE];
+    let more = [STAFF, PLAYERS, AMATEUR_PLAYERS, RUNNING, OTHER_COSTS, MERCHANDISE, PLAN_TICKETS];
     let titled = [TICKETS, SPONSORS, AGENCY_ENGAGED, SPONSOR_CONTRACT];
     for id in FIGURE_DIALOGS.into_iter().chain(more).chain(titled) {
         if let Some(dialog) = dialogs.get_mut(&id) {
@@ -85,11 +85,14 @@ pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
     }
 }
 
-/// The dialog of a row: the players' of an amateur department is 453
+/// The dialog of a row: the tickets' for the plan is 133
+/// (`CKalkulationZuschauer`); the players' of an amateur department is 453
 /// (team +0x872 set); the merchandise, with an agency engaged, tells so.
-pub(crate) fn row_dialog(cx: &Cx, row: usize) -> u16 {
+pub(crate) fn row_dialog(cx: &Cx, row: usize, plan: bool) -> u16 {
     let dialog = ROW_DIALOGS[row];
-    if dialog == PLAYERS && own_team(cx).is_some_and(|t| t.linked()[0] >= 0) {
+    if plan && dialog == TICKETS {
+        PLAN_TICKETS
+    } else if dialog == PLAYERS && own_team(cx).is_some_and(|t| t.linked()[0] >= 0) {
         AMATEUR_PLAYERS
     } else if row == MERCHANDISE_ROW && agency_engaged(cx) {
         AGENCY_ENGAGED
@@ -1589,6 +1592,344 @@ impl Screen for Tickets {
         }
         set(view, dialog, PRICE_FIGURES[k], money(cx.game, price.into()));
         Outcome::Stay
+    }
+}
+
+/// The plan's gate (dialog 133, §3.2), the tickets' row of the season
+/// preparation's calculation: the plan's crowd and season tickets by
+/// sliders that hold each other within the stadium, the league's prices,
+/// the stewards' share and the season tickets' discount by spinners, the
+/// cup's, European and friendlies' gates by sliders, and the home
+/// matches' marks, a click on a row turning its mark on. Every change goes
+/// at once into the club, the league's gate anew; cancel puts the plan
+/// and the fields after it back as they were at the opening.
+#[derive(Default)]
+pub struct PlanTickets {
+    /// The club from its plan (+0x120, 0xf0 bytes) to +0x5f8 (+0x210,
+    /// 1000 bytes) as at the opening (`0x4f3ef1`'s copies).
+    kept: Vec<u8>,
+    /// The list's matchdays by row, and the row selected.
+    matchdays: Vec<i32>,
+    selected: Option<usize>,
+}
+
+const PLAN_TICKETS: u16 = 133;
+const LEAGUE_HEADING: u16 = 2427;
+const LAST_SEASON_AVERAGE: u16 = 3667;
+const CROWD_FIGURE: u16 = 2401;
+const CROWD_SLIDER: u16 = 2413;
+/// The classes' labels: standing, behind the goals, along the sides,
+/// the boxes, each with its places.
+const CLASS_LABELS: [u16; 4] = [5786, 5787, 5789, 5792];
+const STEWARDS_FIGURE: u16 = 2404;
+const STEWARDS_SPIN: u16 = 2425;
+const STEWARDS_RANGE: (i32, i32) = (1, 5);
+const LEAGUE_GATE: u16 = 2405;
+const MARKS_LIST: u16 = 2412;
+const DERBY: u16 = 4597;
+const SEASON_TICKETS_COUNT: u16 = 2410;
+const SEASON_TICKETS_SLIDER: u16 = 2417;
+const MOST_SALE_FIGURE: u16 = 2419;
+const MOST_SALE_SLIDER: u16 = 2420;
+const DISCOUNT_FIGURE: u16 = 2411;
+const DISCOUNT_SPIN: u16 = 2426;
+/// The plan's fields: crowd, season tickets; the club's season tickets'
+/// discount, their most as percent of the places, the stewards' share
+/// (`FUN_00719181`: fifty at most).
+const PLAN_CROWD: usize = 0x120;
+const PLAN_SEASON_TICKETS: usize = 0x124;
+const DISCOUNT: usize = 0x490;
+const MOST_SALE: usize = 0x492;
+const STEWARDS: usize = 0x494;
+const PERCENT_MOST: i16 = 50;
+/// The cup's, European and friendlies' gates: the figure, its slider, the
+/// booked figure, the plan's field, the slider's step and most.
+struct GateSlider {
+    figure: u16,
+    slider: u16,
+    booked: u16,
+    at: usize,
+    step: i32,
+}
+
+const CUP_GATE: GateSlider = GateSlider { figure: 2406, slider: 2414, booked: 5795, at: 0x12c, step: 10_000 };
+const EUROPE_GATE: GateSlider = GateSlider { figure: 2407, slider: 2415, booked: 5796, at: 0x130, step: 25_000 };
+const FRIENDLIES_GATE: GateSlider = GateSlider { figure: 2408, slider: 5788, booked: 5797, at: 0x134, step: 10_000 };
+const GATE_SLIDERS: [&GateSlider; 3] = [&CUP_GATE, &EUROPE_GATE, &FRIENDLIES_GATE];
+const CUP_MOST: i32 = 2_000_000;
+const EUROPE_MOST: i32 = 5_000_000;
+const EUROPE_LOWER_MOST: i32 = 1_000_000;
+const FRIENDLIES_MOST: i32 = 5_000_000;
+/// The team's flags: in the cup (`FUN_0069a327`), in Europe
+/// (`FUN_0069a2e5`), Europe's lower most (`FUN_0069a121`).
+const TEAM_FLAGS: usize = 0x110;
+const IN_CUP: u16 = 0x8000;
+const IN_EUROPE: u16 = 0x4000;
+const LOWER_EUROPE: u16 = 0x20;
+/// The kept span: the club's +0x120 to +0x5f8.
+const KEPT: std::ops::Range<usize> = 0x120 + CLUB_TO_TEAM..0x5f8 + CLUB_TO_TEAM;
+
+/// The steps of the crowd and of the season tickets by the club's league
+/// (`0x4f3ef1`): 1000 and 500 in the first, 500 and 200 in the second,
+/// 250 and 100 below.
+fn plan_steps(level: u8) -> (i32, i32) {
+    match level {
+        0 => (1000, 500),
+        1 => (500, 200),
+        _ => (250, 100),
+    }
+}
+
+/// A number with its thousands' points and no sign (`FUN_004f366a`).
+fn points(n: i32) -> String {
+    super::calendar::thousands(i64::from(n)).replace("- ", "-")
+}
+
+fn percent(n: i16) -> String {
+    format!("{n} %")
+}
+
+impl Screen for PlanTickets {
+    fn ids(&self) -> &[u16] {
+        &[PLAN_TICKETS]
+    }
+
+    /// `0x4f3ef1` and its fill `FUN_004f4402`.
+    fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
+        let (game, dialog) = (cx.game, cx.dialog);
+        set(view, dialog, CAPTION_ID, caption(cx));
+        carousel(view, dialog);
+        *self = Self::default();
+        let Some(team) = own_team(cx) else { return };
+        self.kept = KEPT.map(|at| team.get::<u8>(at)).collect();
+        let Some(records) = cx.state.records.as_ref() else { return };
+        // Last season's average crowd beside the league's heading.
+        if records.globals.seasons() > 1
+            && let average = a3_core::settlement::home_average(team)
+            && average > 0
+            && let Some(c) = control(dialog, LEAGUE_HEADING)
+        {
+            let text = super::finances::printf(game.text(LAST_SEASON_AVERAGE), &[&dialog.controls[c].text, &average]);
+            view.set_text(c, text);
+        }
+        let places = a3_core::tickets::class_places(records, team);
+        for (&id, places) in CLASS_LABELS.iter().zip(places) {
+            if let Some(c) = control(dialog, id) {
+                let text = format!("{} ({places})", dialog.controls[c].text);
+                view.set_text(c, text);
+            }
+        }
+        let plan = Accounts::plan(team);
+        let booked = Accounts::booked(team);
+        let flags = team.get::<u16>(TEAM_FLAGS);
+        let europe_most = if flags & LOWER_EUROPE != 0 { EUROPE_LOWER_MOST } else { EUROPE_MOST };
+        for (g, most, shown) in [
+            (&CUP_GATE, CUP_MOST, flags & IN_CUP != 0),
+            (&EUROPE_GATE, europe_most, flags & IN_EUROPE != 0),
+            (&FRIENDLIES_GATE, FRIENDLIES_MOST, true),
+        ] {
+            let v = plan.i32_(g.at - 0x120);
+            set(view, dialog, g.figure, money(game, v.into()));
+            set(view, dialog, g.booked, money(game, booked.i32_(g.at - 0x120).into()));
+            if shown {
+                plan_control(view, dialog, g.slider, (0, most / g.step), v / g.step);
+            } else {
+                for id in [g.slider, g.figure, g.booked] {
+                    if let Some(c) = control(dialog, id) {
+                        view.controls[c].hidden = true;
+                    }
+                }
+            }
+        }
+        for (k, (&figure, &spin)) in PRICE_FIGURES.iter().zip(&PRICE_SPINS).enumerate() {
+            let price = team.get::<i16>(LEAGUE_PRICES[k] + CLUB_TO_TEAM);
+            let table = a3_core::tickets::price_table(k);
+            plan_control(view, dialog, spin, (0, table.len() as i32 - 1), a3_core::tickets::price_step(&table, price) as i32);
+            set(view, dialog, figure, money(game, price.into()));
+        }
+        let discount = team.get::<i16>(DISCOUNT + CLUB_TO_TEAM);
+        plan_control(view, dialog, DISCOUNT_SPIN, (0, PERCENT_MOST.into()), discount.into());
+        set(view, dialog, DISCOUNT_FIGURE, percent(discount));
+        let stewards = team.get::<i16>(STEWARDS + CLUB_TO_TEAM).max(1);
+        if let Some(team) = own_team_mut(cx) {
+            team.put::<i16>(STEWARDS + CLUB_TO_TEAM, stewards);
+        }
+        plan_control(view, dialog, STEWARDS_SPIN, STEWARDS_RANGE, stewards.into());
+        set(view, dialog, STEWARDS_FIGURE, percent(stewards));
+        self.group(cx, view);
+        self.fill_list(cx, view);
+        mark_inert(view, dialog, |_| true);
+    }
+
+    fn input(&mut self, cx: &mut Cx, view: &mut View, target: Target, _: bool) -> Outcome {
+        let dialog = cx.dialog;
+        if let Some(outcome) = carousel_input(cx, view, target) {
+            // Cancel puts the plan and the fields after it back
+            // (`0x4f5e68`); OK and the arrow bar keep what is in the club.
+            if outcome == Outcome::Close(Reply::Cancel)
+                && let Some(team) = own_team_mut(cx)
+            {
+                for (k, &b) in self.kept.iter().enumerate() {
+                    team.put::<u8>(KEPT.start + k, b);
+                }
+            }
+            return outcome;
+        }
+        let id = |c: usize| dialog.controls[c].id;
+        let value = |c: usize| view.value(c).map_or((0, (0, 0)), |v| (v.value, v.range));
+        match target {
+            Target::SliderStep { control: c, .. } | Target::SliderAt { control: c, .. } | Target::SliderTrack(c) => {
+                let (at, (_, last)) = value(c);
+                let Some(team) = own_team(cx) else { return Outcome::Stay };
+                let (crowd_step, season_step) = plan_steps(team.level());
+                let records = cx.state.records.as_ref();
+                match id(c) {
+                    // The crowd, the plan's places at the top (`FUN_00719120`).
+                    Some(CROWD_SLIDER) => {
+                        let most = records.map_or(0, |r| a3_core::tickets::plan_crowd_most(r, team));
+                        let v = if at >= last { most } else { at * crowd_step };
+                        self.write::<i32>(cx, PLAN_CROWD, v);
+                        self.group(cx, view);
+                    }
+                    // The season tickets, their most at the top.
+                    Some(SEASON_TICKETS_SLIDER) => {
+                        let (share, crowd) = (team.get::<i16>(MOST_SALE + CLUB_TO_TEAM), team.get::<i32>(PLAN_CROWD + CLUB_TO_TEAM));
+                        let most = records.map_or(0, |r| season_tickets_most(r, team, share, crowd));
+                        let v = if at >= last { most } else { at * season_step };
+                        self.write::<i32>(cx, PLAN_SEASON_TICKETS, v);
+                        self.group(cx, view);
+                    }
+                    Some(MOST_SALE_SLIDER) => {
+                        self.write::<i16>(cx, MOST_SALE, at as i16);
+                        self.group(cx, view);
+                    }
+                    Some(slider) => {
+                        let Some(g) = GATE_SLIDERS.iter().find(|g| g.slider == slider) else { return Outcome::Stay };
+                        let v = at * g.step;
+                        self.write::<i32>(cx, g.at, v);
+                        set(view, dialog, g.figure, money(cx.game, v.into()));
+                        self.league_gate(cx, view);
+                    }
+                    None => {}
+                }
+            }
+            Target::Spin { control: c, .. } => {
+                let (at, _) = value(c);
+                if let Some(k) = PRICE_SPINS.iter().position(|&s| id(c) == Some(s)) {
+                    // A price as 137's (`0x4f8798`).
+                    let table = a3_core::tickets::price_table(k);
+                    let price = table[(at.max(0) as usize).min(table.len() - 1)];
+                    self.write::<i16>(cx, LEAGUE_PRICES[k], price);
+                    set(view, dialog, PRICE_FIGURES[k], money(cx.game, price.into()));
+                } else if id(c) == Some(STEWARDS_SPIN) {
+                    self.write::<i16>(cx, STEWARDS, at as i16);
+                    set(view, dialog, STEWARDS_FIGURE, percent(at as i16));
+                } else if id(c) == Some(DISCOUNT_SPIN) {
+                    self.write::<i16>(cx, DISCOUNT, at as i16);
+                    set(view, dialog, DISCOUNT_FIGURE, percent(at as i16));
+                } else {
+                    return Outcome::Stay;
+                }
+                self.league_gate(cx, view);
+            }
+            // A row chosen anew turns its match's mark on: normal, a
+            // quarter more, a half more, halved (`0x4f5d54`).
+            Target::Row { control: c, .. } if id(c) == Some(MARKS_LIST) => {
+                let selected = view.list(c).and_then(|l| l.selected);
+                if selected == self.selected {
+                    return Outcome::Stay;
+                }
+                self.selected = selected;
+                let Some(&matchday) = selected.and_then(|r| self.matchdays.get(r)) else { return Outcome::Stay };
+                if let Some(team) = own_team_mut(cx) {
+                    let mark = a3_core::tickets::matchday_mark(team, matchday);
+                    a3_core::tickets::set_matchday_mark(team, matchday, (mark + 1) % MARK_TEXTS.len());
+                }
+                self.fill_list(cx, view);
+                self.league_gate(cx, view);
+            }
+            _ => {}
+        }
+        Outcome::Stay
+    }
+}
+
+/// The most season tickets (`FUN_0071918b`): their share of the
+/// stadium's places, no more than the plan's crowd.
+fn season_tickets_most(records: &a3_core::records::Records, team: &a3_core::records::Team, share: i16, crowd: i32) -> i32 {
+    (a3_core::tickets::stadium_places(records, team) * i32::from(share) / 100).min(crowd)
+}
+
+impl PlanTickets {
+    /// A field of the club, written at once.
+    fn write<T: a3_core::records::Field>(&self, cx: &mut Cx, at: usize, v: T) {
+        if let Some(team) = own_team_mut(cx) {
+            team.put::<T>(at + CLUB_TO_TEAM, v);
+        }
+    }
+
+    /// The crowd, the season tickets and their most sale, each within the
+    /// other (`FUN_004f52e0`): the crowd no more than the stadium holds,
+    /// the most sale fifty percent, the season tickets no more than their
+    /// share of the places or the crowd; then the league's gate.
+    fn group(&self, cx: &mut Cx, view: &mut View) {
+        let dialog = cx.dialog;
+        let (Some(team), Some(records)) = (own_team(cx), cx.state.records.as_ref()) else { return };
+        let (crowd_step, season_step) = plan_steps(team.level());
+        let most = a3_core::tickets::plan_crowd_most(records, team);
+        let crowd = team.get::<i32>(PLAN_CROWD + CLUB_TO_TEAM).min(most);
+        let share = team.get::<i16>(MOST_SALE + CLUB_TO_TEAM).min(PERCENT_MOST);
+        let season_most = season_tickets_most(records, team, share, crowd);
+        let k = (season_most - 1 + season_step) / season_step;
+        let season = team.get::<i32>(PLAN_SEASON_TICKETS + CLUB_TO_TEAM).min(season_most);
+        plan_control(view, dialog, CROWD_SLIDER, (0, most / crowd_step), crowd / crowd_step);
+        set(view, dialog, CROWD_FIGURE, points(crowd));
+        plan_control(view, dialog, MOST_SALE_SLIDER, (0, PERCENT_MOST.into()), share.into());
+        set(view, dialog, MOST_SALE_FIGURE, percent(share));
+        let at = if season == season_most { k } else { season / season_step };
+        plan_control(view, dialog, SEASON_TICKETS_SLIDER, (0, k), at);
+        set(view, dialog, SEASON_TICKETS_COUNT, points(season));
+        self.write::<i32>(cx, PLAN_CROWD, crowd);
+        self.write::<i16>(cx, MOST_SALE, share);
+        self.write::<i32>(cx, PLAN_SEASON_TICKETS, season);
+        self.league_gate(cx, view);
+    }
+
+    /// "Einnahmen aus Ligaspielen" (`FUN_004f5620`).
+    fn league_gate(&self, cx: &Cx, view: &mut View) {
+        let (Some(team), Some(records)) = (own_team(cx), cx.state.records.as_ref()) else { return };
+        let gate = a3_core::tickets::planned_league_gate(records, team, &cx.game.rules.forecast.tickets);
+        set(view, cx.dialog, LEAGUE_GATE, money(cx.game, gate.into()));
+    }
+
+    /// The "Topzuschläge" (`FUN_004f5a68`): every home league match of the
+    /// season, its opponent, the opponent's tip, the mark and whether a
+    /// derby; the first row shown and the one selected kept.
+    fn fill_list(&mut self, cx: &Cx, view: &mut View) {
+        let game = cx.game;
+        let (Some(team), Some(records)) = (own_team(cx), cx.state.records.as_ref()) else { return };
+        let own = (team.country(), i16::from(team.number()));
+        let fixtures = a3_core::opponent::fixture_days(records, &game.calendar, team);
+        self.matchdays.clear();
+        let mut rows = Vec::new();
+        for (i, f) in fixtures.iter().enumerate().filter(|(_, f)| f.home) {
+            let matchday = i as i32 + 1;
+            self.matchdays.push(matchday);
+            let mark = a3_core::tickets::matchday_mark(team, matchday);
+            let derby = if a3_core::tickets::derby(records, own, (own.0, f.opponent)) { game.text(DERBY) } else { " " };
+            rows.push(format!(
+                "{}\t{}.\t{}\t{derby}",
+                game.club_name(Some(records), own.0, f.opponent),
+                a3_core::tickets::tip(records, own.0, f.opponent) + 1,
+                game.text(MARK_TEXTS[mark]),
+            ));
+        }
+        if let Some(list) = control(cx.dialog, MARKS_LIST).and_then(|c| view.list_mut(c)) {
+            list.inks = vec![None; rows.len()];
+            list.scroll = list.scroll.min(rows.len().saturating_sub(1));
+            list.rows = rows;
+            list.selected = self.selected;
+        }
     }
 }
 

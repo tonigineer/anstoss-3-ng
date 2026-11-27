@@ -854,7 +854,7 @@ fn travel(records: &mut Records, side: Side, ground: (u8, i16)) {
 /// Two clubs' distance (`FUN_0067792f`): the root of their map places'
 /// squares, truncated; a club of a country not played, or past its
 /// country's clubs, at the map's origin (`FUN_0063e837`).
-fn distance(records: &Records, a: (u8, i16), b: (u8, i16)) -> i32 {
+pub(crate) fn distance(records: &Records, a: (u8, i16), b: (u8, i16)) -> i32 {
     let at = |(country, number): (u8, i16)| -> (i32, i32) {
         if !records.globals.played(i16::from(country)) || number >= records.countries.team_count(usize::from(country)) {
             return (0, 0);

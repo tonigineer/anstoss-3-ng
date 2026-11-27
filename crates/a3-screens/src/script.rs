@@ -14264,4 +14264,93 @@ mod tests {
         let (r, o) = crate::screens::kalkulation::TARIFFS[lawyer as usize];
         assert_eq!(plan(&runner, 0x8c), i64::from((red * r + other * o) * 1000));
     }
+
+    /// The plan's gate past SeasonEnd364's turn: from the preparation's
+    /// calculation the tickets' row opens 133, its sliders and spinners
+    /// shown at the plan's crowd, season tickets, cup and friendlies'
+    /// gates; the league's gate is the plan's; the crowd a step down and a
+    /// home match a quarter more go into the club at once, the gate anew,
+    /// and cancel puts the plan and the marks back; a step on the
+    /// discount and OK keep it.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_preparation_plans_the_gate_on_its_calculation() {
+        use a3_core::finances::CLUB_TO_TEAM;
+        use crate::screens::playerinfo::money;
+        use crate::screens::season_start::{PREPARATION, TALKS};
+        let game = game();
+        let turn = format!(
+            "on 152 press 2594\non 417 ok\non 301 ok\non 22 ok\non 89 press 1875\non 287 ok\non 321 ok\non 25 ok\n\
+             on 341 ok\non 364 ok\non 120 ok\non 51 ok\non 392 ok\non 435 ok\non 96 ok\non 161 ok\nuntil dialog {TALKS}"
+        );
+        let Some(row) = game.save_games().iter().position(|s| s.name == "SeasonEnd364") else {
+            eprintln!("no SeasonEnd364 among the saves; the oracle's copy has it");
+            return;
+        };
+        let load = LOAD.replace("row 5144 0", &format!("row 5144 {row}")).replace("until dialog 147", &turn);
+        let (mut runner, result) = Runner::play(&game, &Script::parse(&load).unwrap());
+        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        };
+        let club = |runner: &Runner, at: usize| -> Vec<u8> {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let manager = records.humans().next().unwrap();
+            let t = records.team(manager.country(), manager.team()).unwrap();
+            (at..at + 4).map(|o| t.get::<u8>(o + CLUB_TO_TEAM)).collect()
+        };
+        let long = |runner: &Runner, at: usize| i32::from_le_bytes(club(runner, at).try_into().unwrap());
+        let gate = |runner: &Runner| {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let manager = records.humans().next().unwrap();
+            let t = records.team(manager.country(), manager.team()).unwrap();
+            a3_core::tickets::planned_league_gate(records, t, &game.rules.forecast.tickets)
+        };
+        let dialog = &game.dialogs[&133];
+        let text = |runner: &Runner, id: u16| runner.host.view().text(control(dialog, id).unwrap()).to_owned();
+        let value = |runner: &Runner, id: u16| {
+            let view = runner.host.view();
+            let c = control(dialog, id).unwrap();
+            assert!(!view.controls[c].hidden, "133's {id} shows for the plan");
+            let v = view.value(c).unwrap();
+            (v.value, v.range)
+        };
+        run(&mut runner, &format!("now ok\nuntil dialog {PREPARATION}\nnow press 5052\nuntil dialog 417\nnow press 5767\nuntil dialog 133"));
+        let crowd = long(&runner, 0x120);
+        assert!(crowd > 1000, "a plan's crowd of {crowd}");
+        assert_eq!(value(&runner, 2413).0, crowd / 1000);
+        assert_eq!(text(&runner, 2401), crate::screens::calendar::thousands(crowd.into()));
+        assert_eq!(text(&runner, 5786), "Stehplatz (18395)");
+        assert_eq!(text(&runner, 5792), "Logen (27)");
+        assert_eq!(text(&runner, 2405), money(&game, gate(&runner).into()));
+        assert_eq!(value(&runner, 5788).0, long(&runner, 0x134) / 10_000);
+        assert_eq!(value(&runner, 2420), (i32::from(club(&runner, 0x492)[0]), (0, 50)));
+        let _ = value(&runner, 2417);
+        let marks_before = club(&runner, 0x4d8);
+        // The crowd a step down, a home match a quarter more.
+        let (at, _) = value(&runner, 2413);
+        run(&mut runner, &format!("now slide 2413 {}\nnow row 2412 0", at - 1));
+        assert_eq!(long(&runner, 0x120), (at - 1) * 1000);
+        assert_eq!(text(&runner, 2401), crate::screens::calendar::thousands(((at - 1) * 1000).into()));
+        assert_ne!(club(&runner, 0x4d8), marks_before, "a match's mark set");
+        let first = runner.host.view().list(control(dialog, 2412).unwrap()).unwrap().rows[0].clone();
+        assert!(first.contains("+25%"), "{first}");
+        assert_eq!(text(&runner, 2405), money(&game, gate(&runner).into()));
+        // Clicked again, the row stays as it is.
+        run(&mut runner, "now row 2412 0");
+        let again = runner.host.view().list(control(dialog, 2412).unwrap()).unwrap().rows[0].clone();
+        assert_eq!(again, first);
+        run(&mut runner, "now cancel\nuntil dialog 417");
+        assert_eq!((long(&runner, 0x120), club(&runner, 0x4d8)), (crowd, marks_before), "cancel puts them back");
+        // The discount a step up, kept by OK.
+        run(&mut runner, "now press 5767\nuntil dialog 133");
+        let discount = i16::from_le_bytes(club(&runner, 0x490)[..2].try_into().unwrap());
+        run(&mut runner, "now spin 2426 up");
+        let more = (discount + 1).min(50);
+        assert_eq!(text(&runner, 2411), format!("{more} %"));
+        run(&mut runner, "now ok\nuntil dialog 417");
+        assert_eq!(i16::from_le_bytes(club(&runner, 0x490)[..2].try_into().unwrap()), more);
+    }
 }

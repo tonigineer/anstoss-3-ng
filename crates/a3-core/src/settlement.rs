@@ -1597,7 +1597,9 @@ fn sign_boards(team: &mut Team, system: usize, random: &mut Random) {
 /// clubs hold one of their draws.
 const TV_AVERAGE_HIGH: i32 = 30_000;
 
-fn home_average(team: &Team) -> i32 {
+/// The home gates' average of last season (`FUN_00621143` past the
+/// game's first season): their sum over the home games, 5000 without one.
+pub fn home_average(team: &Team) -> i32 {
     let home = i32::from(team.get::<u16>(DIVISOR_AT) as i16);
     if home < 1 { NO_GATES_PLAN } else { team.get::<i32>(crate::statistics::GATES_SUM) / home }
 }

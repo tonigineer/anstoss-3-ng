@@ -497,7 +497,7 @@ impl Screen for Finances {
 impl Finances {
     /// A row's calculation, to plan where this is the plan.
     fn calculation_request(&self, cx: &Cx, row: usize) -> Request {
-        let dialog = kalkulation::row_dialog(cx, row);
+        let dialog = kalkulation::row_dialog(cx, row, self.plan);
         if self.plan { Request::with(dialog, Args::Plan) } else { Request::new(dialog) }
     }
 

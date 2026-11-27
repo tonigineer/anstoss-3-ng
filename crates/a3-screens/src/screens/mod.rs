@@ -212,6 +212,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(kalkulation::Running::default()),
         Box::new(kalkulation::OtherCosts::default()),
         Box::new(kalkulation::Tickets),
+        Box::new(kalkulation::PlanTickets::default()),
         Box::new(kalkulation::Sponsors),
         Box::new(kalkulation::Merchandise),
         Box::new(merchandise::MerchandiseRange::default()),
