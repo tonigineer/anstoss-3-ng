@@ -84,6 +84,7 @@ pub fn season(records: &Records, data: &Data, random: Random) -> Season {
         // A game saved in the middle of a matchday goes on with the turns
         // before its matches.
         before_match: records.globals.resume() == MATCHES_RESUMED,
+        national_turn: None,
         random,
         donations: Vec::new(),
         job_notes: Vec::new(),
@@ -336,6 +337,7 @@ pub(crate) fn status(records: &Records, medical: &MedicalTables, record: &record
     let globals = &records.globals;
     Status {
         last_form: Some(record.last_form().into()),
+        caps: record.kind_12_matches(),
         long: days_to(globals, record.long_to()),
         long_unknown: record.long_unknown() & UNKNOWN != 0,
         injured: days_to(globals, record.injured_to()),

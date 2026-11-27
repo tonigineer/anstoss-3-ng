@@ -135,6 +135,18 @@ pub(crate) enum Command {
     Watch,
 }
 const BAR_ID: u16 = 9930;
+/// The national team's bar beside it, shown in its coach's turns.
+pub(crate) const NATIONAL_BAR_ID: u16 = 9931;
+const NATIONAL_SYMBOL_WIDTH: f32 = 34.0;
+const NATIONAL_SYMBOL_TOP: f32 = 2.0;
+const NATIONAL_SYMBOL_BOTTOM: f32 = 31.0;
+/// The national bar's whistle, and the symbols that work yet: the
+/// line-up's and the whistle.
+const NATIONAL_WHISTLE: u32 = 1900;
+const NATIONAL_BAR_WORKS: [usize; 2] = [0, 8];
+/// The line-up's segments the national team greys out: the youth, the
+/// amateurs, the opponent's info.
+const NATIONAL_DIMMED: [usize; 3] = [YOUTH_ITEM, AMATEURS_ITEM, OPPONENT_ITEM];
 /// What the bar takes the place of: the OK button.
 const OK_BUTTON: u16 = 1;
 /// The line-up's second row of column titles, the season's, which the game
@@ -377,6 +389,9 @@ pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>, rules: &Rules) {
             dialog.controls.push(menu_control());
         }
         add_bar(dialog, rules);
+        if line_up(id) {
+            add_national_bar(dialog, rules);
+        }
     }
 }
 
@@ -419,6 +434,79 @@ pub(crate) fn add_bar(dialog: &mut Dialog, rules: &Rules) {
         font: a3_files::rch::PLAIN_FONT,
         ink: [0; 3],
     });
+}
+
+/// The national team's bar (`CLeisteNat`), which the line-up shows in its
+/// coach's turns instead of the club's (request +0x28): nine symbols from
+/// where the table at 0x8a3760 starts them, 0x22 wide and from 2 down to
+/// 0x1f (`FUN_0068458b`).
+fn add_national_bar(dialog: &mut Dialog, rules: &Rules) {
+    let items = rules
+        .national_bar_symbols
+        .iter()
+        .map(|&x| Item {
+            rect: Rect::new(f32::from(x), NATIONAL_SYMBOL_TOP, f32::from(x) + NATIONAL_SYMBOL_WIDTH, NATIONAL_SYMBOL_BOTTOM),
+            text_at: Vec2::ZERO,
+            text: String::new(),
+        })
+        .collect();
+    dialog.controls.push(Control {
+        kind: Kind::Bar { items },
+        rect: BAR,
+        align: Align::Left,
+        text: String::new(),
+        id: Some(NATIONAL_BAR_ID),
+        font: a3_files::rch::PLAIN_FONT,
+        ink: [0; 3],
+    });
+}
+
+/// One of the two bars of the line-up as it opens: the club's, or in a
+/// national turn the national team's — the line-up's symbol pressed (the
+/// one whose code over a hundred, less one, is the club bar's line-up),
+/// none off in the week (the table at 0x8a373c only before a match), its
+/// tips.
+fn open_national_turn_bar(cx: &Cx, view: &mut View, national: bool) {
+    let (Some(club), Some(own)) = (control(cx.dialog, BAR_ID), control(cx.dialog, NATIONAL_BAR_ID)) else { return };
+    view.controls[club].hidden = national;
+    view.controls[own].hidden = !national;
+    if !national {
+        return;
+    }
+    let rules = &cx.game.rules;
+    let Some(state) = view.bar_mut(own) else { return };
+    state.national = true;
+    state.chosen = rules
+        .national_bar_codes
+        .iter()
+        .position(|&code| code / 100 == LINEUP_SYMBOL as u32 + 1)
+        .unwrap_or(0);
+    state.off = vec![false; rules.national_bar_codes.len()];
+    state.tips = rules.national_bar_tips.iter().map(|&t| cx.game.text(t as u16).to_owned()).collect();
+}
+
+/// A symbol of the national bar clicked: the whistle (code 1900, past
+/// every case of `FUN_00653bab`) ends the turn as the club's does; the
+/// line-up's own stays; the others' screens are not built for the
+/// national team yet.
+fn national_bar_click(cx: &Cx, item: usize) -> Outcome {
+    match cx.game.rules.national_bar_codes.get(item) {
+        Some(&NATIONAL_WHISTLE) => whistle(cx),
+        Some(&code) => {
+            info!("national bar code {code}: not built yet");
+            Outcome::Stay
+        }
+        None => Outcome::Stay,
+    }
+}
+
+/// The line-up's title in a national turn: the national team in the
+/// brackets, where the hub's club stands (`FUN_00730fed`'s club + 2).
+fn national_title(game: &Game, season: &Season, caption: u16, nation: u16) -> String {
+    let Some(manager) = season.manager() else { return String::new() };
+    let date = date_text(game, season.date());
+    let who = format!("{} {} {}", game.text(caption), manager.first_name, manager.last_name);
+    format!("{who} ({}), {date}", game.world.nation(nation))
 }
 
 /// The bar as a screen opens: its own symbol chosen, the symbols the
@@ -528,7 +616,7 @@ pub(crate) fn bar_click(cx: &Cx, view: &View, item: usize, own: usize) -> Outcom
 /// first, and only a yes ends it (`FUN_0074d706`).
 pub(crate) fn whistle(cx: &Cx) -> Outcome {
     let season = cx.state.season.as_ref();
-    let club = season.and_then(|s| s.clubs.get(&s.manager()?.club?));
+    let club = season.and_then(|s| s.clubs.get(&s.lined_up()?));
     if club.is_some_and(|c| c.training.planned()) {
         return Outcome::Close(Reply::Ok);
     }
@@ -559,19 +647,35 @@ impl Screen for MenuBar {
     fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
         let (game, dialog) = (cx.game, cx.dialog);
         let Some(season) = &cx.state.season else { return };
-        let Some(manager) = season.manager() else { return };
+        if season.manager().is_none() {
+            return;
+        }
         let caption = if line_up(view.id) { LINEUP_CAPTION } else { DRESSING_CAPTION };
-        set(view, dialog, CAPTION_ID, manager_title(game, season, caption));
+        let national = season.national_turn;
+        let title = match national {
+            Some(nation) => national_title(game, season, caption, nation),
+            None => manager_title(game, season, caption),
+        };
+        set(view, dialog, CAPTION_ID, title);
 
         open_bar(cx, view, own_symbol(view.id));
+        open_national_turn_bar(cx, view, national.is_some());
         for id in [SPECIAL, DUTIES, DRESSING_OPTIONS] {
             if let Some(options) = control(dialog, id).and_then(|i| view.options_mut(i)) {
                 options.actions = true;
             }
         }
+        // The national team's line-up greys the youth, the amateurs and
+        // the opponent's info out (LINEUP-LIST.md §1, request +0x28).
+        if national.is_some()
+            && let Some(options) = control(dialog, DUTIES).and_then(|i| view.options_mut(i))
+        {
+            options.dimmed = (0..=OPPONENT_ITEM).map(|i| NATIONAL_DIMMED.contains(&i)).collect();
+        }
         // The list drops who may not play from the eleven and the bench
         // as it opens (`FUN_00502195`, `FUN_00696631`).
-        let own = manager.club;
+        let Some(season) = &cx.state.season else { return };
+        let own = season.lined_up();
         if view.id == LINEUP_LIST
             && let Some(club) = own
             && let Some(state) = cx.state.season.as_mut().and_then(|s| s.clubs.get_mut(&club))
@@ -583,9 +687,8 @@ impl Screen for MenuBar {
             }
         }
         let Some(season) = &cx.state.season else { return };
-        let Some(manager) = season.manager() else { return };
         if line_up(view.id)
-            && let Some(club) = manager.club
+            && let Some(club) = season.lined_up()
             && let Some(state) = season.clubs.get(&club)
         {
             // Sorted as it opens, "Name" lit (`CMannschaftsaufstellung`'s
@@ -614,6 +717,13 @@ impl Screen for MenuBar {
             let Target::Option { control: c, item } = target else { return false };
             match dialog.controls[c].id {
                 Some(BAR_ID) => bar_works(item),
+                Some(NATIONAL_BAR_ID) => NATIONAL_BAR_WORKS.contains(&item),
+                // The national team's special settings and its takers
+                // live in the coach's block, its doctor nowhere yet.
+                Some(SPECIAL) if national.is_some() => item != SPECIAL_ITEM,
+                Some(DUTIES) if national.is_some() => {
+                    matches!(item, SWITCH_ITEM | FORMATION_ITEM | KEEP_ITEM)
+                }
                 Some(SPECIAL) => true,
                 Some(TITLES) => item < squadlist::COLUMNS,
                 Some(SECOND_TITLES) => item < squadlist::STATS_COLUMNS,
@@ -717,7 +827,9 @@ impl Screen for MenuBar {
         }
         // The list box's own menu has no talk (`CListBoxSpielerInfo`).
         if let Target::Menu(grip) = target {
-            if line_up(view.id) {
+            // The national team's players have no menu built yet.
+            let national = cx.state.season.as_ref().is_some_and(|s| s.national_turn.is_some());
+            if line_up(view.id) && !national {
                 let day = cx.state.season.as_ref().map_or(0, |s| s.day);
                 let talk = view.id == LINEUP && day % WEEK != WEEK - 1;
                 self.menu = MENU
@@ -892,6 +1004,9 @@ impl Screen for MenuBar {
             self.popup = Some(settings);
             light_option(cx.dialog, view, Some(item));
             return Outcome::Popup(Request::new(settings));
+        }
+        if cx.dialog.controls[c].id == Some(NATIONAL_BAR_ID) {
+            return national_bar_click(cx, item);
         }
         if cx.dialog.controls[c].id != Some(BAR_ID) {
             if let Kind::Options { items, .. } = &cx.dialog.controls[c].kind {
@@ -1093,7 +1208,7 @@ fn next_opponent(cx: &Cx) -> Option<(u16, (usize, usize))> {
 /// The current manager's club as the season follows it.
 fn club_state<'a>(cx: &'a Cx) -> Option<&'a ClubState> {
     let season = cx.state.season.as_ref()?;
-    season.clubs.get(&season.manager()?.club?)
+    season.clubs.get(&season.lined_up()?)
 }
 
 /// The bar's symbol of a screen with the bar.
@@ -1117,7 +1232,7 @@ fn switch_view(cx: &mut Cx, list: bool) {
     let Some(manager) = season.managers.get_mut(current) else { return };
     manager.list_view = list;
     if list
-        && let Some(club) = manager.club
+        && let Some(club) = season.lined_up()
         && let Some(club) = season.clubs.get_mut(&club)
     {
         club.strengths = Some(pitch.parts(&club.lineup, &club.players, &club.fitness));
@@ -1142,7 +1257,7 @@ fn change_lineup(
     let state = &mut *cx.state;
     let Some(season) = state.season.as_mut() else { return };
     let today = season.date();
-    let Some(club) = season.manager().and_then(|m| m.club) else { return };
+    let Some(club) = season.lined_up() else { return };
     let Some(club_state) = season.clubs.get_mut(&club) else { return };
     change(&game.rules.pitch, club_state, today);
     let (season, records) = (state.season.as_ref().expect("the season"), state.records.as_ref());
@@ -1157,8 +1272,8 @@ fn stand_in(cx: &mut Cx, view: &mut View, formation: usize, sort: Sort) {
     let (game, dialog) = (cx.game, cx.dialog);
     let state = &mut *cx.state;
     let Some(season) = state.season.as_mut() else { return };
+    let Some(club) = season.lined_up() else { return };
     let Some(manager) = season.manager() else { return };
-    let Some(club) = manager.club else { return };
     let Some(spots) = manager.formations.get(formation).map(|f| f.1) else { return };
     let Some(club_state) = season.clubs.get_mut(&club) else { return };
     club_state.formation = formation;
@@ -1175,7 +1290,7 @@ fn keep_formation(cx: &mut Cx) {
     let state = &mut *cx.state;
     let Some(season) = state.season.as_mut() else { return };
     let current = season.current;
-    let Some(key) = season.manager().and_then(|m| m.club) else { return };
+    let Some(key) = season.lined_up() else { return };
     let Some(club) = season.clubs.get(&key) else { return };
     let (formation, spots) = (club.formation, club.lineup.spots);
     let Some(manager) = season.managers.get_mut(current) else { return };
@@ -1273,7 +1388,7 @@ fn drop_player(cx: &mut Cx, view: &mut View, from: Grip, to: Option<Grip>, sort:
     let (game, dialog) = (cx.game, cx.dialog);
     let state = &mut *cx.state;
     let Some(season) = state.season.as_mut() else { return };
-    let Some(club) = season.manager().and_then(|m| m.club) else { return };
+    let Some(club) = season.lined_up() else { return };
     let Some(club_state) = season.clubs.get_mut(&club) else { return };
     let place = |grip: Grip| place_of(dialog, view, grip);
     let Some(from) = place(from) else { return };
@@ -1755,9 +1870,12 @@ fn show_comparison(
 ) {
     let pitch = &game.rules.pitch;
     let players = &state.players;
-    let Some(own) = season.manager().and_then(|m| m.club) else { return };
+    let Some(own) = season.lined_up() else { return };
     let club = |(slot, c): (usize, usize)| game.world.country(slot).and_then(|k| k.clubs.get(c));
-    let own_name = club(own).map_or("", |c| c.name.as_str());
+    let own_name = match season.national_turn {
+        Some(nation) => game.world.nation(nation),
+        None => club(own).map_or("", |c| c.name.as_str()),
+    };
     let cohesion = a3_core::cohesion::of(pitch, state, season.date());
     set(view, dialog, COHESION, tenths(cohesion));
     // The own side as its line-up stands; the opponent's as the game last
@@ -1785,6 +1903,46 @@ fn show_comparison(
     };
     let ids = (OWN_PARTS, OWN_TOTAL, OWN_FORM);
     side(view, &state.lineup, players, &state.fitness, own_parts, ids);
+    let mark =
+        |home: bool, name: &str| game.text(if home { HOME } else { AWAY }).replacen("%s", name, 1);
+
+    // A national team faces the opponent its block names, a national team
+    // (200) or a club, whatever the day (`FUN_00653bab` loads it while the
+    // team's +0xb46 is set).
+    if let Some(nation) = season.national_turn {
+        let next = records.and_then(|r| a3_core::national::next_opponent(r, nation as i16).map(|n| (r, n)));
+        let Some((records, (country, number, home))) = next else {
+            set(view, dialog, OWN_NAME, own_name.to_owned());
+            for id in OPPONENT_PARTS.into_iter().chain([OPPONENT_NAME, OPPONENT_TOTAL, OPPONENT_FORM]) {
+                set(view, dialog, id, String::new());
+            }
+            return;
+        };
+        let at = game.world.slot_of(u16::from(country)).zip(usize::try_from(number).ok());
+        let (name, theirs) = if number == a3_core::national::TEAM {
+            (
+                game.world.nation(u16::from(country)).to_owned(),
+                a3_core::national::club_state(records, &game.data, i16::from(country)),
+            )
+        } else {
+            (
+                at.and_then(club).map_or_else(String::new, |c| c.name.clone()),
+                at.and_then(|at| load::club(records, &game.data, at)),
+            )
+        };
+        set(view, dialog, OWN_NAME, mark(home, own_name));
+        set(view, dialog, OPPONENT_NAME, mark(!home, &name));
+        let ids = (OPPONENT_PARTS, OPPONENT_TOTAL, OPPONENT_FORM);
+        match theirs {
+            Some(t) => side(view, &t.lineup, &t.players, &t.fitness, t.strengths, ids),
+            None => {
+                for id in OPPONENT_PARTS.into_iter().chain([OPPONENT_TOTAL, OPPONENT_FORM]) {
+                    set(view, dialog, id, String::new());
+                }
+            }
+        }
+        return;
+    }
 
     let next = season
         .next_match(&game.world, &game.calendar, own)
@@ -1798,8 +1956,6 @@ fn show_comparison(
     };
     let home = m.home == own;
     let opponent = if home { m.away } else { m.home };
-    let mark =
-        |home: bool, name: &str| game.text(if home { HOME } else { AWAY }).replacen("%s", name, 1);
     set(view, dialog, OWN_NAME, mark(home, own_name));
     set(view, dialog, OPPONENT_NAME, mark(!home, club(opponent).map_or("", |c| c.name.as_str())));
     let theirs = match records.and_then(|records| load::club(records, &game.data, opponent)) {

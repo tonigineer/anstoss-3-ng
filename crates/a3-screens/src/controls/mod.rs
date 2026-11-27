@@ -238,7 +238,7 @@ impl ControlState {
             Self::Button(b) => button::graphics(b, control),
             Self::Options(o) => options::graphics(o, control),
             Self::Anim(anim) => (anim.frames.clone(), true),
-            Self::Bar(_) => (bar::IMAGES.to_vec(), false),
+            Self::Bar(b) => (b.images().to_vec(), false),
             Self::Player(player) => player_box::graphics(player.as_ref()),
             Self::Marker(marker) => (marker.iter().map(|m| m.image).collect(), true),
             Self::List(list) => list.graphics(),

@@ -178,6 +178,142 @@ pub fn squad_blocks_clubless_turn(records: &Records, nation: i16) -> bool {
     plays_this_week(records, nation) && fit_squad(records, nation) < FIT_ENOUGH
 }
 
+/// The week's turns, a word per human by his number (`DAT_00b5cba4`, five
+/// words): the week start clears them (`FUN_0064e40f`, not right after a
+/// load); a club's turn and a clubless coach's end on 1 (`FUN_00650b84`,
+/// `FUN_0065270d`), the national week turn on 3 (`FUN_00653bab`). Only a
+/// clear word posts a club turn (event 100) or a clubless one (0x65); one
+/// without bit 2 the national week turn (0xc1).
+const TURN_WORDS: usize = 0xb5cba4;
+const TURN_WORD_COUNT: usize = 5;
+pub const CLUB_TURN_DONE: u16 = 1;
+pub const NATIONAL_TURN_DONE: u16 = 3;
+const NATIONAL_TURN_BIT: u16 = 2;
+
+/// The turn word of the human numbered `number` (his slot and one).
+pub fn turn_word(records: &Records, number: usize) -> u16 {
+    if number >= TURN_WORD_COUNT {
+        return 0;
+    }
+    records.globals.get::<u16>(TURN_WORDS + 2 * number)
+}
+
+pub fn set_turn_word(records: &mut Records, number: usize, word: u16) {
+    if number < TURN_WORD_COUNT {
+        records.globals.put::<u16>(TURN_WORDS + 2 * number, word);
+    }
+}
+
+/// The week start's `memset(&DAT_00b5cba4, 0, 10)`.
+pub fn clear_turn_words(records: &mut Records) {
+    for number in 0..TURN_WORD_COUNT {
+        set_turn_word(records, number, 0);
+    }
+}
+
+/// Whether the coach numbered `number` gets his national week turn
+/// (`FUN_0064e40f`'s post of 0xc1): his word without bit 2 and his team
+/// playing this week.
+pub fn week_turn_due(records: &Records, number: usize, nation: i16) -> bool {
+    turn_word(records, number) & NATIONAL_TURN_BIT == 0 && plays_this_week(records, nation)
+}
+
+/// The coach's own block (`0xa55978 + (coach − 1) × 0x9c0`, its data 0x20
+/// in), which `FUN_0063a88f` copies into the loaded national club: the
+/// training plan to the club's +0xc0a from +0x84, and `FUN_0063c772` the
+/// line-up's special settings from +0x9ae.
+const COACH_RECORDS: u32 = 0xa55978;
+const COACH_PLAN: usize = 0x84 - 0x20;
+const COACH_LINE_UP_FLAGS: usize = 0x9ae - 0x20;
+
+fn coach_record(records: &Records, nation: i16) -> Option<&[u8]> {
+    let coach = usize::from(coach_number(records, nation));
+    (1..=4).contains(&coach).then(|| records.block(&format!("{COACH_RECORDS:#x}[{}]", coach - 1))).flatten()
+}
+
+/// The national team's block as a team record: the national club's
+/// fields stand where a club's do (`FUN_0063a88f`, `FUN_00636101`).
+fn team(records: &Records, nation: i16) -> Option<crate::records::Team> {
+    crate::records::Team::new(team_block(records, nation)?).ok()
+}
+
+/// The national club as the week turn loads it (`FUN_0063dd1c` with 200,
+/// `FUN_0063a88f`): its squad, eleven, bench and system from the team's
+/// block, a co-trainer always (club +0x84 := 1), the coach's training
+/// plan and line-up settings from his block. The eleven and the bench
+/// lose whoever is not in the squad (`FUN_00696a08`), and with "Co-Trainer
+/// stellt auf" ticked the co-trainer lines the team up — in a system of
+/// his choosing, or with bit 4 in the one it stands in (`FUN_00653bab` →
+/// `FUN_0042c802` with 6 or 2, the bench by `FUN_0042a828`).
+pub fn club_state(records: &Records, data: &crate::data::Data, nation: i16) -> Option<crate::season::ClubState> {
+    use crate::autolineup::{AUTO_FREE, AUTO_OLD, FOREIGNERS, FREE};
+    let mut team = team(records, nation)?;
+    // No human club's extra data behind a national team.
+    team.set_human(0);
+    let mut club = load::club_state_of(records, &team, data);
+    club.co_trainer = true;
+    club.national_seasons = Some(i32::from(records.globals.seasons()));
+    // The eleven stand where the block keeps them, all on the pitch's
+    // corner while no one has set them (club +0xae6).
+    club.lineup.spots = team.spots().map(|[x, y]| (x, y));
+    // The national shirt numbers (the record's +0x224, L+0x27).
+    for (player, status) in club.players.iter_mut().zip(&club.status) {
+        if let Some(record) = records.player(status.id) {
+            player.shirt = record.get::<u8>(NATIONAL_SHIRT);
+        }
+    }
+    if let Some(coach) = coach_record(records, nation) {
+        if let Some(plan) = coach.get(COACH_PLAN..COACH_PLAN + crate::training::PLAN) {
+            club.training = crate::training::Training::new(plan.try_into().ok()?, team.training_flags());
+        }
+        if let Some(flags) = coach.get(COACH_LINE_UP_FLAGS..COACH_LINE_UP_FLAGS + 2) {
+            club.line_up_flags = u16::from_le_bytes([flags[0], flags[1]]);
+        }
+    }
+    if club.line_up_flags & (AUTO_FREE | AUTO_OLD) != 0 {
+        let mode = if club.line_up_flags & AUTO_OLD != 0 { FOREIGNERS } else { FREE | FOREIGNERS };
+        crate::autolineup::co_trainer(&data.rules.pitch, &mut club, mode);
+        crate::autolineup::bench(&data.rules.pitch, &mut club);
+    }
+    Some(club)
+}
+
+/// The number a national team goes by beside its nation.
+pub const TEAM: i16 = 200;
+
+/// A player record's national shirt number.
+const NATIONAL_SHIRT: usize = 0x224;
+
+/// The national team's next opponent as its block names it (team +0x252,
+/// +0x254, +0x256; the hub's other club, loaded while +0xb46 is set): the
+/// land, the number — 200 a national team — and whether the team plays at
+/// home (the venue 0 or less).
+pub fn next_opponent(records: &Records, nation: i16) -> Option<(u8, i16, bool)> {
+    let team = team(records, nation)?;
+    (team.next_country() != 0).then(|| (team.next_country(), team.next_number(), team.next_venue() <= 0))
+}
+
+/// The national club written back as the turn ends (`FUN_0063df96`): its
+/// eleven and bench by id, where they stand, its system and what they
+/// count for.
+pub fn store_line_up(records: &mut Records, data: &crate::data::Data, nation: i16, club: &crate::season::ClubState) {
+    let Some(mut team) = team(records, nation) else { return };
+    let squad = team.players();
+    let id = |k: Option<usize>| -> u16 { k.and_then(|k| squad.get(k).copied()).unwrap_or(0) };
+    team.set_lineup(club.lineup.field.map(id));
+    team.set_bench(club.lineup.bench.map(id));
+    team.set_spots(club.lineup.spots.map(|(x, y)| [x, y]));
+    team.set_formation(club.formation as u8);
+    let parts = club
+        .strengths
+        .unwrap_or_else(|| data.rules.pitch.parts(&club.lineup, &club.players, &club.fitness));
+    team.set_strengths(parts.map(|p| p as i16));
+    if let Some(block) = records.block_mut(&format!("{NATIONAL_TEAMS:#x}[{nation}]")) {
+        let n = block.len().min(team.bytes().len());
+        block[..n].copy_from_slice(&team.bytes()[..n]);
+    }
+}
+
 /// The human in `slot` gives up his national team (`FUN_006b9872`): the
 /// team's coach bytes and his key cleared, the nation off his record, the
 /// last national station of his career closed for `reason`. The table of

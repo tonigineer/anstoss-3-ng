@@ -977,23 +977,108 @@ impl Cycle {
         }
     }
 
-    /// The managers who have a turn this week, in their order
-    /// (`FUN_0064e40f`): each of a club (its turn 100), and one with a
-    /// national team only (0x65); without either a manager plays no turn
-    /// in a game at one computer, but over the net he does. When that
-    /// leaves nobody, the first has the turn.
-    fn turns(&self) -> Vec<usize> {
+    /// The turns the week start posts, in their order (`FUN_0064e40f`):
+    /// first each human club's (event 100), then by manager one with a
+    /// national team only (0x65) and the national week turn of a coach
+    /// whose team plays this week (0xc1); without a club or a nation a
+    /// manager plays no turn in a game at one computer, but over the net
+    /// he does (0x65). A turn whose word says it was played — a game
+    /// saved in its week's later turns — is not posted again
+    /// ([`national::turn_word`]). When that leaves nobody, the first has
+    /// the turn.
+    fn turns(&self) -> Vec<Turn> {
         let network = matches!(self.state().mode, Mode::ServerNew | Mode::ServerLoad | Mode::Client);
-        self.season(|s| {
-            let turns: Vec<usize> = (0..s.managers.len())
-                .filter(|&m| {
-                    let manager = &s.managers[m];
-                    manager.club.is_some() || manager.national_team.is_some() || network
-                })
-                .collect();
-            if turns.is_empty() && !s.managers.is_empty() { vec![0] } else { turns }
-        })
-        .unwrap_or_default()
+        let guard = self.state();
+        let (Some(s), records) = (guard.season.as_ref(), guard.records.as_ref()) else { return Vec::new() };
+        let number = |m: usize| records.and_then(|r| r.human_slot(m)).map(|slot| slot + 1);
+        let word = |m: usize| number(m).zip(records).map_or(0, |(n, r)| national::turn_word(r, n));
+        let mut turns: Vec<Turn> =
+            (0..s.managers.len()).filter(|&m| s.managers[m].club.is_some() && word(m) == 0).map(Turn::Club).collect();
+        for (m, manager) in s.managers.iter().enumerate() {
+            let mut posted = manager.club.is_some();
+            if manager.club.is_none() && manager.national_team.is_some() && word(m) == 0 {
+                turns.push(Turn::Club(m));
+                posted = true;
+            }
+            if let (Some(nation), Some(n), Some(r)) = (manager.national_team, number(m), records)
+                && national::week_turn_due(r, n, nation as i16)
+            {
+                turns.push(Turn::National(m, nation));
+                posted = true;
+            }
+            if network && !posted {
+                turns.push(Turn::Club(m));
+            }
+        }
+        if turns.is_empty() && !s.managers.is_empty() { vec![Turn::Club(0)] } else { turns }
+    }
+
+    /// A turn played: its word in the records (`DAT_00b5cba4`).
+    fn turn_played(&self, manager: usize, word: u16) {
+        let mut guard = self.state();
+        if let Some(records) = guard.records.as_mut()
+            && let Some(slot) = records.human_slot(manager)
+        {
+            national::set_turn_word(records, slot + 1, word);
+        }
+    }
+
+    /// A national coach's turn of his own in his team's match week
+    /// (`CMyStartDialog::FUN_00653bab`, event 0xc1), behind the club
+    /// turns: the national club loaded ([`national::club_state`]), its
+    /// line-up under the national bar (`CLeisteNat`), on until the whistle
+    /// (code 1900, past every case of the hub) ends it; then the club
+    /// written back (`FUN_0063df96`) and the turn's word set to 3. A
+    /// manager whose career ends with the week has none (`FUN_006c5456`).
+    /// The office and the text menu the original opens first for a
+    /// manager who chose them (484 in mode 2, `CHauptmenue` in mode 1),
+    /// the detective (`FUN_0074d8e3`), the opponent's line-up and its
+    /// announcement (201), the bans and the marking are not built; the
+    /// line-up opens at once, as for a manager on the bar.
+    fn national_week_turn(&self, manager: usize, nation: u16) -> Result<bool, Gone> {
+        if self.state().leaving.iter().any(|&(n, _)| n == manager) {
+            return Ok(true);
+        }
+        let key = (crate::season::NATIONAL_SLOT, usize::from(nation));
+        let loaded = {
+            let mut guard = self.state();
+            let state = &mut *guard;
+            let (Some(season), Some(records)) = (state.season.as_mut(), state.records.as_ref()) else {
+                return Ok(true);
+            };
+            season.current = manager;
+            let club = national::club_state(records, &self.data, nation as i16);
+            let loaded = club.is_some();
+            if let Some(club) = club {
+                season.clubs.insert(key, club);
+                season.national_turn = Some(nation);
+            }
+            loaded
+        };
+        if !loaded {
+            return Ok(true);
+        }
+        let mut screen = self.season(|s| line_up_view(s, LINEUP)).unwrap_or(LINEUP);
+        let ended = loop {
+            match self.ask(Request::new(screen)) {
+                Ok(Reply::Goto(next)) => screen = self.season(|s| line_up_view(s, next)).unwrap_or(next),
+                Ok(Reply::NewGame) => break Ok(false),
+                Ok(_) => break Ok(true),
+                Err(gone) => break Err(gone),
+            }
+        };
+        {
+            let mut guard = self.state();
+            let state = &mut *guard;
+            if let (Some(season), Some(records)) = (state.season.as_mut(), state.records.as_mut()) {
+                season.national_turn = None;
+                if let Some(club) = season.clubs.remove(&key) {
+                    national::store_line_up(records, &self.data, nation as i16, &club);
+                }
+            }
+        }
+        self.turn_played(manager, national::NATIONAL_TURN_DONE);
+        ended
     }
 
     /// The abilities gained and lost over the week: before a turn, a
@@ -1076,12 +1161,28 @@ impl Cycle {
                     self.ask(Request::with(APPOINTMENTS, Args::WeekStart))?;
                 }
             }
+            // The week start clears the turns' words, but not right after a
+            // load (`FUN_0064e40f`'s `memset(&DAT_00b5cba4, 0, 10)` under
+            // `DAT_00b5cc04 == 0`).
+            if wait && let Some(records) = self.state().records.as_mut() {
+                national::clear_turn_words(records);
+            }
             wait = true;
-            for manager in self.turns() {
-                self.season(|s| s.current = manager);
-                self.week_abilities()?;
-                if !self.turn()? {
-                    return Ok(());
+            for turn in self.turns() {
+                match turn {
+                    Turn::Club(manager) => {
+                        self.season(|s| s.current = manager);
+                        self.week_abilities()?;
+                        if !self.turn()? {
+                            return Ok(());
+                        }
+                        self.turn_played(manager, national::CLUB_TURN_DONE);
+                    }
+                    Turn::National(manager, nation) => {
+                        if !self.national_week_turn(manager, nation)? {
+                            return Ok(());
+                        }
+                    }
                 }
             }
             // The week's end stands at the week's boundary, not behind
@@ -2912,6 +3013,15 @@ impl Cycle {
         }
         Ok(())
     }
+}
+
+/// A turn the week start posts (`FUN_0064e40f`): a manager's own — his
+/// club's (event 100) or, without a club, his national team's menu
+/// (0x65) — or a coach's national week turn (0xc1) for his nation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Turn {
+    Club(usize),
+    National(usize, u16),
 }
 
 /// The line-up in the view the current manager has it in: on the pitch or

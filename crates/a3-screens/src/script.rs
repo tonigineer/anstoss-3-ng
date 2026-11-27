@@ -417,6 +417,26 @@ impl<'a> Runner<'a> {
                 return Ok(());
             }
             Action::Wait => return self.wait(shown),
+            // The bar shown: the national team's stands in the line-up's
+            // place of the club's in its coach's turns.
+            Action::Bar(item) => {
+                let view = self.host.view();
+                let shown_bar = controls.controls.iter().enumerate().position(|(i, c)| {
+                    matches!(c.kind, Kind::Bar { .. }) && view.controls.get(i).is_some_and(|v| !v.hidden)
+                });
+                // Its symbols go by the club bar's that open the same
+                // screens: the one whose code over a hundred, less one, is
+                // the club bar's number, as `FUN_0068458b` presses it.
+                match shown_bar {
+                    Some(control) if controls.controls[control].id == Some(crate::screens::hub::NATIONAL_BAR_ID) => {
+                        let codes = &game.rules.national_bar_codes;
+                        let item = codes.iter().position(|&code| code / 100 == item as u32 + 1).unwrap_or(item);
+                        Target::Option { control, item }
+                    }
+                    Some(control) => Target::Option { control, item },
+                    None => target_of(controls, named(shown), action)?,
+                }
+            }
             Action::Random(s1, s2) => {
                 if let Some(season) = self.host.state().season.as_mut() {
                     season.random = a3_core::random::Random::from_state(s1, s2);
@@ -14564,5 +14584,83 @@ mod tests {
         assert_eq!(text(&runner, 115, 2207), term(second.years, shown));
         assert_eq!(text(&runner, 115, 6019), money(&game, shown.into()));
         run(&mut runner, "now press 2214\nuntil dialog 417");
+    }
+
+    /// A national coach's week turn, with the job poked into a copy of A
+    /// and his team's next match moved into the week (`FUN_0064e40f`
+    /// posting 0xc1 behind the club's turn, `FUN_00653bab`): the club's
+    /// whistle opens the national team's line-up under the national bar —
+    /// nine symbols of 0x8a3760, the line-up's pressed, all but it and the
+    /// whistle crossed out — its squad from the team's block, the nation in
+    /// the caption; the national whistle ends it, the turn's word at 3.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_national_coach_gets_his_week_turn_under_the_national_bar() {
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        if on_save(&game(), "A", "").is_none() {
+            return;
+        }
+        let root = patched(&dir, "A", "nationalweek", |records| {
+            let slot = records.human_slot(0).unwrap();
+            records.managers[slot].put(0x1f72, 14i16);
+            records.globals.put::<u8>(0xb5d172 + (slot + 1) * 8, 14);
+            records.globals.put::<u16>(0xb5d174 + (slot + 1) * 8, 200);
+            let team = records.block_mut("0xa9d660[14]").unwrap();
+            team[0x88..0x8a].fill(1);
+            let soon = records.globals.week_start() + 1;
+            records.block_mut("0xa9d660[14]").unwrap()[0x230..0x232].copy_from_slice(&soon.to_le_bytes());
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let dialog = &game.dialogs[&147];
+        let (club_bar, national_bar) = (
+            crate::screens::control(dialog, 9930).unwrap(),
+            crate::screens::control(dialog, crate::screens::hub::NATIONAL_BAR_ID).unwrap(),
+        );
+        assert_eq!(game.rules.national_bar_codes, [100, 200, 300, 500, 700, 800, 1500, 1800, 1900]);
+        let club = on_save(&game, "nationalweek", "").unwrap();
+        assert!(club.host.view().controls[national_bar].hidden, "the club's turn shows the club's bar");
+        assert_eq!(club.host.state().season.as_ref().unwrap().national_turn, None);
+        drop(club);
+        let runner = on_save(&game, "nationalweek", "now click bar 18\nuntil dialog 147").unwrap();
+        let view = runner.host.view();
+        assert!(view.controls[club_bar].hidden && !view.controls[national_bar].hidden);
+        let bar = view.bar(national_bar).unwrap();
+        assert!(bar.national);
+        assert_eq!(bar.chosen, 0);
+        assert_eq!(bar.tips.len(), 9);
+        assert_eq!(bar.tips[0], game.text(game.rules.national_bar_tips[0] as u16));
+        for item in 1..8 {
+            assert!(view.inert.contains(&Target::Option { control: national_bar, item }), "symbol {item}");
+        }
+        assert!(!view.inert.contains(&Target::Option { control: national_bar, item: 8 }));
+        let caption = crate::screens::control(dialog, 9920).unwrap();
+        assert!(view.text(caption).contains("(Deutschland)"), "{}", view.text(caption));
+        // The comparison stands for the national team, its eleven empty in
+        // the corner where the block keeps none: the original's shot shows
+        // "Deutschland (H)" against the club its block names, and 0.0.
+        let text = |id: u16| view.text(crate::screens::control(dialog, id).unwrap()).to_owned();
+        assert_eq!(text(2547), "Deutschland (H)");
+        assert_eq!(text(2556), "0.0");
+        let state = runner.host.state();
+        let season = state.season.as_ref().unwrap();
+        assert_eq!(season.national_turn, Some(14));
+        let records = state.records.as_ref().unwrap();
+        let squad = a3_core::national::squad_ids(records, 14);
+        let team = &season.clubs[&(a3_core::season::NATIONAL_SLOT, 14)];
+        assert_eq!(team.players.len(), squad.len());
+        drop(state);
+        drop(runner);
+        let mut runner = on_save(&game, "nationalweek", "now click bar 18\nuntil dialog 147\nnow click bar 18").unwrap();
+        runner.settle().unwrap();
+        let state = runner.host.state();
+        let season = state.season.as_ref().unwrap();
+        assert_eq!(season.national_turn, None, "{}", runner.log.join("\n"));
+        assert!(!season.clubs.contains_key(&(a3_core::season::NATIONAL_SLOT, 14)));
+        let records = state.records.as_ref().unwrap();
+        let slot = records.human_slot(0).unwrap();
+        assert_eq!(a3_core::national::turn_word(records, slot + 1), a3_core::national::NATIONAL_TURN_DONE);
+        drop(state);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

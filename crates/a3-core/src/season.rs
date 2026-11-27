@@ -63,6 +63,15 @@ const BAR_SYMBOLS_AT: u32 = 0x8a364c;
 const BAR_TIPS_AT: u32 = 0x8a3560;
 const BAR_WITHOUT_CLUB_AT: u32 = 0x8a3600;
 pub const BAR_SYMBOLS: usize = 19;
+/// The national bar's (`CLeisteNat`, `FUN_0068458b`): where each of its
+/// nine symbols starts, its tooltip's text id, and the code it sends.
+const NATIONAL_BAR_SYMBOLS_AT: u32 = 0x8a3760;
+const NATIONAL_BAR_TIPS_AT: u32 = 0x8a3718;
+const NATIONAL_BAR_CODES_AT: u32 = 0x8a3798;
+pub const NATIONAL_BAR_SYMBOLS: usize = 9;
+/// The key a national team stands under among the season's clubs, its
+/// nation beside it: no country slot of the world.
+pub const NATIONAL_SLOT: usize = usize::MAX;
 /// A training camp's conditions as a manager takes a club: in the middle
 /// (`FUN_0074d622`, the plan's reset `FUN_006fd390` calls); nought
 /// before (`FUN_006a3b61`).
@@ -103,6 +112,10 @@ pub struct Rules {
     pub bar_symbols: Vec<u16>,
     pub bar_tips: Vec<u32>,
     pub bar_without_club: Vec<bool>,
+    /// The national bar: where each symbol starts, its tooltip, its code.
+    pub national_bar_symbols: Vec<u16>,
+    pub national_bar_tips: Vec<u32>,
+    pub national_bar_codes: Vec<u32>,
     /// What players are worth.
     pub value: crate::value::ValueTables,
     /// What the screens call a player's things.
@@ -179,6 +192,9 @@ impl Rules {
                 .into_iter()
                 .map(|off| off != 0)
                 .collect(),
+            national_bar_symbols: exe.u16s(NATIONAL_BAR_SYMBOLS_AT, NATIONAL_BAR_SYMBOLS)?,
+            national_bar_tips: exe.u32s(NATIONAL_BAR_TIPS_AT, NATIONAL_BAR_SYMBOLS)?,
+            national_bar_codes: exe.u32s(NATIONAL_BAR_CODES_AT, NATIONAL_BAR_SYMBOLS)?,
             value: crate::value::ValueTables::load(exe)?,
             first_season: crate::first_season::Tables::load(exe)?,
             words: crate::words::Words::load(exe)?,
@@ -444,6 +460,10 @@ pub struct Season {
     /// Whether the turns are the ones before the clubs' matches, which close
     /// the money's and the club's screens (`FUN_00652a86`).
     pub before_match: bool,
+    /// The nation whose coach's week turn runs (`CMyStartDialog::
+    /// FUN_00653bab`, event 0xc1): its team stands in [`Season::clubs`]
+    /// under [`NATIONAL_SLOT`] while it does.
+    pub national_turn: Option<u16>,
     pub random: Random,
     /// The week's donations to other humans' clubs (`CSpenden`, the table
     /// at 0x1bac688, which no save keeps).
@@ -518,6 +538,9 @@ pub struct ClubState {
     pub status: Vec<Status>,
     /// Whether the club has a co-trainer, who can line the team up.
     pub co_trainer: bool,
+    /// For a national team, the seasons the game has run (`DAT_00b5cbc8`),
+    /// which its cohesion counts; `None` for a club.
+    pub national_seasons: Option<i32>,
     /// The line-up's special settings: bit 1 the co-trainer lines the team
     /// up before a match in a system of his choosing, bit 2 in the one it
     /// stands in (the club's extra data +0x2824).
@@ -622,6 +645,9 @@ pub struct Status {
     /// them (meaning not traced yet).
     pub matches: u8,
     pub matches_less: [u8; 2],
+    /// His caps (L+0x61, the record's +0x266), which a national team's
+    /// cohesion counts.
+    pub caps: u8,
     /// His id in the save, 0 in a new game; who he understands blindly on
     /// the pitch, and who he does not get on with there, by id.
     pub id: u16,
@@ -721,6 +747,7 @@ impl ClubState {
             fitness,
             status: Vec::new(),
             co_trainer: false,
+            national_seasons: None,
             line_up_flags: 0,
             foreigner_rule: false,
             strengths: None,
@@ -1028,6 +1055,15 @@ impl Season {
 
     pub fn manager(&self) -> Option<&Manager> {
         self.managers.get(self.current)
+    }
+
+    /// The team the turn's line-up works on: the national team (the
+    /// hub's club 200) through its coach's week turn, else his club.
+    pub fn lined_up(&self) -> Option<(usize, usize)> {
+        match self.national_turn {
+            Some(nation) => Some((NATIONAL_SLOT, usize::from(nation))),
+            None => self.manager()?.club,
+        }
     }
 
     /// A club's next league match from today on.

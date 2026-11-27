@@ -13,7 +13,7 @@ use crate::records::Team;
 pub const WEEKS: usize = 6;
 pub const DAYS: usize = 7;
 pub const SESSIONS: usize = 3;
-const PLAN: usize = WEEKS * DAYS * SESSIONS;
+pub const PLAN: usize = WEEKS * DAYS * SESSIONS;
 /// A week's sessions, as a template holds them.
 pub const WEEK: usize = DAYS * SESSIONS;
 /// Nothing planned: "Frei".
