@@ -934,7 +934,10 @@ pub fn crowd_lean(home: i32, away: i32) -> i16 {
 /// the national lists; and a human side, before day 42 unless the start
 /// option `DAT_00b5d152` is 5 or 12 (`FUN_006ef262`), is lined up the
 /// same way without his turn (`FUN_0042a7da`), else his turn opens
-/// (events 0xb7, 0xc0) — the replica stands his saved eleven, and his
+/// (events 0xb7, 0xc0): his co-trainer lines the club up when the
+/// manager ticked an automatic line-up
+/// ([`crate::autolineup::line_up_human`]), else the replica stands his
+/// saved eleven, and his
 /// club's turn (`FUN_00652a86`) ends on the tactics' marking against the
 /// opponent's eleven as this left it
 /// ([`crate::marking::lay_by_tactics`], `FUN_006971c7`). The co-trainer
@@ -958,6 +961,7 @@ pub fn line_up_row(row: &[Match], records: &mut Records, data: &crate::data::Dat
             if national_side(own.1) || records.team(own.0, own.1).is_none_or(|t| t.human() == 0) {
                 continue;
             }
+            crate::autolineup::line_up_human(records, data, own.0, own.1);
             crate::marking::lay_by_tactics(records, &data.rules.pitch, own, theirs);
         }
     }
@@ -9396,13 +9400,18 @@ mod tests {
     /// counted as far as the agreed throws reach into it: all six days'
     /// throws reach into it and part there — day 83 at throw 28803, its
     /// side's shot after the coach's swap (0x40ba0d, 167 for our 165),
-    /// day 90 at 29488 and day 104 at 16164 on a duel text's weights
-    /// (0x739845), day 97 at 14821 (0x6f5aef); day 118's, reached past
+    /// day 90 at 33795 and day 104 at 22148 on a duel text's weights
+    /// (0x739845, one apart) — past where they parted while the human's
+    /// side stood the eleven its dump saved: his co-trainer lines it up
+    /// in his turn ([`crate::autolineup::line_up_human`]), so the man
+    /// whose good word tripled a block there sits out — day 97 at 14821
+    /// (0x6f5aef); day 118's, reached past
     /// the stood formations, at throw 12056 gives the second side no
     /// chance where the original's draws its kind (0x6f5d97); day
     /// 111's, reached since a man sent off in its first minute leaves
     /// his side's strengths lower (`FUN_0065b894`'s `FUN_006f6c20`),
-    /// weighs a duel's cells 2750 at throw 2347 where the original's 3050.
+    /// draws its chooser at throw 5407 out of 10000 where the original's
+    /// 201 (0x6f5aef).
     /// Day 129 walks past its half: the computer coaches' break
     /// (`FUN_0064ab9b`) lays the tiers its second half reads, and the
     /// parts the break lays anew (`FUN_006f6c20`) leave a man sent off
@@ -9572,15 +9581,59 @@ mod tests {
         assert_eq!(tipped, days, "the celebrity's tip");
         assert!(followed >= 1, "only {followed} days follow the original's minutes");
         assert!(entered >= 6, "only {entered} days reach the marked match's minutes");
-        assert!(reached >= 114_500, "only {reached} throws of the minutes as the original's");
-        assert!(picks >= 960, "only {picks} scorer and assist draws as the original's");
+        assert!(reached >= 128_000, "only {reached} throws of the minutes as the original's");
+        assert!(picks >= 1050, "only {picks} scorer and assist draws as the original's");
         assert_eq!(parted_at_pick, 0, "the scorer's and the assist's weights");
-        assert!(agreed >= 135, "only {agreed} of {matches} results agree");
-        assert!(coached >= 2110, "only {coached} coaches' throws reached");
+        // past the marked match's parting the row's other results agree by
+        // chance alone, a few either way as the parting moves
+        assert!(agreed >= 130, "only {agreed} of {matches} results agree");
+        assert!(coached >= 2580, "only {coached} coaches' throws reached");
         assert_eq!(parted_at_coach, 0, "the coaches' substitutions");
-        assert!(fouled >= 1280 && traited >= 1, "only {fouled} fouls' throws reached, {traited} off the trait table");
+        assert!(fouled >= 1440 && traited >= 5, "only {fouled} fouls' throws reached, {traited} off the trait table");
         assert_eq!(parted_at_foul, 0, "the fouling man and his foul's kind");
     }
+    /// The human's club lines up as the original's co-trainer has it. On
+    /// every traced league day the human's turn before his match
+    /// (`FUN_00652a86`) lets the co-trainer the manager ticked line the
+    /// club up anew — the oracle's run rotates its defenders 3275 and 3276
+    /// by their fitness so — and after [`line_up_row`] his eleven are the
+    /// very men the next dump marks as having started (the live +0x57's
+    /// bit 1 without the 2 of a man who came on, kept at record +0x25b).
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season run from $ANSTOSS3_ORACLE"]
+    fn the_humans_co_trainer_lines_up_the_originals_eleven() {
+        use a3_files::an3::Save;
+        let Some((data, _, traced)) = traced_days() else { return };
+        let season = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_ORACLE").unwrap()).join("runs/season");
+        let (mut sides, mut agreed) = (0, 0);
+        for TracedDay { day, mut records, row, .. } in traced {
+            let next = Records::from_save(Save::read(&season.join(format!("day-{:03}.an3", day + 1))).unwrap()).unwrap();
+            line_up_row(&row, &mut records, &data);
+            for m in &row {
+                for which in 0..2 {
+                    let (c, n) = (m.ids[which * 2], m.ids[which * 2 + 1]);
+                    let Some(team) = records.team(c, n).filter(|t| t.human() != 0) else { continue };
+                    let mut ours: Vec<u16> = team.lineup().into_iter().filter(|&id| id != 0).collect();
+                    let mut theirs: Vec<u16> = next
+                        .team(c, n)
+                        .unwrap()
+                        .players()
+                        .into_iter()
+                        .filter(|&id| next.player(id).is_some_and(|p| p.match_bits() & 3 == 1))
+                        .collect();
+                    ours.sort();
+                    theirs.sort();
+                    sides += 1;
+                    agreed += usize::from(ours == theirs);
+                    if ours != theirs {
+                        eprintln!("day {day}: ours {ours:?}, theirs {theirs:?}");
+                    }
+                }
+            }
+        }
+        assert!(sides >= 6 && agreed == sides, "{agreed} of {sides} human elevens as the original's");
+    }
+
     /// The computer sides line up the original's elevens. On every traced
     /// league day, after [`line_up_row`], each computer side fields the
     /// very men the original started with that day — its squad's men whose

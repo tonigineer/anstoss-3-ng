@@ -820,11 +820,40 @@ pub fn line_up_computer(records: &mut crate::records::Records, data: &crate::dat
     if team.humans()[0] != 0 {
         return;
     }
-    let squad = team.players();
-    let level = team.level();
     let mut club = crate::load::club_state_of(records, team, data);
     co_trainer(tables, &mut club, FOREIGNERS | FREE);
     bench(tables, &mut club);
+    store_line_up(records, data, country, number, &club);
+}
+
+/// A human's club on the day of its match, in his turn before it
+/// (`FUN_00652a86`, 0x652b5c..0x652c01): a club with a co-trainer whose
+/// manager ticked one of the line-up's automatic settings (the human's
+/// slot's flags 2 or 4) is lined up by him as [`before_match`] has it —
+/// his eleven, the bench "Auto." fills and what the eleven count for
+/// (`FUN_006a18c2`) — into the team's record, which the match then
+/// plays. Any other human's club keeps the eleven he saved.
+pub fn line_up_human(records: &mut crate::records::Records, data: &crate::data::Data, country: u16, number: u16) {
+    let Some(team) = records.team(country, number) else { return };
+    if team.humans()[0] == 0 {
+        return;
+    }
+    let mut club = crate::load::club_state_of(records, team, data);
+    if !club.co_trainer || club.line_up_flags & (AUTO_FREE | AUTO_OLD) == 0 {
+        return;
+    }
+    before_match(&data.rules.pitch, &mut club);
+    store_line_up(records, data, country, number, &club);
+}
+
+/// A line-up the co-trainer laid written into the team's record: the
+/// eleven, the bench, the spots, the system and what the eleven count
+/// for in goal, defence, midfield and attack (`FUN_006a18c2`; a squad
+/// short of eleven by its league's defaults).
+fn store_line_up(records: &mut crate::records::Records, data: &crate::data::Data, country: u16, number: u16, club: &ClubState) {
+    let Some(team) = records.team(country, number) else { return };
+    let squad = team.players();
+    let level = team.level();
     let strengths = if squad.len() < FIELD {
         SHORT_STRENGTHS[match level {
             0 => 0,
@@ -832,7 +861,7 @@ pub fn line_up_computer(records: &mut crate::records::Records, data: &crate::dat
             _ => 2,
         }]
     } else {
-        tables.parts(&club.lineup, &club.players, &club.fitness).map(|p| p as i16)
+        data.rules.pitch.parts(&club.lineup, &club.players, &club.fitness).map(|p| p as i16)
     };
     let id = |k: Option<usize>| -> u16 { k.and_then(|k| squad.get(k).copied()).unwrap_or(0) };
     let Some(team) = records.team_mut(country, number) else { return };
