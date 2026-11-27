@@ -2,11 +2,15 @@
 //! repo): a dialog for each row, paged through in the rows' order by an
 //! arrow bar at the bottom of every one; opened from the finances, they
 //! show the season's plan beside what is booked, their plan sliders
-//! hidden.
+//! hidden. Opened from the season preparation's calculation they plan:
+//! the six with a figure or two per item show their sliders, which set
+//! the plan's figures, and OK or the arrow bar write them; the other
+//! rows' dialogs are not built for planning yet, and the arrow bar
+//! steps past them.
 
 use std::collections::HashMap;
 
-use a3_core::finances::Accounts;
+use a3_core::finances::{Accounts, PlanScale};
 use a3_files::rch::Dialog;
 
 use super::playerinfo::money;
@@ -53,6 +57,9 @@ pub(crate) const BUILT: [u16; 13] = [
     RUNNING,
     OTHER_COSTS,
 ];
+/// The rows whose dialogs plan so far: TV, prizes, other income,
+/// transfers, the stadium and the shares.
+const PLAN_ROWS: [usize; 6] = [1, 2, 5, 6, 10, 12];
 /// The merchandise's row.
 const MERCHANDISE_ROW: usize = 4;
 /// The arrow bar: back gives 7, on gives 6 (`FUN_004a43cb`).
@@ -90,15 +97,20 @@ pub(crate) fn row_dialog(cx: &Cx, row: usize) -> u16 {
     }
 }
 
+/// Whether a row's dialog is built, for the plan or to view.
+pub(crate) fn built(row: usize, plan: bool) -> bool {
+    if plan { PLAN_ROWS.contains(&row) } else { BUILT.contains(&ROW_DIALOGS[row]) }
+}
+
 /// The next row's dialog that is built, on or back from a row, if any;
 /// the merchandise is stepped past while an agency has it.
-pub(crate) fn step(cx: &Cx, row: usize, choice: usize) -> Option<usize> {
+pub(crate) fn step(cx: &Cx, row: usize, choice: usize, plan: bool) -> Option<usize> {
     let rows = ROW_DIALOGS.len();
     let engaged = agency_engaged(cx);
     (1..=rows)
         .map(|k| if choice == NEXT { (row + k) % rows } else { (row + rows - k) % rows })
         .filter(|&r| !(engaged && r == MERCHANDISE_ROW))
-        .find(|&r| BUILT.contains(&ROW_DIALOGS[r]))
+        .find(|&r| built(r, plan))
 }
 
 /// The caption: the file's, the manager's names and the club, no date
@@ -170,17 +182,49 @@ enum Figure {
 }
 
 /// TV, prizes, other income, transfers, the stadium and the shares
-/// (§2): the plan's figure and the booked one per item, the sliders hidden.
+/// (§2): the plan's figure and the booked one per item, the sliders
+/// hidden; for the plan the sliders show and set the plan's figures,
+/// which OK and the arrow bar write and cancel drops.
 #[derive(Default)]
-pub struct Figures;
+pub struct Figures {
+    /// Whether this is for the plan (`DAT_0089f034` set).
+    plan: bool,
+    /// The plan's figures as the sliders set them, each with its slider
+    /// (the class's copy of the plan, written back on OK or a step).
+    planned: Vec<(PlanSlider, i64)>,
+}
+
+/// A plan slider (§2.1): its id, the "Betrag" it rewrites, the plan's
+/// field, whether that is of 64 bits, and how it runs.
+#[derive(Clone, Copy)]
+struct PlanSlider {
+    id: u16,
+    figure: u16,
+    at: usize,
+    wide: bool,
+    scale: PlanScale,
+}
+
+const fn slider(id: u16, figure: u16, at: usize, most: i64) -> PlanSlider {
+    PlanSlider { id, figure, at, wide: false, scale: PlanScale::Upto(most) }
+}
+
+const fn wide(id: u16, figure: u16, at: usize, most: i64) -> PlanSlider {
+    PlanSlider { id, figure, at, wide: true, scale: PlanScale::Upto(most) }
+}
+
+const MIO: i64 = 1_000_000;
+/// Prizes' international slider, shown for a club in Europe alone
+/// (`FUN_0069a2e5`).
+const INTERNATIONAL_SLIDER: u16 = 5717;
 
 /// Each dialog's statics and what they show, and its sliders.
-fn figures(id: u16) -> (&'static [(u16, Figure)], &'static [u16]) {
+fn figures(id: u16) -> (&'static [(u16, Figure)], &'static [PlanSlider]) {
     use Figure::*;
     match id {
         TV => (
             &[(5706, Plan(0x18)), (5707, Booked(0x18)), (5156, Plan(0x1c)), (5710, Booked(0x1c))],
-            &[5708, 5709],
+            const { &[slider(5708, 5706, 0x18, 100 * MIO), slider(5709, 5156, 0x1c, 100 * MIO)] },
         ),
         PRIZES => (
             &[
@@ -193,7 +237,11 @@ fn figures(id: u16) -> (&'static [(u16, Figure)], &'static [u16]) {
                 (5719, Plan(0x28)),
                 (5720, Booked(0x28)),
             ],
-            &[5713, 5717, 5721],
+            const { &[
+                slider(5713, 5711, 0x20, 10 * MIO),
+                slider(INTERNATIONAL_SLIDER, 5715, 0x24, 20 * MIO),
+                slider(5721, 5719, 0x28, 5 * MIO),
+            ] },
         ),
         OTHER_INCOME => (
             &[
@@ -203,7 +251,7 @@ fn figures(id: u16) -> (&'static [(u16, Figure)], &'static [u16]) {
                 (6178, Booked(0xec)),
                 (6179, Booked(0x70)),
             ],
-            &[5724],
+            const { &[slider(5724, 5722, 0x2c, 2 * MIO)] },
         ),
         TRANSFERS => (
             &[
@@ -215,7 +263,7 @@ fn figures(id: u16) -> (&'static [(u16, Figure)], &'static [u16]) {
                 (5754, Club64(0x488)),
                 (5756, ClubDifference(0x480, 0x488)),
             ],
-            &[5752],
+            const { &[PlanSlider { id: 5752, figure: 5749, at: 0x30, wide: false, scale: PlanScale::Transfers }] },
         ),
         STADIUM => (
             &[
@@ -227,11 +275,11 @@ fn figures(id: u16) -> (&'static [(u16, Figure)], &'static [u16]) {
                 (5746, Booked(0xc8)),
                 (5748, LastStadium),
             ],
-            &[5741, 5743, 5747],
+            const { &[wide(5741, 5739, 0xb0, 100 * MIO), wide(5743, 5742, 0xc0, 100 * MIO), slider(5747, 5745, 0xc8, 5 * MIO)] },
         ),
         SHARES => (
             &[(5669, Plan(0xa8)), (5670, Booked(0xa8)), (5673, Plan(0xac)), (5675, Booked(0xac))],
-            &[5672, 5674],
+            const { &[slider(5672, 5669, 0xa8, 100 * MIO), slider(5674, 5673, 0xac, 100 * MIO)] },
         ),
         _ => (&[], &[]),
     }
@@ -242,10 +290,13 @@ impl Screen for Figures {
         &FIGURE_DIALOGS
     }
 
-    fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
+    fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
         let (game, dialog) = (cx.game, cx.dialog);
         let (statics, sliders) = figures(view.id);
-        open_calculation(cx, view, sliders);
+        let ids: Vec<u16> = sliders.iter().map(|s| s.id).collect();
+        open_calculation(cx, view, &ids);
+        self.plan = args == Args::Plan;
+        self.planned.clear();
         let Some(team) = super::squad::own_team(cx) else { return };
         let plan = Accounts::plan(team);
         let booked = Accounts::booked(team);
@@ -265,11 +316,58 @@ impl Screen for Figures {
             };
             set(view, dialog, id, text);
         }
+        // For the plan each slider shows, from nought to its most, at its
+        // figure's step (`FUN_007ad9f3`, `FUN_007ad818`); prizes'
+        // international only for a club in Europe.
+        if self.plan {
+            let europe = a3_core::finances::in_europe(team);
+            for &s in sliders {
+                let v = if s.wide { plan.i64_(s.at) } else { i64::from(plan.i32_(s.at)) };
+                self.planned.push((s, v));
+                let Some(c) = control(dialog, s.id) else { continue };
+                if s.id == INTERNATIONAL_SLIDER && !europe {
+                    continue;
+                }
+                view.controls[c].hidden = false;
+                if let Some(bar) = view.value_mut(c) {
+                    bar.range = (0, s.scale.last());
+                    bar.set(s.scale.position(v));
+                }
+            }
+        }
         mark_inert(view, dialog, |_| true);
     }
 
     fn input(&mut self, cx: &mut Cx, view: &mut View, target: Target, _: bool) -> Outcome {
-        carousel_input(cx, view, target).unwrap_or(Outcome::Stay)
+        // A slider moved: its figure at its step, its "Betrag" anew
+        // (the handlers' `FUN_004ea44a` with 1).
+        if let Target::SliderStep { control: c, .. } | Target::SliderAt { control: c, .. } | Target::SliderTrack(c) =
+            target
+            && let Some(k) = self.planned.iter().position(|(s, _)| control(cx.dialog, s.id) == Some(c))
+        {
+            let s = self.planned[k].0;
+            let v = s.scale.value(view.value(c).map_or(0, |v| v.value));
+            self.planned[k].1 = v;
+            let text = if s.wide { super::finances::money64(cx.game, v) } else { money(cx.game, v) };
+            set(view, cx.dialog, s.figure, text);
+            return Outcome::Stay;
+        }
+        let Some((outcome, write)) = closing(cx, view, target) else { return Outcome::Stay };
+        // OK and the arrow bar copy the plan back (`0x4e806a`, `0x4e8158`).
+        if write && self.plan {
+            let planned = self.planned.clone();
+            if let Some(team) = own_team_mut(cx) {
+                for (s, v) in planned {
+                    let at = 0x120 + s.at + CLUB_TO_TEAM;
+                    if s.wide {
+                        team.put::<i64>(at, v);
+                    } else {
+                        team.put::<i32>(at, v as i32);
+                    }
+                }
+            }
+        }
+        outcome
     }
 }
 

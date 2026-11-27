@@ -1,6 +1,11 @@
 //! The club's money, the menu bar's ninth and tenth symbols: the balance
 //! sheet (dialog 349, `CBilanzNeu`; BILANZ.md in the RE repo) and the
-//! finances (dialog 417, `CFinanzuebersicht`; FINANZUEBERSICHT.md).
+//! finances (dialog 417, `CFinanzuebersicht`; FINANZUEBERSICHT.md) — the
+//! same dialog the season preparation opens as its calculation
+//! (`CKalkulationGuV`, KALKULATION.md §1.2): the season's plan in the
+//! right column, last season beside it if chosen, the rows opening their
+//! calculations to plan. Its pictures to the licence, the donations and
+//! the black cash box are inert there.
 
 use std::collections::HashMap;
 
@@ -204,6 +209,9 @@ pub struct Finances {
     /// posts comes without the bar and with its OK, hides the picture
     /// buttons and tells the tax below the rows (`FUN_004a141c`).
     statement: bool,
+    /// Whether this is the season preparation's calculation
+    /// (`CKalkulationGuV`): the plan, the calculations opened to plan.
+    plan: bool,
 }
 
 /// The combos: how the figures are found, what they are compared with,
@@ -236,6 +244,12 @@ const COMPARED_FIGURES: [u16; 28] = [
 const COMPARED_HEADINGS: [u16; 2] = [5780, 5782];
 const LAST_SEASON_HEADING: u16 = 2396;
 const PLAN_HEADING: u16 = 2395;
+/// The plan's: its caption, the right column's headings, which say
+/// "Kalk", and its comparisons — the plan alone, or last season beside
+/// it (`FUN_004d97d3`, `FUN_004d9d81`).
+const PLAN_CAPTION: u16 = 2242;
+const PLAN_HEADINGS: [u16; 2] = [5781, 5783];
+const PLAN_COMPARISONS: [u16; 2] = [1012, 1013];
 /// The result row's label: "Gewinn" or "Verlust".
 const RESULT_LABEL: u16 = 1616;
 const PROFIT: u16 = 3106;
@@ -321,7 +335,12 @@ impl Screen for Finances {
 
     fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
         self.statement = matches!(args, Args::Statement);
+        self.plan = matches!(args, Args::Plan);
         open_screen(cx, view, FINANCES_SYMBOL);
+        if self.plan {
+            self.open_plan(cx, view);
+            return;
+        }
         let game = cx.game;
         let dialog = cx.dialog;
         self.calculation = None;
@@ -349,9 +368,7 @@ impl Screen for Finances {
                     || id == LICENCE_BUTTON
                     || id == CASH_BOX
                     || id == OK && self.statement
-                    || ROW_BUTTONS.contains(&id)
-                    && kalkulation::BUILT
-                        .contains(&kalkulation::ROW_DIALOGS[usize::from(id - ROW_BUTTONS.start())])
+                    || ROW_BUTTONS.contains(&id) && kalkulation::built(usize::from(id - ROW_BUTTONS.start()), false)
             }),
             _ => hub::on_bar(dialog, target).is_some_and(hub::bar_works),
         };
@@ -432,7 +449,7 @@ impl Screen for Finances {
         {
             let row = usize::from(id - ROW_BUTTONS.start());
             self.calculation = Some(row);
-            return Outcome::Popup(Request::new(kalkulation::row_dialog(cx, row)));
+            return Outcome::Popup(self.calculation_request(cx, row));
         }
         // A combo's row picked: what it now shows.
         let Target::Row { control: c, .. } = target else { return Outcome::Stay };
@@ -462,10 +479,10 @@ impl Screen for Finances {
         }
         if let Some(row) = self.calculation.take() {
             if let Reply::Choice(choice @ (kalkulation::NEXT | kalkulation::PREVIOUS)) = reply
-                && let Some(next) = kalkulation::step(cx, row, choice)
+                && let Some(next) = kalkulation::step(cx, row, choice, self.plan)
             {
                 self.calculation = Some(next);
-                return Outcome::Popup(Request::new(kalkulation::row_dialog(cx, next)));
+                return Outcome::Popup(self.calculation_request(cx, next));
             }
             self.fill(cx, view);
             return Outcome::Stay;
@@ -478,9 +495,89 @@ impl Screen for Finances {
 }
 
 impl Finances {
+    /// A row's calculation, to plan where this is the plan.
+    fn calculation_request(&self, cx: &Cx, row: usize) -> Request {
+        let dialog = kalkulation::row_dialog(cx, row);
+        if self.plan { Request::with(dialog, Args::Plan) } else { Request::new(dialog) }
+    }
+
+    /// The preparation's calculation (`CKalkulationGuV::FUN_004d97d3`):
+    /// its caption with the date, no bar but its OK, no tax line; the
+    /// comparison the plan alone, or last season beside it where the
+    /// club has one (else the combo shut); the finding "Fortführung",
+    /// shut; the rows whose calculations plan, and OK, at work.
+    fn open_plan(&mut self, cx: &mut Cx, view: &mut View) {
+        let (game, dialog) = (cx.game, cx.dialog);
+        self.calculation = None;
+        hub::hide_bar(view, dialog);
+        if let Some(c) = control(dialog, TAX_LINE) {
+            view.controls[c].hidden = true;
+        }
+        if let Some(season) = cx.state.season.as_ref() {
+            set(view, dialog, CAPTION_ID, hub::manager_title_of(game, season, game.text(PLAN_CAPTION)));
+        }
+        let works = |target: Target| match target {
+            Target::Button(c) => dialog.controls[c].id.is_some_and(|id| {
+                id == OK || ROW_BUTTONS.contains(&id) && kalkulation::built(usize::from(id - ROW_BUTTONS.start()), true)
+            }),
+            _ => false,
+        };
+        mark_inert(view, dialog, works);
+        self.finding = CARRIED_ON;
+        self.compared = NO_COMPARISON;
+        let has_last_season = own_extra(game, cx)
+            .is_some_and(|(_, e)| a3_core::finances::Accounts::last_season(e).is_some());
+        self.comparisons = if has_last_season { vec![NO_COMPARISON, LAST_SEASON] } else { vec![NO_COMPARISON] };
+        if let Some(combo) = control(dialog, FINDING).and_then(|c| view.combo_mut(c)) {
+            combo.items = FINDINGS.iter().map(|&t| game.text(t).to_owned()).collect();
+            combo.selected = Some(CARRIED_ON);
+            combo.disabled = true;
+        }
+        if let Some(combo) = control(dialog, COMPARED).and_then(|c| view.combo_mut(c)) {
+            combo.items = self.comparisons.iter().map(|&c| game.text(PLAN_COMPARISONS[c]).to_owned()).collect();
+            combo.selected = Some(0);
+            combo.disabled = !has_last_season;
+        }
+        self.fill(cx, view);
+    }
+
+    /// The plan's figures in the right column, last season's in the left
+    /// if chosen, and the headings (`FUN_004d9eb3`, `FUN_004d9d81`).
+    fn fill_plan(&self, cx: &Cx, view: &mut View) {
+        let (game, dialog) = (cx.game, cx.dialog);
+        let Some(forecast) = own_forecast(game, cx) else { return };
+        let plan = forecast.season_plan();
+        let last = (self.compared == LAST_SEASON)
+            .then(|| own_extra(game, cx).zip(own_team(game, cx)))
+            .flatten()
+            .and_then(|((_, extra), (_, team))| finances::last_season_planned(team, extra));
+        let mut graph = [[0.0; ROWS]; 4];
+        for id in ACTUAL.iter().chain(&COMPARED_FIGURES).filter(|&&id| id != 0) {
+            set(view, dialog, *id, String::new());
+        }
+        column(game, view, dialog, &plan, &ACTUAL, &mut graph[2..4]);
+        if let Some(last) = &last {
+            column(game, view, dialog, last, &COMPARED_FIGURES, &mut graph[0..2]);
+        }
+        let t = finances::total(&plan);
+        set(view, dialog, RESULT_LABEL, game.text(if t >= 0 { PROFIT } else { LOSS }).to_owned());
+        for id in PLAN_HEADINGS {
+            set(view, dialog, id, game.text(PLAN_HEADING).to_owned());
+        }
+        let heading = if self.compared == LAST_SEASON { game.text(LAST_SEASON_HEADING) } else { "" };
+        for id in COMPARED_HEADINGS {
+            set(view, dialog, id, heading.to_owned());
+        }
+        bars(view, dialog, &graph);
+    }
+
     /// The figures, the headings and the graph (`FUN_004a20a7`,
     /// `FUN_004a1fbe`).
     fn fill(&self, cx: &Cx, view: &mut View) {
+        if self.plan {
+            self.fill_plan(cx, view);
+            return;
+        }
         let (game, dialog) = (cx.game, cx.dialog);
         let Some((records, team)) = own_team(game, cx) else { return };
         let manager = records.human_slot(cx.state.season.as_ref().map_or(0, |s| s.current));

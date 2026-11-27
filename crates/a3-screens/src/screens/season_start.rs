@@ -26,8 +26,11 @@
 //! computer department and the insurance in their boxes
 //! ([`a3_core::preparation`]); spinners, combos and the two ways set the
 //! plan, and OK asks its questions, hires the trainers proposed, gives
-//! out the shirt numbers and writes the plan. Its buttons to the
-//! calculation, the shirts and the staff, and its two boxes, are inert.
+//! out the shirt numbers and writes the plan. Its button to the
+//! calculation writes the plan and opens the season's plan (dialog 417
+//! as `CKalkulationGuV`), and the preparation's figures anew behind it;
+//! its buttons to the shirts and the staff, and its two boxes, are
+//! inert.
 //! The overviews' six items open their page and fall back unchosen: the
 //! national cups, the Intertoto (dimmed in the first season) and the
 //! Champions League's qualifiers open the cup results' draw page at
@@ -159,6 +162,10 @@ const JOURNEY_ITEMS: [u16; 3] = [4276, 4277, 4278];
 const COMPUTERS_BOX: u16 = 5043;
 const COMPUTERS_PRICE: i64 = 200_000;
 const INSURANCE_BOX: u16 = 5112;
+/// The button to the season's plan (`OnClicked_IDC_SAISONS_EINST_KALK`),
+/// and the insurance's state behind which its box keeps its label.
+const CALCULATION: u16 = 5052;
+const INSURANCE_KEPT: u8 = 3;
 
 pub const SUMMARY: u16 = dialogs::SEASON_SUMMARY;
 /// The summary's lines (`CSaisonvorbereitungAuswirkungen::FUN_0053b73f`):
@@ -261,6 +268,8 @@ enum Pending {
     Question,
     /// An overview's page.
     Overview,
+    /// The season's plan.
+    Calculation,
 }
 
 impl Screen for SeasonStart {
@@ -312,7 +321,7 @@ impl Screen for SeasonStart {
         }
         let id = |c: usize| dialog.controls[c].id.unwrap_or(0);
         mark_inert(view, dialog, |t| match t {
-            Target::Button(c) => id(c) == OK,
+            Target::Button(c) => id(c) == OK || id(c) == CALCULATION,
             Target::Check(c) => TALK_BOXES.contains(&id(c)),
             Target::Option { control: c, item } if id(c) == OVERVIEW_ITEMS => {
                 OVERVIEW_DRAWS.iter().any(|&(k, _)| k == item)
@@ -353,6 +362,16 @@ impl Screen for SeasonStart {
                 self.next_question(cx)
             }
             Target::Button(c) if control(cx.dialog, OK) == Some(c) => Outcome::Close(Reply::Ok),
+            // The calculation: the plan written, then the season's plan
+            // (`OnClicked_IDC_SAISONS_EINST_KALK_005c9958`, `FUN_005c841e`).
+            Target::Button(c) if control(cx.dialog, CALCULATION) == Some(c) && view.id == PREPARATION => {
+                let p = self.preparation.clone();
+                if let Some(team) = own_team_mut(cx) {
+                    p.write_plan(team);
+                }
+                self.pending = Pending::Calculation;
+                Outcome::Popup(Request::with(dialogs::FINANCES, Args::Plan))
+            }
             _ if view.id == PREPARATION => {
                 self.preparation_input(cx, view, target);
                 Outcome::Stay
@@ -388,6 +407,19 @@ impl Screen for SeasonStart {
         match std::mem::take(&mut self.pending) {
             Pending::Question if reply == Reply::Ok => self.next_question(cx),
             Pending::Question | Pending::Overview => Outcome::Stay,
+            // Back from the plan, the investments read anew and every
+            // figure (`FUN_005c8276`, `FUN_005c9264`), the insurance's
+            // price too unless it is kept (club +0x1fb 3).
+            Pending::Calculation => {
+                if let (Some(team), Some(records)) = (own_team(cx), cx.state.records.as_ref()) {
+                    self.preparation.reread(records, team);
+                    if team.get::<u8>(preparation::INSURED + CLUB_TO_TEAM) != INSURANCE_KEPT {
+                        label_insurance(cx, view);
+                    }
+                }
+                self.show_preparation(cx, view);
+                Outcome::Stay
+            }
             Pending::Leave if reply == Reply::Ok => Outcome::Close(Reply::Ok),
             Pending::Leave => Outcome::Stay,
             Pending::BrokenOff(k) => {
@@ -481,14 +513,8 @@ impl SeasonStart {
                 combo.items = items.iter().map(|&t| game.text(t).to_owned()).collect();
             }
         }
-        let insurance = i64::from(a3_core::finances::full_insurance(records, team));
-        for (id, price) in [(COMPUTERS_BOX, COMPUTERS_PRICE), (INSURANCE_BOX, insurance)] {
-            let Some(c) = control(dialog, id) else { continue };
-            let label = dialog.controls[c].text.replacen("%s", &super::playerinfo::money(game, price), 1);
-            if let Some(check) = view.check_mut(c) {
-                check.text = label;
-            }
-        }
+        box_label(cx, view, COMPUTERS_BOX, COMPUTERS_PRICE);
+        label_insurance(cx, view);
         for id in [SHIRTS, CAPTAIN] {
             if let Some(c) = control(dialog, id) {
                 view.set_clickable(c, true);
@@ -755,6 +781,23 @@ impl SeasonStart {
         };
         set(view, cx.dialog, TV_OFFERS[k], text);
     }
+}
+
+/// A box's label with its price for the "%s".
+fn box_label(cx: &Cx, view: &mut View, id: u16, price: i64) {
+    let Some(c) = control(cx.dialog, id) else { return };
+    let label = cx.dialog.controls[c].text.replacen("%s", &super::playerinfo::money(cx.game, price), 1);
+    if let Some(check) = view.check_mut(c) {
+        check.text = label;
+    }
+}
+
+/// The insurance's box with the price of the squad's insurance
+/// ([`a3_core::finances::full_insurance`], `FUN_004f1c6c`).
+fn label_insurance(cx: &Cx, view: &mut View) {
+    let (Some(team), Some(records)) = (own_team(cx), cx.state.records.as_ref()) else { return };
+    let price = i64::from(a3_core::finances::full_insurance(records, team));
+    box_label(cx, view, INSURANCE_BOX, price);
 }
 
 /// A station's face at the frame its strain puts it on: the left one an

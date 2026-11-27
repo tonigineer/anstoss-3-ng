@@ -206,7 +206,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(bank::Loans::default()),
         Box::new(bank::Repayment::default()),
         Box::new(bank::NoCredit),
-        Box::new(kalkulation::Figures),
+        Box::new(kalkulation::Figures::default()),
         Box::new(kalkulation::Staff::default()),
         Box::new(kalkulation::Players::default()),
         Box::new(kalkulation::Running::default()),

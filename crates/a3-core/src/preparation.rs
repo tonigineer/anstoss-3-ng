@@ -45,6 +45,17 @@ fn club<T: crate::records::Field>(team: &Team, at: usize) -> T {
     team.get::<T>(at + CLUB_TO_TEAM)
 }
 
+/// The investments as the club plans them (`FUN_005c8276`): a reserve
+/// team's first team's youth, amateurs and talent scouts, its own
+/// watchers.
+fn investments(records: &Records, team: &Team) -> [i32; 4] {
+    let first = (team.linked()[0] >= 0)
+        .then(|| records.team(u16::from(team.country()), u16::from(team.linked()[0] as u8)))
+        .flatten();
+    let source = first.unwrap_or(team);
+    [club(source, 0x1a8), club(source, 0x18c), club(team, 0x174), club(source, 0x164)]
+}
+
 /// The preparation as it stands while open.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Preparation {
@@ -94,16 +105,18 @@ impl Preparation {
     /// amateurs and talent scouts, its own watchers), the shirt numbers
     /// as last season and the captain elected.
     pub fn open(records: &Records, team: &Team) -> Self {
-        let first = (team.linked()[0] >= 0)
-            .then(|| records.team(u16::from(team.country()), u16::from(team.linked()[0] as u8)))
-            .flatten();
         let reserve = team.linked()[0] >= 0;
-        let source = first.unwrap_or(team);
-        let investments = [club(source, 0x1a8), club(source, 0x18c), club(team, 0x174), club(source, 0x164)];
+        let investments = investments(records, team);
         let proposed = crate::staff_market::proposals(records, team);
         let held = [team.co_trainer(), team.second_coach()];
         let proposals = std::array::from_fn(|post| if held[post] != 0 { 0 } else { proposed[post] });
         Self { reserve, investments, proposals, shirts: 1, elected: true }
+    }
+
+    /// The investments read anew from the plan, as the calculation the
+    /// preparation opens left them (`FUN_005c8276`).
+    pub fn reread(&mut self, records: &Records, team: &Team) {
+        self.investments = investments(records, team);
     }
 
     /// The figures into the club's plan (`FUN_005c841e`), which every

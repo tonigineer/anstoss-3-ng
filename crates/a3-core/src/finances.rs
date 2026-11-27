@@ -1321,9 +1321,94 @@ pub fn amount_at(steps: &[(i64, i64)], p: i32) -> i64 {
     from
 }
 
+/// The transfers' slider (dialog 458, KALKULATION.md §2.1): in thousands
+/// (`DAT_00a3b3e4`) from a hundred million below nought
+/// (`DAT_00a3b2a8`) to as much above, over its own steps (0x883e28).
+const TRANSFER_STEPS: [(i64, i64); 9] = [
+    (80_000, 5000),
+    (90_000, 1000),
+    (99_000, 500),
+    (99_900, 50),
+    (100_100, 5),
+    (101_000, 50),
+    (110_000, 500),
+    (120_000, 1000),
+    (ON, 5000),
+];
+const TRANSFER_UNIT: i64 = 1000;
+const TRANSFER_OFFSET: i32 = 100_000_000;
+const TRANSFER_MOST: i64 = 200_000;
+
+/// How a plan slider of the six calculations runs (KALKULATION.md §1.4,
+/// §2.1): from nought to its most by the steps that most picks
+/// (`FUN_004ea44a`), or the transfers' balance by its own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PlanScale {
+    Upto(i64),
+    Transfers,
+}
+
+impl PlanScale {
+    /// The slider's last position.
+    pub fn last(self) -> i32 {
+        match self {
+            Self::Upto(most) => step_of(steps(most), most),
+            Self::Transfers => step_of(&TRANSFER_STEPS, TRANSFER_MOST),
+        }
+    }
+
+    /// A plan figure's position, rounded down (`FUN_004ea44a` with 0).
+    pub fn position(self, v: i64) -> i32 {
+        match self {
+            Self::Upto(most) => step_of(steps(most), v),
+            Self::Transfers => {
+                step_of(&TRANSFER_STEPS, i64::from((v as i32).wrapping_add(TRANSFER_OFFSET)) / TRANSFER_UNIT)
+            }
+        }
+    }
+
+    /// The figure at a position (`FUN_004ea44a` with 1).
+    pub fn value(self, p: i32) -> i64 {
+        match self {
+            Self::Upto(most) => amount_at(steps(most), p),
+            Self::Transfers => amount_at(&TRANSFER_STEPS, p) * TRANSFER_UNIT - i64::from(TRANSFER_OFFSET),
+        }
+    }
+}
+
+/// The slots of last season beside the plan, the preparation's
+/// calculation's "Vergleich mit Vorjahr" (`FUN_004d9eb3`): as the
+/// finances' ([`last_season`]), but the transfers the balance last
+/// season's accounts kept at +0x30, on the side it falls, and nothing
+/// for the first part of the other income, which the plan's fill before
+/// left at nought.
+pub fn last_season_planned(team: &Team, extra: &Extra) -> Option<[i64; SLOTS]> {
+    let mut slots = last_season(team, extra, &[0; SLOTS])?;
+    let transfers = Accounts::last_season(extra)?.i32_(PLANNED_TRANSFERS);
+    (slots[PURCHASES_SLOT], slots[SALES_SLOT]) =
+        if transfers < 0 { (i64::from(transfers.wrapping_neg()), 0) } else { (0, i64::from(transfers)) };
+    Some(slots)
+}
+
 #[cfg(test)]
 mod step_tests {
     use super::*;
+
+    #[test]
+    fn the_transfers_slider_runs_on_its_own_steps() {
+        // KALKULATION.md §2.1: 0..164, nought at 82, a step on 5.000.
+        let t = PlanScale::Transfers;
+        assert_eq!(t.last(), 164);
+        assert_eq!(t.position(0), 82);
+        assert_eq!(t.value(83), 5000);
+        assert_eq!(t.value(0), -100_000_000);
+        assert_eq!(t.value(164), 100_000_000);
+        assert_eq!(t.value(16), -20_000_000);
+        // TV's league to 100 Mio: 8.00 Mio at 110, a step on 8.10 Mio.
+        let tv = PlanScale::Upto(100_000_000);
+        assert_eq!((tv.last(), tv.position(8_000_000), tv.value(111), tv.value(121)), (1030, 110, 8_100_000, 9_100_000));
+        assert_eq!(PlanScale::Upto(5_000_000).value(1), 2000);
+    }
 
     #[test]
     fn the_calculations_steps_run_as_the_game_counts_them() {

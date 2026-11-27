@@ -423,6 +423,11 @@ pub enum Args {
     /// season end posts to every human club opens it (`FUN_006742e0`,
     /// `FUN_004a141c`).
     Statement,
+    /// The season's plan: dialog 417 as the season preparation's
+    /// calculation (`CKalkulationGuV`, KALKULATION.md §1.2), and the
+    /// calculations it opens in plan mode (`DAT_0089f034` set), their
+    /// sliders writing the plan.
+    Plan,
     /// A main screen opened from the office or the text menu: without the
     /// bar and with its OK, which leads back to that menu — every hub
     /// clears the request's bar byte before it opens either menu
