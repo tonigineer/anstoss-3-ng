@@ -116,7 +116,19 @@ pub fn club_state_of(records: &Records, team: &Team, data: &Data) -> ClubState {
     club_state(records, team, data)
 }
 
+/// A club's state as its team record stands it, eleven and bench as they
+/// are: what a match in play reads (the original's club object, +0xa9a),
+/// never lined up anew by the co-trainer of a game saved mid-matchday —
+/// a swap's man, a man sent off stay as the minute left them.
+pub fn club_state_as_it_stands(records: &Records, team: &Team, data: &Data) -> ClubState {
+    club_state_with(records, team, data, false)
+}
+
 pub(crate) fn club_state(records: &Records, team: &Team, data: &Data) -> ClubState {
+    club_state_with(records, team, data, true)
+}
+
+fn club_state_with(records: &Records, team: &Team, data: &Data, resume: bool) -> ClubState {
     let squad: Vec<(u16, &records::Player)> =
         team.players().into_iter().filter_map(|id| Some((id, records.player(id)?))).collect();
     let players = squad.iter().map(|(_, record)| player(records, record)).collect();
@@ -202,7 +214,7 @@ pub(crate) fn club_state(records: &Records, team: &Team, data: &Data) -> ClubSta
     };
     // A game saved in the middle of a matchday goes on with its matches: the
     // human's turn before his, which lets the co-trainer line the team up.
-    if records.globals.resume() == MATCHES_RESUMED {
+    if resume && records.globals.resume() == MATCHES_RESUMED {
         autolineup::before_match(pitch, &mut club);
     }
     club

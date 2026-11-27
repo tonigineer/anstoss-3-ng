@@ -548,7 +548,7 @@ mod tests {
     use super::*;
 
     fn attack(m: &mut Match) -> Attack<'_> {
-        Attack { m, clock: Default::default(), team: None, foe: None, records: None, texts: None, special: 0 }
+        Attack { m, clock: Default::default(), team: None, foe: None, records: None, data: None, texts: None, special: 0 }
     }
 
     /// The corner books the attacker's corner, the second side's when it

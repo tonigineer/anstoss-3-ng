@@ -316,7 +316,8 @@ pub struct Side {
     /// kind 2.
     pub first_hurt: [u16; 2],
     /// +0xb6 (+0x112/+0x306): the formation's places a man was hurt off
-    /// while the side's talks (+0x34) stood at its most (+0xb2).
+    /// while the side's talks (+0x34) stood at its most (+0xb2), and in a
+    /// marked match the places of the men sent off ([`mark_place_off`]).
     pub hurt_places: u16,
     /// +0xb2 (+0x10e/+0x302): how many talks the side has left.
     pub talk_max: i16,
@@ -1066,7 +1067,7 @@ fn side_parts(
         let r = pitch.short_side(row);
         return ([r[0], r[1], r[2], r[3], r[4]], [r[5], r[6], r[7], r[8], r[9], r[10]]);
     }
-    let club = crate::load::club_state_of(records, team, data);
+    let club = crate::load::club_state_as_it_stands(records, team, data);
     let squad = team.players();
     let (mut s, mut l) = ([0i32; 5], [0i32; 6]);
     for (spot, k) in club.lineup.on_field() {
@@ -1223,7 +1224,7 @@ fn store_back_elevens(m: &Match, records: &mut Records) {
 /// ten points less each from 150, and past that at 60.
 fn shot_strength(data: &crate::data::Data, records: &Records, team: &crate::records::Team) -> i16 {
     let pitch = &data.rules.pitch;
-    let club = crate::load::club_state_of(records, team, data);
+    let club = crate::load::club_state_as_it_stands(records, team, data);
     let forward: i16 = club
         .lineup
         .on_field()
@@ -2373,6 +2374,7 @@ fn straight_red(
     } else {
         foul_kind(&REDS, random.below(0x66), 1)
     };
+    mark_place_off(m, which, &eleven, p.id());
     let side = &mut m.sides[which];
     book_in(&mut side.sent_off, p.id());
     mark_sent_off(side, p.id(), STRAIGHT_RED, minute);
@@ -2417,7 +2419,7 @@ fn fielded(m: &Match, which: usize, records: &Records) -> Option<crate::records:
 /// the first eleven's lead in condition (`FUN_006f6c35`); its shooting
 /// (`FUN_006fae69`) stands. The second yellow's (`FUN_0065a6b0`) runs
 /// the same tail ([`booking`]).
-fn reckon_after_red(m: &mut Match, which: usize, records: &Records, data: &crate::data::Data) {
+pub(super) fn reckon_after_red(m: &mut Match, which: usize, records: &Records, data: &crate::data::Data) {
     let (Some(a), Some(b)) = (fielded(m, 0, records), fielded(m, 1, records)) else { return };
     let men = [m.sides[0].shooters, m.sides[1].shooters];
     m.sides[1].marked = marked_places(&a, &men[0], &b, &men[1]);
@@ -2718,6 +2720,21 @@ fn mark_off(side: &mut Side, id: u16, minute: i16) {
     }
 }
 
+/// A marked match's sending-off (+0x474 set: `FUN_0065a6b0`,
+/// `FUN_0065b894`, `FUN_0065b2bf` and side two's) marks the place the man
+/// leaves in the side's +0xb6, so the formation stood anew after
+/// ([`restand_side`]) keeps it out. A keeper sent off there hands his
+/// place to the eleven's last field man, whose own place is marked: a
+/// seam, the keeper's place stays unmarked.
+pub(super) fn mark_place_off(m: &mut Match, which: usize, eleven: &[u16], id: u16) {
+    if m.nat_bits == 0 {
+        return;
+    }
+    if let Some(place) = eleven.iter().take(11).position(|&x| x == id).filter(|&p| p != 0) {
+        m.sides[which].hurt_places |= 1 << place;
+    }
+}
+
 /// A man sent off (the card's `bit`, then `FUN_00414b25`): one who came
 /// on stood the minute less the one he came on in — one for nought —,
 /// any other the minute.
@@ -2796,6 +2813,7 @@ fn book_card(m: &mut Match, which: usize, id: u16, eleven: &[u16], kind: i16, bo
             side.foul_marks |= 0x10;
         }
         m.cards[which] = CARD_MARK;
+        mark_place_off(m, which, eleven, id);
     }
 }
 
@@ -2982,7 +3000,7 @@ fn restand_side(m: &mut Match, which: usize, records: &mut Records, data: &crate
     let Some(team) = records.team(country, number) else { return };
     let mut standing = team.clone();
     standing.set_lineup(eleven);
-    let mut club = crate::load::club_state_of(records, &standing, data);
+    let mut club = crate::load::club_state_as_it_stands(records, &standing, data);
     crate::autolineup::restand(&data.rules.pitch, &mut club, m.sides[which].hurt_places, number == NATIONAL_SIDE);
     let squad = team.players();
     let mut lineup = club.lineup.field.map(|k| k.and_then(|k| squad.get(k).copied()).unwrap_or(0));
@@ -3163,12 +3181,14 @@ fn wear(m: &mut Match, which: usize, clock: &Clock, records: &Records) {
 /// `FUN_0065cf8d` ask whether a side's block carries its pressed marks at
 /// +0x38 bits 0x40/0x80 — they stand clear, so the set piece goes on. Both
 /// sides then ask for the minute's extra ([`ask_extra_minute`]), the
-/// second's ask only when the first came to nothing; the goal either ask
-/// promises runs through `FUN_0040be05`, gated at a global bit the replay
-/// never set — its eleven throws appear nowhere in the season — so no goal
-/// stands. Past the tenth minute the national chooser's moment runs as a
-/// foul (`FUN_0065b0b5`, `FUN_0065bd27` — `booking`); past the 85th each
-/// keeper stands for the swap's roll (`FUN_0065afe6`).
+/// second's ask only when the first came to nothing. An ask granted runs
+/// `FUN_0040be05`, whose scene and eleven throws stand behind a global
+/// bit (`DAT_00b5d178 & 0x100`) the replay never sets: clear, it settles
+/// the minute at once — no chooser, no keeper's roll, no open play, only
+/// the minute's substitutions after. Past the tenth minute the national
+/// chooser's moment runs as a foul (`FUN_0065b0b5`, `FUN_0065bd27` —
+/// `booking`); past the 85th each keeper stands for the swap's roll
+/// (`FUN_0065afe6`).
 fn set_pieces(
     m: &mut Match,
     clock: &Clock,
@@ -3178,8 +3198,10 @@ fn set_pieces(
 ) -> bool {
     // FUN_0073f237's pack, the block at DAT_00a35ea8 cleared, FUN_006f51c0
     // twice — silent.
-    if !ask_extra_minute(m, 1, m.sides[0].style, m.nat_bits & 1 != 0, clock, random) {
-        ask_extra_minute(m, 0, m.sides[1].style, m.nat_bits & 2 != 0, clock, random);
+    if ask_extra_minute(m, 1, m.sides[0].style, m.nat_bits & 1 != 0, clock, random)
+        || ask_extra_minute(m, 0, m.sides[1].style, m.nat_bits & 2 != 0, clock, random)
+    {
+        return true;
     }
     if clock.minute > 10 {
         let picked = national_chooser(m, random);
@@ -3395,7 +3417,7 @@ fn open_play(
     if (roll as i32) < weight[0] as i32 && m.goals[0] < limit {
         // FUN_0065c3e0 silent
         if let Some(kind) = duel::kind_of(random.below(0xc9)) {
-            let d = duel::duel(m, clock, true, kind, records.as_deref(), texts, random);
+            let d = duel::duel(m, clock, true, kind, records.as_deref_mut(), data, texts, random);
             if let Some(records) = records.as_deref_mut() {
                 book_duel_injuries(records, &d.injuries);
             }
@@ -3429,7 +3451,7 @@ fn open_play(
             straight_red(m, 1, records, data, clock.minute, random);
         }
     } else if let Some(kind) = duel::kind_of(random.below(0xc9)) {
-        let d = duel::duel(m, clock, false, kind, records.as_deref(), texts, random);
+        let d = duel::duel(m, clock, false, kind, records.as_deref_mut(), data, texts, random);
         if let Some(records) = records.as_deref_mut() {
             book_duel_injuries(records, &d.injuries);
         }
@@ -3743,7 +3765,7 @@ pub struct Shooter {
 /// objects and changes none of what the strength reads within a match.
 fn side_shooters(data: &crate::data::Data, records: &Records, team: &crate::records::Team) -> [Shooter; 11] {
     let pitch = &data.rules.pitch;
-    let club = crate::load::club_state_of(records, team, data);
+    let club = crate::load::club_state_as_it_stands(records, team, data);
     let squad = team.players();
     let mut men = [Shooter::default(); 11];
     for (slot, man) in men.iter_mut().enumerate() {
@@ -4509,7 +4531,7 @@ fn swap_lists(m: &Match, which: usize, records: &Records) -> ([u16; 11], [u16; 7
 /// place's spot as the kick-off set it (`FUN_006f6fc7`, `FUN_00696cc5`).
 fn eleven_kinds(m: &Match, which: usize, records: &Records, data: &crate::data::Data) -> [u8; 11] {
     let Some(team) = records.team(m.ids[which * 2], m.ids[which * 2 + 1]) else { return [0; 11] };
-    let spots = crate::load::club_state_of(records, team, data).lineup.spots;
+    let spots = crate::load::club_state_as_it_stands(records, team, data).lineup.spots;
     spots.map(|spot| data.rules.pitch.kind_under(spot))
 }
 
@@ -6556,6 +6578,34 @@ mod tests {
             }
         }
         assert!(seen.iter().any(|&s| s), "no computer club with a coach in the save");
+    }
+
+    /// A marked minute whose extra a side is granted (`FUN_0040bc96`, an
+    /// unmarked side ahead from the 50th minute on a throw of fifty)
+    /// settles there (`FUN_0040be05` behind its clear bit): no chooser
+    /// and no keeper's roll follow; refused, the minute goes on to them.
+    /// A sending-off in a marked match marks the man's place (+0xb6), in
+    /// any other none.
+    #[test]
+    fn a_granted_extra_settles_the_marked_minute() {
+        let clock = Clock { minute: 88, ..Clock::default() };
+        let m = Match { goals: [1, 0], ..Match::default() };
+        let granted = (0..).find(|&s| Random::new(s).below(0x32) == 0).unwrap();
+        crate::random::record(true);
+        assert!(set_pieces(&mut m.clone(), &clock, None, None, &mut Random::new(granted)));
+        assert_eq!(crate::random::recorded().len(), 1, "the granted ask's throw alone");
+        let refused = (0..).find(|&s| { let mut r = Random::new(s); r.below(0x32) != 0 && r.below(0x32) != 0 }).unwrap();
+        crate::random::record(true);
+        assert!(!set_pieces(&mut m.clone(), &clock, None, None, &mut Random::new(refused)));
+        assert!(crate::random::recorded().len() > 2, "the chooser and the keepers' rolls throw on");
+        crate::random::record(false);
+        let eleven = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+        let mut marked = Match { nat_bits: 1, ..Match::default() };
+        mark_place_off(&mut marked, 1, &eleven, 6);
+        assert_eq!(marked.sides[1].hurt_places, 1 << 5);
+        let mut plain = Match::default();
+        mark_place_off(&mut plain, 1, &eleven, 6);
+        assert_eq!(plain.sides[1].hurt_places, 0);
     }
 
     /// A marked match wears its men (`FUN_00658b30`): from the minute his
@@ -9121,7 +9171,7 @@ mod tests {
                 duel::scene(&mut placing, &Clock::default(), first, kind, Some(&before), &mut r.clone());
                 let placed = crate::random::recorded().len();
                 crate::random::record(true);
-                let d = duel::duel(&mut m, &Clock::default(), first, kind, Some(&before), data.texts.as_ref(), &mut r.clone());
+                let d = duel::duel(&mut m, &Clock::default(), first, kind, Some(&mut before), None, data.texts.as_ref(), &mut r.clone());
                 let ours: Vec<(u32, u32)> = crate::random::recorded().iter().map(|x| (x.range, x.result)).collect();
                 crate::random::record(false);
                 let theirs: Vec<(u32, u32)> = draws[i + 1..i + 1 + ours.len()].iter().map(|x| (x.1, x.2)).collect();
@@ -9593,6 +9643,18 @@ mod tests {
     /// and the kind out of his own table (`FUN_006746aa`) or the other
     /// (`FUN_00674794`) — throws as the original's, day 90's man who came
     /// on drawing off the second trait's table.
+    /// Seven of the eight days now follow all their minutes: a marked
+    /// minute whose extra the standing side is granted settles at once
+    /// (`FUN_0040be05` behind its clear bit, day 97); the parts laid
+    /// mid-match read the club as it stands, never lined up anew by the
+    /// co-trainer of a game saved mid-matchday (days 83 and 104: the swap's
+    /// man, the man sent off); each duel pass hands its marks on
+    /// (`FUN_00413115` in `FUN_0073ae43`), a marked match's sending-off
+    /// keeps its place out of the stand anew (+0xb6) and a duel's red lays
+    /// the side's parts anew (`FUN_0065b2bf`), so day 118's human side
+    /// lines up as the original's at the half and after its second man
+    /// off, and parts at 25702 in a later duel's spare defenders
+    /// (0x735c9f, the original's loop ending first).
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season run from $ANSTOSS3_ORACLE"]
     fn the_walk_ends_where_the_originals_minutes_start() {
@@ -9743,18 +9805,18 @@ mod tests {
         eprintln!("{days} days, {tipped} tips as the original's; {followed} follow its minutes, {agreed} of {matches} results agree; {kept} of {entered} marked matches' minutes as the original's, {reached} throws; {picks} scorer and assist draws as the original's, {parted_at_pick} parted at; {coached} coaches' throws as the original's, {parted_at_coach} parted at; {fouled} fouls' throws as the original's ({traited} kinds off the second trait's table), {parted_at_foul} parted at");
         assert!(days >= 8, "only {days} league days found in the trace");
         assert_eq!(tipped, days, "the celebrity's tip");
-        assert!(followed >= 4, "only {followed} days follow the original's minutes");
+        assert!(followed >= 7, "only {followed} days follow the original's minutes");
         assert!(entered >= 6, "only {entered} days reach the marked match's minutes");
-        assert!(kept >= 1, "only {kept} marked matches' minutes as the original's");
-        assert!(reached >= 230_000, "only {reached} throws of the minutes as the original's");
-        assert!(picks >= 1720, "only {picks} scorer and assist draws as the original's");
+        assert!(kept >= 5, "only {kept} marked matches' minutes as the original's");
+        assert!(reached >= 300_000, "only {reached} throws of the minutes as the original's");
+        assert!(picks >= 2140, "only {picks} scorer and assist draws as the original's");
         assert_eq!(parted_at_pick, 0, "the scorer's and the assist's weights");
         // past the marked match's parting the row's other results agree by
         // chance alone, a few either way as the parting moves
-        assert!(agreed >= 280, "only {agreed} of {matches} results agree");
-        assert!(coached >= 7200, "only {coached} coaches' throws reached");
+        assert!(agreed >= 395, "only {agreed} of {matches} results agree");
+        assert!(coached >= 11_200, "only {coached} coaches' throws reached");
         assert_eq!(parted_at_coach, 0, "the coaches' substitutions");
-        assert!(fouled >= 2300 && traited >= 7, "only {fouled} fouls' throws reached, {traited} off the trait table");
+        assert!(fouled >= 2970 && traited >= 8, "only {fouled} fouls' throws reached, {traited} off the trait table");
         assert_eq!(parted_at_foul, 0, "the fouling man and his foul's kind");
     }
     /// The human's club lines up as the original's co-trainer has it. On

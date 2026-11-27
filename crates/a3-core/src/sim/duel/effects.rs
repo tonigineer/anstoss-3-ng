@@ -15,7 +15,7 @@ use a3_files::textmodus::Block;
 use super::steps::Attack;
 use super::{weights, Duel, CELLS};
 use crate::sim::{
-    book_card, book_event, book_in, book_keeper, book_shot, mark_sent_off, pitch_eleven, shift_grades, tally, Match, DUELS_LOST,
+    book_card, book_event, book_in, book_keeper, book_shot, mark_place_off, mark_sent_off, pitch_eleven, reckon_after_red, shift_grades, tally, Match, DUELS_LOST,
     DUELS_WON, FOULS_MADE, LEDGER_SHOT, SHOTS, STRAIGHT_RED, TOUCHES,
 };
 
@@ -244,18 +244,21 @@ fn card(d: &mut Duel, a: &mut Attack, id: u16) {
 /// his place empties, the side's men drop by one and its straight reds
 /// rise — and the side's mood rises by a twentieth of itself, either
 /// way of nought, and his club stands marked (`FUN_004131b0`,
-/// [`super::super::CARD_MARK`]). The man joins the duel's list, standing
-/// or not. Seams: the news (`FUN_006fcc39`, `FUN_006fabf0`), his ban
-/// (`FUN_00674e74`), the sending-off's own calls (`FUN_0070497d`,
-/// `FUN_00414b25`, `FUN_004fc3c8`), the strengths
-/// recomputed (`FUN_006f794a` twice, `FUN_006f6c20`, `FUN_006f6c35`) and
-/// the national tie's keeper's stand-in at +0x112, as at
-/// [`book_card`]'s sending-off.
+/// [`super::super::CARD_MARK`]). The side is reckoned anew over the ten
+/// left as after a straight red (`FUN_006f794a` twice, `FUN_006f6c20`,
+/// `FUN_006f6c35`: [`reckon_after_red`]). The man joins the duel's list,
+/// standing or not. Seams: the news (`FUN_006fcc39`, `FUN_006fabf0`), his
+/// ban (`FUN_00674e74`), the sending-off's own calls (`FUN_0070497d`,
+/// `FUN_00414b25`, `FUN_004fc3c8`), as at [`book_card`]'s sending-off.
 fn red(d: &mut Duel, a: &mut Attack, id: u16) {
     if let Some(records) = a.records {
         for which in 0..2 {
             let eleven = pitch_eleven(a.m, which, records);
-            send_off(a.m, which, id, &eleven, a.clock.minute);
+            if send_off(a.m, which, id, &eleven, a.clock.minute) {
+                if let Some(data) = a.data {
+                    reckon_after_red(a.m, which, records, data);
+                }
+            }
         }
     }
     if d.shown_red.len() < LISTED {
@@ -263,10 +266,12 @@ fn red(d: &mut Duel, a: &mut Attack, id: u16) {
     }
 }
 
-fn send_off(m: &mut Match, which: usize, id: u16, eleven: &[u16], minute: i16) {
+/// Whether the man stood in the side's eleven and went off.
+fn send_off(m: &mut Match, which: usize, id: u16, eleven: &[u16], minute: i16) -> bool {
     if !eleven.iter().take(11).any(|&x| x == id) {
-        return;
+        return false;
     }
+    mark_place_off(m, which, eleven, id);
     let side = &mut m.sides[which];
     book_in(&mut side.sent_off, id);
     mark_sent_off(side, id, STRAIGHT_RED, minute);
@@ -274,6 +279,7 @@ fn send_off(m: &mut Match, which: usize, id: u16, eleven: &[u16], minute: i16) {
     side.straight_reds += 1;
     side.morale = if side.morale < 1 { side.morale - side.morale / 20 } else { side.morale + side.morale / 20 };
     m.cards[which] = super::super::CARD_MARK;
+    true
 }
 
 #[cfg(test)]
@@ -281,7 +287,7 @@ mod tests {
     use super::*;
 
     fn attack(m: &mut Match) -> Attack<'_> {
-        Attack { m, clock: Default::default(), team: None, foe: None, records: None, texts: None, special: 0 }
+        Attack { m, clock: Default::default(), team: None, foe: None, records: None, data: None, texts: None, special: 0 }
     }
 
     /// A block's men win and lose their duels, the ball goes from the

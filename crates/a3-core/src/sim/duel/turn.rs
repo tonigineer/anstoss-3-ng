@@ -210,7 +210,7 @@ mod tests {
         let mut m = Match::default();
         let run = |d: &mut Duel, m: &mut Match, b: &Block| {
             crate::random::record(true);
-            let mut a = Attack { m, clock: Default::default(), team: None, foe: None, records: None, texts: None, special: 0 };
+            let mut a = Attack { m, clock: Default::default(), team: None, foe: None, records: None, data: None, texts: None, special: 0 };
             let on = tail(d, &mut a, b, &mut Random::new(1));
             let n = crate::random::recorded().len();
             crate::random::record(false);

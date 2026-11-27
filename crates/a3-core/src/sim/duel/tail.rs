@@ -21,9 +21,9 @@ use crate::sim::{duel_injury_kind, hurt_off, twin_names, Match};
 /// goes off ([`hurt_off`]) — the attacker's man if the attacker's squad
 /// holds him (`FUN_006968c4`), else the defender's —, booked on the
 /// attacker's side either way, as the original's branch on +0x31c
-/// does. Then the clubs' marks pass on (`FUN_00412cf2`: the computer's
-/// substitution, a human's dialog — they wait) and clear, and the live
-/// display's names (`FUN_0070c1a9`) wait for the duel's end.
+/// does. The marks they leave their clubs pass on after the tail
+/// ([`super::duel`]), and the live display's names (`FUN_0070c1a9`) wait
+/// for the duel's end.
 pub(super) fn tail(d: &mut Duel, a: &mut Attack, random: &mut Random) {
     let attacker = usize::from(!d.first);
     for (id, cause) in d.hurt.clone() {
@@ -34,7 +34,6 @@ pub(super) fn tail(d: &mut Duel, a: &mut Attack, random: &mut Random) {
             hurt_off(a.m, attacker, club, id, a.clock.minute, records);
         }
     }
-    a.m.cards = [0, 0];
 }
 
 /// The duel's end (`FUN_0070c334`, the first side's club first): both
@@ -55,8 +54,8 @@ mod tests {
     use super::*;
 
     /// A man hurt by a duel's cause draws his kind among those of the
-    /// cause by their weights; the tail books the kinds and clears the
-    /// marks, and a cause no kind has draws nothing.
+    /// cause by their weights; the tail books the kinds and leaves the
+    /// marks to pass on, and a cause no kind has draws nothing.
     #[test]
     fn the_hurt_men_draw_their_injuries() {
         // cause 1: the kinds 0x26..0x2d, weights 2, 4, 3, 4, 1, 1, 3, 4
@@ -70,12 +69,12 @@ mod tests {
         crate::random::record(false);
         let mut m = Match { cards: [0x81, 0], ..Match::default() };
         let mut d = Duel { first: true, hurt: vec![(7, 1), (8, 5)], ..Duel::default() };
-        let mut a = Attack { m: &mut m, clock: Default::default(), team: None, foe: None, records: None, texts: None, special: 0 };
+        let mut a = Attack { m: &mut m, clock: Default::default(), team: None, foe: None, records: None, data: None, texts: None, special: 0 };
         tail(&mut d, &mut a, &mut Random::new(3));
         assert_eq!(d.injuries.len(), 2);
         assert!((0x26..=0x2d).contains(&d.injuries[0].1) && d.injuries[0].0 == 7);
         assert_eq!(d.injuries[1], (8, 0));
-        assert_eq!(m.cards, [0, 0]);
+        assert_eq!(m.cards, [0x81, 0]);
     }
 
     /// A man going off closes his grade toward three by the minutes he

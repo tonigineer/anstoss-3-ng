@@ -118,7 +118,7 @@ mod tests {
     }
 
     fn attack(m: &mut Match) -> Attack<'_> {
-        Attack { m, clock: Default::default(), team: None, foe: None, records: None, texts: None, special: 0 }
+        Attack { m, clock: Default::default(), team: None, foe: None, records: None, data: None, texts: None, special: 0 }
     }
 
     /// Without the clubs' squads the man the ball went in off is no

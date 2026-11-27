@@ -292,6 +292,7 @@ pub(super) struct Attack<'a> {
     pub team: Option<&'a Team>,
     pub foe: Option<&'a Team>,
     pub records: Option<&'a Records>,
+    pub data: Option<&'a crate::data::Data>,
     pub texts: Option<&'a Tree>,
     pub special: u16,
 }
@@ -734,7 +735,7 @@ mod tests {
                 d.cells[4].take(2, 6);
             }
             crate::random::record(true);
-            let mut a = Attack { m: &mut m, clock: Clock::default(), team: None, foe: None, records: None, texts: None, special: 0 };
+            let mut a = Attack { m: &mut m, clock: Clock::default(), team: None, foe: None, records: None, data: None, texts: None, special: 0 };
             steps(&mut d, &mut a, &mut Random::new(seed));
             let drawn: Vec<(u32, u32)> = crate::random::recorded().iter().map(|x| (x.range, x.result)).collect();
             crate::random::record(false);
@@ -777,7 +778,7 @@ mod tests {
         assert_eq!(missing, vec![2044]);
         assert_eq!(block(7, HEADERS.0, 5), 2044);
         let mut m = Match::default();
-        let a = Attack { m: &mut m, clock: Clock::default(), team: None, foe: None, records: None, texts: Some(&tree), special: 0 };
+        let a = Attack { m: &mut m, clock: Clock::default(), team: None, foe: None, records: None, data: None, texts: Some(&tree), special: 0 };
         assert!(!a.holds(2044) && a.holds(2043) && a.holds(0));
     }
 }

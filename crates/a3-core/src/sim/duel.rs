@@ -553,40 +553,47 @@ pub fn kind_of(roll: u32) -> Option<u16> {
 /// attacker ends the duel (`FUN_0073f5da`), else the steps run from
 /// block to block of `texts`, the tree of text blocks, turning to the
 /// states they name, to their end — a foul called off ends the duel —
-/// where the pass's tail books its hurt men ([`tail::tail`])
-/// and a set piece the turn named opens the next pass (`local_214`).
-/// The live display's names close the duel ([`tail::names`]). Without a
-/// tree the first block a step hands stands unchecked.
+/// where the pass's tail books its hurt men ([`tail::tail`]), the
+/// marks the pass left its clubs pass on (`FUN_00413115` at 0x73d8c4,
+/// [`super::pass_on_marks`]: a man sent or hurt off replaced, the
+/// formation stood anew), and a set piece the turn named opens the next
+/// pass (`local_214`). The live display's names close the duel
+/// ([`tail::names`]). Without a tree the first block a step hands stands
+/// unchecked.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn duel(
     m: &mut Match,
     clock: &Clock,
     first: bool,
     kind: u16,
-    records: Option<&Records>,
+    mut records: Option<&mut Records>,
+    data: Option<&crate::data::Data>,
     texts: Option<&Tree>,
     random: &mut Random,
 ) -> Duel {
-    let mut d = open(first, kind, records, random);
+    let mut d = open(first, kind, records.as_deref(), random);
     loop {
         d.passes += 1;
-        place(&mut d, m, clock, records, random);
+        place(&mut d, m, clock, records.as_deref(), random);
         if usize::try_from(d.scene).ok().and_then(|s| d.cells.get(s)).is_some_and(|c| c.present() == 0) {
             break;
         }
         let (us, them) = (usize::from(!first), usize::from(first));
-        let team = |which: usize| records.and_then(|r| r.team(m.ids[which * 2], m.ids[which * 2 + 1]));
+        let read = records.as_deref();
+        let team = |which: usize| read.and_then(|r| r.team(m.ids[which * 2], m.ids[which * 2 + 1]));
         let (ours, foe) = (team(us), team(them));
         let flags = ours.map_or(m.sides[us].style, |t| t.tactic_flags());
-        let mut attack = steps::Attack { m: &mut *m, clock: *clock, team: ours, foe, records, texts, special: special(flags) };
+        let mut attack = steps::Attack { m: &mut *m, clock: *clock, team: ours, foe, records: read, data, texts, special: special(flags) };
         if !steps::steps(&mut d, &mut attack, random) {
             return d;
         }
         tail::tail(&mut d, &mut attack, random);
+        super::pass_on_marks(m, clock, records.as_deref_mut(), data, random);
         if !d.next_pass {
             break;
         }
     }
-    tail::names(m, records);
+    tail::names(m, records.as_deref());
     d
 }
 
@@ -1245,7 +1252,7 @@ mod tests {
         assert_eq!(lane_weights(&m, false, true), [35 + 3, 30 - 6, 35 + 3]);
         for (kind, seed) in [(OPEN, 1), (0x11, 2), (0xe, 3), (0xe, 4), (0xd, 5)] {
             crate::random::record(true);
-            let d = duel(&mut m, &Clock::default(), true, kind, None, None, &mut Random::new(seed));
+            let d = duel(&mut m, &Clock::default(), true, kind, None, None, None, &mut Random::new(seed));
             let drawn = crate::random::recorded();
             let ranges: Vec<u32> = drawn.iter().map(|d| d.range).collect();
             crate::random::record(false);
