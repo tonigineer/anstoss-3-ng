@@ -27,8 +27,13 @@
 //! ([`a3_core::preparation`]); spinners, combos and the two ways set the
 //! plan, and OK asks its questions, hires the trainers proposed, gives
 //! out the shirt numbers and writes the plan. Its buttons to the
-//! calculation, the shirts and the staff, and its two boxes, are inert;
-//! the overviews are not built, so their fields stay empty. The summary
+//! calculation, the shirts and the staff, and its two boxes, are inert.
+//! The overviews' six items open their page and fall back unchosen: the
+//! national cups, the Intertoto (dimmed in the first season) and the
+//! Champions League's qualifiers open the cup results' draw page at
+//! their first round ([`a3_core::cup_results::season_start`]); the
+//! European cups' entrants (dialog 55), the league and supercups and the
+//! European championship's qualifying groups are inert. The summary
 //! names the seven lines the original fills: its sponsor with the
 //! Grundbetrag, the outfitter, the fan article agency, the co-trainer,
 //! the goalkeeping trainer and the captain, each as the contract or hire
@@ -39,6 +44,7 @@
 
 use std::collections::HashMap;
 
+use a3_core::cup_results::{SeasonDraw, season_start};
 use a3_core::cycle::dialogs;
 use a3_core::duties::Duty;
 use a3_core::finances::{CLUB_TO_TEAM, season_talks};
@@ -59,6 +65,16 @@ use crate::view::View;
 pub const TALKS: u16 = dialogs::SEASON_START_TALKS;
 pub const PREPARATION: u16 = dialogs::SEASON_PREPARATION;
 pub const OVERVIEWS: u16 = dialogs::SEASON_OVERVIEWS;
+/// The overviews' six items (`OnClicked_IDC_SAISONS_AUSL_AUSWAHL`):
+/// the European cups' entrants, the national cups, the league and
+/// supercups, the Intertoto, the Champions League's qualifiers, the
+/// European championship's qualifying groups; the three that open the
+/// cup results' draw page by the round they note.
+const OVERVIEW_ITEMS: u16 = 0x1404;
+const OVERVIEW_DRAWS: [(usize, SeasonDraw); 3] =
+    [(1, SeasonDraw::National), (3, SeasonDraw::Intertoto), (4, SeasonDraw::Champions)];
+/// The Intertoto's item, dimmed in the first season (`FUN_0053ac75`).
+const INTERTOTO_ITEM: usize = 3;
 pub const EURO_TV: u16 = dialogs::EURO_TV_TALKS;
 const OK: u16 = 1;
 /// The European television's three offers, a station's name and its sum
@@ -185,15 +201,18 @@ const KEEPER_POOL: u32 = 0xbe17f8;
 
 /// The sample figures go, and the labels the original completes with a
 /// name or a sum keep their words without the gap; the European
-/// television's talks get their caption. The summary's three contract
+/// television's talks, the preparation and the overviews get their
+/// caption. The summary's three contract
 /// lines keep their file text with its gaps — the original sprintfs
 /// that very text with name and sum.
 pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
     if let Some(dialog) = dialogs.get_mut(&EURO_TV) {
         dialog.controls.insert(0, super::caption(dialog.frame, CAPTION_ID, dialog.title.clone()));
     }
-    if let Some(dialog) = dialogs.get_mut(&PREPARATION) {
-        dialog.controls.insert(0, super::caption(dialog.frame, CAPTION_ID, dialog.title.clone()));
+    for id in [PREPARATION, OVERVIEWS] {
+        if let Some(dialog) = dialogs.get_mut(&id) {
+            dialog.controls.insert(0, super::caption(dialog.frame, CAPTION_ID, dialog.title.clone()));
+        }
     }
     for id in [TALKS, PREPARATION, SUMMARY, OVERVIEWS, EURO_TV] {
         let Some(dialog) = dialogs.get_mut(&id) else { continue };
@@ -240,6 +259,8 @@ enum Pending {
     Signed(usize),
     /// One of the preparation's questions before its OK.
     Question,
+    /// An overview's page.
+    Overview,
 }
 
 impl Screen for SeasonStart {
@@ -270,6 +291,13 @@ impl Screen for SeasonStart {
         if view.id == PREPARATION {
             self.open_preparation(cx, view);
         }
+        // Nothing chosen, the Intertoto dimmed before the second season
+        // (`FUN_0053ac75`).
+        if let Some(items) = control(dialog, OVERVIEW_ITEMS).and_then(|c| view.options_mut(c)) {
+            let first = cx.state.records.as_ref().is_none_or(|r| r.globals.seasons() < 2);
+            items.dimmed = (0..items.labels.len()).map(|k| k == INTERTOTO_ITEM && first).collect();
+            items.chosen = NONE;
+        }
         // Only the negotiations hold the boxes.
         let talks = control(dialog, TALK_BOXES[0])
             .and(own_team(cx).zip(cx.state.records.as_ref()))
@@ -286,6 +314,9 @@ impl Screen for SeasonStart {
         mark_inert(view, dialog, |t| match t {
             Target::Button(c) => id(c) == OK,
             Target::Check(c) => TALK_BOXES.contains(&id(c)),
+            Target::Option { control: c, item } if id(c) == OVERVIEW_ITEMS => {
+                OVERVIEW_DRAWS.iter().any(|&(k, _)| k == item)
+            }
             Target::Option { control: c, .. } => TV_GROUPS.contains(&id(c)),
             Target::Spin { control: c, .. } => INVESTMENT_SPINS.contains(&id(c)) || id(c) == HANDS_SPIN,
             Target::Combo(c) | Target::Row { control: c, .. } => matches!(id(c), STATISTICS_COMBO | JOURNEYS_COMBO),
@@ -326,6 +357,19 @@ impl Screen for SeasonStart {
                 self.preparation_input(cx, view, target);
                 Outcome::Stay
             }
+            // The overviews' item falls back unchosen and opens its page
+            // (`FUN_007a71d7`, then the item's own).
+            Target::Option { control: c, item } if view.id == OVERVIEWS => {
+                if let Some(items) = view.options_mut(c) {
+                    items.chosen = NONE;
+                }
+                let draw = OVERVIEW_DRAWS.iter().find(|&&(k, _)| k == item).map(|&(_, d)| d);
+                let Some(day) = draw.zip(cx.state.records.as_ref()).and_then(|(d, r)| season_start(r, d)) else {
+                    return Outcome::Stay;
+                };
+                self.pending = Pending::Overview;
+                Outcome::Popup(Request::with(dialogs::CUP_RESULTS, Args::CupResults(day)))
+            }
             Target::Option { control: c, item } if view.id == EURO_TV => {
                 let Some(k) = TV_GROUPS.iter().position(|&id| control(cx.dialog, id) == Some(c)) else {
                     return Outcome::Stay;
@@ -343,7 +387,7 @@ impl Screen for SeasonStart {
     fn answer(&mut self, cx: &mut Cx, view: &mut View, reply: Reply) -> Outcome {
         match std::mem::take(&mut self.pending) {
             Pending::Question if reply == Reply::Ok => self.next_question(cx),
-            Pending::Question => Outcome::Stay,
+            Pending::Question | Pending::Overview => Outcome::Stay,
             Pending::Leave if reply == Reply::Ok => Outcome::Close(Reply::Ok),
             Pending::Leave => Outcome::Stay,
             Pending::BrokenOff(k) => {

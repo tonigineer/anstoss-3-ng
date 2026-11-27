@@ -309,6 +309,46 @@ pub fn day(records: &Records, calendar: &Calendar, day: usize) -> Option<CupDay>
     (event && globals.game_options()[SWITCH] == 1).then_some(noted)
 }
 
+/// A draw the season start's overviews show (dialog 420,
+/// `CSaisonstartAuslosungen`, `OnClicked_IDC_SAISONS_AUSL_AUSWAHL`): its
+/// items open the cup results' draw page with one round noted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeasonDraw {
+    /// "Nationale Pokale" (`FUN_0052bdf7`): each played country's cup,
+    /// slot by slot up to `DAT_00b5cbae`, at its first round (the cup's
+    /// +0x26) where that is 0, 1 or 2.
+    National,
+    /// "UI-Cup" (`FUN_0052c10b`): the Intertoto's first round, from the
+    /// second season on.
+    Intertoto,
+    /// "CL-Quali" (`FUN_0052c181`): the Champions League's qualifiers.
+    Champions,
+}
+
+/// The day the overviews' item hands the cup results (+0xfb0, +0xfa4
+/// and +0xf98 of `CPokalNachSpieltag`, the rest −1 as its constructor
+/// `FUN_0052c31b` leaves them); `None` for the Intertoto in the first
+/// season, whose item stays dimmed (`FUN_0053ac75`).
+pub fn season_start(records: &Records, draw: SeasonDraw) -> Option<CupDay> {
+    let mut noted = CupDay::default();
+    match draw {
+        SeasonDraw::National => {
+            let played = usize::try_from(records.globals.more_count()).unwrap_or(0) + 1;
+            for slot in 0..played.min(SLOTS) {
+                let Some(cup) = records.block(&format!("{CUPS_AT:#x}[{slot}]")) else { continue };
+                let first = cup.get(FIRST_ROUND..FIRST_ROUND + 2).map_or(-1, |b| i16::from_le_bytes([b[0], b[1]]));
+                if (0..=2).contains(&first) {
+                    noted.draws[slot] = first;
+                }
+            }
+        }
+        SeasonDraw::Intertoto if records.globals.seasons() < INTERTOTO_FROM => return None,
+        SeasonDraw::Intertoto => noted.intertoto[1] = 0,
+        SeasonDraw::Champions => noted.champions[1] = 0,
+    }
+    Some(noted)
+}
+
 /// Whether every pairing of the round stands decided (`FUN_006d130a`):
 /// a round before the cup's first is.
 fn decided(cup: &[u8], round: i16, first: i16) -> bool {

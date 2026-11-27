@@ -13929,4 +13929,74 @@ mod tests {
         let records = state.records.as_ref().unwrap();
         assert_eq!(records.player(player).map(|r| r.club()), Some([lender.0, lender.1 as u8]));
     }
+
+    /// The season start's overviews (dialog 420): "Nationale Pokale"
+    /// opens the cup results' draw page on the main country's cup at its
+    /// first round, its pairings listed, and the item falls back
+    /// unchosen; the page's OK leads back, and "CL-Quali" opens the
+    /// Champions League's qualifiers. Past the first season the
+    /// Intertoto's item is not dimmed.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_season_starts_overviews_open_its_draws() {
+        use crate::screens::cup_results::CUP_RESULTS;
+        use crate::screens::season_start::{OVERVIEWS, PREPARATION, TALKS};
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        let root = patched(&dir, "A", "season-overviews", |records| {
+            records.globals.set_day(320);
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let then = format!(
+            "on 384 press 4741\non 2 wait\non 381 wait\non 379 ok\non 314 ok\non 356 press 4542\n\
+             now click bar 9\nuntil dialog 417\nnow click bar 18\nuntil dialog 417\nnow press 1\n\
+             until dialog {TALKS}\nnow press 1\nuntil dialog {PREPARATION}\nnow press 1\n\
+             until dialog {OVERVIEWS}\nnow choose 5124 1\nuntil dialog {CUP_RESULTS}"
+        );
+        let Some(mut runner) = on_save(&game, "season-overviews", &then) else {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        };
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")))
+        };
+        let results = &game.dialogs[&CUP_RESULTS];
+        let caption_id = crate::screens::discipline::CAPTION_ID;
+        let (list, caption) = (control(results, 2763).unwrap(), control(results, caption_id).unwrap());
+        {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let cup = records.block("0x1ba5390[0]").unwrap();
+            let first = i16::from_le_bytes([cup[6], cup[7]]);
+            assert!((0..=2).contains(&first), "first round {first}");
+            let view = runner.host.view();
+            let text = view.text(caption).to_owned();
+            assert!(text.starts_with(game.text(0xb43)) && text.contains(game.text(0xb52)), "{text}");
+            let pairings = a3_core::statistics::cup_pairings(records, 0, first);
+            assert!(!pairings.is_empty());
+            let rows = &view.list(list).unwrap().rows;
+            assert!(rows.len() >= pairings.len(), "{} rows for {} pairings", rows.len(), pairings.len());
+        }
+        run(&mut runner, &format!("now press 2762\nuntil dialog {OVERVIEWS}"));
+        let items = control(&game.dialogs[&OVERVIEWS], 5124).unwrap();
+        {
+            let view = runner.host.view();
+            let options = view.options(items).unwrap();
+            assert_eq!(options.selected(), None);
+            assert!(!options.dimmed.get(3).copied().unwrap_or(false));
+        }
+        run(&mut runner, &format!("now choose 5124 4\nuntil dialog {CUP_RESULTS}"));
+        {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let view = runner.host.view();
+            let text = view.text(caption).to_owned();
+            assert!(text.contains(game.text(0xb44)), "{text}");
+            let ties = a3_core::cup_results::champions_round(records, 0);
+            assert!(!ties.is_empty());
+            assert_eq!(view.list(list).unwrap().rows.len(), ties.len());
+        }
+        drop(runner);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
