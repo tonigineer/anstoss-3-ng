@@ -55,17 +55,7 @@ const GOAL_UNITS: i32 = 200;
 pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Season, listed: &[Listed]) -> MatchDay {
     let (world, calendar, individual) = (&data.world, &data.calendar, &data.rules.individual);
     let day = season.day;
-    let (mut day_row, spans) = walk_row(records, calendar, day, listed);
-    let mut posted = Vec::new();
-    if !day_row.is_empty() {
-        // The watched day (`FUN_006f38b0`'s `FUN_006f352e(count, row,
-        // 1)`, unless dialog 0x74 picks its modes 0x1a or 0x21, which
-        // wait): the human's marked match plays its minutes with the
-        // rest. The walk's lessons wait: the settlement's scorers teach
-        // theirs.
-        posted = sim::pre_match_walk(&mut day_row, records, data, &mut season.random);
-        sim::play_matches(&mut day_row, true, Some(records), None, Some(data), season.date(), &mut season.random);
-    }
+    let (day_row, spans, posted) = walk_day(records, data, day, season.date(), listed, &mut season.random);
     let mut played = Vec::new();
     let mut faced = Vec::new();
     let mut controls = Vec::new();
@@ -107,6 +97,29 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     crate::training_day::refresh_individual(records, &mut season.clubs, world);
     let reported = faced.iter().map(|f| f.club).collect();
     MatchDay { leagues: played, reported, faced, controls, cups, posted }
+}
+
+/// The day's listed league matches in one row ([`walk_row`]), walked
+/// and played: the watched day (`FUN_006f38b0`'s `FUN_006f352e(count,
+/// row, 1)`, unless dialog 0x74 picks its modes 0x1a or 0x21, which
+/// wait), so the human's marked match plays its minutes with the rest.
+/// The row, the leagues' spans in it and what the walk told the human
+/// clubs. The walk's lessons wait: the settlement's scorers teach theirs.
+pub(crate) fn walk_day(
+    records: &mut Records,
+    data: &crate::data::Data,
+    day: usize,
+    today: chrono::NaiveDate,
+    listed: &[Listed],
+    random: &mut Random,
+) -> (Vec<sim::Match>, Spans, Vec<crate::event_text::Posted>) {
+    let (mut row, spans) = walk_row(records, &data.calendar, day, listed);
+    let mut posted = Vec::new();
+    if !row.is_empty() {
+        posted = sim::pre_match_walk(&mut row, records, data, random);
+        sim::play_matches(&mut row, true, Some(records), None, Some(data), today, random);
+    }
+    (row, spans, posted)
 }
 
 /// A calendar entry's competition, its top bits (`& 0x7f000000`); none

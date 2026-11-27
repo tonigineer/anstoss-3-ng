@@ -889,9 +889,11 @@ fn marked_referee(m: &mut Match, records: &mut Records, random: &mut Random) {
 /// The walk's third loop's crowd for each league fixture of the row
 /// (`FUN_0078b26c` with the match, its home and its away club: a kind
 /// whose top bits are nought), [`crate::presale::league_crowd`] on the
-/// day, and the lean it leaves at +0x446 ([`crowd_lean`]). The cups' and
-/// the friendlies' branches wait with their rows.
-pub fn crowd_row(row: &mut [Match], records: &Records, data: &crate::data::Data) {
+/// day, the pitch it wears (the tail's throw at 0x78c97a, the league
+/// ground being the home club's own: [`crate::crowd::wear`]) and the
+/// lean it leaves at +0x446 ([`crowd_lean`]). The cups' and the
+/// friendlies' branches wait with their rows.
+pub fn crowd_row(row: &mut [Match], records: &mut Records, data: &crate::data::Data, random: &mut Random) {
     let today = records.globals.day() as i16;
     for m in row.iter_mut() {
         if m.kind & 0x7f00_0000 != 0 || national_side(m.ids[1]) || national_side(m.ids[3]) {
@@ -905,6 +907,7 @@ pub fn crowd_row(row: &mut [Match], records: &Records, data: &crate::data::Data)
             m.fans = [home, away];
             m.form = crowd_lean(home, away);
         }
+        crate::crowd::wear(records, side(0), side(0), random);
     }
 }
 
@@ -978,6 +981,40 @@ pub fn line_up_row(row: &[Match], records: &mut Records, data: &crate::data::Dat
             crate::marking::lay_by_tactics(records, &data.rules.pitch, own, theirs);
         }
     }
+}
+
+/// The game's switch for the interviews (byte 0x17 of the switches at
+/// `0xb5d13c`, `DAT_00b5d153`), on at 1; a pre-match interview comes up
+/// once in this many turns.
+const INTERVIEW_SWITCH: usize = 0x17;
+const INTERVIEW_ON: u8 = 1;
+const INTERVIEW_ONE_IN: u32 = 100;
+
+/// The end of each human club's turn before its match in the fourth
+/// loop ([`line_up_row`], the turn opening only as it opens there): with
+/// the interviews switched on, the start dialog's pre-match interview
+/// (`CMyStartDialog::FUN_00666f50` from `FUN_00652a86` at 0x6532d4)
+/// throws once in a hundred, the match by match, home side first. A
+/// throw of nought would go on to the reporter's questions
+/// (`CDiSpielerinterview`), which wait; the throws that come up are
+/// whether one does.
+pub fn interview_rolls(row: &[Match], records: &Records, random: &mut Random) -> usize {
+    if !crate::prematch::live(records, usize::from(records.globals.day()))
+        || records.globals.game_options()[INTERVIEW_SWITCH] != INTERVIEW_ON
+    {
+        return 0;
+    }
+    let mut due = 0;
+    for m in row {
+        for which in 0..2 {
+            let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
+            if national_side(number) || records.team(country, number).is_none_or(|t| t.human() == 0) {
+                continue;
+            }
+            due += usize::from(random.below(INTERVIEW_ONE_IN) == 0);
+        }
+    }
+    due
 }
 
 /// The pay a side plays for against a man's salary (live +0x88, the
@@ -1793,8 +1830,9 @@ pub fn pre_match_walk(
     random: &mut Random,
 ) -> Vec<crate::event_text::Posted> {
     pre_match(row, Some(records), random);
-    crowd_row(row, records, data);
+    crowd_row(row, records, data, random);
     line_up_row(row, records, data);
+    interview_rolls(row, records, random);
     kick_off_row(row, records, data, random);
     let posted = ready_row(row, records, data, random);
     // the info page's tip reads it; the replica's page waits
@@ -9752,7 +9790,7 @@ mod tests {
                 m.home_id = m.ids[1];
             }
             pre_match(&mut row, Some(&mut records), &mut original.clone());
-            crowd_row(&mut row, &records, &data);
+            crowd_row(&mut row, &mut records, &data, &mut original.clone());
             line_up_row(&row, &mut records, &data);
             let mut ours = original.clone();
             kick_off_row(&mut row, &mut records, &data, &mut ours);
@@ -9874,6 +9912,99 @@ mod tests {
         assert_eq!(parted_at_coach, 0, "the coaches' substitutions");
         assert!(fouled >= 3150 && traited >= 8, "only {fouled} fouls' throws reached, {traited} off the trait table");
         assert_eq!(parted_at_foul, 0, "the fouling man and his foul's kind");
+    }
+    /// The replica's own matchday against the original's: from the
+    /// generator where the day's last listing starts (`FUN_0062a325`'s
+    /// pairs, 0x690d4a), the day's list ([`crate::matches::list_day`])
+    /// and its walk and minutes ([`crate::matches::walk_day`], as
+    /// `play_day` runs them) throw as the original's to the last minute
+    /// — the crowd's pitch on every league ground (0x78c97f) and the
+    /// human's pre-match interview (0x666f93) between — and every
+    /// computer clubs' match scores as the next day's dump keeps it.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season run from $ANSTOSS3_ORACLE"]
+    fn a_matchday_from_its_listing_scores_as_the_originals() {
+        use a3_files::an3::Save;
+        let Some((data, draws, traced)) = traced_days() else { return };
+        let season = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_ORACLE").unwrap()).join("runs/season");
+        let kick = |c: u32| (0x6f6fc7..0x6f791a).contains(&c);
+        let tactic = |above: u32| above == 0x6f007e || above == 0x6f009d;
+        let press = |c: u32| (0x6f9656..0x6f9788).contains(&c);
+        let fifth = |d: &(u32, u32, u32, u32)| kick(d.0) || tactic(d.3) || press(d.0);
+        let (listing, crowd, interview) = (0x690d4a, 0x78c97f, 0x666f93);
+        let (mut days, mut followed, mut matches, mut agreed, mut worn, mut asked) = (0, 0, 0, 0, 0, 0);
+        let (mut grounds, mut pitches) = (0, 0);
+        for TracedDay { day, start, end, state, mut records, .. } in traced {
+            let Some(first) = (start..end).find(|&i| fifth(&draws[i])) else { continue };
+            // back from the walk's fifth loop over its crowd and the
+            // human's turn to the listing's pairs, and over those
+            let mut from = first;
+            while from > start && [crowd, interview].contains(&draws[from - 1].0) {
+                from -= 1;
+            }
+            let walk = from;
+            while from > start && draws[from - 1].0 == listing {
+                from -= 1;
+            }
+            // a dump taken behind the day's listing gives no start, and a
+            // row the original fills with more than the day's leagues
+            // (its cups) another walk
+            let mut ours = Random::from_state(state.0, state.1);
+            if from == walk || !draws[start..from].iter().all(|d| ours.below(d.1) == d.2) {
+                continue;
+            }
+            let six = first + draws[first..].iter().take_while(|d| fifth(d)).count();
+            let theirs = sixth_loop(&draws, six);
+            let today = records.globals.date_of(records.globals.day() as i16).unwrap();
+            crate::random::record(true);
+            let listed = crate::matches::list_day(&records, &data.calendar, usize::from(day), &mut ours);
+            let (row, spans, _) =
+                crate::matches::walk_day(&mut records, &data, usize::from(day), today, &listed, &mut ours);
+            let mine = crate::random::recorded();
+            crate::random::record(false);
+            if theirs.len() != row.len() {
+                eprintln!("day {day}: {} matches walked, the original's row {}", row.len(), theirs.len());
+                continue;
+            }
+            days += 1;
+            worn += draws[walk..first].iter().filter(|d| d.0 == crowd).count();
+            asked += draws[walk..first].iter().filter(|d| d.0 == interview).count();
+            let part = mine.iter().zip(&draws[from..]).position(|(a, d)| (a.range, a.result) != (d.1, d.2));
+            match part {
+                None => followed += 1,
+                Some(k) => {
+                    let (d, a) = (draws[from + k], mine[k]);
+                    eprintln!(
+                        "day {day}: the matchday parts at throw {k} of {}: theirs {:#x} below {} {}, ours below {} {} at {}:{}",
+                        mine.len(), d.0, d.1, d.2, a.range, a.result, a.at.file(), a.at.line()
+                    );
+                }
+            }
+            let next = Records::from_save(Save::read(&season.join(format!("day-{:03}.an3", day + 1))).unwrap()).unwrap();
+            for ((country, level), span) in spans {
+                let name = crate::opponent::League::block_name(&records, country, level).unwrap();
+                let league = crate::opponent::League::of(&records, country, level).unwrap();
+                for (m, (_, _, at)) in row[span].iter().zip(league.open_games()) {
+                    // the home ground's pitch as the next dump keeps it
+                    let pitch = |r: &Records| crate::stadium::subs(r, m.ids[0] as u8, m.ids[1]).map(|s| s[0].wear());
+                    grounds += 1;
+                    pitches += usize::from(pitch(&records) == pitch(&next));
+                    let human = |w: usize| records.team(m.ids[w * 2], m.ids[w * 2 + 1]).is_some_and(|t| t.human() != 0);
+                    if human(0) || human(1) {
+                        continue;
+                    }
+                    matches += 1;
+                    let written = next.block(&name).unwrap()[at..at + 4].to_vec();
+                    agreed += usize::from(written == [m.goals[0] as u8, m.goals[1] as u8, m.half[0], m.half[1]]);
+                }
+            }
+        }
+        eprintln!("{days} matchdays, {followed} throw as the original's; {agreed} of {matches} results agree; {worn} pitches, {asked} interviews thrown; {pitches} of {grounds} pitches worn as the original's");
+        assert!(days >= 8, "only {days} matchdays found in the trace");
+        assert!(worn >= 460 && asked >= 6, "{worn} pitches, {asked} interviews");
+        assert_eq!(followed, days, "the matchdays that throw as the original's");
+        assert_eq!(agreed, matches, "the results the day's dump keeps");
+        assert_eq!(pitches, grounds, "the home grounds' pitches the day's dump keeps");
     }
     /// The human's club lines up as the original's co-trainer has it. On
     /// every traced league day the human's turn before his match
@@ -10065,7 +10196,7 @@ mod tests {
                 m.home_id = m.ids[1];
             }
             pre_match(&mut row, Some(&mut records), &mut original.clone());
-            crowd_row(&mut row, &records, &data);
+            crowd_row(&mut row, &mut records, &data, &mut original.clone());
             line_up_row(&row, &mut records, &data);
             let mut ours = original.clone();
             kick_off_row(&mut row, &mut records, &data, &mut ours);

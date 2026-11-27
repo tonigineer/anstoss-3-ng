@@ -387,8 +387,24 @@ fn asked(
         a -= a * PLAYED_CUT[ma.max(0) as usize] / 100;
     }
     let Ok(number) = u16::try_from(ground.1) else { return (Gate::default(), [h, a]) };
-    let Some(mut subs) = crate::stadium::subs(records, ground.0, number) else { return (Gate::default(), [h, a]) };
+    let Some(subs) = crate::stadium::subs(records, ground.0, number) else { return (Gate::default(), [h, a]) };
     let taken = fill(&subs[0], h, a);
+    wear(records, home, ground, random);
+    (taken, [h, a])
+}
+
+/// The pitch after a game on it (`FUN_0078b26c`'s tail, whatever its
+/// branch): on the home club's own ground (`FUN_006782aa` of the match's
+/// +0x28 against club +0x104/+0x103) it wears by a throw under its
+/// chance (`DAT_008ad2c8` by club +0x301), on another always; the
+/// stadium as the game found it goes back to the sub-record the ground
+/// club names (`FUN_0063865c`).
+pub(crate) fn wear(records: &mut Records, home: (u8, i16), ground: (u8, i16), random: &mut Random) {
+    fn team(records: &Records, c: (u8, i16)) -> Option<&crate::records::Team> {
+        u16::try_from(c.1).ok().and_then(|n| records.team(c.0.into(), n))
+    }
+    let Ok(number) = u16::try_from(ground.1) else { return };
+    let Some(mut subs) = crate::stadium::subs(records, ground.0, number) else { return };
     let mut sub = subs[0].clone();
     let worn = if ground == home {
         let index = team(records, home).map_or(0, |t| t.get::<u8>(WEAR_INDEX + crate::finances::CLUB_TO_TEAM));
@@ -405,7 +421,6 @@ fn asked(
         *at = sub;
         crate::stadium::store(records, ground.0, number, &subs);
     }
-    (taken, [h, a])
 }
 
 #[cfg(test)]
