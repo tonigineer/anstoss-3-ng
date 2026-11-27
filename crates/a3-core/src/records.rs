@@ -2170,6 +2170,12 @@ impl Records {
         self.block(&format!("{REFEREE_AT:#x}[{id}]"))
     }
 
+    /// The same, to change (`FUN_006316f7` writes it back).
+    pub fn referee_record_mut(&mut self, id: i16) -> Option<&mut [u8]> {
+        let id = usize::try_from(id).ok().filter(|id| (1..=REFEREES).contains(id))?;
+        self.block_mut(&format!("{REFEREE_AT:#x}[{id}]"))
+    }
+
     /// A referee's country (his record's +4, `FUN_0063161e`), the foreign
     /// men's own.
     pub fn referee_country(&self, id: i16) -> Option<u8> {

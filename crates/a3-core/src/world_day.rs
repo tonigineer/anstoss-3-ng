@@ -80,10 +80,11 @@ pub fn day(records: &mut Records, weekday: i32, random: &mut Random) {
 /// further country played in its listing's order (`FUN_00692045` with
 /// level 0), lives its month (`FUN_00784f66`, [`club_month`]); in the
 /// first month of a quarter (the month's number by three leaving one)
-/// the bank's rates move ([`quarter_rates`], `FUN_006489c8`). Not here
-/// yet: the rest of `FUN_00784f66` (the quarter's `FUN_00648040`, the
-/// halvings, the human managers' living) and the quarter's
-/// `FUN_006491c4`.
+/// the bank's rates move ([`quarter_rates`], `FUN_006489c8`). Then the
+/// human managers live their month ([`managers_month`]) and every
+/// referee's +8 halves ([`referees_month`]). Not here yet: the rest of
+/// `FUN_00784f66` (the quarter's `FUN_00648040`, the halvings) and the
+/// quarter's `FUN_006491c4`.
 pub(crate) fn month(records: &mut Records, random: &mut Random) {
     let month = records.globals.date()[1];
     let mut walk = Vec::new();
@@ -102,8 +103,81 @@ pub(crate) fn month(records: &mut Records, random: &mut Random) {
     for club in walk {
         club_month(records, club, month, random);
     }
+    managers_month(records);
     if month % 3 == 1 {
         quarter_rates(&mut records.globals, random);
+    }
+    referees_month(records);
+}
+
+/// The human manager record's contract club (the object's +0x4a country
+/// byte and +0x4c number, the record's +0x156 and +0x158) and its bits
+/// (+0x4e, the record's +0x15a: 2 books his pay as the manager's, else
+/// as the trainer's); the national contract's salary a year (+0x1f7c);
+/// his private block (+0x1c4, `FUN_006a5d6e`) with the wife at his side
+/// at +2 (`FUN_00532570`); the state bits (the object's +0x17dc).
+const CONTRACT_COUNTRY: usize = 0x156;
+const CONTRACT_NUMBER: usize = 0x158;
+const CONTRACT_BITS: usize = 0x15a;
+const AS_MANAGER: u16 = 2;
+const NATIONAL_SALARY: usize = 0x1f7c;
+const WIFE_AT_SIDE: usize = 0x1c4 + 2;
+const MANAGER_STATE: usize = 0x1f1c;
+const STATE_CLEARED: u32 = 8;
+/// What a month of living costs a human (`DAT_00a3b3d0`), from the
+/// standing of ten on (`DAT_00a3b3c4`), half again with his wife.
+const LIVING: i32 = 4000;
+const LIVING_HIGH: i32 = 7500;
+const LIVING_HIGH_FROM: i32 = 10;
+
+/// The human managers' month (`FUN_007853a7` after the clubs, walking
+/// them in their order, `FUN_006a421a` up to `DAT_00b5cbce`): one under
+/// a contract with a club (+0x4a) books a twelfth of its pay (+0x50) on
+/// that club's staff sum (+0x280) and on its manager's (+0x25c) or
+/// trainer's (+0x260) wages; one coaching a nation (+0x17e6) earns a
+/// twelfth of that salary into his money (+0x98) and his season's pay
+/// slot (`FUN_006a57b6`); every one pays his living off his money; bit 8
+/// of his state clears. No draws, no January remainder.
+fn managers_month(records: &mut Records) {
+    let order = records.globals.order();
+    let humans = usize::from(records.globals.humans()).min(order.len());
+    for &human in &order[..humans] {
+        let Some(m) = usize::try_from(human - 1).ok().and_then(|i| records.managers.get(i)) else { continue };
+        let country = m.get::<u8>(CONTRACT_COUNTRY);
+        let (number, as_manager, pay) = (m.get::<i16>(CONTRACT_NUMBER), m.get::<u16>(CONTRACT_BITS) & AS_MANAGER != 0, m.pay_fixed() / 12);
+        if country != 0 {
+            if let Some(team) = u16::try_from(number).ok().and_then(|n| records.team_mut(u16::from(country), n)) {
+                add_club(team, STAFF_WAGES, pay);
+                add_club(team, if as_manager { MANAGER_WAGES } else { TRAINER_WAGES }, pay);
+            }
+        }
+        let m = &mut records.managers[(human - 1) as usize];
+        if m.national_team() != 0 {
+            let pay = m.get::<i32>(NATIONAL_SALARY) / 12;
+            m.set_cash(m.cash().wrapping_add(pay));
+            if let Ok(season) = usize::try_from(m.get::<i16>(PAY_SEASONS)) {
+                let slot = PAY_SLOTS + 4 * season;
+                m.put::<i32>(slot, m.get::<i32>(slot).wrapping_add(pay));
+            }
+        }
+        let mut living = if m.standing() >= LIVING_HIGH_FROM { LIVING_HIGH } else { LIVING };
+        if m.get::<u8>(WIFE_AT_SIDE) != 0 {
+            living += living / 2;
+        }
+        m.set_cash(m.cash().wrapping_sub(living));
+        m.put::<u32>(MANAGER_STATE, m.get::<u32>(MANAGER_STATE) & !STATE_CLEARED);
+    }
+}
+
+/// The month's end of the referees' +8 (`FUN_007853a7`'s last loop over
+/// ids 1 to 240, `FUN_0063161e` and `FUN_006316f7`): it halves.
+fn referees_month(records: &mut Records) {
+    for id in 1..=240 {
+        if let Some(record) = records.referee_record_mut(id) {
+            if let Some(b) = record.get_mut(8) {
+                *b >>= 1;
+            }
+        }
     }
 }
 
@@ -1033,6 +1107,11 @@ mod tests {
             .filter(|&id| account(&records, id) != account(&next, id))
             .collect::<Vec<_>>();
         assert!(earned.is_empty(), "{} accounts off, first {:?}", earned.len(), &earned[..earned.len().min(8)]);
+        // The humans' money after their pay, the nation's and the living,
+        // and the referees' halved +8.
+        let cash = |r: &Records| r.humans().map(|m| (m.cash(), m.get::<u32>(MANAGER_STATE) & STATE_CLEARED)).collect::<Vec<_>>();
+        assert_eq!(cash(&records), cash(&next), "the humans' money");        let halved = |r: &Records| (1..=240).map(|id| r.referee_record(id).map(|b| b[8])).collect::<Vec<_>>();
+        assert_eq!(halved(&records), halved(&next), "the referees' +8");
     }
 
     /// The date's day step: within a month, over a month's end, over
