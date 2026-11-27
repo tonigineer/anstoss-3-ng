@@ -50,6 +50,19 @@ pub fn europe(player: &Player) -> bool {
     cards == 2 || cards >= 4 && cards.is_multiple_of(2)
 }
 
+/// The kinds of a national team's next match whose warning counts (12 and
+/// 14), and the byte of the record whose bit 0 warns (R+0x23a, the club's
+/// player object +0x3c by `FUN_00636638`, put to nought in even years).
+pub const NATIONAL_MATCHES: [u8; 2] = [0xc, 0xe];
+const NATIONAL_WARNING: usize = 0x23a;
+
+/// Whether one more yellow card in the national team's next match, of
+/// `kind`, suspends a player: a national club's case of `FUN_0062fc1a`
+/// (club +0x103 = 200).
+pub fn national(kind: u8, player: &Player) -> bool {
+    NATIONAL_MATCHES.contains(&kind) && player.get::<u8>(NATIONAL_WARNING) & 1 == 1
+}
+
 /// Whether one more yellow card in the next match, of `kind`, suspends a
 /// player of a club of `country` and `level`: the line-up's warning, and
 /// whom the tactics offer to collect one. In the European cups the game asks

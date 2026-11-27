@@ -142,12 +142,14 @@ const NATIONAL_SYMBOL_TOP: f32 = 2.0;
 const NATIONAL_SYMBOL_BOTTOM: f32 = 31.0;
 /// The national bar's whistle, and the codes of its symbols whose screens
 /// the turns open (`FUN_00653bab`, `FUN_0065427a`): the line-up, the
-/// comparison, the short training, the planner, the statistics and the
-/// dressing room, which the turn before a match sends to the line-up.
+/// comparison, the tactics (`FUN_0058a915` with the national bar), the
+/// short training, the planner, the statistics and the dressing room,
+/// which the turn before a match sends to the line-up.
 const NATIONAL_WHISTLE: u32 = 1900;
-const NATIONAL_SCREENS: [(u32, u16); 6] = [
+const NATIONAL_SCREENS: [(u32, u16); 7] = [
     (100, LINEUP),
     (200, COMPARISON),
+    (300, TACTICS),
     (500, SHORT_TRAINING),
     (800, WEEK_PLANNER),
     (1500, a3_core::cycle::dialogs::STATISTICS),

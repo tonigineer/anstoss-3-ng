@@ -225,6 +225,66 @@ pub fn week_turn_due(records: &Records, number: usize, nation: i16) -> bool {
 const COACH_RECORDS: u32 = 0xa55978;
 const COACH_PLAN: usize = 0x84 - 0x20;
 const COACH_LINE_UP_FLAGS: usize = 0x9ae - 0x20;
+/// The tactics' players of a national club by id (0 none) — to spare, to
+/// collect a yellow card, the opponent's to foul and to provoke — where
+/// their getters and setters keep them for an id with 0x8000 in its top
+/// bits (`FUN_0069bec0`/`FUN_0069bf78` … `FUN_0069c313`/`FUN_0069c3cb`:
+/// `DAT_00a559ec` + (club +0x8a − 1) × 0x9c0, the coach's +0x74); and the
+/// special win bonus, club +0xb0 from and to his +0x7c (`FUN_0063a88f`,
+/// `FUN_0063adba`).
+const COACH_PICKS: usize = 0x74 - 0x20;
+const COACH_BONUS: usize = 0x7c - 0x20;
+
+fn coach_record_mut(records: &mut Records, nation: i16) -> Option<&mut [u8]> {
+    let coach = usize::from(coach_number(records, nation));
+    (1..=4).contains(&coach).then(|| records.block_mut(&format!("{COACH_RECORDS:#x}[{}]", coach - 1))).flatten()
+}
+
+/// One of the coach's four tactics players by id, as its setter writes
+/// it at once.
+pub fn set_pick(records: &mut Records, nation: i16, which: usize, id: u16) {
+    let Some(block) = coach_record_mut(records, nation) else { return };
+    if let Some(word) = block.get_mut(COACH_PICKS + 2 * which..COACH_PICKS + 2 * which + 2) {
+        word.copy_from_slice(&id.to_le_bytes());
+    }
+}
+
+/// A team's players by id in the order its loaded club lists them: who
+/// has a record of those its block names.
+fn squad_order(records: &Records, team: &crate::records::Team) -> Vec<u16> {
+    team.players().into_iter().filter(|&id| records.player(id).is_some()).collect()
+}
+
+/// The coach's tactics players as places in the squads: the own two in
+/// the national team's, the opponent's two in the team its block names
+/// next, a national team's under [`crate::season::NATIONAL_SLOT`].
+fn picks(
+    records: &Records,
+    data: &crate::data::Data,
+    nation: i16,
+    own: &[u16],
+    ids: [u16; crate::tactics::PICKS],
+) -> [Option<crate::tactics::Pick>; crate::tactics::PICKS] {
+    use crate::season::NATIONAL_SLOT;
+    use crate::tactics::{FOUL, Pick};
+    let own_club = (NATIONAL_SLOT, usize::from(nation as u16));
+    let (theirs, their_club) = match next_opponent(records, nation) {
+        Some((land, TEAM, _)) => (
+            team(records, i16::from(land)).map(|t| squad_order(records, &t)).unwrap_or_default(),
+            Some((NATIONAL_SLOT, usize::from(land))),
+        ),
+        Some((land, number @ 0.., _)) => (
+            records.team(land.into(), number as u16).map(|t| squad_order(records, t)).unwrap_or_default(),
+            data.world.slot_of(land.into()).map(|slot| (slot, number as usize)),
+        ),
+        _ => (Vec::new(), None),
+    };
+    std::array::from_fn(|i| {
+        let (squad, club) = if i < FOUL { (own, Some(own_club)) } else { (&theirs[..], their_club) };
+        let place = squad.iter().position(|&id| id == ids[i] && id != 0)?;
+        Some(Pick { club: club?, place })
+    })
+}
 
 fn coach_record(records: &Records, nation: i16) -> Option<&[u8]> {
     let coach = usize::from(coach_number(records, nation));
@@ -364,6 +424,14 @@ fn loaded_club(records: &Records, data: &crate::data::Data, nation: i16) -> Opti
         if let Some(flags) = coach.get(COACH_LINE_UP_FLAGS..COACH_LINE_UP_FLAGS + 2) {
             club.line_up_flags = u16::from_le_bytes([flags[0], flags[1]]);
         }
+        if let Some(bonus) = coach.get(COACH_BONUS..COACH_BONUS + 4) {
+            club.tactics.bonus = i32::from_le_bytes(bonus.try_into().ok()?);
+        }
+        if let Some(words) = coach.get(COACH_PICKS..COACH_PICKS + 2 * crate::tactics::PICKS) {
+            let ids = std::array::from_fn(|k| u16::from_le_bytes([words[2 * k], words[2 * k + 1]]));
+            let own: Vec<u16> = club.status.iter().map(|s| s.id).collect();
+            club.tactics.picks = picks(records, data, nation, &own, ids);
+        }
     }
     Some(club)
 }
@@ -421,9 +489,12 @@ pub fn store_line_up(records: &mut Records, data: &crate::data::Data, nation: i1
     // goes forward at set pieces, the passing and the training's flags
     // into the team (`FUN_0063adba` copying the club back), the training
     // plan into the coach's block (club +0xc0a to his +0x84).
+    // And the tactics: the offside trap's strength, the style, effort,
+    // hardness and flags (club +0xa0, +0xa8 to +0xac to team +0xc6,
+    // +0xcc to +0xd0) and the passing.
     team.set_areas(club.areas);
     team.set_set_piece(club.set_piece);
-    team.set_passing(club.tactics.passing);
+    club.tactics.write(&mut team);
     team.set_training_flags(club.training.flags);
     if let Some(block) = records.block_mut(&format!("{NATIONAL_TEAMS:#x}[{nation}]")) {
         let n = block.len().min(team.bytes().len());
@@ -435,6 +506,13 @@ pub fn store_line_up(records: &mut Records, data: &crate::data::Data, nation: i1
         && let Some(plan) = block.get_mut(COACH_PLAN..COACH_PLAN + crate::training::PLAN)
     {
         plan.copy_from_slice(&club.training.plan());
+    }
+    // The opponent's man to foul put to nought and the bonus written back
+    // (`FUN_0063adba`: the coach's +0x78 := 0, +0x7c := club +0xb0).
+    if let Some(block) = coach_record_mut(records, nation) {
+        let foul = COACH_PICKS + 2 * crate::tactics::FOUL;
+        block[foul..foul + 2].fill(0);
+        block[COACH_BONUS..COACH_BONUS + 4].copy_from_slice(&club.tactics.bonus.to_le_bytes());
     }
 }
 

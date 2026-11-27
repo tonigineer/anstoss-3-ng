@@ -14633,7 +14633,7 @@ mod tests {
         assert_eq!(bar.tips[0], game.text(game.rules.national_bar_tips[0] as u16));
         for item in 0..9 {
             let inert = view.inert.contains(&Target::Option { control: national_bar, item });
-            assert_eq!(inert, [2, 4].contains(&item), "symbol {item}");
+            assert_eq!(inert, item == 4, "symbol {item}");
         }
         let caption = crate::screens::control(dialog, 9920).unwrap();
         assert!(view.text(caption).contains("(Deutschland)"), "{}", view.text(caption));
@@ -14731,10 +14731,10 @@ mod tests {
     /// The national bar's symbols through a national coach's week turn,
     /// the job poked into a copy of A as for his turn above
     /// (`FUN_00653bab`'s cases): the comparison, the short training, the
-    /// planner, the statistics and the dressing room each open under the
-    /// national bar with their own symbol pressed (`FUN_0068458b`), the
-    /// nation in their captions; the tactics' and the announcement's stay
-    /// crossed out; the line-up's leads back. A tick the training keeps
+    /// tactics, the planner, the statistics and the dressing room each
+    /// open under the national bar with their own symbol pressed
+    /// (`FUN_0068458b`), the nation in their captions; the announcement's
+    /// stays crossed out; the line-up's leads back. A tick the training keeps
     /// goes into the national team's block as the turn ends
     /// (`FUN_0063adba`).
     #[test]
@@ -14760,7 +14760,7 @@ mod tests {
         compose(&mut game);
         let national_bar = crate::screens::hub::NATIONAL_BAR_ID;
         let mut script = "now click bar 18\nuntil dialog 147".to_owned();
-        for (symbol, screen, pressed) in [(1, 78, 1), (4, 346, 3), (7, 413, 5), (14, 18, 6), (17, 302, 7), (0, 147, 0)] {
+        for (symbol, screen, pressed) in [(1, 78, 1), (2, 271, 2), (4, 346, 3), (7, 413, 5), (14, 18, 6), (17, 302, 7), (0, 147, 0)] {
             script.push_str(&format!("\nnow click bar {symbol}\nuntil dialog {screen}"));
             let runner = on_save(&game, "nationalbar", &script).unwrap();
             let view = runner.host.view();
@@ -14770,10 +14770,8 @@ mod tests {
             assert!(view.controls[club].hidden && !view.controls[own].hidden, "dialog {screen}");
             let bar = view.bar(own).unwrap();
             assert_eq!(bar.chosen, pressed, "dialog {screen}");
-            for item in [2, 4] {
-                assert!(view.inert.contains(&Target::Option { control: own, item }), "dialog {screen}: {item}");
-            }
-            for item in [0, 1, 3, 5, 6, 7, 8] {
+            assert!(view.inert.contains(&Target::Option { control: own, item: 4 }), "dialog {screen}");
+            for item in [0, 1, 2, 3, 5, 6, 7, 8] {
                 assert!(!view.inert.contains(&Target::Option { control: own, item }), "dialog {screen}: {item}");
             }
             // The planner's frame keeps its own title.
@@ -14790,6 +14788,81 @@ mod tests {
         assert_eq!(state.season.as_ref().unwrap().national_turn, None, "{}", runner.log.join("\n"));
         let team = a3_core::national::team(state.records.as_ref().unwrap(), 14).unwrap();
         assert_eq!(team.training_flags() ^ flags, a3_core::training::MEETING);
+        drop(state);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The national team's tactics in its coach's week turn, the job poked
+    /// into a copy of A as above (`FUN_0058a915` with the national bar,
+    /// `FUN_0058b2c2`): the team's style and its players, no win bonus —
+    /// the spin shut, a dash —; the man to spare goes into the coach's
+    /// record at once (`FUN_0069bf78`, his +0x74), the style into the
+    /// team's block and the man to foul to nought as the turn ends
+    /// (`FUN_0063adba`).
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_national_coach_sets_his_teams_tactics() {
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        if on_save(&game(), "A", "").is_none() {
+            return;
+        }
+        let root = patched(&dir, "A", "nationaltactics", |records| {
+            let slot = records.human_slot(0).unwrap();
+            records.managers[slot].put(0x1f72, 14i16);
+            records.globals.put::<u8>(0xb5d172 + (slot + 1) * 8, 14);
+            records.globals.put::<u16>(0xb5d174 + (slot + 1) * 8, 200);
+            let team = records.block_mut("0xa9d660[14]").unwrap();
+            team[0x88..0x8a].fill(1);
+            let soon = records.globals.week_start() + 1;
+            records.block_mut("0xa9d660[14]").unwrap()[0x230..0x232].copy_from_slice(&soon.to_le_bytes());
+            records.block_mut("0xa55978[0]").unwrap()[0x54..0x5c].copy_from_slice(&[0, 0, 0, 0, 7, 0, 0, 0]);
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let dialog = &game.dialogs[&271];
+        let at = |id: u16| control(dialog, id).unwrap();
+        let open = "now click bar 18\nuntil dialog 147\nnow click bar 2\nuntil dialog 271";
+        let runner = on_save(&game, "nationaltactics", open).unwrap();
+        let view = runner.host.view();
+        assert_eq!(view.id, 271, "{}", runner.log.join("\n"));
+        let (club_bar, own_bar) = (at(9930), at(crate::screens::hub::NATIONAL_BAR_ID));
+        assert!(view.controls[club_bar].hidden && !view.controls[own_bar].hidden && view.controls[at(1)].hidden);
+        assert_eq!(view.bar(own_bar).unwrap().chosen, 2);
+        assert_eq!(view.text(at(5518)), "-");
+        let state = runner.host.state();
+        let records = state.records.as_ref().unwrap();
+        let national = a3_core::national::team(records, 14).unwrap();
+        let squad: Vec<u16> = national.players().into_iter().filter(|&id| records.player(id).is_some()).collect();
+        let combo = view.combo(at(3767)).unwrap();
+        assert_eq!(combo.items.len(), squad.len() + 1);
+        // The block names a club next, in a national team's kind (13):
+        // both sides with their venues, no referee, no record.
+        assert_eq!(view.text(at(3735)), "Deutschland (H) - 1.FSV Mainz 05 (A)");
+        assert_eq!(view.text(at(3736)), "");
+        assert!(view.controls[at(3770)].hidden);
+        assert_eq!(view.text(at(6278)), "Spielweise: Normal");
+        assert!(view.combo(at(3769)).is_some_and(|c| !c.disabled && c.items.len() > 1));
+        let style = national.style();
+        drop(state);
+        drop(runner);
+        let pick = format!("{open}\nnow press 3737\nnow spin 5519 up\nnow row 3767 2");
+        let runner = on_save(&game, "nationaltactics", &pick).unwrap();
+        let view = runner.host.view();
+        assert_eq!(view.text(at(5518)), "-");
+        let state = runner.host.state();
+        let coach = state.records.as_ref().unwrap().block("0xa55978[0]").unwrap();
+        assert_eq!(u16::from_le_bytes([coach[0x54], coach[0x55]]), squad[1]);
+        drop(state);
+        drop(runner);
+        let mut runner = on_save(&game, "nationaltactics", &format!("{pick}\nnow click bar 18")).unwrap();
+        runner.settle().unwrap();
+        let state = runner.host.state();
+        assert_eq!(state.season.as_ref().unwrap().national_turn, None, "{}", runner.log.join("\n"));
+        let records = state.records.as_ref().unwrap();
+        assert_eq!(a3_core::national::team(records, 14).unwrap().style(), (style + 1) % 7);
+        let coach = records.block("0xa55978[0]").unwrap();
+        assert_eq!(u16::from_le_bytes([coach[0x54], coach[0x55]]), squad[1]);
+        assert_eq!(&coach[0x58..0x5a], &[0, 0], "the man to foul goes");
         drop(state);
         let _ = std::fs::remove_dir_all(&root);
     }

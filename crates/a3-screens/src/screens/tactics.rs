@@ -7,13 +7,17 @@
 //! passing and how the team keeps its positions; and a special win bonus.
 //! The title names the next match, a line its referee. What the screen sets
 //! is the club's at once; the stepping buttons' states when it is left.
+//! In a national coach's turn the screen works on his national team under
+//! the national bar (`FUN_0068458b`, request +0x28): its players kept in
+//! his record, no win bonus.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use a3_core::calendar::Calendar;
 use a3_core::cards;
 use a3_core::records::{Records, Team};
-use a3_core::season::{ClubState, Rules};
+use a3_core::season::{ClubState, NATIONAL_SLOT, Rules};
 use a3_core::tactics::{
     self, EASE_OFF, KEEPER_UP, OFFSIDE_TRAP, PASSING, PICKS, PRESSING, Pick, SIDES, Tactics,
 };
@@ -53,6 +57,8 @@ const SIDE_OPTIONS: [u16; 3] = [5517, 6293, 6294];
 const PASSING_SLIDERS: [u16; 3] = [5520, 5521, 5522];
 const BONUS: u16 = 5518;
 const BONUS_SPIN: u16 = 5519;
+/// What the bonus reads for a national team, whose spin is shut.
+const NO_BONUS: &str = "-";
 const STRENGTH: u16 = 3741;
 /// A picture of how the club fares against the opponent.
 const RECORD: u16 = 3770;
@@ -79,10 +85,12 @@ const RECORD_MARGIN: i32 = 3;
 const PLAIN_KINDS: [u8; 2] = [0xa, 0xe];
 const LEAGUE: u8 = 2;
 
-/// The bar beside the OK; the screen shows one of them.
+/// The bars beside the OK, the club's and the national team's; the
+/// screen shows one of them, or the OK.
 pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>, rules: &Rules) {
     let Some(dialog) = dialogs.get_mut(&TACTICS) else { return };
     hub::add_bar(dialog, rules);
+    hub::add_national_bar(dialog, rules);
 }
 
 #[derive(Default)]
@@ -113,12 +121,16 @@ impl Screen for TacticsScreen {
     fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
         let (game, dialog) = (cx.game, cx.dialog);
         hub::open_bar(cx, view, TACTICS_SYMBOL);
+        hub::open_turn_bar(cx, view, TACTICS_SYMBOL);
         // The bar along the bottom, its OK hidden; from the office or the
         // text menu no bar, and the OK in the season's look
         // (`FUN_0058b2c2` step 3, `FUN_0043ff5f` at 0x58b78e).
         self.with_ok = args == Args::FromMenu;
         if self.with_ok {
             hub::hide_bar(view, dialog);
+            if let Some(c) = control(dialog, hub::NATIONAL_BAR_ID) {
+                view.controls[c].hidden = true;
+            }
             super::seasonal_buttons(cx, view);
         } else if let Some(c) = control(dialog, OK) {
             view.controls[c].hidden = true;
@@ -166,7 +178,12 @@ impl Screen for TacticsScreen {
             value.range = (0, tables.bonus_position(tactics::MOST_BONUS));
             value.value = tables.bonus_position(tactics.bonus);
         }
-        set(view, dialog, BONUS, money(game, tactics.bonus.into()));
+        // A national team (club +0x103 = 200) pays none: the spin shut, a
+        // dash for the sum.
+        match national(cx) {
+            true => set(view, dialog, BONUS, NO_BONUS.to_owned()),
+            false => set(view, dialog, BONUS, money(game, tactics.bonus.into())),
+        }
         let strength = (tactics.offside / 10).to_string();
         set(view, dialog, STRENGTH, game.text(STRENGTH_TEXT).replacen("%s", &strength, 1));
 
@@ -185,18 +202,13 @@ impl Screen for TacticsScreen {
         self.fill_players(cx, view, next.as_ref());
         show_record(cx, view, next.as_ref());
 
-        let works = |target: Target| match hub::on_bar(dialog, target) {
-            Some(item) => hub::bar_works(item),
-            None => true,
-        };
-        mark_inert(view, dialog, works);
+        mark_inert(view, dialog, |target| hub::bars_work(cx, target));
     }
 
     fn input(&mut self, cx: &mut Cx, view: &mut View, target: Target, _: bool) -> Outcome {
         let dialog = cx.dialog;
         let id = |c: usize| dialog.controls[c].id.unwrap_or(0);
-        if let Some(item) = hub::on_bar(dialog, target) {
-            let outcome = hub::bar_click(cx, view, item, TACTICS_SYMBOL);
+        if let Some(outcome) = hub::bars_click(cx, view, target, TACTICS_SYMBOL) {
             if matches!(outcome, Outcome::Close(_)) {
                 keep_buttons(cx, view);
             }
@@ -254,7 +266,7 @@ impl Screen for TacticsScreen {
                 let value = view.value(c).map_or(0, |v| v.value);
                 change(cx, |t| t.set_passing(field, value));
             }
-            Target::Spin { control: c, .. } if id(c) == BONUS_SPIN => {
+            Target::Spin { control: c, .. } if id(c) == BONUS_SPIN && !national(cx) => {
                 let position = view.value(c).map_or(0, |v| v.value);
                 let bonus = cx.game.rules.tactics.bonus_at(position);
                 change(cx, |t| t.bonus = bonus);
@@ -284,13 +296,16 @@ impl TacticsScreen {
         let Some(club) = own(cx) else { return };
         let records = cx.state.records.as_ref();
         let own_team = records.and_then(|r| team(cx, r, key));
+        // A national team's warning stands in its man's record
+        // (`FUN_0062fc1a` for club +0x103 = 200).
         let warned = |player: usize| {
-            let (Some(records), Some(team), Some(next)) = (records, own_team, next) else {
+            let (Some(records), Some(team), Some(next)) = (records, own_team.as_deref(), next) else {
                 return false;
             };
             let id = club.status.get(player).map_or(0, |s| s.id);
-            records.player(id).is_some_and(|r| {
-                cards::before_match(records, team.country().into(), team.level(), next.kind, r)
+            records.player(id).is_some_and(|r| match key.0 {
+                NATIONAL_SLOT => cards::national(next.kind, r),
+                _ => cards::before_match(records, team.country().into(), team.level(), next.kind, r),
             })
         };
         let theirs = next.map(|n| (n.opponent, squad(cx, n.opponent)));
@@ -327,20 +342,25 @@ impl TacticsScreen {
     }
 }
 
-/// The manager's club, as the season follows it, and its key.
+/// The manager's club, as the season follows it, and its key; in a
+/// national turn his national team.
 fn own<'a>(cx: &'a Cx) -> Option<&'a ClubState> {
     let season = cx.state.season.as_ref()?;
-    season.clubs.get(&season.manager()?.club?)
+    season.clubs.get(&season.lined_up()?)
 }
 
 fn own_key(cx: &Cx) -> Option<(usize, usize)> {
-    cx.state.season.as_ref()?.manager()?.club
+    cx.state.season.as_ref()?.lined_up()
 }
 
-/// A club's team record by its key.
-fn team<'a>(cx: &Cx, records: &'a Records, (slot, club): (usize, usize)) -> Option<&'a Team> {
-    let nation = cx.game.world.country(slot)?.nation;
-    records.team(nation, u16::try_from(club).ok()?)
+/// Whether the screen works on a national team.
+fn national(cx: &Cx) -> bool {
+    own_key(cx).is_some_and(|(slot, _)| slot == NATIONAL_SLOT)
+}
+
+/// A team's record by its key.
+fn team<'a>(cx: &Cx, records: &'a Records, key: (usize, usize)) -> Option<Cow<'a, Team>> {
+    super::squad::team_of(cx, records, key)
 }
 
 /// A club's players in its order, with their ids in the save (0 in a new
@@ -354,7 +374,7 @@ fn squad(cx: &Cx, key: (usize, usize)) -> Vec<(Player, u16)> {
         return with_ids(club);
     }
     let records = cx.state.records.as_ref();
-    if let Some(club) = records.and_then(|r| a3_core::load::club(r, &cx.game.data, key)) {
+    if let Some(club) = records.and_then(|r| super::squad::club_of(cx, r, key)) {
         return with_ids(&club);
     }
     let world = cx.game.world.country(key.0).and_then(|c| c.clubs.get(key.1));
@@ -367,13 +387,8 @@ fn next_match(cx: &Cx) -> Option<Next> {
     let key = own_key(cx)?;
     if let Some(records) = cx.state.records.as_ref() {
         let own = team(cx, records, key)?;
-        let country = own.next_country();
-        let number = usize::try_from(own.next_number()).ok()?;
-        if country == 0 {
-            return None;
-        }
         return Some(Next {
-            opponent: (cx.game.world.slot_of(country.into())?, number),
+            opponent: super::squad::opponent_key(cx, &own)?,
             home: own.next_venue() <= 0,
             kind: own.next_kind(),
             referee: own.referee(),
@@ -393,11 +408,9 @@ fn title(cx: &Cx, next: Option<&Next>) -> String {
     let (game, records) = (cx.game, cx.state.records.as_ref());
     let Some(key) = own_key(cx) else { return String::new() };
     let name = |key: (usize, usize)| -> (String, u8) {
-        if let Some(team) = records.and_then(|r| team(cx, r, key)) {
-            return (team.name(), team.table_place());
-        }
-        let club = game.world.country(key.0).and_then(|c| c.clubs.get(key.1));
-        (club.map_or_else(String::new, |c| c.name.clone()), 0)
+        let team = records.and_then(|r| team(cx, r, key));
+        let place = team.as_ref().map_or(0, |t| t.table_place());
+        (super::squad::name_of(cx, team.as_deref(), key), place)
     };
     let (own_name, own_place) = name(key);
     let Some(next) = next else { return own_name };
@@ -431,8 +444,8 @@ fn show_record(cx: &Cx, view: &mut View, next: Option<&Next>) {
         let ours = team(cx, records, own_key(cx)?)?;
         let theirs = team(cx, records, next.opponent)?;
         let calendar: &Calendar = &cx.game.calendar;
-        let at_ours = a3_core::opponent::home_record(records, calendar, ours, theirs);
-        let at_theirs = a3_core::opponent::home_record(records, calendar, theirs, ours);
+        let at_ours = a3_core::opponent::home_record(records, calendar, &ours, &theirs);
+        let at_theirs = a3_core::opponent::home_record(records, calendar, &theirs, &ours);
         let balance =
             at_ours[0] as i32 + at_theirs[2] as i32 - at_ours[2] as i32 - at_theirs[0] as i32;
         if balance >= RECORD_MARGIN {
@@ -472,31 +485,46 @@ fn keep_buttons(cx: &mut Cx, view: &View) {
     change(cx, |t| t.keep_buttons(tables, states));
 }
 
-/// Changes the club's tactics, and its records with them.
+/// Changes the club's tactics, and its records with them; a national
+/// team's players into its coach's record, the rest as his turn ends.
 fn change(cx: &mut Cx, change: impl FnOnce(&mut Tactics)) {
     let game = cx.game;
     let state = &mut *cx.state;
     let Some(season) = state.season.as_mut() else { return };
-    let Some(key) = season.manager().and_then(|m| m.club) else { return };
+    let Some(key) = season.lined_up() else { return };
     let Some(club) = season.clubs.get_mut(&key) else { return };
+    let before = club.tactics.picks;
     change(&mut club.tactics);
     let tactics = club.tactics;
     let own_ids: Vec<u16> = club.status.iter().map(|s| s.id).collect();
     let Some(records) = state.records.as_mut() else { return };
     let nation = |slot: usize| game.world.country(slot).map(|c| c.nation);
     // The players by their ids: the own in the squad, the opponent's in
-    // his.
+    // his, a national team's as its loaded club lists them.
     let id = |records: &Records, pick: Option<Pick>| -> u16 {
         let Some(pick) = pick else { return 0 };
         if pick.club == key {
             return own_ids.get(pick.place).copied().unwrap_or(0);
         }
-        let theirs = nation(pick.club.0)
-            .zip(u16::try_from(pick.club.1).ok())
-            .and_then(|(n, c)| records.team(n, c));
-        theirs.and_then(|t| t.players().get(pick.place).copied()).unwrap_or(0)
+        let theirs: Vec<u16> = match pick.club {
+            (NATIONAL_SLOT, land) => a3_core::national::team(records, land as i16)
+                .map(|t| t.players().into_iter().filter(|&id| records.player(id).is_some()).collect())
+                .unwrap_or_default(),
+            (slot, number) => nation(slot)
+                .zip(u16::try_from(number).ok())
+                .and_then(|(n, c)| records.team(n, c))
+                .map(Team::players)
+                .unwrap_or_default(),
+        };
+        theirs.get(pick.place).copied().unwrap_or(0)
     };
     let ids = tactics.picks.map(|pick| id(records, pick));
+    if key.0 == NATIONAL_SLOT {
+        for which in (0..PICKS).filter(|&k| before[k] != tactics.picks[k]) {
+            a3_core::national::set_pick(records, key.1 as i16, which, ids[which]);
+        }
+        return;
+    }
     let Some(nation) = nation(key.0) else { return };
     let Some(team) = u16::try_from(key.1).ok().and_then(|n| records.team_mut(nation, n)) else {
         return;
