@@ -708,11 +708,15 @@ record! {
     0x282a => co_training_focus, set_co_training_focus: [u8; 9];
     /// The player the detective watches (0 nobody).
     0x2834 => detective, set_detective: u16;
-    /// The training units given this season and last week, by unit
-    /// (the club object's +0xcd6 and +0xcaf, copied with the plan); the
-    /// four session counts above are four of the first.
+    /// The training units given this season, last week and so far this
+    /// week, by unit, a free session counting as unit 11 (the club
+    /// object's +0xcd6, +0xcaf and +0xc88, copied with the plan;
+    /// `FUN_00749508` counts them, `FUN_0074e870` moves this week's to
+    /// last week's as a week begins); the four session counts above are
+    /// four of the first.
     0x33c => season_units, set_season_units: [i16; 39];
     0x315 => week_units, set_week_units: [u8; 39];
+    0x2ee => units_this_week, set_units_this_week: [u8; 39];
     /// How many weeks of the team's fitness are kept
     /// ([`Extra::fitness_weeks`]).
     0xb90 => fitness_count, set_fitness_count: i16;

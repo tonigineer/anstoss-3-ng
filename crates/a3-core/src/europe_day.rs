@@ -246,11 +246,10 @@ fn listing(run: &Run, k: usize, tie: &[u8; PAIRING], final_ground: Option<(u8, i
 /// Play the European games of the season's day into their pairings: the
 /// day's list ([`runs`], [`listing`]) stands in one row the pre-match
 /// walk and the minutes play together (`FUN_00710839` → `FUN_006f38b0`:
-/// `FUN_006ef296`, then `FUN_006f352e`), the day's `today` the date the
-/// fixtures stand on; then each game writes its goals back into its
-/// pairing ([`settle`]) and books what it brings. What the walk told the
+/// `FUN_006ef296`, then `FUN_006f352e`); then each game writes its goals
+/// back into its pairing ([`settle`]) and books what it brings. What the walk told the
 /// human clubs.
-pub fn play_day(records: &mut Records, data: &Data, day: usize, today: chrono::NaiveDate, random: &mut Random) -> Vec<crate::event_text::Posted> {
+pub fn play_day(records: &mut Records, data: &Data, day: usize, random: &mut Random) -> Vec<crate::event_text::Posted> {
     let (calendar, mood) = (&data.calendar, &data.rules.discipline.mood);
     let runs = runs(records, calendar.entry(0, day));
     let mut listed = Vec::new();
@@ -276,7 +275,7 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, today: chrono::N
     let mut posted = Vec::new();
     if !row.is_empty() {
         posted = sim::pre_match_walk(&mut row, records, data, random);
-        sim::play_matches(&mut row, true, Some(records), None, Some(data), today, random);
+        sim::play_matches(&mut row, true, Some(records), None, Some(data), random);
     }
     // The matchday's end (`FUN_007108d3`) over the row in its order.
     for ((r, k, at, mut tie), m) in listed.into_iter().zip(&row) {
@@ -314,11 +313,10 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, today: chrono::N
     posted
 }
 
-/// [`play_day`] on the date the season's year gives the day.
+/// [`play_day`] on the day.
 #[cfg(test)]
 pub(crate) fn play_on(records: &mut Records, data: &Data, day: usize, random: &mut Random) {
-    let today = crate::calendar::date(records.globals.start_year().into(), day);
-    play_day(records, data, day, today, random);
+    play_day(records, data, day, random);
 }
 
 /// The club's season's European gates (club +0x238, `f_238`), its TV

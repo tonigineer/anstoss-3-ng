@@ -1494,6 +1494,10 @@ impl Cycle {
                             // week's slips settled, before the day's loop
                             // (`FUN_00747144`, `FUN_00786285`).
                             if today % 7 == 0 {
+                                // The week's units counted so far become
+                                // last week's (`FUN_0074e870` in the half
+                                // week's tick, after the day's dump).
+                                crate::training_day::roll_week_units(records);
                                 crate::training_day::week_start(
                                     records,
                                     &self.data.rules.discipline.mood,

@@ -378,6 +378,9 @@ pub fn day(
                     let mut units = extra.season_units();
                     units[unit] += 1;
                     extra.set_season_units(units);
+                    let mut week = extra.units_this_week();
+                    week[unit] = week[unit].wrapping_add(1);
+                    extra.set_units_this_week(week);
                 }
             }
             if unit == usize::from(FREE) {
@@ -743,11 +746,227 @@ pub fn news(
             }
         }
         // The rest of the club's turn in `FUN_0064f981`'s second loop
-        // (0x650365 on): its sales day among them (`FUN_0061429a`), run
-        // whether the club's news came or not.
+        // (0x650365 on), run whether the club's news came or not: the
+        // week's review of its training, then its sales day among them
+        // (`FUN_0061429a`).
+        week_review(records, club, today.rem_euclid(7), mood, &mut posted, random);
         each(records, club, random);
     }
     posted
+}
+
+/// The week's last day, on which a human club's week of training is
+/// reviewed (`FUN_0074b5d7`'s weekday).
+const REVIEW_DAY: i32 = 6;
+/// The units the review counts, by their place in the week's counts
+/// (the club object's +0xc88 on, [`crate::records::Extra::units_this_week`]).
+const HARD: [(usize, i32); 3] = [(16, 1), (17, 2), (6, 4)];
+const FREE_UNIT: usize = FREE as usize;
+/// The captain complains of the load past this (`0x20 <`), the free
+/// sessions taken off, in the months 2 to 6 and 9 to 11 alone
+/// (`_DAT_00b5cbdc`); his text's two parts (0x2d0 with his name, then by
+/// the team's mood 0x2d1 from 151, 0x2d2 from 101, 0x2d3 from 51, else
+/// 0x2d4), told under 99.
+const LOAD_MOST: i32 = 0x20;
+const LOAD_BASE: i32 = 10;
+const COMPLAINT: u16 = 99;
+const COMPLAINT_TEXT: u16 = 0x2d0;
+const COMPLAINT_MOODS: [(u8, u16); 3] = [(0x97, 0x2d1), (0x65, 0x2d2), (0x33, 0x2d3)];
+const COMPLAINT_LOW: u16 = 0x2d4;
+const MONTH_AT: usize = 0xb5cbdc;
+/// The medical budget spent (club +0x2ac) by the bands a man out is
+/// looked after by (`FUN_006773c4`: `DAT_00a3b370`, `DAT_00a3b350`,
+/// `DAT_00a3b334`, `DAT_00a3b31c`), 0 to 4.
+const MEDICAL_SPENT: usize = 0x2ac + crate::finances::CLUB_TO_TEAM;
+const MEDICAL_BANDS: [i32; 4] = [150_000, 400_000, 800_000, 1_700_000];
+/// The person byte a trainer's preseason focus stands in (+0x26 of the
+/// record, `FUN_0040a273`'s copy at +8).
+const PERSON_FOCUS: usize = 0x26;
+
+/// A human club's week of training reviewed on its last day
+/// (`FUN_0074b5d7`, run by `FUN_0064f981` for every human club after its
+/// news): by the week's counts of each unit (the club object's +0xc88,
+/// [`crate::records::Extra::units_this_week`]), the hard units 16, 17
+/// and 6 weighed one, two and four, past eight lift the will to win one
+/// (`FUN_0069efe8`), and ten past them, the free sessions taken off, past
+/// [`LOAD_MOST`] the captain complains while it is a playing month and a
+/// human trains the club (+0x8a). Then what was not trained fades by its
+/// rolls of a hundred: the pressing one down under 30 (`FUN_00698aec`);
+/// the set pieces' bits 9 to 11 one down on a coin's 1 unless the week
+/// held three of unit 20, two of 27 and one each of 31 and 3, which lift
+/// them one without a draw (`FUN_0069882f`); the offside trap's strength
+/// (club +0xa0) five down on a three-roll's 0 if it was above five while
+/// unit 1 went untrained, else eight on a six-roll's 0 if above eight;
+/// under 40 the beating of the trap and the set pieces' bits 3, 6 and 0
+/// a step down each, under 30 the bits 12 and under 20 the sixth tactic
+/// level (`FUN_00698a4b`, `FUN_00698616`, `FUN_0069871d`, `FUN_0069851b`,
+/// `FUN_0069893d`, `FUN_00698b8d`). Under three of unit 9 take four off
+/// the club's +0xa4 above three. Seven or more of 26, 0 and 15 lift the
+/// mood five (`FUN_007147ce`); 21 free sessions or more lift it five too,
+/// cost two of respect (`FUN_00714849`) and calm the manager two
+/// (`FUN_006be8b8`), 13 or more calm him one, under five unsettle him
+/// one. In the preseason (half weeks under 12) the trainer's focus
+/// (`FUN_0040a273`) brings 1 the mood, 2 the will to win, 3 the public
+/// image (`FUN_00698d01`), by his kind ([`crate::private_news::trainer_kind`])
+/// a third and three, a quarter and two, a fifth and one. Respect stays
+/// within nought and 200 (`FUN_0074b57d`). Last, every man out
+/// (`FUN_0074bbab`) loses half of four and a three-roll less the medical
+/// band of condition and gains a point of freshness.
+pub fn week_review(records: &mut Records, club: (u16, u16), weekday: i32, mood: &MoodTables, posted: &mut Vec<Posted>, random: &mut Random) {
+    if weekday != REVIEW_DAY {
+        return;
+    }
+    let Some(team) = records.team(club.0, club.1) else { return };
+    let [trainer, manager] = team.humans();
+    let Some(extra) = usize::from(team.human()).checked_sub(1).and_then(|slot| records.extras.get(slot)) else { return };
+    let week = extra.units_this_week();
+    let count = |unit: usize| i32::from(week[unit]);
+    let kind = crate::private_news::trainer_kind(records, club);
+    let mood_of = |records: &mut Records, by: i32| {
+        crate::interview::team_mood(records, mood, (club.0 as u8, club.1 as i16), by);
+    };
+    let will_by = |records: &mut Records, by: i32| {
+        if let Some(team) = records.team_mut(club.0, club.1) {
+            team.set_will_to_win((i32::from(team.will_to_win()) + by).clamp(-200, 200) as i16);
+        }
+    };
+    let load: i32 = HARD.iter().map(|&(unit, weight)| count(unit) * weight).sum();
+    if load > 7 {
+        will_by(records, 1);
+    }
+    let month = records.globals.get::<i16>(MONTH_AT);
+    if load + LOAD_BASE - count(FREE_UNIT) > LOAD_MOST
+        && ((2..7).contains(&month) || (9..12).contains(&month))
+        && trainer != 0
+        && let Some(captain) = captain(records, club)
+    {
+        let team_mood = records.team(club.0, club.1).map_or(0, |t| t.mood());
+        let tail = COMPLAINT_MOODS.iter().find(|&&(from, _)| team_mood >= from).map_or(COMPLAINT_LOW, |&(_, text)| text);
+        posted.push(Posted { club, code: COMPLAINT, text: COMPLAINT_TEXT, fill: Fill::NamedAndText(captain, tail) });
+    }
+    let step = |records: &mut Records, f: &dyn Fn(&mut Team)| {
+        if let Some(team) = records.team_mut(club.0, club.1) {
+            f(team);
+        }
+    };
+    if random.below(100) < 0x1e {
+        step(records, &|t| t.set_pressing(skill_by(t.pressing(), -1)));
+    }
+    if count(20) < 3 || count(27) < 2 || count(31) == 0 || count(3) == 0 {
+        if random.below(2) != 0 {
+            step(records, &|t| set_piece_by(t, 9, -1));
+        }
+    } else {
+        step(records, &|t| set_piece_by(t, 9, 1));
+    }
+    let (odds, above) = if count(1) == 0 { (3, 5) } else { (6, 8) };
+    if random.below(odds) == 0 {
+        step(records, &|t| {
+            if t.offside() > above {
+                t.set_offside(t.offside() - above);
+            }
+        });
+    }
+    if random.below(100) < 0x28 {
+        step(records, &|t| t.set_anti_offside(skill_by(t.anti_offside(), -1)));
+    }
+    for shift in [3, 6, 0] {
+        if random.below(100) < 0x28 {
+            step(records, &|t| set_piece_by(t, shift, -1));
+        }
+    }
+    if random.below(100) < 0x1e {
+        step(records, &|t| set_piece_by(t, 12, -1));
+    }
+    if random.below(100) < 0x14 {
+        step(records, &|t| t.set_tactic_extra(skill_by(t.tactic_extra(), -1)));
+    }
+    if count(9) < 3 {
+        step(records, &|t| {
+            let trap = t.get::<u8>(0xca);
+            if trap > 3 {
+                t.put::<u8>(0xca, trap - 4);
+            }
+        });
+    }
+    if count(26) + count(0) + count(15) > 6 {
+        mood_of(records, 5);
+    }
+    let nerves_by = |records: &mut Records, by: i16| {
+        if let Some(m) = usize::from(manager).checked_sub(1).and_then(|m| records.managers.get_mut(m)) {
+            m.set_nerves((m.nerves() + by).clamp(0, 100));
+        }
+    };
+    match count(FREE_UNIT) {
+        0x15.. => {
+            mood_of(records, 5);
+            step(records, &|t| t.set_respect((t.respect() - 2).clamp(0, 200)));
+            nerves_by(records, 2);
+        }
+        0xd.. => nerves_by(records, 1),
+        ..5 => nerves_by(records, -1),
+        _ => {}
+    }
+    if records.globals.half_weeks() < 0xc {
+        match trainer_focus(records, club) {
+            1 => mood_of(records, i32::from(kind) / 3 + 3),
+            2 => will_by(records, i32::from(kind) / 4 + 2),
+            3 => step(records, &|t| t.set_public_image((i32::from(t.public_image()) + i32::from(kind) / 5 + 1).clamp(10, 50) as u8)),
+            _ => {}
+        }
+    }
+    step(records, &|t| t.set_respect(t.respect().clamp(0, 200)));
+    let spent = records.team(club.0, club.1).map_or(0, |t| t.get::<i32>(MEDICAL_SPENT));
+    let band = MEDICAL_BANDS.iter().take_while(|&&b| spent >= b).count() as i32;
+    for id in records.team(club.0, club.1).map(|t| t.players()).unwrap_or_default() {
+        let out = records.player(id).is_some_and(|p| days_out(records, p) > 0);
+        if !out {
+            continue;
+        }
+        let loss = (random.below(3) as i32 + 4 - band) / 2;
+        if let Some(player) = records.player_mut(id) {
+            train_condition(player, -loss);
+            train_freshness(player, 1);
+        }
+    }
+}
+
+/// The captain (`FUN_006dc2a6`): the first of the club's captain list as
+/// every reader puts it in order (`FUN_006dc332`), who is in the squad.
+fn captain(records: &Records, club: (u16, u16)) -> Option<u16> {
+    let team = records.team(club.0, club.1)?;
+    let extra = records.extras.get(usize::from(team.human()).checked_sub(1)?)?;
+    let squad = team.players();
+    let ids = extra.duty_lists()[crate::duties::Duty::Captain.stored()];
+    crate::sim::duty_order(records, &squad, &ids).into_iter().find(|id| squad.contains(id))
+}
+
+/// The trainer's focus (`FUN_0040a273`): a human trainer's by the person
+/// his number names (+0x8a, as the original passes it), else the first
+/// staff trainer's (club +0x7e), none without one.
+fn trainer_focus(records: &Records, club: (u16, u16)) -> i8 {
+    let Some(team) = records.team(club.0, club.1) else { return 0 };
+    let person = match team.humans()[0] {
+        0 => team.staff()[0],
+        human => u16::from(human),
+    };
+    if person == 0 {
+        return 0;
+    }
+    records.persons.get(usize::from(person)).map_or(0, |p| p.get::<i8>(PERSON_FOCUS))
+}
+
+/// This week's units become last week's and the week starts with none
+/// (`FUN_0074e870`'s copy of the club object's +0xc88 to +0xcaf, at
+/// every human manager's club as a new week begins).
+pub fn roll_week_units(records: &mut Records) {
+    for (country, number) in statistics::human_clubs(records) {
+        let Some(slot) = records.team(u16::from(country), number as u16).and_then(|t| usize::from(t.human()).checked_sub(1)) else { continue };
+        if let Some(extra) = records.extras.get_mut(slot) {
+            extra.set_week_units(extra.units_this_week());
+            extra.set_units_this_week([0; 39]);
+        }
+    }
 }
 
 /// Which humans reported which to the association for doping
@@ -3023,14 +3242,25 @@ fn train_condition(player: &mut Player, steps: i32) {
 /// A team skill a step up, held within 0 to 5 (`FUN_00698a4b` and its
 /// kin): a 7, "unknown", comes down to 5.
 fn skill_step(value: u8) -> u8 {
-    (i16::from(value) + 1).clamp(0, 5) as u8
+    skill_by(value, 1)
+}
+
+/// A team skill moved, held within 0 to 5 (`FUN_00698a4b` and its kin).
+fn skill_by(value: u8, by: i16) -> u8 {
+    (i16::from(value) + by).clamp(0, 5) as u8
 }
 
 /// A field of three bits of the set pieces' word a step up (`FUN_00698616`
 /// and its kin).
 fn step_set_piece(team: &mut Team, shift: u16) {
+    set_piece_by(team, shift, 1);
+}
+
+/// A field of three bits of the set pieces' word moved, held within 0
+/// to 5 (`FUN_00698616` and its kin, `FUN_0069882f` for the bits 9).
+fn set_piece_by(team: &mut Team, shift: u16, by: i16) {
     let bits = team.set_pieces();
-    let value = skill_step(((bits >> shift) & 7) as u8);
+    let value = skill_by(((bits >> shift) & 7) as u8, by);
     team.set_set_pieces(bits & !(7 << shift) | u16::from(value) << shift);
 }
 
@@ -3043,6 +3273,51 @@ fn add_mood(team: &mut Team, steps: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A week of free sessions at A's human club reviewed on its last
+    /// day: the mood five up, respect two down and the manager two
+    /// calmer, nine rolls drawn over a squad nobody of is out (a coin,
+    /// as the week held no set pieces, and a three, as no unit 1); on
+    /// any other weekday nothing.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_free_week_lifts_the_mood_and_calms_the_manager() {
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&dir).unwrap();
+        let save = a3_files::an3::Save::read(&dir.join("saves/A.an3")).unwrap();
+        let mut records = Records::from_save(save).unwrap();
+        let (country, number) = statistics::human_clubs(&records)[0];
+        let club = (u16::from(country), number as u16);
+        let team = records.team(club.0, club.1).unwrap().clone();
+        let slot = usize::from(team.human()) - 1;
+        let mut week = [0u8; 39];
+        week[FREE_UNIT] = 21;
+        records.extras[slot].set_units_this_week(week);
+        records.globals.put::<i16>(MONTH_AT, 8);
+        for id in team.players() {
+            records.player_mut(id).unwrap().set_injured_to([0, 0]);
+        }
+        records.team_mut(club.0, club.1).unwrap().set_mood(100);
+        let manager = usize::from(team.humans()[1]) - 1;
+        records.managers[manager].set_nerves(50);
+        let mood = &data.rules.discipline.mood;
+        let respect = records.team(club.0, club.1).unwrap().respect();
+        let mut random = Random::new(3);
+        week_review(&mut records, club, 5, mood, &mut Vec::new(), &mut random);
+        assert_eq!(random, Random::new(3), "only the last weekday reviews");
+        let mut posted = Vec::new();
+        week_review(&mut records, club, REVIEW_DAY, mood, &mut posted, &mut random);
+        let mut expect = Random::new(3);
+        for range in [100, 2, 3, 100, 100, 100, 100, 100, 100] {
+            expect.below(range);
+        }
+        assert_eq!(random, expect);
+        let after = records.team(club.0, club.1).unwrap();
+        assert_eq!(after.mood(), 105);
+        assert_eq!(after.respect(), (respect - 2).clamp(0, 200));
+        assert_eq!(records.managers[manager].nerves(), 52);
+        assert!(posted.is_empty(), "no complaint over a free week");
+    }
 
     /// Event 105 on A's human squad, one man trained: away from the club
     /// he is not drawn and keeps all; at home he loses an ability, and

@@ -46,8 +46,10 @@ use crate::random::Random;
 use crate::records::{Player, Records, Team};
 
 /// The day of the world: `weekday` 0 sends the clubs of the more
-/// countries through [`club`], 1 those of the main country; the other
-/// weekdays' steps are not here.
+/// countries through [`club`], 1 those of the main country, 2 the rest of
+/// the world, 4 moves the funds' prices ([`fund_week`]); the other
+/// weekdays' steps are not here, nor the bank's week of the clubs on the
+/// fourth (`FUN_00648231`, `FUN_00648713`: `FUN_006482a6`).
 pub fn day(records: &mut Records, weekday: i32, random: &mut Random) {
     match weekday {
         0 => {
@@ -59,6 +61,7 @@ pub fn day(records: &mut Records, weekday: i32, random: &mut Random) {
         }
         1 => clubs_of(records, records.globals.main_country(), random),
         2 => rest_of_world(records, random),
+        4 => fund_week(&mut records.globals, random),
         _ => {}
     }
     luck_round_of_list(records, random);
@@ -452,6 +455,30 @@ fn quarter_rates(globals: &mut crate::records::Globals, random: &mut Random) {
     globals.set_deposit_rate(globals.deposit_rate().wrapping_add(step));
 }
 
+/// The funds' week (`FUN_00648e0d`, the world's fourth weekday): the
+/// fourth fund's price first, then the third, the second and the first
+/// (`DAT_00b5cc9c`, `cc98`, `cc94`, `cc90`; call money, the nought one,
+/// grows by the quarter's interest instead) each by a roll of a hundred:
+/// under each bound of its row its factor in a hundred, the last factor
+/// past all of them; times the price in the original's 32 bits, over a
+/// hundred.
+const FUND_WEEK: [(usize, &[(i32, i32)]); 4] = [
+    (4, &[(4, 125), (10, 115), (20, 107), (50, 102), (80, 98), (90, 92), (96, 84), (100, 74)]),
+    (3, &[(3, 115), (10, 108), (20, 104), (50, 101), (80, 99), (90, 96), (97, 92), (100, 85)]),
+    (2, &[(1, 112), (7, 105), (13, 102), (50, 101), (87, 99), (93, 98), (99, 95), (100, 88)]),
+    (1, &[(1, 112), (5, 105), (9, 103), (15, 102), (63, 101), (89, 99), (94, 98), (99, 94), (100, 88)]),
+];
+
+fn fund_week(globals: &mut crate::records::Globals, random: &mut Random) {
+    let mut prices = globals.fund_prices();
+    for (fund, row) in FUND_WEEK {
+        let roll = random.below(100) as i32;
+        let factor = row.iter().find(|&&(bound, _)| roll < bound).map_or(100, |&(_, factor)| factor);
+        prices[fund] = prices[fund].wrapping_mul(factor) / 100;
+    }
+    globals.set_fund_prices(prices);
+}
+
 /// The quarter's interest on call money (`FUN_006491c4`): the first
 /// fund's price (`DAT_00b5cc8c`) grows by a quarter of what call money
 /// pays (`DAT_00b5cc8a`, in 1/100 %, the quarter cut toward nought),
@@ -803,8 +830,9 @@ fn club(records: &mut Records, (country, number): (u16, u16), random: &mut Rando
     let Some(team) = records.team(country, number) else { return };
     let human = team.humans() != [0, 0];
     for id in team.players() {
-        random.below(100);
         let mut player = records.player_mut(id);
+        let played = player.as_deref().is_some_and(|p| p.match_bits() != 0);
+        mood_roll(player.as_deref_mut(), played, random);
         if let Some(player) = player.as_deref_mut() {
             wear_off(player);
         }
@@ -823,6 +851,49 @@ fn club(records: &mut Records, (country, number): (u16, u16), random: &mut Rando
     // out by today heals with it.
     for id in records.team(country, number).map(|t| t.players()).unwrap_or_default() {
         crate::training_day::store_back(records, id);
+    }
+}
+
+/// The mood's roll (`FUN_007849f3`, `DAT_008ad050`, eight bytes a mood):
+/// by his mood (+0x353, nought to twenty) the chance in a hundred and
+/// the step it moves — one pair for a man who stood the last match (the
+/// handle's +0x57, the record's match bits +0x25b) or a resting club's,
+/// whose every man counts as one (`FUN_0078680a`), and one for the rest.
+/// Who played drifts back to ten; who did not sinks to four.
+const MOOD_ROLLS: [[i16; 4]; 21] = [
+    [50, 1, 20, 1],
+    [50, 1, 20, 1],
+    [40, 1, 10, 1],
+    [40, 1, 10, 1],
+    [30, 1, 0, 0],
+    [30, 1, 10, -1],
+    [20, 1, 10, -1],
+    [20, 1, 10, -1],
+    [10, 1, 20, -1],
+    [10, 1, 20, -1],
+    [0, 0, 20, -1],
+    [10, -1, 30, -1],
+    [10, -1, 30, -1],
+    [20, -1, 30, -1],
+    [20, -1, 40, -1],
+    [30, -1, 40, -1],
+    [30, -1, 40, -1],
+    [40, -1, 50, -1],
+    [40, -1, 50, -1],
+    [50, -1, 50, -1],
+    [50, -1, 50, -1],
+];
+
+/// One man's mood roll ([`MOOD_ROLLS`]): a roll of a hundred under his
+/// mood's chance moves the mood by its step, held in nought to twenty
+/// (`FUN_006ff0d0`). The roll is drawn for a place with no man as well.
+fn mood_roll(player: Option<&mut Player>, played: bool, random: &mut Random) {
+    let roll = random.below(100) as i32;
+    let Some(player) = player else { return };
+    let Some(row) = usize::try_from(player.mood()).ok().and_then(|m| MOOD_ROLLS.get(m)) else { return };
+    let (chance, by) = if played { (row[0], row[1]) } else { (row[2], row[3]) };
+    if roll < i32::from(chance) {
+        crate::sim::mood_by(player, i32::from(by));
     }
 }
 
@@ -916,10 +987,11 @@ fn rest(records: &mut Records, (country, number): (u16, u16), (condition, freshn
     let freshness = (freshness - random.below(5) as i16).max(0);
     let Some(team) = records.team(country, number) else { return };
     for id in team.players() {
-        if let Some(player) = records.player_mut(id) {
+        let mut player = records.player_mut(id);
+        if let Some(player) = player.as_deref_mut() {
             rest_man(player, (condition, freshness));
         }
-        random.below(100);
+        mood_roll(player, true, random);
     }
     if let Some(team) = records.team_mut(country, number) {
         calm(team);
@@ -1324,6 +1396,50 @@ mod tests {
         assert!(random == copy, "seven tens, no more");
         assert_eq!(player.freshness(), [570, 700, 0]);
         assert_eq!(player.condition(), 9_950);
+    }
+
+    /// The funds' week moves the four priced funds once each, the fourth
+    /// first, each by its row's factor for its roll, and leaves call
+    /// money.
+    #[test]
+    fn the_funds_week_moves_each_by_its_roll() {
+        let mut records = Records::blank();
+        records.globals.set_fund_prices([1000; 5]);
+        let mut r = Random::from_state(7, 7);
+        let mut expect = Random::from_state(7, 7);
+        let rolls: Vec<i32> = (0..4).map(|_| expect.below(100) as i32).collect();
+        fund_week(&mut records.globals, &mut r);
+        assert_eq!(r, expect, "four rolls of a hundred");
+        let prices = records.globals.fund_prices();
+        assert_eq!(prices[0], 1000, "call money stays");
+        for ((fund, row), roll) in FUND_WEEK.iter().zip(rolls) {
+            let factor = row.iter().find(|&&(bound, _)| roll < bound).unwrap().1;
+            assert_eq!(prices[*fund], 10 * factor, "fund {fund} by roll {roll}");
+        }
+    }
+
+    /// The mood rolls are the game's own (`DAT_008ad050`), and one
+    /// roll under the chance moves a mood a step back to ten.
+    #[test]
+    fn the_mood_rolls_are_the_games() {
+        let mut man = Player::new(&vec![0; Player::SIZE]).unwrap();
+        man.set_mood(9);
+        // The first roll of a fresh generator, searched for one under 10.
+        let seed = (1..).find(|&s| Random::from_state(s, s).below(100) < 10).unwrap();
+        mood_roll(Some(&mut man), true, &mut Random::from_state(seed, seed));
+        assert_eq!(man.mood(), 10);
+        mood_roll(Some(&mut man), true, &mut Random::from_state(seed, seed));
+        assert_eq!(man.mood(), 10, "ten stays where a man played");
+        let Some(dir) = std::env::var_os("ANSTOSS3_DIR") else {
+            eprintln!("no installation; the mood rows go unchecked");
+            return;
+        };
+        let exe = a3_files::exe::Exe::open(&std::path::Path::new(&dir).join("anstoss3.exe")).unwrap();
+        let rows = exe.bytes(0x8ad050, 8 * MOOD_ROLLS.len()).unwrap();
+        for (mood, row) in rows.chunks(8).enumerate() {
+            let words: Vec<i16> = row.chunks(2).map(|w| i16::from_le_bytes([w[0], w[1]])).collect();
+            assert_eq!(words, MOOD_ROLLS[mood], "mood {mood}'s row");
+        }
     }
 
     /// A 0-roll's nudge: a part under a hundred climbs a step, one

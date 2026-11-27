@@ -46,9 +46,9 @@
 //! spectator news (event
 //! 0x57), the fine for fan violence (event 0x5e, text 0x709), the moved
 //! club's contract news (`FUN_00716522`), the appointment kinds nothing
-//! books (`FUN_006a7cfe`, `FUN_006a7f52`), the trainer's complaint over
-//! his load (`FUN_0074b5d7` in the trainer's talk) and the start
-//! dialog's menu news.
+//! books (`FUN_006a7cfe`, `FUN_006a7f52`) and the start dialog's menu
+//! news. The captain's complaint over the week's load
+//! ([`crate::training_day::week_review`]) is posted here.
 
 use a3_files::saq::EventTexts;
 
@@ -194,6 +194,10 @@ pub enum Fill {
     /// Its `%s` a staff person's name (`FUN_00637cbb`), as the
     /// co-trainer's news has it (`FUN_005f2090`, or `sprintf`).
     Staff(u16),
+    /// Its `%s` a man's name, then `"\n"` (`DAT_008ab2dc`) and another
+    /// event text by its id (`strcat`, as `FUN_0074b5d7` builds the
+    /// captain's complaint over the load).
+    NamedAndText(u16, u16),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -396,6 +400,7 @@ pub fn make(
         }
         Fill::Number(n) => body.replacen("%d", &n.to_string(), 1),
         Fill::Staff(id) => body.replacen("%s", &records.person_name(id), 1),
+        Fill::NamedAndText(id, tail) => format!("{}\n{}", body.replacen("%s", &name(id), 1), saq(tail)),
     };
     // The second part of the two-part events (`DAT_00a2f8f4`).
     let second = match posted.fill {

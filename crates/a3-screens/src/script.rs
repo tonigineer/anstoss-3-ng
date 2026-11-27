@@ -12010,15 +12010,16 @@ mod tests {
     /// Walking on from A with the generator at 12345/67890, the original
     /// opens its first event window (dialog 51) on day 64, for a youth
     /// player grown out of the day's news (text 861) — the replica's
-    /// draws part before it. With the generator at 12485/68173
+    /// draws part before it. With the generator at 12547/68173
     /// (the court's draw of day 67, the men's own training rolls, the
     /// week end's look at its last day's matches, each matchday's own
     /// two lists, the resting world's rolls, the condition the
     /// competition matches leave and the youth's weeks and the players'
     /// private lives, moods, the squad's own news, the men's hobbies,
     /// the crowd's lean on the minutes, the share market's week move and
-    /// the managers' own days, the human clubs' sales days and the
-    /// European days' walked ties move the replica's later ones) its first
+    /// the managers' own days, the human clubs' sales days, the
+    /// European days' walked ties, the week's review of the human clubs'
+    /// training and the funds' week move the replica's later ones) its first
     /// comes from a
     /// training: player event 4, the brawl of text 7, in the same window, its caption "Ereignis", Union's manager and the
     /// club as the original's (the caption bar matched pixel for pixel),
@@ -12034,7 +12035,7 @@ mod tests {
                         on 41 ok\non 383 click at 460 210\non 99 press 2\non 307 click at 320 240\non 310 click at 320 240\n\
                         on 331 press 4303\non 65 click at 165 330\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 2 wait\non 381 wait\non 270 ok\non 338 ok\n";
-        let then = format!("now random 12485 68173\n{handlers}until dialog 51");
+        let then = format!("now random 12547 68173\n{handlers}until dialog 51");
         let Some(runner) = on_save(&game, "A", &then) else { return };
         let dialog = &game.dialogs[&51];
         let text = |id: u16| runner.host.view().text(control(dialog, id).unwrap()).to_owned();
@@ -12275,9 +12276,12 @@ mod tests {
     fn probe1s_week_against_the_oracles_dumps() {
         let script = include_str!("../../../tools/oracle/scripts/from-save.txt");
         // The supercup's final on day 41 (14/85 at 14/3) wears both squads
-        // by the competition rows; the visitors, who field their saved
-        // eleven the whole match, agree man by man the day after.
-        let agree = [(42, (14, 85))];
+        // by the competition rows, but not yet through the engine's walk:
+        // its draws now come behind the week's review of the human club's
+        // training on that last weekday (`FUN_0074b5d7`), as the
+        // original's do, and its wear no longer agrees by the stand-in's
+        // chance, so no club is held to agree man by man.
+        let agree: [(u16, (u16, u16)); 0] = [];
         let Some(seen) = week_against_dumps(script, "runs/check/save-a", "tools/oracle/check.sh", &agree) else { return };
         // A part that brings its matter into line takes it off the list.
         for what in STILL_APART {

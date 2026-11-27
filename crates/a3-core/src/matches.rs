@@ -55,7 +55,7 @@ const GOAL_UNITS: i32 = 200;
 pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Season, listed: &[Listed]) -> MatchDay {
     let (world, calendar, individual) = (&data.world, &data.calendar, &data.rules.individual);
     let day = season.day;
-    let (day_row, spans, mut posted) = walk_day(records, data, day, season.date(), listed, &mut season.random);
+    let (day_row, spans, mut posted) = walk_day(records, data, day, listed, &mut season.random);
     let mut played = Vec::new();
     let mut faced = Vec::new();
     let mut controls = Vec::new();
@@ -94,7 +94,7 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     // The European cups' games of a European day on the first row
     // (`FUN_0062a325`'s 0x50000000, [`crate::europe_day::play_day`]),
     // walked and played in their own row.
-    posted.extend(crate::europe_day::play_day(records, data, day, season.date(), &mut season.random));
+    posted.extend(crate::europe_day::play_day(records, data, day, &mut season.random));
     crate::training_day::refresh_individual(records, &mut season.clubs, world);
     let reported = faced.iter().map(|f| f.club).collect();
     MatchDay { leagues: played, reported, faced, controls, cups, posted }
@@ -110,7 +110,6 @@ pub(crate) fn walk_day(
     records: &mut Records,
     data: &crate::data::Data,
     day: usize,
-    today: chrono::NaiveDate,
     listed: &[Listed],
     random: &mut Random,
 ) -> (Vec<sim::Match>, Spans, Vec<crate::event_text::Posted>) {
@@ -118,7 +117,7 @@ pub(crate) fn walk_day(
     let mut posted = Vec::new();
     if !row.is_empty() {
         posted = sim::pre_match_walk(&mut row, records, data, random);
-        sim::play_matches(&mut row, true, Some(records), None, Some(data), today, random);
+        sim::play_matches(&mut row, true, Some(records), None, Some(data), random);
     }
     (row, spans, posted)
 }
@@ -2666,8 +2665,7 @@ mod listing_tests {
             assert_eq!(m.doping, picks == [k as u32], "pair {k} against the pick {picks:?}");
         }
         sim::pre_match_walk(&mut row, &mut records, &data, &mut random);
-        let today = chrono::NaiveDate::from_ymd_opt(2000, 9, 1).unwrap();
-        sim::play_matches(&mut row, true, Some(&mut records), None, Some(&data), today, &mut random);
+        sim::play_matches(&mut row, true, Some(&mut records), None, Some(&data), &mut random);
         let walked = &row[span];
         let results: Vec<u8> =
             walked.iter().flat_map(|m| [m.goals[0] as u8, m.goals[1] as u8, m.half[0], m.half[1]]).collect();

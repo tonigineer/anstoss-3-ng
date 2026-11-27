@@ -42,7 +42,6 @@
 //! elevens; the clubs' tactics laid behind it wait. `matches::play_day`
 //! walks the day's listed league matches through it.
 
-use chrono::NaiveDate;
 
 use crate::duties::{self, Duty};
 use crate::random::Random;
@@ -620,8 +619,7 @@ struct Clock {
 /// stand its kicks on them; without it those events come to nothing and
 /// neither the pickers nor the kicks draw a number. With them the walk
 /// also enters both sides' men in the record's slots before its first
-/// minute, so the events' books find their places. `today` is the day
-/// the fixtures stand on; the shootout reads the men's years against it.
+/// minute, so the events' books find their places.
 /// The records stand mutable for the wear pass the day loop runs over
 /// each match of the row once the minutes have walked
 /// (`FUN_006f8f44` with the fifth parameter nought); the graded pass and
@@ -635,7 +633,6 @@ pub fn play_matches(
     mut records: Option<&mut Records>,
     lessons: Option<&IndividualTables>,
     data: Option<&crate::data::Data>,
-    today: NaiveDate,
     random: &mut Random,
 ) {
     let mut clock = Clock::default();
@@ -653,7 +650,7 @@ pub fn play_matches(
         }
     }
     let mut minute = 1;
-    while minute < 0x31 && tick(matches, live, minute, &mut clock, records.as_deref_mut(), data, today, random)
+    while minute < 0x31 && tick(matches, live, minute, &mut clock, records.as_deref_mut(), data, random)
     {
         minute += 1;
     }
@@ -677,7 +674,7 @@ pub fn play_matches(
     }
     clock.half2 = 1;
     let mut minute = 46;
-    while minute < 99 && tick(matches, live, minute, &mut clock, records.as_deref_mut(), data, today, random) {
+    while minute < 99 && tick(matches, live, minute, &mut clock, records.as_deref_mut(), data, random) {
         minute += 1;
     }
     clock.minute = 90;
@@ -688,12 +685,12 @@ pub fn play_matches(
         clock.half2 = 0;
         clock.extra = 1;
         let mut minute = 90;
-        while minute < 0x7e && tick(matches, live, minute, &mut clock, records.as_deref_mut(), data, today, random) {
+        while minute < 0x7e && tick(matches, live, minute, &mut clock, records.as_deref_mut(), data, random) {
             minute += 1;
         }
         if after_extra_time(matches, live) {
             clock.extra = 2;
-            tick(matches, live, 0x78, &mut clock, records.as_deref_mut(), data, today, random);
+            tick(matches, live, 0x78, &mut clock, records.as_deref_mut(), data, random);
         }
     }
     // The day loop's per-match passes: what the ninety minutes leave on
@@ -709,6 +706,7 @@ pub fn play_matches(
                 // (`FUN_006f3b7a`'s last loop, `FUN_006f8f44` with the
                 // fifth parameter nought).
                 exhibition_wear(m, records);
+                match_bytes(m, records);
             } else if live || m.nat_bits == 0 {
                 // The squad's form as the kick-off took it (runtime +0xb7,
                 // `FUN_006f7af1` over every man at +0xb50).
@@ -743,6 +741,7 @@ pub fn play_matches(
                 if let Some(tables) = lessons {
                     post_match_lessons(m, records, tables);
                 }
+                match_bytes(m, records);
             }
         }
     }
@@ -1284,11 +1283,87 @@ pub fn kick_off_strengths(m: &mut Match, records: &Records, data: &crate::data::
 /// back (`FUN_006364cf`), so an injury run out by the match's day heals
 /// with it, the kind kept ([`training_day::store_back`]). Nothing the
 /// kick-off reckons after the loop reads what it clears.
-fn store_back_elevens(m: &Match, records: &mut Records) {
+fn store_back_elevens(m: &Match, records: &mut Records, data: &crate::data::Data) {
     for which in 0..2 {
         let eleven = records.team(m.ids[which * 2], m.ids[which * 2 + 1]).map(|t| t.lineup()).unwrap_or_default();
-        for id in eleven.into_iter().filter(|&id| id != 0) {
+        let kinds = eleven_kinds(m, which, records, data);
+        for (at, id) in eleven.into_iter().enumerate().filter(|&(_, id)| id != 0) {
+            if let Some(p) = records.player_mut(id) {
+                p.set_match_bits(p.match_bits() | STARTED);
+                p.put::<u8>(PLAYED_KIND, kinds.get(at).copied().unwrap_or(0));
+            }
             training_day::store_back(records, id);
+        }
+    }
+}
+
+/// What a man of the kick-off's eleven stands at in his +0x57 bits
+/// (`FUN_006f6fc7`'s loop over the club's +0xa9a), and where the record
+/// keeps his live +0x28 kind (`FUN_006364cf`).
+const STARTED: u8 = 1;
+const PLAYED_KIND: usize = 0x25d;
+/// The record's bytes behind the live ones the kick-off clears: the
+/// form it took (+0xb7) and the match's goals in the European cups and
+/// the cup (+0xc5, +0xc4).
+const KICK_OFF_FORM: usize = 0x272;
+const CUP_GOALS: usize = 0x278;
+const EUROPE_GOALS: usize = 0x279;
+/// The bit the reset lays on a man who never played in the European
+/// cups (his live +0x30, the record's +0x265, nought).
+const NEVER_IN_EUROPE: u8 = 0x80;
+
+/// The kick-off's reset of both squads (`FUN_006f7b67`'s loop over the
+/// club's +0xb50, `FUN_006f7af1`), after their strengths read the
+/// cautions of the men's last match: every man's +0x57 bits nought — or
+/// [`NEVER_IN_EUROPE`] — his minutes, his kind, the match's goals and
+/// assists, its scorer marks, cup and European goals and his grade, and
+/// his form as it stands taken twice, the kick-off's (+0xb7) and, unless
+/// the game is a friendly (+0x24 set), the one his trend is reckoned
+/// against (+0x0a, the record's +0x34d).
+fn kick_off_reset(m: &Match, records: &mut Records, friendly: bool) {
+    for which in 0..2 {
+        let squad = records.team(m.ids[which * 2], m.ids[which * 2 + 1]).map(|t| t.players()).unwrap_or_default();
+        for id in squad {
+            let Some(p) = records.player_mut(id) else { continue };
+            p.set_match_bits(if p.career_europe_appearances() == 0 { NEVER_IN_EUROPE } else { 0 });
+            p.set_minutes(0);
+            p.put::<u8>(PLAYED_KIND, 0);
+            p.set_last_goals(0);
+            p.set_last_assists(0);
+            p.set_scorer_marks(0);
+            p.put::<u8>(CUP_GOALS, 0);
+            p.put::<u8>(EUROPE_GOALS, 0);
+            p.set_grade(0);
+            let form = statistics::form_today(p).clamp(0, i32::from(u8::MAX)) as u8;
+            p.put::<u8>(KICK_OFF_FORM, form);
+            if !friendly {
+                p.set_last_form(form);
+            }
+        }
+    }
+}
+
+/// What the match leaves in each man's record of both squads as the
+/// day's passes end it (`FUN_006f8e73`'s `FUN_006f8dc7` writing the
+/// minutes he stood into +0x58, kept with the +0x57 bits and +0x28 kind
+/// by `FUN_006364cf`): his bits as the walk's ledger has them, the
+/// caution's 8 among them ([`Side::booked`]), the minutes and his kind.
+fn match_bytes(m: &Match, records: &mut Records) {
+    let full = if m.flags & EXTRA != 0 { 120 } else { 90 };
+    for which in 0..2 {
+        let started = kick_off_eleven(m, which, records);
+        let squad = records.team(m.ids[which * 2], m.ids[which * 2 + 1]).map(|t| t.players()).unwrap_or_default();
+        for id in squad {
+            let (mut bits, kind, _) = live_man(m, which, &started, id, records);
+            if m.sides[which].booked.contains(&id) {
+                bits |= CAUTIONED;
+            }
+            let minutes = stood_minutes(&m.sides[which], &started, id, full);
+            if let Some(p) = records.player_mut(id) {
+                p.set_match_bits(bits);
+                p.set_minutes(minutes);
+                p.put::<u8>(PLAYED_KIND, kind);
+            }
         }
     }
 }
@@ -1340,7 +1415,8 @@ fn shot_strength(data: &crate::data::Data, records: &Records, team: &crate::reco
 pub fn kick_off_row(row: &mut [Match], records: &mut Records, data: &crate::data::Data, random: &mut Random) {
     for m in row.iter_mut() {
         kick_off_strengths(m, records, data, random);
-        store_back_elevens(m, records);
+        kick_off_reset(m, records, false);
+        store_back_elevens(m, records, data);
         for which in 0..2 {
             press_window(m, which, records, KICK_OFF_PRESS_FROM, random);
         }
@@ -1998,7 +2074,6 @@ fn tick(
     clock: &mut Clock,
     mut records: Option<&mut Records>,
     data: Option<&crate::data::Data>,
-    today: NaiveDate,
     random: &mut Random,
 ) -> bool {
     if clock.extra == 0 && clock.half2 == 0 && minute < 0x78 {
@@ -2061,7 +2136,7 @@ fn tick(
     } else {
         for m in matches.iter_mut() {
             if (live || m.nat_bits == 0) && m.flags & FINISHED == 0 && m.flags & PENS != 0 {
-                penalties(m, records.as_deref(), today, random);
+                penalties(m, records.as_deref(), random);
             }
         }
         false
@@ -4958,16 +5033,15 @@ const JOKER_TRAIT: u16 = 0x2000;
 /// The walk's penalty minute for a match flagged `PENS` (`FUN_005ddea7`
 /// run right after the minute walk in the original's day loop): the tie
 /// settles on penalties over the sides' men as the save's records keep
-/// them — the kicks read the men's years, so the minute needs the day's
-/// date. Without the records the minute comes to nothing and draws no
+/// them. Without the records the minute comes to nothing and draws no
 /// number, as the pickers' events do.
-fn penalties(m: &mut Match, records: Option<&Records>, today: NaiveDate, random: &mut Random) {
+fn penalties(m: &mut Match, records: Option<&Records>, random: &mut Random) {
     let Some(records) = records else {
         return;
     };
     let att = side_men(m, 0, records);
     let def = side_men(m, 1, records);
-    penalty_shootout(m, (&att, &def), today, random);
+    penalty_shootout(m, (&att, &def), random);
 }
 
 /// The half's end for one match of the row (`FUN_0064987a`'s last loop,
@@ -5322,7 +5396,8 @@ const EXHIBITION_TALKS: usize = 0xb5d168;
 pub fn exhibition_kick_off(m: &mut Match, records: &mut Records, data: &crate::data::Data, random: &mut Random) {
     enter_sides(m, records, data, random);
     kick_off_strengths(m, records, data, random);
-    store_back_elevens(m, records);
+    kick_off_reset(m, records, true);
+    store_back_elevens(m, records, data);
     for which in 0..2 {
         if let Some(team) = records.team_mut(m.ids[which * 2], m.ids[which * 2 + 1]) {
             team.set_day_strength(m.sides[which].day[0]);
@@ -5481,7 +5556,7 @@ fn content_by(p: &mut Player, by: i32) {
 }
 
 /// His mood (+0x353) moved, nought to twenty (`FUN_006ff0d0`).
-fn mood_by(p: &mut Player, by: i32) {
+pub(crate) fn mood_by(p: &mut Player, by: i32) {
     p.set_mood((i32::from(p.mood()) + by).clamp(0, 20) as i8);
 }
 
@@ -5921,7 +5996,8 @@ fn sat_out(p: &mut Player) {
 /// wear, the replica stands national ties off the books through the
 /// tie's `nat_bits`. Outside the gate the scorer takes his mark alone
 /// and, in a European tie (`FUN_00704e51`), his season's and career's
-/// European goals (+0x23e, +0x240); the cup's and the national sides'
+/// European goals (+0x23e, +0x240) and the match's (+0xc5, the record's
+/// +0x279); the cup's and the national sides'
 /// counters (`FUN_00704d10`, `FUN_00704a1c`) wait with their walks.
 /// Nothing here draws a number.
 pub fn post_match_books(m: &Match, records: &mut Records) {
@@ -5936,6 +6012,7 @@ pub fn post_match_books(m: &Match, records: &mut Records) {
                     goals[2] = goals[2].wrapping_add(1);
                     p.set_goals(goals);
                     p.set_career_europe_goals(p.career_europe_goals().wrapping_add(1));
+                    p.put::<u8>(EUROPE_GOALS, p.get::<u8>(EUROPE_GOALS).wrapping_add(1));
                 }
             }
         }
@@ -6098,7 +6175,8 @@ pub fn post_match_lessons(m: &Match, records: &mut Records, tables: &IndividualT
 /// seven men standing on either pitch and the tie is handed over whole:
 /// three goals for the fuller one, one for the other — an equal count
 /// gives them to the first side — and no kick is taken, no number drawn.
-/// Else a coin drawn below two says which side steps up first, both sides
+/// Else a coin drawn below two says which side steps up first (nought
+/// the second, `FUN_005ddea7`'s `local_10`), both sides
 /// list their five takers out of their own men (the first side's list
 /// filled first, `FUN_005de669`), and the kicks alternate: every goal
 /// lands in the record's count and in the shootout's own, and the round
@@ -6115,12 +6193,7 @@ pub fn post_match_lessons(m: &Match, records: &mut Records, tables: &IndividualT
 /// clubs alone. A national side's kicks run instead on its designated
 /// takers (`FUN_005de952`) and a detailed roll (`FUN_0073e017`); both
 /// wait, the replica's ties stand on clubs.
-pub fn penalty_shootout(
-    m: &mut Match,
-    men: (&[&Player], &[&Player]),
-    today: NaiveDate,
-    random: &mut Random,
-) {
+pub fn penalty_shootout(m: &mut Match, men: (&[&Player], &[&Player]), random: &mut Random) {
     let men = [men.0, men.1];
     if men[0].len() < 7 || men[1].len() < 7 {
         // the original counts each club's eleven formation slots; the
@@ -6135,7 +6208,7 @@ pub fn penalty_shootout(
         }
         return;
     }
-    let mut first = usize::from(random.below(2) != 0);
+    let mut first = usize::from(random.below(2) == 0);
     let mut list = [[0u16; SHOOTOUT_SLOTS]; 2];
     for side in 0..2 {
         fill_takers(men[side], &mut list[side], 0, SHOOTOUT_TAKERS, random);
@@ -6145,7 +6218,7 @@ pub fn penalty_shootout(
     let mut winner: Option<usize> = None;
     while winner.is_none() && kicks[0] + kicks[1] < 2 * SHOOTOUT_TAKERS {
         let taker = listed(men[first], list[first][kicks[first]]);
-        if penalty_kick(taker, men[1 - first].first().copied(), 0, today, random) {
+        if penalty_kick(taker, men[1 - first].first().copied(), 0, random) {
             m.goals[first] += 1;
             scored[first] += 1;
         }
@@ -6174,7 +6247,7 @@ pub fn penalty_shootout(
             // second pressed down — over twelve the first side therefore
             // takes the round whichever way the coin fell
             let pressure = if first == 0 { certain } else { -certain };
-            if penalty_kick(taker, men[1 - first].first().copied(), pressure, today, random) {
+            if penalty_kick(taker, men[1 - first].first().copied(), pressure, random) {
                 m.goals[first] += 1;
                 scored[first] += 1;
             }
@@ -6229,18 +6302,18 @@ fn listed<'a>(men: &[&'a Player], id: u16) -> Option<&'a Player> {
 /// before anything rolls — the side it weighs down misses, the side it
 /// lifts scores — and an unlisted taker misses while an empty keeper's
 /// place on the foe's side buries it. Else the roll goes a hundred wide
-/// under a threshold: four times the taker's age past sixty, a man unafraid
-/// of the spot (`BIG_WORD` in his good word) striking from seventy past
-/// four times his, one marked down for it from fifty; every year of the
-/// keeper's age takes two off, and a keeper who holds his line fifteen
-/// more or less by `KEEPER_GIFT` in his bad or good word. Below the
-/// threshold, the ball is in. The original reads the ages off runtime
-/// bytes; the replica weighs them from the men's birthdays.
+/// under a threshold: four times the taker's strength past sixty, a man
+/// unafraid of the spot (`BIG_WORD` in his good word) striking from
+/// seventy past four times his, one marked down for it from fifty; every
+/// point of the keeper's strength takes two off, and a keeper who holds
+/// his line fifteen more or less by `KEEPER_GIFT` in his bad or good word.
+/// Below the threshold, the ball is in. The strengths are the men's
+/// handles' +2 (`FUN_00636459`), which `FUN_00636638` copies from the
+/// record's +0x21c.
 fn penalty_kick(
     taker: Option<&Player>,
     keeper: Option<&Player>,
     pressure: i16,
-    today: NaiveDate,
     random: &mut Random,
 ) -> bool {
     if pressure < 0 {
@@ -6255,16 +6328,16 @@ fn penalty_kick(
     let Some(keeper) = keeper else {
         return true;
     };
-    let years = crate::autolineup::age(taker.birthday(), today);
-    let mut thr = years * 4 + 0x3c;
+    let strength = i32::from(taker.strength()) * 4;
+    let mut thr = strength + 0x3c;
     if taker.positions()[0] != world::GOALKEEPER {
         if taker.good() & BIG_WORD != 0 {
-            thr = years * 4 + 0x46;
+            thr = strength + 0x46;
         } else if taker.bad() & BIG_WORD != 0 {
-            thr = years * 4 + 0x32;
+            thr = strength + 0x32;
         }
     }
-    thr -= crate::autolineup::age(keeper.birthday(), today) * 2;
+    thr -= i32::from(keeper.strength()) * 2;
     if keeper.positions()[0] == world::GOALKEEPER {
         if keeper.good() & KEEPER_GIFT == 0 && keeper.bad() & KEEPER_GIFT != 0 {
             thr += 0xf;
@@ -6326,17 +6399,11 @@ mod tests {
         m
     }
 
-    /// The day the fixtures stand on; the shootout reads the men's years
-    /// against it, and the men the tests give them are years on it.
-    fn test_day() -> NaiveDate {
-        NaiveDate::from_ymd_opt(2000, 6, 15).unwrap()
-    }
-
     #[test]
     fn a_goalless_afternoon_ends_by_the_book() {
         let mut m = fixture();
         let mut r = Random::new(12345);
-        play_matches(std::slice::from_mut(&mut m), false, None, None, None, test_day(), &mut r);
+        play_matches(std::slice::from_mut(&mut m), false, None, None, None, &mut r);
         // the added time now sits behind the minutes' chance draws in the
         // stream, so it is checked in its band, not by pre-drawing it:
         // the plain fixture's byte 5 gives selector one, 88 up
@@ -6372,7 +6439,7 @@ mod tests {
         b.added_draw = 2 << 2; // its band is the wider one, 87 up
         let mut ms = [b, a];
         let mut r = Random::new(99);
-        play_matches(&mut ms, false, None, None, None, test_day(), &mut r);
+        play_matches(&mut ms, false, None, None, None, &mut r);
         assert!((87..=90).contains(&ms[0].ends_at), "{}", ms[0].ends_at);
         assert!((88..=90).contains(&ms[1].ends_at), "{}", ms[1].ends_at);
         assert_eq!(ms[1].half_score, 0x32);
@@ -6386,7 +6453,7 @@ mod tests {
         m.kind = MAY_EXTRA;
         m.goals = [2, 2];
         let mut r = Random::new(5);
-        play_matches(std::slice::from_mut(&mut m), false, None, None, None, test_day(), &mut r);
+        play_matches(std::slice::from_mut(&mut m), false, None, None, None, &mut r);
         assert_eq!(m.flags, MINUTE_UP | EXTRA | PENS);
         // the extra time's fresh added-time draw, behind the chances,
         // adds the plain fixture's selector one to 120
@@ -6399,7 +6466,7 @@ mod tests {
         m.kind = MAY_EXTRA;
         m.goals = [2, 1];
         let mut r = Random::new(5);
-        play_matches(std::slice::from_mut(&mut m), false, None, None, None, test_day(), &mut r);
+        play_matches(std::slice::from_mut(&mut m), false, None, None, None, &mut r);
         assert_eq!(m.flags, MINUTE_UP | OVER);
     }
 
@@ -6427,11 +6494,11 @@ mod tests {
         m.goals = [3, 2];
         let mut clock = Clock::default();
         let mut r = Random::new(1);
-        tick(std::slice::from_mut(&mut m), false, 10, &mut clock, None, None, test_day(), &mut r);
+        tick(std::slice::from_mut(&mut m), false, 10, &mut clock, None, None, &mut r);
         assert_eq!(m.score10, [0, 0]);
         // a half-2 mark is taken whatever the match's own state
         clock = Clock { half2: 1, minute: 90, ..Clock::default() };
-        tick(std::slice::from_mut(&mut m), false, 90, &mut clock, None, None, test_day(), &mut r);
+        tick(std::slice::from_mut(&mut m), false, 90, &mut clock, None, None, &mut r);
         assert_eq!(m.score90, [3, 2]);
     }
 
@@ -7135,7 +7202,7 @@ mod tests {
         let mut plain = fixture();
         let mut ms = [tie, plain];
         let mut r = Random::new(3);
-        play_matches(&mut ms, false, None, None, None, test_day(), &mut r);
+        play_matches(&mut ms, false, None, None, None, &mut r);
         assert_eq!(ms[0].sides[0].fatigue, 0);
         assert!(ms[1].sides[0].fatigue > 0);
     }
@@ -7145,7 +7212,7 @@ mod tests {
         let mut tie = fixture();
         tie.nat_bits = 1;
         let mut r = Random::new(3);
-        play_matches(std::slice::from_mut(&mut tie), true, None, None, None, test_day(), &mut r);
+        play_matches(std::slice::from_mut(&mut tie), true, None, None, None, &mut r);
         assert!(tie.sides[0].fatigue > 0);
     }
 
@@ -7164,37 +7231,12 @@ mod tests {
         p
     }
 
-    /// The same man with his birthday set, so he stands `age` on `today`
-    /// — the shootout's roll reads his years where the original reads a
-    /// runtime byte.
-    fn aged_player(
-        id: u16,
-        strength: u8,
-        position: u8,
-        age: i32,
-        good: u16,
-        bad: u16,
-        today: NaiveDate,
-    ) -> Player {
-        use chrono::Datelike;
-        let mut p = squad_player(id, strength, position, good, bad, 10);
-        p.set_birth_year((today.year() - age) as u16);
-        p.set_birth_month(today.month() as u8);
-        p.set_birth_day(today.day() as u8);
-        p
-    }
-
     /// The eleven as the shootout sees them: the keeper's place first, the
-    /// ten after him, all aged and the field men carrying `bad`.
-    fn aged_eleven(
-        base: u16,
-        keeper_age: i32,
-        field_age: i32,
-        bad: u16,
-        today: NaiveDate,
-    ) -> Vec<Player> {
-        let mut men = vec![aged_player(base, 10, world::GOALKEEPER, keeper_age, 0, 0, today)];
-        men.extend((1..11u16).map(|i| aged_player(base + i, 5, 4, field_age, 0, bad, today)));
+    /// ten after him, the field men carrying `bad`; the kicks weigh their
+    /// strengths.
+    fn rated_eleven(base: u16, keeper: u8, field: u8, bad: u16) -> Vec<Player> {
+        let mut men = vec![squad_player(base, keeper, world::GOALKEEPER, 0, 0, 10)];
+        men.extend((1..11u16).map(|i| squad_player(base + i, field, 4, 0, bad, 10)));
         men
     }
 
@@ -7805,32 +7847,28 @@ mod tests {
 
     #[test]
     fn a_thin_pitch_hands_the_tie_over_whole() {
-        let today = NaiveDate::from_ymd_opt(2000, 6, 15).unwrap();
-        let many = aged_eleven(1, 25, 25, 0, today);
-        let few: Vec<Player> =
-            (30..36).map(|id| aged_player(id, 5, 4, 25, 0, 0, today)).collect();
-        let also: Vec<Player> =
-            (40..46).map(|id| aged_player(id, 5, 4, 25, 0, 0, today)).collect();
+        let many = rated_eleven(1, 10, 5, 0);
+        let few: Vec<Player> = (30..36).map(|id| squad_player(id, 5, 4, 0, 0, 10)).collect();
+        let also: Vec<Player> = (40..46).map(|id| squad_player(id, 5, 4, 0, 0, 10)).collect();
         let many: Vec<&Player> = many.iter().collect();
         let few: Vec<&Player> = few.iter().collect();
         let also: Vec<&Player> = also.iter().collect();
         let mut m = fixture();
         assert_eq!([m.sides[0].men, m.sides[1].men], [11, 11]);
         let mut r = Random::new(11);
-        penalty_shootout(&mut m, (&few, &many), today, &mut r);
+        penalty_shootout(&mut m, (&few, &many), &mut r);
         assert_eq!([m.goals[0], m.goals[1]], [1, 3]);
         // an equal pair of thin pitches gives the three to the first side,
         // and neither walk draws a number
         let mut m = fixture();
-        penalty_shootout(&mut m, (&few, &also), today, &mut r);
+        penalty_shootout(&mut m, (&few, &also), &mut r);
         assert_eq!([m.goals[0], m.goals[1]], [3, 1]);
         assert_eq!(r, Random::new(11), "the away-hand walk draws nothing");
     }
 
     #[test]
     fn the_shootout_draws_its_takers_without_replacement() {
-        let today = NaiveDate::from_ymd_opt(2000, 6, 15).unwrap();
-        let men = aged_eleven(1, 25, 25, 0, today);
+        let men = rated_eleven(1, 10, 5, 0);
         let men: Vec<&Player> = men.iter().collect();
         let mut list = [0u16; SHOOTOUT_SLOTS];
         let mut r = Random::new(5);
@@ -7854,8 +7892,7 @@ mod tests {
         assert_eq!(r, expect);
         // a pitch thinner than the order takes its first standing man for
         // every slot, and rolls nothing
-        let few: Vec<Player> =
-            (30..33).map(|id| aged_player(id, 5, 4, 25, 0, 0, today)).collect();
+        let few: Vec<Player> = (30..33).map(|id| squad_player(id, 5, 4, 0, 0, 10)).collect();
         let few: Vec<&Player> = few.iter().collect();
         let mut list = [0u16; SHOOTOUT_SLOTS];
         fill_takers(&few, &mut list, 0, SHOOTOUT_TAKERS, &mut r);
@@ -7865,62 +7902,66 @@ mod tests {
 
     #[test]
     fn the_shootout_kick_weighs_its_pressure_before_the_dice() {
-        let today = NaiveDate::from_ymd_opt(2000, 6, 15).unwrap();
-        let taker = aged_player(1, 5, 4, 25, 0, 0, today);
-        let keeper = aged_player(2, 8, world::GOALKEEPER, 25, 0, 0, today);
+        let taker = squad_player(1, 5, 4, 0, 0, 10);
+        let keeper = squad_player(2, 8, world::GOALKEEPER, 0, 0, 10);
         let mut r = Random::new(4);
         // the sudden death's weight settles the kick before anything else,
         // and draws nothing
-        assert!(!penalty_kick(Some(&taker), Some(&keeper), -1, today, &mut r));
-        assert!(penalty_kick(Some(&taker), Some(&keeper), 1, today, &mut r));
+        assert!(!penalty_kick(Some(&taker), Some(&keeper), -1, &mut r));
+        assert!(penalty_kick(Some(&taker), Some(&keeper), 1, &mut r));
         // nobody listed misses, and an empty keeper's place buries it
-        assert!(!penalty_kick(None, Some(&keeper), 0, today, &mut r));
-        assert!(penalty_kick(Some(&taker), None, 0, today, &mut r));
+        assert!(!penalty_kick(None, Some(&keeper), 0, &mut r));
+        assert!(penalty_kick(Some(&taker), None, 0, &mut r));
         assert_eq!(r, Random::new(4), "none of these reaches the dice");
-        // the dice themselves, each on its own stream
-        let mut r = Random::new(4);
-        assert!(penalty_kick(Some(&taker), Some(&keeper), 0, today, &mut r));
-        let mut expect = Random::new(4);
-        // at twenty-five the strike stands at a hundred and sixty under a
-        // twenty-five-year-old keeper's fifty: below a hundred, always in
-        expect.below(100);
-        assert_eq!(r, expect);
-        let mut r = Random::new(4);
-        let shaky = aged_player(3, 5, 4, 17, 0, BIG_WORD, today);
-        let old = aged_player(4, 8, world::GOALKEEPER, 64, 0, 0, today);
-        assert!(!penalty_kick(Some(&shaky), Some(&old), 0, today, &mut r));
-        // a seventeen-year-old marked down for the spot before a
-        // sixty-four-year-old keeper falls ten below the reach: out under
-        // any throw
-        let mut expect = Random::new(4);
-        expect.below(100);
-        assert_eq!(r, expect);
-        // the keeper's line: the same young man unafraid of the spot
-        // strikes from a hundred and thirty-eight under the old keeper's
-        // a hundred and twenty-eight — out under nought, but a keeper
-        // who cannot hold his line lets fifteen through
-        let brave = aged_player(5, 5, 4, 17, BIG_WORD, 0, today);
-        let gift = aged_player(6, 8, world::GOALKEEPER, 64, 0, KEEPER_GIFT, today);
-        let narrow = (1u64..).find(|&s| (10..15).contains(&Random::new(s).below(100))).unwrap();
-        assert!(!penalty_kick(Some(&brave), Some(&old), 0, today, &mut Random::new(narrow)));
-        assert!(penalty_kick(Some(&brave), Some(&gift), 0, today, &mut Random::new(narrow)));
-        // and one who holds it shuts fifteen out again
-        let stout = aged_player(7, 8, world::GOALKEEPER, 64, KEEPER_GIFT, 0, today);
-        assert!(!penalty_kick(Some(&brave), Some(&stout), 0, today, &mut Random::new(narrow)));
+        // the dice: one roll of a hundred under the threshold, each kick
+        // here on a stream whose first roll is `roll`
+        let kick = |taker: &Player, keeper: &Player, roll: u32| {
+            let seed = (1u64..).find(|&s| Random::new(s).below(100) == roll).unwrap();
+            let mut r = Random::new(seed);
+            let scored = penalty_kick(Some(taker), Some(keeper), 0, &mut r);
+            let mut expect = Random::new(seed);
+            expect.below(100);
+            assert_eq!(r, expect, "one roll");
+            scored
+        };
+        // four times five past sixty, and a keeper of eight takes two for
+        // each of his points: sixty-four
+        assert!(kick(&taker, &keeper, 63));
+        assert!(!kick(&taker, &keeper, 64));
+        // one marked down for the spot strikes from fifty, one unafraid of
+        // it from seventy
+        let shaky = squad_player(3, 5, 4, 0, BIG_WORD, 10);
+        assert!(kick(&shaky, &keeper, 53));
+        assert!(!kick(&shaky, &keeper, 54));
+        let brave = squad_player(5, 5, 4, BIG_WORD, 0, 10);
+        assert!(kick(&brave, &keeper, 73));
+        assert!(!kick(&brave, &keeper, 74));
+        // a keeper who cannot hold his line lets fifteen more through, one
+        // who holds it shuts fifteen out
+        let gift = squad_player(6, 8, world::GOALKEEPER, 0, KEEPER_GIFT, 10);
+        assert!(kick(&brave, &gift, 88));
+        assert!(!kick(&brave, &gift, 89));
+        let stout = squad_player(7, 8, world::GOALKEEPER, KEEPER_GIFT, 0, 10);
+        assert!(kick(&brave, &stout, 58));
+        assert!(!kick(&brave, &stout, 59));
+        // a keeper at the spot strikes from sixty whatever his words say
+        let keeping = squad_player(8, 8, world::GOALKEEPER, BIG_WORD, 0, 10);
+        assert!(kick(&keeping, &keeper, 75));
+        assert!(!kick(&keeping, &keeper, 76));
     }
 
     #[test]
     fn a_shootout_of_certain_kicks_needs_three_sudden_rounds() {
-        let today = NaiveDate::from_ymd_opt(2000, 6, 15).unwrap();
-        // men of twenty-five before keepers of twenty-five strike from a
-        // hundred and sixty under fifty: every dice kick lands
-        let a = aged_eleven(1, 25, 25, 0, today);
-        let b = aged_eleven(20, 25, 25, 0, today);
+        // men of twenty, past any the game rates, before keepers of twenty
+        // strike from a hundred and forty under forty, the keepers among
+        // them from a hundred: every dice kick lands
+        let a = rated_eleven(1, 20, 20, 0);
+        let b = rated_eleven(20, 20, 20, 0);
         let a: Vec<&Player> = a.iter().collect();
         let b: Vec<&Player> = b.iter().collect();
         let mut m = fixture();
         let mut r = Random::new(7);
-        penalty_shootout(&mut m, (&a, &b), today, &mut r);
+        penalty_shootout(&mut m, (&a, &b), &mut r);
         // five apiece in the round, then the sudden death decides in its
         // third one: at seven and seven the past-twelve weight lifts the
         // first side's kick and weighs the second's down, so the first
@@ -7956,15 +7997,14 @@ mod tests {
 
     #[test]
     fn the_shootout_gives_up_while_the_trailing_side_can_no_longer_reach() {
-        let today = NaiveDate::from_ymd_opt(2000, 6, 15).unwrap();
-        // the first side's men of twenty-five reach a hundred and twenty-six
-        // over the second side's young keeper, and their keeper's own sixty-
-        // four years reach further still; the second side's men of seventeen
-        // marked down for the spot strike from fifty past sixty-eight under
-        // the first side's old keeper's a hundred and twenty-eight — out,
-        // and their own young keeper no better off; every kick is settled
-        let a = aged_eleven(1, 64, 25, 0, today);
-        let b = aged_eleven(20, 17, 17, BIG_WORD, today);
+        // the first side's men of ten reach a hundred over the second
+        // side's keeper of nought, and their keeper of thirty further
+        // still; the second side's men of nought marked down for the spot
+        // strike from fifty under the first side's keeper's sixty — out,
+        // and their own keeper from sixty no better off; every kick is
+        // settled
+        let a = rated_eleven(1, 30, 10, 0);
+        let b = rated_eleven(20, 0, 0, BIG_WORD);
         let a: Vec<&Player> = a.iter().collect();
         let b: Vec<&Player> = b.iter().collect();
         // whichever side steps up first, the walk gives up on the sixth
@@ -7978,7 +8018,7 @@ mod tests {
         for seed in seeds {
             let mut m = fixture();
             let mut r = Random::new(seed);
-            penalty_shootout(&mut m, (&a, &b), today, &mut r);
+            penalty_shootout(&mut m, (&a, &b), &mut r);
             assert_eq!([m.goals[0], m.goals[1]], [3, 0], "seed {seed}");
             let mut expect = Random::new(seed);
             expect.below(2);
@@ -8002,7 +8042,7 @@ mod tests {
         let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
         let records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
         // the first German club's eleven standing on both pitches: real
-        // ages, so the kicks are dice from the first — and the walk
+        // strengths, so the kicks are dice from the first — and the walk
         // reaches a decision, the past-twelve weight ending any run of
         // equal kicks
         let mut m = fixture();
@@ -8010,8 +8050,7 @@ mod tests {
         let att = side_men(&m, 0, &records);
         let def = side_men(&m, 1, &records);
         assert_eq!([att.len(), def.len()], [11, 11]);
-        let today = NaiveDate::from_ymd_opt(2000, 6, 15).unwrap();
-        penalty_shootout(&mut m, (&att, &def), today, &mut Random::new(7));
+        penalty_shootout(&mut m, (&att, &def), &mut Random::new(7));
         assert!(m.goals[0] != m.goals[1], "{:?}", m.goals);
     }
 
@@ -8023,8 +8062,8 @@ mod tests {
         let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
         // the first German club's eleven on both pitches, a level tie
         // after extra time: the walk's penalty minute now calls the
-        // shootout itself, and the saved men's ages make the kicks dice
-        // from the first — the tie comes out decided
+        // shootout itself, and the saved men's strengths make the kicks
+        // dice from the first — the tie comes out decided
         let mut m = fixture();
         m.ids = [0, 0, 0, 0];
         m.goals = [2, 2];
@@ -8038,7 +8077,6 @@ mod tests {
             &mut clock,
             Some(&mut records),
             None,
-            test_day(),
             &mut r,
         );
         assert!(!run, "the penalty minute is the walk's last word");
@@ -8077,7 +8115,7 @@ mod tests {
         }
         assert_eq!(records.team(0, 0).unwrap().lineup(), saved);
         let lineup = records.team(13, foreign).unwrap().lineup();
-        play_matches(std::slice::from_mut(&mut m), false, Some(&mut records), None, None, test_day(), &mut Random::new(5));
+        play_matches(std::slice::from_mut(&mut m), false, Some(&mut records), None, None, &mut Random::new(5));
         assert_eq!(m.sides[1].entries[..11], lineup[..]);
     }
 
@@ -8093,7 +8131,7 @@ mod tests {
         // from the first minute the books find their men
         let mut m = fixture();
         m.ids = [0, 0, 0, 0];
-        play_matches(std::slice::from_mut(&mut m), false, Some(&mut records), None, None, test_day(), &mut Random::new(5));
+        play_matches(std::slice::from_mut(&mut m), false, Some(&mut records), None, None, &mut Random::new(5));
         for which in 0..2 {
             let team = records
                 .team(m.ids[which * 2], m.ids[which * 2 + 1])
@@ -8152,7 +8190,7 @@ mod tests {
         let mut clock = Clock { extra: 2, minute: 0x78, ..Clock::default() };
         let mut r = Random::new(4);
         let run =
-            tick(std::slice::from_mut(&mut m), false, 0x78, &mut clock, None, None, test_day(), &mut r);
+            tick(std::slice::from_mut(&mut m), false, 0x78, &mut clock, None, None, &mut r);
         assert!(!run);
         assert_eq!(m.goals, [2, 2]);
         assert_eq!(r, Random::new(4), "the empty minute draws no coin");
@@ -8260,7 +8298,7 @@ mod tests {
         tie.ids = [0, 0, 0, 0];
         tie.nat_bits = 1;
         let mut r = Random::new(6);
-        play_matches(&mut [m, tie], false, Some(&mut records), None, None, test_day(), &mut r);
+        play_matches(&mut [m, tie], false, Some(&mut records), None, None, &mut r);
         // top wear band through the side's fatigue, ninety minutes on
         // the men: the fourth row scaled twelve tenths, twice over for
         // the eleven that stands on both of this fixture's pitches
@@ -8535,7 +8573,7 @@ mod tests {
         let joker = |id: u16| (read().player(id).unwrap().match_bits() >> 1) & 1;
         let at_home = |id: u16| read().player(id).unwrap().club()[1] as u16 == 0;
         let mut records = read();
-        play_matches(&mut row, false, Some(&mut records), None, None, test_day(), &mut Random::new(6));
+        play_matches(&mut row, false, Some(&mut records), None, None, &mut Random::new(6));
         let seen_club = row[0];
         // how often each name stands in the walked club's goal list,
         // wholly and per kind
@@ -8624,7 +8662,7 @@ mod tests {
         };
         let (before_gk, before_mate) = (pair(&records, gk), pair(&records, mate));
         let mut records = read();
-        play_matches(&mut row, false, Some(&mut records), None, None, test_day(), &mut Random::new(6));
+        play_matches(&mut row, false, Some(&mut records), None, None, &mut Random::new(6));
         let seen_club = row[0];
         // how often each name stands in the walked club's keeper list,
         // saved and conceded apart
@@ -8691,7 +8729,7 @@ mod tests {
             (taken(&records, a), taken(&records, b), taken(&records, c));
         let (before_pens, before_fks) = club_pair(&records);
         let mut records = read();
-        play_matches(&mut row, false, Some(&mut records), None, None, test_day(), &mut Random::new(6));
+        play_matches(&mut row, false, Some(&mut records), None, None, &mut Random::new(6));
         let seen_club = row[0];
         // how often each name meets the walked club's shot list, by the
         // shot's name — and how often its wide chances meet the miss
@@ -8799,7 +8837,7 @@ mod tests {
         };
         let (before_a, before_b) = (counters(&records, a), counters(&records, b));
         let (before_c, before_d) = (counters(&records, c), counters(&records, d));
-        play_matches(&mut row, false, Some(&mut records), None, None, test_day(), &mut Random::new(6));
+        play_matches(&mut row, false, Some(&mut records), None, None, &mut Random::new(6));
         let (seen_club, seen_tie) = (row[0], row[1]);
         // every name standing in the walked club's lists meets the
         // records once — the seeded one and the walk's own picks alike
@@ -9131,6 +9169,44 @@ mod tests {
         assert_eq!((m.sides[0].strengths, m.sides[0].lines), laid);
         let whole = side_parts(&data, &records, records.team(0, 0).unwrap(), m.bonus[0], Some(&m.sides[0].booked));
         assert_ne!(laid.0, whole.0, "the half leaves him out");
+    }
+
+    /// The kick-off clears what the men's last match left on them
+    /// (`FUN_006f7af1`) and takes their form; the match's end books this
+    /// one: a starter's whole ninety, a cautioned man's bit, a man who
+    /// came on in the sixtieth minute his thirty and his kind.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_kick_off_clears_the_last_match_and_the_end_books_this_one() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let squad = records.team(0, 0).unwrap().players();
+        let eleven = records.team(0, 0).unwrap().lineup();
+        let on = *squad.iter().find(|id| !eleven.contains(id)).unwrap();
+        for &id in &squad {
+            let p = records.player_mut(id).unwrap();
+            p.set_match_bits(CAUTIONED | STARTED);
+            p.set_minutes(77);
+            p.set_grade(9);
+        }
+        let mut m = fixture();
+        m.ids = [0, 0, 0, 1];
+        kick_off_reset(&m, &mut records, false);
+        for &id in &squad {
+            let p = records.player(id).unwrap();
+            let clean = if p.career_europe_appearances() == 0 { NEVER_IN_EUROPE } else { 0 };
+            assert_eq!((p.match_bits(), p.minutes(), p.grade()), (clean, 0, 0), "man {id}");
+            assert_eq!(i32::from(p.last_form()), statistics::form_today(p), "man {id}");
+        }
+        m.sides[0].started = eleven;
+        m.sides[0].stood[0] = (on, 3, 60, 7);
+        m.sides[0].booked[0] = eleven[1];
+        match_bytes(&m, &mut records);
+        let p = |id: u16| records.player(id).unwrap();
+        assert_eq!((p(eleven[0]).match_bits() & !NEVER_IN_EUROPE, p(eleven[0]).minutes()), (STARTED, 90));
+        assert_eq!(p(eleven[1]).match_bits() & !NEVER_IN_EUROPE, STARTED | CAUTIONED);
+        assert_eq!((p(on).match_bits() & !NEVER_IN_EUROPE, p(on).minutes(), p(on).get::<u8>(PLAYED_KIND)), (3, 30, 7));
     }
 
     /// The kick-off's parts toll a man the record still shows cautioned
@@ -10042,11 +10118,10 @@ mod tests {
                 eprintln!("day {day}: the tip throws {tip}, then {:#x}", draws[minutes].0);
                 continue;
             }
-            let today = records.globals.date_of(records.globals.day() as i16).unwrap();
             crate::random::record(true);
             // the trace's walk is a watched one (`FUN_006f352e(count, row,
             // 1)`), so the marked match plays its minutes too
-            play_matches(&mut row, true, Some(&mut records), None, Some(&data), today, &mut ours);
+            play_matches(&mut row, true, Some(&mut records), None, Some(&data), &mut ours);
             let mine = crate::random::recorded();
             crate::random::record(false);
             let part = mine.iter().zip(&draws[minutes..]).position(|(a, d)| (a.range, a.result) != (d.1, d.2));
@@ -10168,11 +10243,10 @@ mod tests {
             }
             let six = first + draws[first..].iter().take_while(|d| fifth(d)).count();
             let theirs = sixth_loop(&draws, six);
-            let today = records.globals.date_of(records.globals.day() as i16).unwrap();
             crate::random::record(true);
             let listed = crate::matches::list_day(&records, &data.calendar, usize::from(day), &mut ours);
             let (row, spans, _) =
-                crate::matches::walk_day(&mut records, &data, usize::from(day), today, &listed, &mut ours);
+                crate::matches::walk_day(&mut records, &data, usize::from(day), &listed, &mut ours);
             let mine = crate::random::recorded();
             crate::random::record(false);
             if theirs.len() != row.len() {
