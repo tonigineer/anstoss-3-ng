@@ -458,7 +458,8 @@ pub enum Args {
     CampGroup { places: [u8; 3], count: u8 },
     /// The text of a question or notice, by its id.
     Text(u16),
-    /// A job offer, by its tab.
+    /// An offer by its place: a job offer by its tab, a fan article
+    /// agency's of the season start by its row.
     Offer(usize),
     /// A player of the current club, by his place in its squad.
     Player(usize),

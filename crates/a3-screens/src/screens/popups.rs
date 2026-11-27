@@ -29,8 +29,9 @@ const NOTICE_CAPTION: u16 = 2502;
 /// The ball of the question, playing its frames forth and back.
 const QUESTION_BALL: u16 = 4740;
 const QUESTION_BALL_FRAMES: std::ops::RangeInclusive<u16> = 1745..=1753;
-/// The ball of the other small popups, looping.
-const BALLS: [u16; 3] = [1336, 2116, 4732];
+/// The ball of the other small popups, looping (2128 the agency's
+/// signing, 108).
+const BALLS: [u16; 4] = [1336, 2116, 4732, 2128];
 const BALL_FRAMES: std::ops::RangeInclusive<u16> = 1762..=1773;
 /// The balls of the alert's styles 3 and 4 (`0x89fd10`, `0x89fd20`).
 const STYLE_FRAMES: [&[u16]; 2] = [&[1611, 1612, 1613], &[1614, 1615, 1616, 1617]];

@@ -14431,7 +14431,8 @@ mod tests {
         let planned = long(&runner, 0x204);
         let at = crate::screens::poaching::step_of(&steps, planned / 1000);
         assert_eq!(value(&runner, 115, 2203), at);
-        assert_eq!((text(&runner, 115, 2205), text(&runner, 115, 2207)), ("Ag 1".to_owned(), "---".to_owned()));
+        let first = runner.host.state().records.as_ref().unwrap().agency_offers[0];
+        assert_eq!(text(&runner, 115, 2205), game.text(1626 + u16::from(first.agency)), "the season start's offer");
         run(&mut runner, "now spin 2203 up");
         let income = crate::screens::poaching::amount_at(&steps, at + 1) * 1000;
         assert_eq!(long(&runner, 0x204), income);
@@ -14453,5 +14454,100 @@ mod tests {
         assert_eq!(long(&runner, 0x504), more, "the search writes at once");
         assert_eq!(text(&runner, 124, 2341), money(&game, (i32::from(members + 1) * more).into()));
         run(&mut runner, "now spin 5671 up\nuntil dialog 115\nnow press 2214\nuntil dialog 417");
+    }
+
+    /// The season start draws two fan article agencies' offers, which
+    /// the plan's merchandise (115) shows; an offer's Details open its
+    /// talks (112), whose rounds raise the sum by a tenth until the agency
+    /// gives up (3126), the offer then shut; the other's Annehmen signs it
+    /// (108), the contract running in 115 from then on.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_plans_merchandise_talks_with_the_agencies() {
+        use a3_core::finances::CLUB_TO_TEAM;
+        use crate::screens::playerinfo::money;
+        use crate::screens::season_start::{PREPARATION, TALKS};
+        let game = game();
+        let turn = format!(
+            "on 152 press 2594\non 417 ok\non 301 ok\non 22 ok\non 89 press 1875\non 287 ok\non 321 ok\non 25 ok\n\
+             on 341 ok\non 364 ok\non 120 ok\non 51 ok\non 392 ok\non 435 ok\non 96 ok\non 161 ok\nuntil dialog {TALKS}"
+        );
+        let Some(row) = game.save_games().iter().position(|s| s.name == "SeasonEnd364") else {
+            eprintln!("no SeasonEnd364 among the saves; the oracle's copy has it");
+            return;
+        };
+        let load = LOAD.replace("row 5144 0", &format!("row 5144 {row}")).replace("until dialog 147", &turn);
+        let (mut runner, result) = Runner::play(&game, &Script::parse(&load).unwrap());
+        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        };
+        let offers = |runner: &Runner| runner.host.state().records.as_ref().unwrap().agency_offers;
+        let club = |runner: &Runner, at: usize, wide: bool| {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let manager = records.humans().next().unwrap();
+            let team = records.team(manager.country(), manager.team()).unwrap();
+            if wide { team.get::<i32>(at + CLUB_TO_TEAM) } else { i32::from(team.get::<u8>(at + CLUB_TO_TEAM)) }
+        };
+        let text = |runner: &Runner, dialog: u16, id: u16| {
+            runner.host.view().text(control(&game.dialogs[&dialog], id).unwrap()).to_owned()
+        };
+        let term = |years: u8, sum: i32| {
+            let sum = money(&game, sum.into());
+            if years < 2 { game.text(1009).replace("%1", &sum) }
+            else { game.text(1008).replace("%1", &years.to_string()).replace("%2", &sum) }
+        };
+        let name = |agency: u8| game.text(1626 + u16::from(agency)).to_owned();
+        run(&mut runner, &format!("now ok\nuntil dialog {PREPARATION}\nnow press 5052\nuntil dialog 417"));
+        let drawn = offers(&runner);
+        assert_ne!(drawn[0].agency, drawn[1].agency);
+        for offer in drawn {
+            assert!((1..=10).contains(&offer.agency) && (1..=2).contains(&offer.years) && offer.sum > 0, "{offer:?}");
+            assert_eq!(offer.rounds, 0);
+        }
+        assert_eq!(club(&runner, 0x5a9, false), 0, "no agency yet");
+        run(&mut runner, "now press 5770\nuntil dialog 124\nnow spin 5671 up\nuntil dialog 115");
+        for (k, offer) in drawn.iter().enumerate() {
+            assert_eq!(text(&runner, 115, [2205, 2206][k]), name(offer.agency));
+            let shown = a3_core::agencies::shown_sum(offer);
+            assert_eq!(text(&runner, 115, [2207, 2208][k]), term(offer.years, shown));
+        }
+        // The first offer's talks, round after round until it ends.
+        run(&mut runner, "now press 6020\nuntil dialog 112");
+        assert_eq!(text(&runner, 112, 2180), name(drawn[0].agency));
+        assert_eq!(text(&runner, 112, 2182), term(drawn[0].years, a3_core::agencies::shown_sum(&drawn[0])));
+        assert_eq!(text(&runner, 112, 2181), "");
+        let mut sum = drawn[0].sum;
+        for round in 1.. {
+            run(&mut runner, "now press 2177");
+            let now = offers(&runner)[0];
+            assert_eq!(now.rounds, round);
+            if now.years == 0 {
+                assert_eq!(runner.host.view().id, 380, "the agency gives up");
+                break;
+            }
+            sum = (sum + (sum / 10).max(1000)) / 10 * 10;
+            assert_eq!(now.sum, sum, "round {round}");
+            assert_eq!(text(&runner, 112, 2182), term(now.years, a3_core::agencies::shown_sum(&now)));
+        }
+        run(&mut runner, "now press 4731\nuntil dialog 115");
+        assert_eq!(text(&runner, 115, 2207), "---");
+        // The second's taken.
+        let second = offers(&runner)[1];
+        run(&mut runner, "now press 6021\nuntil dialog 112\nnow press 2178\nuntil dialog 108");
+        let signed = game.dialogs[&108].controls[control(&game.dialogs[&108], 2126).unwrap()].text.replacen("%s", &name(second.agency), 1);
+        assert_eq!(text(&runner, 108, 2126), signed);
+        run(&mut runner, "now press 2127\nuntil dialog 115");
+        let shown = a3_core::agencies::shown_sum(&second);
+        assert_eq!(club(&runner, 0x5a8, false), i32::from(second.agency));
+        assert_eq!(club(&runner, 0x5a9, false), i32::from(second.years));
+        assert_eq!((club(&runner, 0x5ac, true), club(&runner, 0x30c, true)), (shown, shown));
+        assert_eq!(club(&runner, 0x204, true), 0, "the plan's own merchandise gone");
+        assert_eq!(text(&runner, 115, 2213), game.text(4621));
+        assert_eq!(text(&runner, 115, 2205), name(second.agency));
+        assert_eq!(text(&runner, 115, 2207), term(second.years, shown));
+        assert_eq!(text(&runner, 115, 6019), money(&game, shown.into()));
+        run(&mut runner, "now press 2214\nuntil dialog 417");
     }
 }

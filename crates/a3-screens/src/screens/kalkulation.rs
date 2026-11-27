@@ -73,8 +73,9 @@ const CLUB_TO_TEAM: usize = 0x278;
 /// Their captions: the ticket office's, the sponsors', the agency's and
 /// the contract's the file's.
 pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
-    let more = [STAFF, PLAYERS, AMATEUR_PLAYERS, RUNNING, OTHER_COSTS, MERCHANDISE, PLAN_TICKETS, SPONSOR_SEARCH];
-    let titled = [TICKETS, SPONSORS, AGENCY_ENGAGED, SPONSOR_CONTRACT];
+    let more =
+        [STAFF, PLAYERS, AMATEUR_PLAYERS, RUNNING, OTHER_COSTS, MERCHANDISE, PLAN_TICKETS, SPONSOR_SEARCH, AGENCY_TALKS];
+    let titled = [TICKETS, SPONSORS, AGENCY_ENGAGED, SPONSOR_CONTRACT, AGENCY_SIGNED];
     for id in FIGURE_DIALOGS.into_iter().chain(more).chain(titled) {
         if let Some(dialog) = dialogs.get_mut(&id) {
             let text = if titled.contains(&id) { dialog.title.clone() } else { String::new() };
@@ -2433,21 +2434,28 @@ impl Screen for SponsorContract {
 }
 
 /// The merchandise (dialog 115, §5.1): the planned and the actual income,
-/// the agencies' offers (none from the finances) and one's own range. For
-/// the plan the slider sets the plan's merchandise income at once; the
-/// agencies' offers, made at the season's start and not kept in a save
-/// (0x1be0e18), the replica makes none of yet.
+/// the agencies' offers the season start made (for the plan only) and
+/// one's own range. For the plan the slider sets the plan's merchandise
+/// income at once, and an offer's Details open its talks (112).
 #[derive(Default)]
-pub struct Merchandise;
+pub struct Merchandise {
+    planning: bool,
+}
 
 const MERCHANDISE: u16 = 115;
-const AGENCY_FIGURES: [u16; 4] = [2205, 2207, 2206, 2208];
+const AGENCY_HEADING: u16 = 2213;
+const AGENCY_NAMES_AT: [u16; 2] = [2205, 2206];
+const AGENCY_TERMS: [u16; 2] = [2207, 2208];
 const AGENCY_DETAILS: [u16; 2] = [6020, 6021];
 const PLANNED_FIGURE: u16 = 2216;
 const ACTUAL_FIGURE: u16 = 6019;
 const MERCHANDISE_SLIDER: u16 = 2203;
 const RANGE_DETAILS: u16 = 2204;
 const MERCHANDISE_OK: u16 = 2214;
+const CONTRACT_RUNS: u16 = 4621;
+/// An offer's term: "%1 Jahre, je %2", "1 Jahr, %1".
+const TERM_YEARS: u16 = 1008;
+const TERM_YEAR: u16 = 1009;
 /// The merchandise in the plan and as booked; an agency's: which one
 /// (from 1), its years, its sum.
 const MERCHANDISE_INCOME: usize = 0xe4;
@@ -2461,47 +2469,111 @@ const MERCHANDISE_STEPS: [(i32, i32); 7] =
 const MERCHANDISE_MOST: i32 = 50_000;
 const THOUSAND: u32 = 1000;
 
+/// An agency's term and sum a year (`0x4e2886`, `FUN_004e713c`).
+fn term_text(cx: &Cx, years: u8, sum: i32) -> String {
+    let sum = money(cx.game, sum.into());
+    if years < 2 {
+        cx.game.text(TERM_YEAR).replace("%1", &sum)
+    } else {
+        cx.game.text(TERM_YEARS).replace("%1", &years.to_string()).replace("%2", &sum)
+    }
+}
+
+fn agency_name(cx: &Cx, agency: u8) -> Option<String> {
+    agency.checked_sub(1).map(|k| cx.game.text(AGENCY_NAMES + u16::from(k)).to_owned())
+}
+
+impl Merchandise {
+    /// The agencies (`FUN_004e713c`): from the finances none; for the
+    /// plan the season start's two offers, an agency's name when drawn,
+    /// its term and sum (shown rounded) while it stands, else "---" and
+    /// its Details shut; with an agency signed in here its contract
+    /// alone, the range's Details and the slider gone. Then the actual
+    /// income (`FUN_004e79c9`): the agency's sum, else the booked.
+    fn fill(&self, cx: &Cx, view: &mut View) {
+        let (game, dialog) = (cx.game, cx.dialog);
+        let Some(team) = own_team(cx) else { return };
+        let years = team.get::<u8>(AGENCY_YEARS + CLUB_TO_TEAM);
+        if years != 0 {
+            set(view, dialog, AGENCY_HEADING, game.text(CONTRACT_RUNS).to_owned());
+            if let Some(name) = agency_name(cx, team.get::<u8>(AGENCY + CLUB_TO_TEAM)) {
+                set(view, dialog, AGENCY_NAMES_AT[0], name);
+            }
+            let sum = team.get::<i32>(AGENCY_SUM + CLUB_TO_TEAM);
+            set(view, dialog, AGENCY_TERMS[0], term_text(cx, years, sum));
+            set(view, dialog, AGENCY_NAMES_AT[1], LOWER.to_owned());
+            set(view, dialog, AGENCY_TERMS[1], LOWER.to_owned());
+            for id in AGENCY_DETAILS.into_iter().chain([RANGE_DETAILS]) {
+                lower_button(view, dialog, id);
+            }
+            if let Some(c) = control(dialog, MERCHANDISE_SLIDER) {
+                view.controls[c].hidden = true;
+            }
+        } else if !self.planning {
+            for id in AGENCY_NAMES_AT.into_iter().chain(AGENCY_TERMS) {
+                set(view, dialog, id, LOWER.to_owned());
+            }
+            for id in AGENCY_DETAILS {
+                lower_button(view, dialog, id);
+            }
+        } else {
+            let offers = cx.state.records.as_ref().map(|r| r.agency_offers).unwrap_or_default();
+            for (k, offer) in offers.iter().enumerate() {
+                if let Some(name) = agency_name(cx, offer.agency) {
+                    set(view, dialog, AGENCY_NAMES_AT[k], name);
+                }
+                if offer.years != 0 {
+                    let sum = a3_core::agencies::shown_sum(offer);
+                    set(view, dialog, AGENCY_TERMS[k], term_text(cx, offer.years, sum));
+                } else {
+                    set(view, dialog, AGENCY_TERMS[k], LOWER.to_owned());
+                    lower_button(view, dialog, AGENCY_DETAILS[k]);
+                }
+            }
+        }
+        let actual = if years != 0 {
+            team.get::<i32>(AGENCY_SUM + CLUB_TO_TEAM)
+        } else {
+            Accounts::booked(team).i32_(MERCHANDISE_INCOME)
+        };
+        set(view, dialog, ACTUAL_FIGURE, money(game, actual.into()));
+    }
+}
+
 impl Screen for Merchandise {
     fn ids(&self) -> &[u16] {
         &[MERCHANDISE]
     }
 
-    /// `0x4e6d3c`, no agency engaged.
+    /// `0x4e6d3c`.
     fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
         let (game, dialog) = (cx.game, cx.dialog);
         open_calculation(cx, view, &[MERCHANDISE_SLIDER]);
         let Some(team) = own_team(cx) else { return };
-        let (plan, booked) = (Accounts::plan(team), Accounts::booked(team));
-        let planned = plan.i32_(MERCHANDISE_INCOME);
+        let planned = Accounts::plan(team).i32_(MERCHANDISE_INCOME);
         set(view, dialog, PLANNED_FIGURE, money(game, planned.into()));
         // For the plan the slider at the planned income's step (an
-        // unsigned division); the agencies without an offer keep their
-        // names' file text (`FUN_004e713c`).
-        let planning = args == Args::Plan;
-        if planning {
+        // unsigned division).
+        self.planning = args == Args::Plan;
+        if self.planning {
             let most = super::poaching::step_of(&MERCHANDISE_STEPS, MERCHANDISE_MOST);
             let at = super::poaching::step_of(&MERCHANDISE_STEPS, (planned as u32 / THOUSAND) as i32);
             plan_control(view, dialog, MERCHANDISE_SLIDER, (0, most), at);
         }
-        for (k, id) in AGENCY_FIGURES.into_iter().enumerate() {
-            if !planning || k % 2 == 1 {
-                set(view, dialog, id, LOWER.to_owned());
-            }
-        }
-        for id in AGENCY_DETAILS {
-            lower_button(view, dialog, id);
-        }
-        let engaged = team.get::<u8>(AGENCY_YEARS + CLUB_TO_TEAM) != 0;
-        let actual = if engaged {
-            team.get::<i32>(AGENCY_SUM + CLUB_TO_TEAM)
-        } else {
-            booked.i32_(MERCHANDISE_INCOME)
-        };
-        set(view, dialog, ACTUAL_FIGURE, money(game, actual.into()));
-        if engaged {
-            lower_button(view, dialog, RANGE_DETAILS);
-        }
+        self.fill(cx, view);
         mark_inert(view, dialog, |_| true);
+    }
+
+    /// An offer's talks over (`0x4e7821`, `0x4e78c9`): signed, the plan's
+    /// merchandise income nought; either way the agencies anew.
+    fn answer(&mut self, cx: &mut Cx, view: &mut View, reply: Reply) -> Outcome {
+        if reply == Reply::Ok
+            && let Some(team) = own_team_mut(cx)
+        {
+            team.put::<i32>(plan_at(MERCHANDISE_INCOME), 0);
+        }
+        self.fill(cx, view);
+        Outcome::Stay
     }
 
     fn input(&mut self, cx: &mut Cx, view: &mut View, target: Target, _: bool) -> Outcome {
@@ -2522,6 +2594,13 @@ impl Screen for Merchandise {
         if let Target::Button(c) = target {
             match cx.dialog.controls[c].id {
                 Some(MERCHANDISE_OK) => return Outcome::Close(Reply::Ok),
+                // An offer's Details, for the plan while it stands.
+                Some(id) if self.planning && !agency_engaged(cx) && AGENCY_DETAILS.contains(&id) => {
+                    let k = usize::from(id == AGENCY_DETAILS[1]);
+                    if cx.state.records.as_ref().is_some_and(|r| r.agency_offers[k].years != 0) {
+                        return Outcome::Popup(a3_core::cycle::Request::with(AGENCY_TALKS, Args::Offer(k)));
+                    }
+                }
                 // The own range (`0x4e6f98`), while no agency has it.
                 Some(RANGE_DETAILS) if !agency_engaged(cx) => {
                     return Outcome::Popup(a3_core::cycle::Request::new(
@@ -2580,4 +2659,145 @@ impl Screen for AgencyEngaged {
 /// opened and is stepped past when paged to.
 fn agency_engaged(cx: &Cx) -> bool {
     own_team(cx).is_some_and(|t| t.get::<i8>(AGENCY_YEARS + CLUB_TO_TEAM) > 0)
+}
+
+/// The talks with an agency about its offer (dialog 112,
+/// `CKalkFanagenturVerhandeln`, ctor `0x4e25ea(club, offer, 0)`): its name,
+/// term and sum; Verhandeln a round of talks, Annehmen the contract, the
+/// button below them leaves.
+#[derive(Default)]
+pub struct AgencyTalks {
+    offer: usize,
+    /// The reply the talks close with once the popup over them is shut.
+    ending: Option<Reply>,
+}
+
+pub(crate) const AGENCY_TALKS: u16 = 112;
+const TALKS_CAPTION: u16 = 4620;
+const TALKS_AGENCY: u16 = 2180;
+const TALKS_TERM: u16 = 2182;
+const TALKS_BLANKS: [u16; 2] = [2181, 2183];
+const TALKS_NEGOTIATE: u16 = 2177;
+const TALKS_ACCEPT: u16 = 2178;
+const TALKS_LEAVE: u16 = 2179;
+const NO_MORE_TALKS: u16 = 3126;
+
+impl AgencyTalks {
+    /// `0x4e2886`: the name and the term, the sum rounded.
+    fn fill(&self, cx: &Cx, view: &mut View) {
+        let Some(offer) = cx.state.records.as_ref().map(|r| r.agency_offers[self.offer]) else { return };
+        if let Some(name) = agency_name(cx, offer.agency) {
+            set(view, cx.dialog, TALKS_AGENCY, name);
+        }
+        let term = term_text(cx, offer.years, a3_core::agencies::shown_sum(&offer));
+        set(view, cx.dialog, TALKS_TERM, term);
+    }
+}
+
+impl Screen for AgencyTalks {
+    fn ids(&self) -> &[u16] {
+        &[AGENCY_TALKS]
+    }
+
+    /// `0x4e2770`: the caption its own text, the boards' two lines blank.
+    fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
+        self.offer = match args {
+            Args::Offer(k) => k.min(1),
+            _ => 0,
+        };
+        self.ending = None;
+        let dialog = cx.dialog;
+        set(view, dialog, CAPTION_ID, cx.game.text(TALKS_CAPTION).to_owned());
+        for id in TALKS_BLANKS {
+            set(view, dialog, id, String::new());
+        }
+        self.fill(cx, view);
+        mark_inert(view, dialog, |t| {
+            matches!(t, Target::Button(c) if matches!(dialog.controls[c].id,
+                Some(TALKS_NEGOTIATE | TALKS_ACCEPT | TALKS_LEAVE)))
+        });
+    }
+
+    fn input(&mut self, cx: &mut Cx, view: &mut View, target: Target, _: bool) -> Outcome {
+        let Target::Button(c) = target else { return Outcome::Stay };
+        match cx.dialog.controls[c].id {
+            Some(TALKS_LEAVE) => Outcome::Close(Reply::Cancel),
+            // `0x4e2854` → `0x4e29e8`: signed and told so (108), then
+            // closed as taken.
+            Some(TALKS_ACCEPT) => {
+                let Some(offer) = cx.state.records.as_ref().map(|r| r.agency_offers[self.offer]) else {
+                    return Outcome::Close(Reply::Ok);
+                };
+                if offer.years == 0 {
+                    return Outcome::Close(Reply::Ok);
+                }
+                if let Some(team) = own_team_mut(cx) {
+                    a3_core::agencies::sign(team, &offer);
+                }
+                self.ending = Some(Reply::Ok);
+                Outcome::Popup(a3_core::cycle::Request::with(AGENCY_SIGNED, Args::Offer(self.offer)))
+            }
+            // `0x4e2871` → `0x4e2afc(2)`: a round; an agency gone says
+            // so and the talks close.
+            Some(TALKS_NEGOTIATE) => {
+                let state = &mut *cx.state;
+                let (Some(records), Some(season)) = (state.records.as_mut(), state.season.as_mut()) else {
+                    return Outcome::Stay;
+                };
+                let offer = &mut records.agency_offers[self.offer];
+                let standing = offer.years != 0;
+                if !a3_core::agencies::negotiate(offer, &mut season.random) && standing {
+                    self.ending = Some(Reply::Cancel);
+                    self.fill(cx, view);
+                    return Outcome::Popup(a3_core::cycle::Request::with(
+                        a3_core::cycle::dialogs::NOTICE,
+                        Args::Text(NO_MORE_TALKS),
+                    ));
+                }
+                self.fill(cx, view);
+                Outcome::Stay
+            }
+            _ => Outcome::Stay,
+        }
+    }
+
+    fn answer(&mut self, _: &mut Cx, _: &mut View, _: Reply) -> Outcome {
+        self.ending.take().map_or(Outcome::Stay, Outcome::Close)
+    }
+}
+
+/// The agency's contract signed (dialog 108, `CKalkAgenturPerfekt`,
+/// OnInitDialog `0x4de9bf` with +0xbd0 nought): its own text with the
+/// agency's name, the ball turning; OK leaves.
+#[derive(Default)]
+pub struct AgencySigned;
+
+pub(crate) const AGENCY_SIGNED: u16 = 108;
+const SIGNED_TEXT: u16 = 2126;
+
+impl Screen for AgencySigned {
+    fn ids(&self) -> &[u16] {
+        &[AGENCY_SIGNED]
+    }
+
+    fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
+        let dialog = cx.dialog;
+        let k = match args {
+            Args::Offer(k) => k.min(1),
+            _ => 0,
+        };
+        let agency = cx.state.records.as_ref().map_or(0, |r| r.agency_offers[k].agency);
+        if let (Some(c), Some(name)) = (control(dialog, SIGNED_TEXT), agency_name(cx, agency)) {
+            let text = super::finances::printf(&dialog.controls[c].text, &[&name]);
+            view.set_text(c, text);
+        }
+        super::popups::ball(view, cx);
+    }
+
+    fn input(&mut self, cx: &mut Cx, _: &mut View, target: Target, _: bool) -> Outcome {
+        match target {
+            Target::Button(c) if cx.dialog.controls[c].id.is_some() => Outcome::Close(Reply::Ok),
+            _ => Outcome::Stay,
+        }
+    }
 }

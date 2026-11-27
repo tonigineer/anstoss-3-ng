@@ -1874,6 +1874,10 @@ pub struct Records {
     /// it reads them (`FUN_0040a31f`) — but for the new season's hiring,
     /// which takes them as the season's end left them.
     pub manager_lists: HashMap<u8, Vec<i16>>,
+    /// The two fan article agencies' offers the last human season start
+    /// made ([`crate::agencies`], `DAT_01be0e18`, `DAT_01be0e20`).
+    /// Runtime only: no save keeps them, so after a load they are nought.
+    pub agency_offers: [crate::agencies::Offer; 2],
     pub luck: Luck,
     /// The pool of names the players' names point into.
     pub names: Vec<String>,
@@ -1953,6 +1957,7 @@ impl Records {
             individual,
             notes,
             abilities_week: (0..MANAGERS).map(|_| Vec::new()).collect(),
+            agency_offers: Default::default(),
             manager_lists: HashMap::new(),
             luck,
             names,

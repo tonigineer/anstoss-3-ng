@@ -646,7 +646,8 @@ pub fn clear_bookings(records: &mut Records, random: &mut Random) {
 /// Not built: the clearing's +0x164 to +0x16c, +0x19c and +0x1a0 of
 /// their own (the last season's take their place a season after the
 /// first), the licence's conditions (`FUN_0069476e`, drawn for German
-/// clubs) and the season start's offers for the talks (`FUN_00715be2`).
+/// clubs) and of the season start's offers (`FUN_00715be2`) all but the
+/// fan agencies' ([`crate::agencies::draw`]).
 pub fn start_human_season(records: &mut Records, i: usize, random: &mut Random) {
     let Some(m) = manager_of(records, i) else { return };
     let second = records.globals.seasons() > 1;
@@ -751,6 +752,7 @@ pub fn start_human_season(records: &mut Records, i: usize, random: &mut Random) 
     if conditions & crate::licence::TRANSFER_SURPLUS != 0 {
         put::<i32>(team, 0x150, 0);
     }
+    records.agency_offers = crate::agencies::draw(&records.teams[i], system, second, random);
     let cover = insurance(records, &records.teams[i]);
     let fixed = records.extras[m].get::<i32>(crate::finances::LAST_SEASON_BLOCK + FIXED_INSURANCE - CASH);
     let team = &mut records.teams[i];
@@ -1389,7 +1391,7 @@ fn plan_rest_drawn(team: &mut Team, random: &mut Random) {
 const STADIUM_CAPACITY: usize = 0x3c;
 const SPONSOR_STYLES: [(usize, usize, i32); 3] = [(1, 6, 3), (0, 6, 6), (0, 1, 3)];
 
-fn round_by_size(v: i32) -> i32 {
+pub(crate) fn round_by_size(v: i32) -> i32 {
     let unit = if v < 10_000 {
         100
     } else if v < 100_000 {
@@ -1608,7 +1610,7 @@ pub fn home_average(team: &Team) -> i32 {
 /// first season the league's figure (`DAT_008a7b04`: 30 000, 10 000,
 /// 1 500 from the third level) and 500 for each step of the credit
 /// class (+0xec) below seven; after it the home gates' average.
-const FIRST_CROWDS: [i32; 3] = [30_000, 10_000, 1_500];
+pub(crate) const FIRST_CROWDS: [i32; 3] = [30_000, 10_000, 1_500];
 const FIRST_CROWD_STEP: i32 = 500;
 
 fn expected_crowd(team: &Team, second: bool) -> i32 {
@@ -1621,7 +1623,7 @@ fn expected_crowd(team: &Team, second: bool) -> i32 {
 
 fn sign_television(team: &mut Team, system: usize, second: bool, random: &mut Random) {
     put::<u8>(team, 0x5b0, random.below(10) as u8 + 1);
-    let (years, money) = offer(team, system, second, random);
+    let (years, money) = offer(team, system, expected_crowd(team, second), random);
     put::<u8>(team, 0x5b1, years);
     put::<i32>(team, 0x5b4, money);
     put::<i32>(team, 0x1f4, money);
@@ -1662,7 +1664,7 @@ fn draw_european_tv(team: &mut Team, random: &mut Random) {
 /// (`FUN_0061f593`).
 fn sign_shirt(team: &mut Team, system: usize, second: bool, random: &mut Random) {
     if club::<u8>(team, 0x5a9) == 0 {
-        let (years, money) = offer(team, system, second, random);
+        let (years, money) = offer(team, system, expected_crowd(team, second), random);
         put::<u8>(team, 0x5a9, years);
         put::<i32>(team, 0x5ac, money);
         put::<u8>(team, 0x5a8, random.below(10) as u8 + 1);
@@ -1672,8 +1674,9 @@ fn sign_shirt(team: &mut Team, system: usize, second: bool, random: &mut Random)
     put::<i32>(team, 0x30c, money);
 }
 
-/// A contract's offer (`FUN_007174c2`): its years and its money.
-fn offer(team: &Team, system: usize, second: bool, random: &mut Random) -> (u8, i32) {
+/// A contract's offer (`FUN_007174c2`): its years and its money, for
+/// the crowd it is reckoned by.
+pub(crate) fn offer(team: &Team, system: usize, crowd: i32, random: &mut Random) -> (u8, i32) {
     let years = random.below(2) as u8 + 1;
     let class = i32::from(team.get::<u8>(PRICE_CLASS_AT));
     let span = 7 - class;
@@ -1693,7 +1696,7 @@ fn offer(team: &Team, system: usize, second: bool, random: &mut Random) -> (u8, 
             } else {
                 0
             };
-            if expected_crowd(team, second) > TV_AVERAGE_HIGH {
+            if crowd > TV_AVERAGE_HIGH {
                 m += 200_000;
             }
             let row = BOARD_ROWS.get(system * 3).copied().unwrap_or(0);

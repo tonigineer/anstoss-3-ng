@@ -4,6 +4,7 @@
 //! that asks for the screens (see [`cycle`]).
 
 pub mod accept;
+pub mod agencies;
 pub mod autolineup;
 pub mod betting;
 pub mod bids;
