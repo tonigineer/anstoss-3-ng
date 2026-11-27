@@ -101,9 +101,10 @@ const FREE_KICKS: u16 = 0x20;
 /// the screen that hands out abilities, as `BIG_WORD`'s does.
 const KEEPER_GIFT: u16 = 1;
 /// The own-goal danger by position kind (`DAT_008acc6c`, the .data table
-/// read from the exe): the keeper stands at nought, the full backs and
-/// half-backs most at risk, the forward least (`FUN_0077e3e8`).
-const OWN_GOAL_W: [i32; 11] = [0, 0, 2, 5, 5, 4, 4, 2, 2, 3, 1];
+/// read from the exe, a short every four bytes): the unclassified at
+/// nought, the keeper at two, the backs most at risk, the forwards least
+/// (`FUN_0077e3e8`).
+const OWN_GOAL_W: [i32; 11] = [0, 2, 5, 5, 4, 4, 2, 2, 3, 1, 1];
 /// The record's ledger slots per side — the eighteen men it enters, eleven
 /// on the pitch and seven at the reserve's place.
 const LEDGER_SLOTS: usize = 0x12;
@@ -2753,10 +2754,12 @@ fn pass_on_marks(m: &mut Match, clock: &Clock, mut records: Option<&mut Records>
 /// ([`foreigners_fit`]); he comes on as a coach's swap's man does
 /// ([`bring_on`], `FUN_00414c0a`) and the side counts the substitution.
 /// The keeper's empty place takes the bench's keeper instead
-/// ([`bench_keeper`]) and nobody else comes on. A man of the eleven into
-/// goal (`FUN_00414cb2`: no bench keeper, no substitution left, or a
-/// mark without a man gone) is a seam. Whatever came on or not, the
-/// formation stands anew after ([`restand_side`], `FUN_0042ef3b`).
+/// ([`bench_keeper`]) and nobody else comes on; with no bench keeper or
+/// no substitution left a man of the eleven goes into goal
+/// ([`into_goal`]) and the place he leaves is filled as any other. A
+/// field man off for the bench's keeper (a mark without a man gone) is a
+/// seam. Whatever came on or not, the formation stands anew after
+/// ([`restand_side`], `FUN_0042ef3b`).
 fn replace_gone(m: &mut Match, which: usize, gone: bool, clock: &Clock, records: &mut Records, data: &crate::data::Data, random: &mut Random) {
     bring_on_gone(m, which, gone, clock, records, data, random);
     restand_side(m, which, records, data);
@@ -2764,15 +2767,22 @@ fn replace_gone(m: &mut Match, which: usize, gone: bool, clock: &Clock, records:
 
 /// [`replace_gone`]'s man coming on, if any.
 fn bring_on_gone(m: &mut Match, which: usize, gone: bool, clock: &Clock, records: &mut Records, data: &crate::data::Data, random: &mut Random) {
-    let (eleven, bench) = swap_lists(m, which, records);
+    let (mut eleven, bench) = swap_lists(m, which, records);
     let side = &m.sides[which];
-    if !gone || side.talk_max <= i16::from(side.talks) {
-        return;
-    }
+    let left = i16::from(side.talks) < side.talk_max;
     if eleven[0] == 0 {
-        if let Some(at) = bench_keeper(&bench, records) {
-            come_on(m, which, 0, at, clock, records, random);
+        match left.then(|| bench_keeper(&bench, records)).flatten() {
+            Some(at) if gone => {
+                come_on(m, which, 0, at, clock, records, random);
+                return;
+            }
+            // a field man off for the bench's keeper (`FUN_00414b75`)
+            // with no man gone: a seam
+            Some(_) => return,
+            None => into_goal(m, which, &mut eleven, records, data),
         }
+    }
+    if !gone || !left {
         return;
     }
     let Some(place) = (1..11).find(|&k| eleven[k] == 0) else { return };
@@ -2790,6 +2800,42 @@ fn bring_on_gone(m: &mut Match, which: usize, gone: bool, clock: &Clock, records
     }
     let Some(at) = best.0 else { return };
     come_on(m, which, place, at, clock, records, random);
+}
+
+/// A man of the eleven into the keeper's empty place (`FUN_004145c7`
+/// with no bench keeper or no substitution left, `FUN_00414cb2`): the
+/// weakest on the kind under his spot (`FUN_00696cc5`, `FUN_006a144e`,
+/// the first of equals) among the midfield's kinds 6..9
+/// (`FUN_00677ccf`), else among the others; his place stands empty, the
+/// record keeping the gone keeper's name in it. Nobody standing moves
+/// nobody.
+fn into_goal(m: &Match, which: usize, eleven: &mut [u16; 11], records: &mut Records, data: &crate::data::Data) {
+    let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
+    let Some(team) = records.team(country, number) else { return };
+    let spots = team.spots();
+    let (mut mid, mut other) = ((0, 9999), (0, 9999));
+    for place in 1..11 {
+        if eleven[place] == 0 {
+            continue;
+        }
+        let kind = duel::zone(spots[place]);
+        let Some((_, value)) = man_on(records, data, eleven[place], kind) else { continue };
+        let weakest = if (6..=9).contains(&kind) { &mut mid } else { &mut other };
+        if value < weakest.1 {
+            *weakest = (place, value);
+        }
+    }
+    let place = if mid.0 != 0 { mid.0 } else { other.0 };
+    if place == 0 {
+        return;
+    }
+    let mut lineup = team.lineup();
+    lineup.swap(0, place);
+    if let Some(team) = records.team_mut(country, number) {
+        team.set_lineup(lineup);
+    }
+    eleven[0] = eleven[place];
+    eleven[place] = 0;
 }
 
 /// The side's formation stood anew on the pitch (`FUN_0042ef3b` over
@@ -3429,8 +3475,10 @@ fn book_shot(m: &mut Match, which: usize, id: u16, penalty: bool) {
 
 /// The quality-one shot's event (`FUN_00659d2b`, side two's `FUN_0065a3e1`):
 /// one two-hundred-wide roll; on its very first throw the foe heads it into
-/// his own keeper's net — one own man drawn out of the defending eleven
-/// (`FUN_0077e3e8`) and the goal counts for the attacking side. Otherwise
+/// his own keeper's net — the goal counts for the attacking side, and the
+/// man is drawn out of the attacking eleven all the same: both events
+/// hand `FUN_0077e3e8` the club `FUN_0077db3a` draws the scorer from,
+/// and book him under the other (`FUN_00740d68`). Otherwise
 /// the scorer and his assist come out of the attacking eleven
 /// (`FUN_0077db3a`), the shot's outcome is drawn (`FUN_00740899`: under 30
 /// a headed goal, under 50 a struck one, else wide or saved — the books'
@@ -3457,13 +3505,13 @@ fn shot_event(
     men: Option<(&[Shooter], &[Shooter])>,
     random: &mut Random,
 ) {
-    if let Some((att, def)) = men {
+    if let Some((att, _)) = men {
         if random.below(200) == 0 {
-            let own = own_goal_pick(def, random);
+            let own = own_goal_pick(att, random);
             if own != 0 {
                 book_event(m, own, LEDGER_OWN);
-                // `FUN_00740d68`'s other half: the blamed man, a man of
-                // the defending side, takes the own goal in his byte.
+                // `FUN_00740d68`'s other half: the blamed man takes the
+                // own goal in his byte, booked under the defending side.
                 book_in(&mut m.sides[1 - which].own_book, own);
                 score(m, which);
             }
@@ -3752,9 +3800,9 @@ fn scorer_pick(men: &[Shooter], lanes: [i16; 3], marked: u16, random: &mut Rando
     (scorer, ids[passes.iter().position(|&c| c > draw).unwrap_or(0)])
 }
 
-/// The own-goal man out of the defending eleven (`FUN_0077e3e8`): each
+/// The own-goal man out of the eleven it is handed (`FUN_0077e3e8`): each
 /// occupied place weighed by the danger of the kind under its spot
-/// (`OWN_GOAL_W`, the keeper and the unclassified at nought) times
+/// (`OWN_GOAL_W`, the unclassified at nought) times
 /// hundred less the man's strength there, summed in a short; one draw
 /// below the total, first cumulative above it, the head when none;
 /// nothing drawn when the weighted list stands empty.
@@ -6610,18 +6658,18 @@ mod tests {
     }
 
     #[test]
-    fn the_keeper_heads_nothing_into_his_own_net() {
+    fn the_own_goal_weighs_the_keeper_at_two() {
         let man = |id, kind, rating| Shooter { id, kind, rating, ..Shooter::default() };
         let mut r = Random::new(9);
-        assert_eq!(own_goal_pick(&[man(1, 1, 60)], &mut r), 0);
-        assert_eq!(r, Random::new(9));
-        // a back of the kind three at five danger weighs 5 × (100 − 50),
-        // the spearhead at one 50
-        let men = [man(2, 3, 50), man(3, 10, 50)];
-        let low = (1u64..).find(|&s| Random::new(s).below(300) < 250).unwrap();
-        let high = (1u64..).find(|&s| Random::new(s).below(300) >= 250).unwrap();
-        assert_eq!(own_goal_pick(&men, &mut Random::new(low)), 2);
-        assert_eq!(own_goal_pick(&men, &mut Random::new(high)), 3);
+        assert_eq!(own_goal_pick(&[man(1, 0, 60)], &mut r), 0);
+        assert_eq!(r, Random::new(9), "the unclassified place weighs nought");
+        // the keeper (kind one) at two danger weighs 2 × (100 − 50), a
+        // back of the kind three at five 250, the spearhead at one 50
+        let men = [man(1, 1, 50), man(2, 3, 50), man(3, 10, 50)];
+        let at = |lo: u32, hi: u32| (1u64..).find(|&s| (lo..hi).contains(&Random::new(s).below(400))).unwrap();
+        assert_eq!(own_goal_pick(&men, &mut Random::new(at(0, 100))), 1);
+        assert_eq!(own_goal_pick(&men, &mut Random::new(at(100, 350))), 2);
+        assert_eq!(own_goal_pick(&men, &mut Random::new(at(350, 400))), 3);
     }
 
     #[test]
@@ -6652,13 +6700,14 @@ mod tests {
         m.ids = [0, 0, 0, 500];
         shot_event(&mut m, 0, Some((&att, &def)), &mut Random::new(seed));
         assert_eq!([m.goals[0], m.sides[0].chances.into()], [1, 1]);
-        // and the rarest throw of all: an own goal none of the empty
-        // defending side can be blamed for, so no goal stands
+        // and the rarest throw of all: the own goal, whose man the
+        // original draws out of the attacking eleven, so the empty
+        // defending side still concedes it
         let seed = (1u64..).find(|&s| Random::new(s).below(200) == 0).unwrap();
         let mut m = Match::default();
         m.ids = [0, 0, 0, 500];
         shot_event(&mut m, 0, Some((&att, &def)), &mut Random::new(seed));
-        assert_eq!([m.goals[0], m.sides[0].chances.into()], [0, 1]);
+        assert_eq!([m.goals[0], m.sides[0].chances.into()], [1, 1]);
     }
 
     #[test]
@@ -6701,20 +6750,23 @@ mod tests {
     #[test]
     fn the_own_goal_marks_its_man_and_the_mark_is_read_back() {
         let back = shooter_of(&squad_player(9, 5, 3, 0, 0, 10));
-        let def = [back];
+        let att = [back];
         let throw = (1u64..).find(|&s| Random::new(s).below(200) == 0).unwrap();
         let mut m = fixture();
-        m.sides[1].entries[5] = 9;
-        shot_event(&mut m, 0, Some((&[], def.as_slice())), &mut Random::new(throw));
+        m.sides[0].entries[5] = 9;
+        // the original hands the own goal's pick the attacking club: the
+        // defending eleven stands empty and the man is drawn all the same
+        shot_event(&mut m, 0, Some((att.as_slice(), &[])), &mut Random::new(throw));
         assert_eq!(m.goals[0], 1);
-        assert_eq!(m.sides[1].ledger[5], LEDGER_OWN);
+        assert_eq!(m.sides[0].ledger[5], LEDGER_OWN);
+        assert_eq!(m.sides[1].own_book[0], 9, "booked under the defending side");
         assert!(own_goal_mark(&m, 9));
         // the quality-one event marks no shot at all: the scorer's slot
         // stays clean; only the big chances and the plain event book them
         let struck = (1u64..).find(|&s| Random::new(s).below(200) != 0).unwrap();
         let mut m = fixture();
         m.sides[0].entries[0] = 9;
-        shot_event(&mut m, 0, Some((def.as_slice(), &[])), &mut Random::new(struck));
+        shot_event(&mut m, 0, Some((att.as_slice(), &[])), &mut Random::new(struck));
         assert_eq!(m.goals[0], 1);
         assert_eq!(m.sides[0].ledger, [0; LEDGER_SLOTS]);
         // a man the record names nowhere reads back unmarked
@@ -7272,14 +7324,14 @@ mod tests {
         let mate = shooter_of(&squad_player(8, 50, world::STRIKER, 0, 0, 10));
         let att = [spear, mate];
         let def = [back];
-        // the rarest throw: the foe heads it into his own net — the
-        // blamed man waits in the defending side's own-goal list, and
-        // that branch names no assist man at all
+        // the rarest throw: the own goal — the blamed man, drawn out of
+        // the eleven the scorer would come from, waits in the defending
+        // side's own-goal list, and that branch names no assist man
         let throw = (1u64..).find(|&s| Random::new(s).below(200) == 0).unwrap();
         let mut m = fixture();
         shot_event(&mut m, 0, Some((&att, def.as_slice())), &mut Random::new(throw));
         assert_eq!(m.goals[0], 1);
-        assert_eq!(m.sides[1].own_book[0], 9);
+        assert!([7, 8].contains(&m.sides[1].own_book[0]), "{:?}", m.sides[1].own_book);
         assert_eq!(&m.sides[1].own_book[1..], &[0u16; LEDGER_SLOTS - 1]);
         assert_eq!(m.sides[0].assist_book, [0; LEDGER_SLOTS]);
         // the plain throw names a scorer, and with two men weighed his
@@ -8769,15 +8821,18 @@ mod tests {
     /// how many of the next dump's league results they meet is printed;
     /// every goal's scorer and assist draw the trace reaches (`FUN_0077db3a`
     /// at 0x77e1f9 and 0x77e34a: the places' bands, strengths, good words
-    /// and lanes) throws as the original's — 628 of them over the eight
+    /// and lanes) throws as the original's — 814 of them over the eight
     /// days, since a computer side's formation stands anew after a man
     /// hurt off and after the coach's defender for a forward and forward
-    /// for a defender (`FUN_0042ef3b`) — but one: day 83's at throw
-    /// 18582, 1482 where the original's 1480. The human's
+    /// for a defender (`FUN_0042ef3b`), and a keeper gone with no bench
+    /// keeper sends the weakest midfielder into goal (`FUN_00414cb2`,
+    /// day 83). The own goal's man (0x77e51d) comes out of the attacking
+    /// eleven by the exe's danger table (days 97 and 104). The human's
     /// match, which the watched walk plays through the national path
     /// (`FUN_006f562b`'s `FUN_006f529d`, 0x6f5308, then the duel), is
     /// counted as far as the agreed throws reach into it: its minutes
-    /// stay the original's on four of six days — day 118's, reached past
+    /// stay the original's on two of six days — days 97 (throw 14821,
+    /// 0x6f5aef) and 104 (throw 16164, 0x739845) part in it; day 118's, reached past
     /// the stood formations, at throw 12056 gives the second side no
     /// chance where the original's draws its kind (0x6f5d97); day
     /// 111's, reached since a man sent off in its first minute leaves
@@ -8930,11 +8985,11 @@ mod tests {
         assert!(days >= 8, "only {days} league days found in the trace");
         assert_eq!(tipped, days, "the celebrity's tip");
         assert!(entered >= 4, "only {entered} days reach the marked match's minutes");
-        assert!(picks >= 620, "only {picks} scorer and assist draws as the original's");
-        assert!(parted_at_pick <= 1, "the scorer's and the assist's weights");
-        assert!(kept >= 4, "only {kept} of {entered} marked matches' minutes as the original's");
-        assert!(agreed >= 55, "only {agreed} of {matches} results agree");
-        assert!(coached >= 600, "only {coached} coaches' throws reached");
+        assert!(picks >= 810, "only {picks} scorer and assist draws as the original's");
+        assert_eq!(parted_at_pick, 0, "the scorer's and the assist's weights");
+        assert!(kept >= 2, "only {kept} of {entered} marked matches' minutes as the original's");
+        assert!(agreed >= 58, "only {agreed} of {matches} results agree");
+        assert!(coached >= 860, "only {coached} coaches' throws reached");
         assert_eq!(parted_at_coach, 0, "the coaches' substitutions");
     }
     /// The computer sides line up the original's elevens. On every traced
