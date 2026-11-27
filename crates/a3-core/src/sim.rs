@@ -8844,7 +8844,10 @@ mod tests {
     /// co-trainer's spots do (day 83). A man the chance frame hurts goes
     /// off and the computer's coach brings the bench's man on in his
     /// place (`FUN_00412cf2`, `FUN_004145c7`), so day 87's fouls name the
-    /// man who came on.
+    /// man who came on. Every foul the trace reaches — the man, the hundred
+    /// and the kind out of his own table (`FUN_006746aa`) or the other
+    /// (`FUN_00674794`) — throws as the original's, day 90's man who came
+    /// on drawing off the second trait's table.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season run from $ANSTOSS3_ORACLE"]
     fn the_walk_ends_where_the_originals_minutes_start() {
@@ -8859,6 +8862,7 @@ mod tests {
         let (mut entered, mut kept) = (0, 0);
         let (mut picks, mut parted_at_pick) = (0, 0);
         let (mut coached, mut parted_at_coach) = (0, 0);
+        let (mut fouled, mut parted_at_foul, mut traited) = (0, 0, 0);
         for TracedDay { day, start, end, state, records, row, slots } in traced {
             let Some(first) = (start..end).find(|&i| fifth(&draws[i])) else { continue };
             let mut original = Random::from_state(state.0, state.1);
@@ -8941,6 +8945,15 @@ mod tests {
             let coach = |c: u32| c == 0x41350a || (0x658964..0x658a38).contains(&c);
             coached += reached.iter().filter(|d| coach(d.0)).count() - usize::from(part.is_some_and(|k| coach(draws[minutes + k].0)));
             parted_at_coach += usize::from(part.is_some_and(|k| coach(draws[minutes + k].0)));
+            // the chooser's fouls (`FUN_0065b0b5`, `FUN_0065bd27`): the
+            // man's throw, the hundred, and the kind out of the man's own
+            // table (`FUN_006746aa`) or the other (`FUN_00674794`)
+            let foul = |c: u32| {
+                matches!(c, 0x65b121 | 0x65b16a | 0x65bd93 | 0x65bddc | 0x6747a8) || (0x6746aa..0x674794).contains(&c)
+            };
+            fouled += reached.iter().filter(|d| foul(d.0)).count() - usize::from(part.is_some_and(|k| foul(draws[minutes + k].0)));
+            parted_at_foul += usize::from(part.is_some_and(|k| foul(draws[minutes + k].0)));
+            traited += reached.iter().filter(|d| (0x6746aa..0x674794).contains(&d.0) && d.1 == 0x1c).count();
             match part {
                 None => followed += 1,
                 Some(k) => {
@@ -8981,7 +8994,7 @@ mod tests {
                 agreed += usize::from(written == [m.goals[0] as u8, m.goals[1] as u8, m.half[0], m.half[1]]);
             }
         }
-        eprintln!("{days} days, {tipped} tips as the original's; {followed} follow its minutes, {agreed} of {matches} results agree; {kept} of {entered} marked matches' minutes as the original's; {picks} scorer and assist draws as the original's, {parted_at_pick} parted at; {coached} coaches' throws as the original's, {parted_at_coach} parted at");
+        eprintln!("{days} days, {tipped} tips as the original's; {followed} follow its minutes, {agreed} of {matches} results agree; {kept} of {entered} marked matches' minutes as the original's; {picks} scorer and assist draws as the original's, {parted_at_pick} parted at; {coached} coaches' throws as the original's, {parted_at_coach} parted at; {fouled} fouls' throws as the original's ({traited} kinds off the second trait's table), {parted_at_foul} parted at");
         assert!(days >= 8, "only {days} league days found in the trace");
         assert_eq!(tipped, days, "the celebrity's tip");
         assert!(entered >= 4, "only {entered} days reach the marked match's minutes");
@@ -8991,6 +9004,8 @@ mod tests {
         assert!(agreed >= 58, "only {agreed} of {matches} results agree");
         assert!(coached >= 860, "only {coached} coaches' throws reached");
         assert_eq!(parted_at_coach, 0, "the coaches' substitutions");
+        assert!(fouled >= 1080 && traited >= 1, "only {fouled} fouls' throws reached, {traited} off the trait table");
+        assert_eq!(parted_at_foul, 0, "the fouling man and his foul's kind");
     }
     /// The computer sides line up the original's elevens. On every traced
     /// league day, after [`line_up_row`], each computer side fields the
