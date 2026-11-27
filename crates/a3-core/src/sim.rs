@@ -4513,6 +4513,28 @@ fn eleven_kinds(m: &Match, which: usize, records: &Records, data: &crate::data::
     spots.map(|spot| data.rules.pitch.kind_under(spot))
 }
 
+/// The kind each man of the eleven plays by his live +0x28, which only
+/// the kick-off (`FUN_006f6fc7`: the kind under his place's spot,
+/// [`Side::started_kinds`]) and his coming on (`FUN_00414c0a`: the kind
+/// he came on for, [`Side::stood`]) write; a formation stood anew
+/// (`FUN_0042ef3b`) moves men to other spots and leaves it. A match not
+/// walked reads the kinds under the spots as they stand.
+fn live_kinds(m: &Match, which: usize, eleven: &[u16; 11], records: &Records, data: &crate::data::Data) -> [u8; 11] {
+    let side = &m.sides[which];
+    if side.started.iter().all(|&id| id == 0) {
+        return eleven_kinds(m, which, records, data);
+    }
+    eleven.map(|id| {
+        if id == 0 {
+            0
+        } else if let Some(e) = side.stood.iter().find(|e| e.0 == id && e.1 & 2 != 0) {
+            e.3
+        } else {
+            side.started.iter().position(|&x| x == id).map_or(0, |at| side.started_kinds[at])
+        }
+    })
+}
+
 /// The bench's best man whose main position lies in `from..=to`, on that
 /// position (`FUN_004141ec`), the first of equals.
 fn best_on_bench(bench: &[u16; 7], from: u8, to: u8, records: &Records, data: &crate::data::Data) -> Option<usize> {
@@ -4546,15 +4568,17 @@ fn least_played_on_bench(bench: &[u16; 7], from: u8, to: u8, records: &Records) 
 /// The eleven's weakest man on his kind among those playing a kind
 /// `fits` allows, a man who came on aside (`FUN_00414379` for a range,
 /// `FUN_0041445b` for one kind; live +0x57 bit 2), the first of equals.
+/// The kind is each man's live +0x28 ([`live_kinds`]), not the one
+/// under the spot a formation stood anew moved him to.
 fn weakest_on_pitch(
     m: &Match,
     which: usize,
     eleven: &[u16; 11],
-    kinds: &[u8; 11],
     fits: impl Fn(u8) -> bool,
     records: &Records,
     data: &crate::data::Data,
 ) -> Option<usize> {
+    let kinds = live_kinds(m, which, eleven, records, data);
     let mut best = (None, 999);
     for (at, &id) in eleven.iter().enumerate() {
         if id == 0 || m.sides[which].came_on.contains(&id) || !fits(kinds[at]) {
@@ -4614,8 +4638,7 @@ fn ahead_swap(m: &Match, which: usize, roll: i32, lead: i32, behind: i32, minute
     }
     let (eleven, bench) = swap_lists(m, which, records);
     let on = best_on_bench(&bench, 2, 5, records, data)?;
-    let kinds = eleven_kinds(m, which, records, data);
-    let out = weakest_on_pitch(m, which, &eleven, &kinds, |k| (9..=10).contains(&k), records, data)?;
+    let out = weakest_on_pitch(m, which, &eleven, |k| (9..=10).contains(&k), records, data)?;
     foreigners_fit(m, which, &eleven, out, bench[on], records, data).then_some(Swap { out, bench: on, kind: 8, restand: true })
 }
 
@@ -4636,8 +4659,8 @@ fn rest_swap(m: &Match, which: usize, roll: i32, lead: i32, minute: i16, records
     let (eleven, bench) = swap_lists(m, which, records);
     let on = if 2 < lead { least_played_on_bench(&bench, 1, 10, records)? } else { least_played_on_bench(&bench, 6, 10, records)? };
     let main = records.player(bench[on])?.positions()[0];
+    let out = weakest_on_pitch(m, which, &eleven, |k| k == main, records, data)?;
     let kinds = eleven_kinds(m, which, records, data);
-    let out = weakest_on_pitch(m, which, &eleven, &kinds, |k| k == main, records, data)?;
     foreigners_fit(m, which, &eleven, out, bench[on], records, data).then_some(Swap { out, bench: on, kind: kinds[out], restand: false })
 }
 
@@ -4674,8 +4697,7 @@ fn chase_swap(m: &Match, which: usize, roll: i32, lead: i32, minute: i16, record
     } else {
         None
     }?;
-    let kinds = eleven_kinds(m, which, records, data);
-    let out = weakest_on_pitch(m, which, &eleven, &kinds, |k| (2..=5).contains(&k), records, data)?;
+    let out = weakest_on_pitch(m, which, &eleven, |k| (2..=5).contains(&k), records, data)?;
     let defenders = (1..11).filter(|&at| at != out && main(eleven[at]).is_some_and(|k| (2..=5).contains(&k))).count();
     if defenders < 3 {
         return None;
@@ -4694,8 +4716,7 @@ fn fresh_swap(m: &Match, which: usize, roll: i32, lead: i32, minute: i16, record
     let (eleven, bench) = swap_lists(m, which, records);
     let on = best_on_bench(&bench, 2, 5, records, data)?;
     let main = records.player(bench[on])?.positions()[0];
-    let kinds = eleven_kinds(m, which, records, data);
-    let out = weakest_on_pitch(m, which, &eleven, &kinds, |k| k == main, records, data)?;
+    let out = weakest_on_pitch(m, which, &eleven, |k| k == main, records, data)?;
     foreigners_fit(m, which, &eleven, out, bench[on], records, data).then_some(Swap { out, bench: on, kind: main, restand: false })
 }
 
@@ -6563,6 +6584,38 @@ mod tests {
         assert_eq!(m.sides[0].parts[..3], [5723, 10, 5740]);
         wear(&mut m, 0, &at(81), &records);
         assert_eq!(m.sides[0].parts[..3], [5706, 0, 5740]);
+    }
+
+    /// The coach's swaps weigh each man on his live +0x28: a forward a
+    /// formation stood anew moved onto another spot still counts as a
+    /// forward, the man moved onto his spot does not, and a man who came
+    /// on plays the kind he came on for.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_coach_weighs_his_men_by_the_kinds_they_kicked_off_on() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&game).unwrap();
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let mut m = Match { ids: [14, 84, 14, 84], ..Match::default() };
+        let (eleven, bench) = swap_lists(&m, 0, &records);
+        let kinds = eleven_kinds(&m, 0, &records, &data);
+        m.sides[0].started = eleven;
+        m.sides[0].started_kinds = kinds;
+        let forwards: Vec<u16> = (1..11).filter(|&at| (9..=10).contains(&kinds[at])).map(|at| eleven[at]).collect();
+        let forward = (1..11).find(|&at| (9..=10).contains(&kinds[at])).unwrap();
+        let other = (1..11).find(|&at| !(9..=10).contains(&kinds[at])).unwrap();
+        let mut moved = eleven;
+        moved.swap(forward, other);
+        records.team_mut(14, 84).unwrap().set_lineup(moved);
+        let live = live_kinds(&m, 0, &moved, &records, &data);
+        assert_eq!((live[other], live[forward]), (kinds[forward], kinds[other]));
+        let out = weakest_on_pitch(&m, 0, &moved, |k| (9..=10).contains(&k), &records, &data).unwrap();
+        assert!(forwards.contains(&moved[out]), "{} is no forward of the kick-off", moved[out]);
+        let on = bench.into_iter().find(|&id| id != 0).unwrap();
+        moved[forward] = on;
+        mark_on(&mut m.sides[0], on, 60, 8);
+        assert_eq!(live_kinds(&m, 0, &moved, &records, &data)[forward], 8);
     }
 
     /// On a kept save, a computer coach a goal up after the hour, his side
@@ -9529,8 +9582,11 @@ mod tests {
     /// loop's graded passes — each man graded by the minutes he stood
     /// before his wear, the best man drawn among both sides' (0x6f8fbe),
     /// the moods after (`FUN_00624262`) — and days 83 and 90 reach their human's
-    /// match; day 129's side ten men after a second yellow and a stood
-    /// formation holds 428 at throw 4945 where ours 438. A man the chance frame hurts goes
+    /// match. The coach's swaps weigh each man on the kind he kicked off
+    /// or came on with (live +0x28, [`live_kinds`]), which a formation
+    /// stood anew leaves, so day 129's ten men after a second yellow take
+    /// the original's forward off and days 90, 111 and 129 follow all
+    /// their minutes. A man the chance frame hurts goes
     /// off and the computer's coach brings the bench's man on in his
     /// place (`FUN_00412cf2`, `FUN_004145c7`), so day 87's fouls name the
     /// man who came on. Every foul the trace reaches — the man, the hundred
@@ -9687,18 +9743,18 @@ mod tests {
         eprintln!("{days} days, {tipped} tips as the original's; {followed} follow its minutes, {agreed} of {matches} results agree; {kept} of {entered} marked matches' minutes as the original's, {reached} throws; {picks} scorer and assist draws as the original's, {parted_at_pick} parted at; {coached} coaches' throws as the original's, {parted_at_coach} parted at; {fouled} fouls' throws as the original's ({traited} kinds off the second trait's table), {parted_at_foul} parted at");
         assert!(days >= 8, "only {days} league days found in the trace");
         assert_eq!(tipped, days, "the celebrity's tip");
-        assert!(followed >= 1, "only {followed} days follow the original's minutes");
+        assert!(followed >= 4, "only {followed} days follow the original's minutes");
         assert!(entered >= 6, "only {entered} days reach the marked match's minutes");
         assert!(kept >= 1, "only {kept} marked matches' minutes as the original's");
-        assert!(reached >= 180_000, "only {reached} throws of the minutes as the original's");
-        assert!(picks >= 1460, "only {picks} scorer and assist draws as the original's");
+        assert!(reached >= 230_000, "only {reached} throws of the minutes as the original's");
+        assert!(picks >= 1720, "only {picks} scorer and assist draws as the original's");
         assert_eq!(parted_at_pick, 0, "the scorer's and the assist's weights");
         // past the marked match's parting the row's other results agree by
         // chance alone, a few either way as the parting moves
-        assert!(agreed >= 195, "only {agreed} of {matches} results agree");
-        assert!(coached >= 4330, "only {coached} coaches' throws reached");
+        assert!(agreed >= 280, "only {agreed} of {matches} results agree");
+        assert!(coached >= 7200, "only {coached} coaches' throws reached");
         assert_eq!(parted_at_coach, 0, "the coaches' substitutions");
-        assert!(fouled >= 1930 && traited >= 6, "only {fouled} fouls' throws reached, {traited} off the trait table");
+        assert!(fouled >= 2300 && traited >= 7, "only {fouled} fouls' throws reached, {traited} off the trait table");
         assert_eq!(parted_at_foul, 0, "the fouling man and his foul's kind");
     }
     /// The human's club lines up as the original's co-trainer has it. On
