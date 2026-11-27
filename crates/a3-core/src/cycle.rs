@@ -1867,6 +1867,7 @@ impl Cycle {
                             crate::world_day::day(
                                 records,
                                 today.rem_euclid(7),
+                                &self.data.rules.discipline.mood,
                                 &mut season.random,
                             );
                         }

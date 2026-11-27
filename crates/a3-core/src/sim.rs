@@ -1308,14 +1308,14 @@ const PLAYED_KIND: usize = 0x25d;
 const KICK_OFF_FORM: usize = 0x272;
 const CUP_GOALS: usize = 0x278;
 const EUROPE_GOALS: usize = 0x279;
-/// The bit the reset lays on a man who never played in the European
-/// cups (his live +0x30, the record's +0x265, nought).
-const NEVER_IN_EUROPE: u8 = 0x80;
+/// The bit the reset lays on a man not suspended (his live +0x30, the
+/// record's +0x229, nought: `FUN_00636638` loads the short at +0x18).
+const UNSUSPENDED: u8 = 0x80;
 
 /// The kick-off's reset of both squads (`FUN_006f7b67`'s loop over the
 /// club's +0xb50, `FUN_006f7af1`), after their strengths read the
 /// cautions of the men's last match: every man's +0x57 bits nought — or
-/// [`NEVER_IN_EUROPE`] — his minutes, his kind, the match's goals and
+/// [`UNSUSPENDED`] — his minutes, his kind, the match's goals and
 /// assists, its scorer marks, cup and European goals and his grade, and
 /// his form as it stands taken twice, the kick-off's (+0xb7) and, unless
 /// the game is a friendly (+0x24 set), the one his trend is reckoned
@@ -1325,7 +1325,7 @@ fn kick_off_reset(m: &Match, records: &mut Records, friendly: bool) {
         let squad = records.team(m.ids[which * 2], m.ids[which * 2 + 1]).map(|t| t.players()).unwrap_or_default();
         for id in squad {
             let Some(p) = records.player_mut(id) else { continue };
-            p.set_match_bits(if p.career_europe_appearances() == 0 { NEVER_IN_EUROPE } else { 0 });
+            p.set_match_bits(if p.suspension() == 0 { UNSUSPENDED } else { 0 });
             p.set_minutes(0);
             p.put::<u8>(PLAYED_KIND, 0);
             p.set_last_goals(0);
@@ -5517,7 +5517,8 @@ pub fn post_match_grades(
 /// pass: his +0x57 bits (1 for the kick-off's eleven, the ledger's
 /// [`Side::stood`] beside, 0x80 as the kick-off's reset `FUN_006f7af1`
 /// lays it for a man whose live +0x30 — loaded from the record's
-/// +0x265 (`FUN_00636638`) — stands nought), his +0x28 kind (the
+/// suspension, +0x229 (`FUN_00636638`) — stands nought; no card books a
+/// suspension before the day's close), his +0x28 kind (the
 /// kick-off place's, else the one he came on for, else nought) and his
 /// +0xc3 goals (`FUN_00740aad`'s lift, one a goal of his side's book).
 fn live_man(m: &Match, which: usize, started: &[u16], id: u16, records: &Records) -> (u8, u8, u8) {
@@ -5534,8 +5535,8 @@ fn live_man(m: &Match, which: usize, started: &[u16], id: u16, records: &Records
             kind = e.3;
         }
     }
-    if records.player(id).is_some_and(|p| p.career_europe_appearances() == 0) {
-        bits |= 0x80;
+    if records.player(id).is_some_and(|p| p.suspension() == 0) {
+        bits |= UNSUSPENDED;
     }
     let goals = side.goal_book.iter().filter(|g| g.0 == id && id != 0).count() as u8;
     (bits, kind, goals)
@@ -9195,7 +9196,7 @@ mod tests {
         kick_off_reset(&m, &mut records, false);
         for &id in &squad {
             let p = records.player(id).unwrap();
-            let clean = if p.career_europe_appearances() == 0 { NEVER_IN_EUROPE } else { 0 };
+            let clean = if p.suspension() == 0 { UNSUSPENDED } else { 0 };
             assert_eq!((p.match_bits(), p.minutes(), p.grade()), (clean, 0, 0), "man {id}");
             assert_eq!(i32::from(p.last_form()), statistics::form_today(p), "man {id}");
         }
@@ -9204,9 +9205,9 @@ mod tests {
         m.sides[0].booked[0] = eleven[1];
         match_bytes(&m, &mut records);
         let p = |id: u16| records.player(id).unwrap();
-        assert_eq!((p(eleven[0]).match_bits() & !NEVER_IN_EUROPE, p(eleven[0]).minutes()), (STARTED, 90));
-        assert_eq!(p(eleven[1]).match_bits() & !NEVER_IN_EUROPE, STARTED | CAUTIONED);
-        assert_eq!((p(on).match_bits() & !NEVER_IN_EUROPE, p(on).minutes(), p(on).get::<u8>(PLAYED_KIND)), (3, 30, 7));
+        assert_eq!((p(eleven[0]).match_bits() & !UNSUSPENDED, p(eleven[0]).minutes()), (STARTED, 90));
+        assert_eq!(p(eleven[1]).match_bits() & !UNSUSPENDED, STARTED | CAUTIONED);
+        assert_eq!((p(on).match_bits() & !UNSUSPENDED, p(on).minutes(), p(on).get::<u8>(PLAYED_KIND)), (3, 30, 7));
     }
 
     /// The kick-off's parts toll a man the record still shows cautioned

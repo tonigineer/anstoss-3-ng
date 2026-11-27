@@ -1286,7 +1286,7 @@ mod form_tests {
                 .collect();
             let mut dice = Random::from_state(1, 2);
             let weekday = i32::from(records.globals.day()) % 7;
-            crate::world_day::day(&mut records, weekday, &mut dice);
+            crate::world_day::day(&mut records, weekday, &data.rules.discipline.mood, &mut dice);
             let held = season.random.clone();
             season.follow_records(&records, &data);
             assert!(season.random == held, "{name}: following the records draws nothing");

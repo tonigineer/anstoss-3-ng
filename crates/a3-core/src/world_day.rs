@@ -7,18 +7,23 @@
 //! (`step_date`), which every reckoning of days out and the autosaves
 //! go by; into a new month it runs the month's business ([`month`]).
 //!
-//! One club's day (`FUN_00784a6d`) goes over every player of its
-//! squad: a roll of a hundred for the player's mood (`FUN_007849f3`,
-//! whose two weight tables only decide what follows the roll), a dose
-//! wearing off ([`wear_off`], `FUN_006ff7ef`), and, for the computer
-//! clubs, the day off (`FUN_00786622`, [`day_off`]): three points of
-//! condition go, five of freshness come, every part of his contentment
-//! steps nearer a hundred, and a roll of ten thousand that comes out 0
-//! or 1 rolls a seven more. A club with humans at its record's +0xa8 —
-//! a trainer and a manager by number — instead rolls a three after its
-//! squad, and the roll of a hundred on its run-time word +0xa7 stands
-//! for every club whose word is set. Its will to win steps nearer
-//! nought (`FUN_0069f0b5`).
+//! One club's day (`FUN_00784a6d`), a club's week, goes over every
+//! player of its squad: a roll of a hundred for the player's mood
+//! (`FUN_007849f3`, whose two weight tables only decide what follows the
+//! roll), the week's form booked ([`book_form`]), a dose wearing off
+//! ([`wear_off`], `FUN_006ff7ef`), the week's offences and earlier cases
+//! aging, a long absence counted unvisited ([`unvisited`]), and, for the
+//! computer clubs, the day off (`FUN_00786622`, [`day_off`]): three
+//! points of condition go, five of freshness come, every part of his
+//! contentment steps nearer a hundred, and a roll of ten thousand that
+//! comes out 0 or 1 rolls a seven more. The squad's mean form goes into
+//! a human club's form curve ([`form_curve`]), a human trainer answers
+//! for his tired youngsters ([`tired_youth`]). A club with humans at its
+//! record's +0xa8 — a trainer and a manager by number — instead rolls a
+//! three after its squad, which out of 0 costs its public image a point,
+//! and the roll of a hundred on its run-time word +0xa7 stands for every
+//! club whose word is set. Its will to win steps nearer nought
+//! (`FUN_0069f0b5`), its mood towards the middle ([`MOOD_STEPS`]).
 //!
 //! The driver then rounds the human clubs of the globals' list once a
 //! day ([`luck_round_of_list`]): every squad player shifts his
@@ -33,15 +38,14 @@
 //! Not ported yet, and drawing in the original when they run: that
 //! hundred-roll on +0xa7, whose table no save hands the replica, and
 //! what the rolls answer to — the moods, the play and the club's
-//! standing, and the club day's form and duty bytes (`FUN_006ff037`,
-//! `FUN_0070528c`, `FUN_00702ebc`, `FUN_007061c4`); the weekly parts of
+//! standing; the weekly parts of
 //! the other weekdays (`FUN_00417a8a` with its two-rolls on the second,
 //! `FUN_00648e0d` with hundreds on the fourth, `FUN_00786080` on the
 //! sixth).
 
 use crate::computer_training::{cond_percent, fresh_percent, train};
 use crate::finances::CLUB_TO_TEAM;
-use crate::mood;
+use crate::mood::{self, MoodTables};
 use crate::random::Random;
 use crate::records::{Player, Records, Team};
 
@@ -49,17 +53,19 @@ use crate::records::{Player, Records, Team};
 /// countries through [`club`], 1 those of the main country, 2 the rest of
 /// the world, 4 moves the funds' prices ([`fund_week`]); the other
 /// weekdays' steps are not here, nor the bank's week of the clubs on the
-/// fourth (`FUN_00648231`, `FUN_00648713`: `FUN_006482a6`).
-pub fn day(records: &mut Records, weekday: i32, random: &mut Random) {
+/// fourth (`FUN_00648231`, `FUN_00648713`: `FUN_006482a6`). The mood's
+/// tables give a man the reasons a club's week finds him
+/// ([`unvisited`]).
+pub fn day(records: &mut Records, weekday: i32, mood: &MoodTables, random: &mut Random) {
     match weekday {
         0 => {
             let countries = records.globals.more_countries();
             let more = records.globals.more_count().max(0) as usize;
             for k in 0..more.min(countries.len()) {
-                clubs_of(records, countries[k], random);
+                clubs_of(records, countries[k], mood, random);
             }
         }
-        1 => clubs_of(records, records.globals.main_country(), random),
+        1 => clubs_of(records, records.globals.main_country(), mood, random),
         2 => rest_of_world(records, random),
         4 => fund_week(&mut records.globals, random),
         _ => {}
@@ -809,7 +815,7 @@ fn nudge(player: &mut Player, slot: usize) {
 
 /// The clubs of one country, the records' count of them in the order
 /// they stand in their country (`FUN_00784f27` and `FUN_00784ee8`).
-fn clubs_of(records: &mut Records, country: i16, random: &mut Random) {
+fn clubs_of(records: &mut Records, country: i16, mood: &MoodTables, random: &mut Random) {
     let Ok(id) = u16::try_from(country) else {
         return;
     };
@@ -817,40 +823,220 @@ fn clubs_of(records: &mut Records, country: i16, random: &mut Random) {
         let Ok(number) = u16::try_from(number) else {
             continue;
         };
-        club(records, (id, number), random);
+        club(records, (id, number), mood, random);
     }
 }
 
 /// One club's day (`FUN_00784a6d`): every squad player gets the roll
-/// of a hundred, his dose wears off, and — unless the club is a human
-/// one at its record's +0xa8 — he has his day off with the roll of ten
-/// thousand in it; the human club rolls a three once after its squad
-/// instead. The club's will to win steps nearer nought between.
-fn club(records: &mut Records, (country, number): (u16, u16), random: &mut Random) {
+/// of a hundred, his form of the week booked ([`book_form`]), his dose
+/// wearing off, his offences of the week turned last week's
+/// (`FUN_00702ebc`: R+0x297 shifted by four), his earlier cases aging
+/// (L+0x31, R+0x22b: the top two bits kept, the low three halved, the
+/// three between cleared), a long absence counted ([`unvisited`]), the
+/// weeks before a club looks at him again one less (L+0xc8, R+0x27a,
+/// not below nought), and — unless the club is a human one at its
+/// record's +0xa8 — he has his day off with the roll of ten thousand in
+/// it. Behind the squad the human clubs' form curve takes the squad's
+/// mean form in tenths ([`form_curve`], `FUN_006326b3`), a human
+/// trainer answers for his tired youngsters ([`tired_youth`]), the
+/// club's will to win steps nearer nought and its mood towards the
+/// middle ([`MOOD_STEPS`]); the human club rolls a three, whose 0 costs
+/// its public image a point (`FUN_00698d01(-1)`); in the game's first
+/// twelve days a club with no human trainer takes its trainer's image
+/// lift ([`early_image`]).
+fn club(records: &mut Records, (country, number): (u16, u16), mood: &MoodTables, random: &mut Random) {
     let Some(team) = records.team(country, number) else { return };
-    let human = team.humans() != [0, 0];
-    for id in team.players() {
+    let humans = team.humans();
+    let human = humans != [0, 0];
+    let squad = team.players();
+    let mut forms = 0i16;
+    for &id in &squad {
+        let days = records.player(id).map_or(0, |p| crate::training_day::days_out(records, p));
         let mut player = records.player_mut(id);
         let played = player.as_deref().is_some_and(|p| p.match_bits() != 0);
         mood_roll(player.as_deref_mut(), played, random);
         if let Some(player) = player.as_deref_mut() {
+            let form = crate::statistics::form_today(player) as i16;
+            book_form(player, form, !human);
             wear_off(player);
+            player.set_offences(player.offences() >> 4);
+            let earlier = player.get::<u8>(EARLIER);
+            player.put::<u8>(EARLIER, (earlier & 0xc0).wrapping_add((earlier & 7) >> 1));
+            if days > 7 {
+                unvisited(player, mood);
+            }
+            let asked = player.get::<i8>(ASKED);
+            player.put::<i8>(ASKED, if asked < 1 { 0 } else { asked - 1 });
+            forms = forms.wrapping_add(form);
         }
         if !human {
             day_off(player, random);
         }
     }
+    if !squad.is_empty() {
+        form_curve(records, (country, number), (i32::from(forms) * 10 / squad.len() as i32) as u8);
+    }
+    tired_youth(records, (country, number));
     if let Some(team) = records.team_mut(country, number) {
         calm(team);
+        let mood = i32::from(team.mood());
+        if let Some(&(_, by)) = MOOD_STEPS.iter().find(|&&(under, _)| mood < under) {
+            team.set_mood((mood + by) as u8);
+        } else if MOOD_HIGH < mood {
+            team.set_mood((mood - 2) as u8);
+        }
     }
-    if human {
-        random.below(3);
+    if human && random.below(3) == 0 {
+        image_by(records, (country, number), -1);
+    }
+    if records.globals.day() < EARLY_DAYS && humans[0] == 0 {
+        let lift = early_image(records, (country, number));
+        image_by(records, (country, number), lift);
     }
     // The club released (`FUN_0063df96`, `FUN_0063d860`'s
     // `FUN_0063633f`) stores every man of its squad back: an injury run
     // out by today heals with it.
     for id in records.team(country, number).map(|t| t.players()).unwrap_or_default() {
         crate::training_day::store_back(records, id);
+    }
+}
+
+/// A man's earlier cases (L+0x31, R+0x22b; [`crate::court`]).
+const EARLIER: usize = 0x22b;
+/// The weeks before a club looks at him again (L+0xc8, R+0x27a;
+/// [`crate::bids`]).
+const ASKED: usize = 0x27a;
+
+/// The week's form of a man (`FUN_006ff037`, his form today) booked:
+/// into the season's sum (L+0xb0, R+0x1e0) and its weeks (L+0xb2,
+/// R+0x27b), a computer club's man also as the form his trend is
+/// reckoned against (L+0x0a, R+0x34d), and into the ring of his last 26
+/// weeks (`FUN_0070528c`): the place his week count names keeps its top
+/// three bits and takes the form, and the count, past 51, comes round to
+/// 26 again.
+fn book_form(player: &mut Player, form: i16, computer: bool) {
+    player.set_season_form(player.season_form().wrapping_add(form));
+    player.set_season_form_weeks(player.season_form_weeks().wrapping_add(1));
+    if computer {
+        player.set_last_form(form as u8);
+    }
+    let weeks = player.form_weeks();
+    let mut ring = player.form_ring();
+    let at = usize::from(weeks) % RING;
+    ring[at] = ring[at] & 0xe0 | form as u8;
+    player.set_form_ring(ring);
+    let weeks = weeks.wrapping_add(1);
+    player.set_form_weeks(if usize::from(weeks) > 2 * RING - 1 { (usize::from(weeks) % RING + RING) as u8 } else { weeks });
+}
+
+/// The weeks the form ring holds.
+const RING: usize = 26;
+
+/// A man out more than seven days counts one more day unvisited
+/// (`FUN_007061c4`: R+0x270's low six bits, the visits above kept);
+/// never visited and six days on, he takes the reason 0x100 against the
+/// club (`FUN_00770800`), which costs his morale.
+fn unvisited(player: &mut Player, mood: &MoodTables) {
+    let visits = player.visits();
+    let visits = ((visits & UNVISITED) + 1) | visits & !UNVISITED;
+    player.set_visits(visits);
+    if visits >> 6 == 0 && visits & UNVISITED == UNVISITED_REASON_AFTER {
+        mood.set_reasons(player, NOT_VISITED);
+    }
+}
+
+/// The days unvisited in the visits byte, the day the reason comes, and
+/// the reason.
+const UNVISITED: u8 = 0x3f;
+const UNVISITED_REASON_AFTER: u8 = 6;
+const NOT_VISITED: u32 = 0x100;
+
+/// A human club's form curve (`FUN_006326b3`): a club of a country the
+/// game follows whose team names a human slot (+0xb5, 1 to 4) adds the
+/// week's mean form to its slot's fifty weeks (the extra block's +0xb5c
+/// count and +0xb5e bytes); full, the oldest week makes room.
+fn form_curve(records: &mut Records, (country, number): (u16, u16), form: u8) {
+    if !records.globals.played(country as i16) {
+        return;
+    }
+    let Some(slot) = records.team(country, number).map(|t| t.human()).filter(|s| (1..=4).contains(s)) else { return };
+    let Some(extra) = records.extras.get_mut(usize::from(slot) - 1) else { return };
+    let count = extra.get::<i16>(CURVE_COUNT).max(0) as usize;
+    if count < CURVE_WEEKS {
+        extra.put::<u8>(CURVE + count, form);
+        extra.put::<i16>(CURVE_COUNT, count as i16 + 1);
+    } else {
+        for k in 0..CURVE_WEEKS - 1 {
+            let next = extra.get::<u8>(CURVE + k + 1);
+            extra.put::<u8>(CURVE + k, next);
+        }
+        extra.put::<u8>(CURVE + CURVE_WEEKS - 1, form);
+        extra.put::<i16>(CURVE_COUNT, CURVE_WEEKS as i16);
+    }
+}
+
+/// The form curve in a human slot's extra block (`DAT_00a58bd4` +
+/// slot × 0x2940).
+const CURVE_COUNT: usize = 0xb5c;
+const CURVE: usize = 0xb5e;
+const CURVE_WEEKS: usize = 50;
+
+/// A human trainer's tired youngsters (`FUN_006dd53d`): every man of the
+/// squad under twenty (`FUN_006ff01b`) with his freshness under twenty
+/// percent (`FUN_006ff649`) costs the trainer two of his season's youth
+/// marks (the manager object's +0xc8).
+fn tired_youth(records: &mut Records, (country, number): (u16, u16)) {
+    let Some(team) = records.team(country, number) else { return };
+    let Some(slot) = usize::from(team.humans()[0]).checked_sub(1) else { return };
+    let [day, month, year] = records.globals.date();
+    let Some(today) = chrono::NaiveDate::from_ymd_opt(i32::from(year), u32::from(month), u32::from(day)) else { return };
+    let tired = team
+        .players()
+        .iter()
+        .filter_map(|&id| records.player(id))
+        .filter(|p| crate::statistics::age_on(p, today) < YOUNG && fresh_percent(p) < TIRED)
+        .count() as i32;
+    if let Some(m) = records.managers.get_mut(slot) {
+        m.set_youth_marks(m.youth_marks().wrapping_sub(2 * tired));
+    }
+}
+
+const YOUNG: i32 = 20;
+const TIRED: i16 = 20;
+
+/// The club's mood a week on (the club object's +0x9e, 0 to 200): under
+/// 50 ten up, under 80 five, under 100 two; past 160 two down.
+const MOOD_STEPS: [(i32, i32); 3] = [(50, 10), (80, 5), (100, 2)];
+const MOOD_HIGH: i32 = 160;
+
+/// The game's first days, in which a club with no human trainer takes
+/// its trainer's image lift.
+const EARLY_DAYS: u16 = 12;
+
+/// The image lift of a club's trainer in the game's first days: its
+/// trainer (club +0x80), else its manager-trainer (+0x7e), by his copy
+/// (`FUN_006317c6`) — a focus of 3 (person +0x26) lifts a fifth of his
+/// kind (+0x24) and one, any other nought.
+fn early_image(records: &Records, (country, number): (u16, u16)) -> i32 {
+    let Some(team) = records.team(country, number) else { return 0 };
+    let staff = team.staff();
+    let person = if staff[1] != 0 { staff[1] } else { staff[0] };
+    match records.persons.get(usize::from(person)).filter(|_| person != 0) {
+        Some(p) if p.get::<u8>(PERSON_FOCUS) == IMAGE_FOCUS => i32::from(p.get::<i8>(PERSON_KIND)) / 5 + 1,
+        _ => 0,
+    }
+}
+
+/// The person bytes of a trainer's kind and focus, and the focus on the
+/// club's image.
+const PERSON_KIND: usize = 0x24;
+const PERSON_FOCUS: usize = 0x26;
+const IMAGE_FOCUS: u8 = 3;
+
+/// The club's public image moved (`FUN_00698d01`), kept to 10..50.
+fn image_by(records: &mut Records, (country, number): (u16, u16), by: i32) {
+    if let Some(team) = records.team_mut(country, number) {
+        team.set_public_image((i32::from(team.public_image()) + by).clamp(10, 50) as u8);
     }
 }
 
@@ -1295,6 +1481,12 @@ mod tests {
         );
     }
 
+    /// The mood's tables from the installation's game.
+    fn mood_tables() -> MoodTables {
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        crate::data::Data::load(&dir).unwrap().rules.discipline.mood
+    }
+
     /// Save A from the installation, when there is one.
     fn save_a() -> Option<Records> {
         let dir = std::env::var("ANSTOSS3_DIR").unwrap_or_default();
@@ -1321,7 +1513,7 @@ mod tests {
         let before: Vec<Player> = squad.iter().map(|&id| records.player(id).unwrap().clone()).collect();
         let mut random = Random::from_state(20261101, 4);
         let mut copy = random.clone();
-        club(&mut records, (country, number), &mut random);
+        club(&mut records, (country, number), &mood_tables(), &mut random);
         for _ in &squad {
             copy.below(100);
             if copy.below(10_000) < 2 {
@@ -1357,7 +1549,7 @@ mod tests {
         let before = fitness(&records);
         let mut random = Random::from_state(20261101, 5);
         let mut copy = random.clone();
-        club(&mut records, (country, number), &mut random);
+        club(&mut records, (country, number), &mood_tables(), &mut random);
         for _ in &squad {
             copy.below(100);
         }
@@ -1555,5 +1747,62 @@ mod tests {
         assert!(table[1599] == 2 + u8::try_from(second).unwrap(), "the last one too");
         assert_eq!(table[8], 4, "a four sleeps");
         assert_eq!(table[500], 3, "a three sleeps");
+    }
+
+    /// A computer club's week books each man's form three ways — the
+    /// season's sum and weeks, the ring's next place and the form his
+    /// trend is reckoned against — the same form each, and turns the
+    /// week's offences last week's.
+    #[test]
+    fn a_clubs_week_books_every_mans_form() {
+        let Some(mut records) = save_a() else { return };
+        let (country, number) = (1..0x75u16)
+            .flat_map(|c| (0..records.countries.team_count(usize::from(c)).max(0) as u16).map(move |n| (c, n)))
+            .find(|&(c, n)| records.team(c, n).is_some_and(|t| t.humans() == [0, 0] && t.players().len() > 10))
+            .unwrap();
+        let squad = records.team(country, number).unwrap().players();
+        let before: Vec<Player> = squad.iter().map(|&id| records.player(id).unwrap().clone()).collect();
+        club(&mut records, (country, number), &mood_tables(), &mut Random::from_state(20261128, 1));
+        for (id, was) in squad.iter().zip(&before) {
+            let now = records.player(*id).unwrap();
+            let form = now.season_form().wrapping_sub(was.season_form());
+            assert!((0..=0x1f).contains(&form), "man {id}: a week's form, {form}");
+            assert_eq!(now.season_form_weeks(), was.season_form_weeks() + 1, "man {id}");
+            assert_eq!(i16::from(now.last_form()), form, "man {id}");
+            let at = usize::from(was.form_weeks()) % RING;
+            assert_eq!(i16::from(now.form_ring()[at] & 0x1f), form, "man {id}");
+            let weeks = was.form_weeks() + 1;
+            assert_eq!(now.form_weeks(), if weeks > 51 { weeks % 26 + 26 } else { weeks }, "man {id}");
+            assert_eq!(now.offences(), was.offences() >> 4, "man {id}");
+        }
+    }
+
+    /// Six days out unvisited and never visited, a man takes the reason
+    /// 0x100 against his club, which his morale feels; the seventh day
+    /// only counts on.
+    #[test]
+    fn six_days_unvisited_turn_a_man_against_his_club() {
+        let Some(mut records) = save_a() else { return };
+        let (country, number) = (1..0x75u16)
+            .flat_map(|c| (0..records.countries.team_count(usize::from(c)).max(0) as u16).map(move |n| (c, n)))
+            .find(|&(c, n)| records.team(c, n).is_some_and(|t| t.humans() == [0, 0] && t.players().len() > 10))
+            .unwrap();
+        let squad = records.team(country, number).unwrap().players();
+        let (one, two) = (squad[0], squad[1]);
+        for (id, visits) in [(one, 5u8), (two, 6)] {
+            crate::medical::injure_for(&mut records, id, 30);
+            let p = records.player_mut(id).unwrap();
+            p.set_visits(visits);
+            p.set_flags(p.flags() & !NOT_VISITED);
+        }
+        let mood = mood_tables();
+        club(&mut records, (country, number), &mood, &mut Random::from_state(20261128, 2));
+        let p = records.player(one).unwrap();
+        assert_eq!((p.visits(), p.flags() & NOT_VISITED), (6, NOT_VISITED));
+        let mut checked = p.clone();
+        checked.set_morale(0);
+        assert_eq!(p.morale(), mood::morale(&checked), "his morale reckoned anew");
+        let p = records.player(two).unwrap();
+        assert_eq!((p.visits(), p.flags() & NOT_VISITED), (7, 0));
     }
 }
