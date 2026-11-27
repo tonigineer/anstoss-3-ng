@@ -5,8 +5,8 @@
 //! hidden. Opened from the season preparation's calculation they plan:
 //! their sliders and spinners show and set the plan's figures, and OK or
 //! the arrow bar write them; the tickets' row opens the plan's gate
-//! (133) instead. The sponsors' and the merchandise's are not built for
-//! planning yet, and the arrow bar steps past them.
+//! (133) instead, the sponsors' without a main sponsor the sponsor search
+//! (124).
 
 use std::collections::HashMap;
 
@@ -57,10 +57,8 @@ pub(crate) const BUILT: [u16; 13] = [
     RUNNING,
     OTHER_COSTS,
 ];
-/// The rows whose dialogs plan so far: the tickets, TV, prizes, other income,
-/// transfers, the staff, the players, the running costs, the stadium,
-/// other costs and the shares.
-const PLAN_ROWS: [usize; 11] = [0, 1, 2, 5, 6, 7, 8, 9, 10, 11, 12];
+/// The rows whose dialogs plan: all of them.
+const PLAN_ROWS: [usize; 13] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 /// The merchandise's row.
 const MERCHANDISE_ROW: usize = 4;
 /// The arrow bar: back gives 7, on gives 6 (`FUN_004a43cb`).
@@ -75,7 +73,7 @@ const CLUB_TO_TEAM: usize = 0x278;
 /// Their captions: the ticket office's, the sponsors', the agency's and
 /// the contract's the file's.
 pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
-    let more = [STAFF, PLAYERS, AMATEUR_PLAYERS, RUNNING, OTHER_COSTS, MERCHANDISE, PLAN_TICKETS];
+    let more = [STAFF, PLAYERS, AMATEUR_PLAYERS, RUNNING, OTHER_COSTS, MERCHANDISE, PLAN_TICKETS, SPONSOR_SEARCH];
     let titled = [TICKETS, SPONSORS, AGENCY_ENGAGED, SPONSOR_CONTRACT];
     for id in FIGURE_DIALOGS.into_iter().chain(more).chain(titled) {
         if let Some(dialog) = dialogs.get_mut(&id) {
@@ -87,11 +85,18 @@ pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
 
 /// The dialog of a row: the tickets' for the plan is 133
 /// (`CKalkulationZuschauer`); the players' of an amateur department is 453
-/// (team +0x872 set); the merchandise, with an agency engaged, tells so.
+/// (team +0x872 set); the merchandise, with an agency engaged, tells so;
+/// the sponsors' for the plan without a main sponsor is the search (124,
+/// `FUN_004a43cb` 0x4a4831: club +0x509 nought).
 pub(crate) fn row_dialog(cx: &Cx, row: usize, plan: bool) -> u16 {
     let dialog = ROW_DIALOGS[row];
     if plan && dialog == TICKETS {
         PLAN_TICKETS
+    } else if plan
+        && dialog == SPONSORS
+        && own_team(cx).is_some_and(|t| t.get::<u8>(CONTRACT_YEARS + CLUB_TO_TEAM) == 0)
+    {
+        SPONSOR_SEARCH
     } else if dialog == PLAYERS && own_team(cx).is_some_and(|t| t.linked()[0] >= 0) {
         AMATEUR_PLAYERS
     } else if row == MERCHANDISE_ROW && agency_engaged(cx) {
@@ -2019,10 +2024,20 @@ fn carousel(view: &mut View, dialog: &Dialog) {
 
 /// The sponsors (dialog 125, §4.1): the main sponsor's contract, the
 /// sponsor pool, the boards and the outfitter. From the finances every
-/// input is disabled; only the contract's details (not built), the arrow
-/// bar, OK and cancel answer.
+/// input is disabled; only the contract's details, the arrow bar, OK and
+/// cancel answer. For the plan the pool's spinners set its fee and its
+/// members, which OK and the arrow bar write and cancel drops; the boards'
+/// and the outfitter's details (111, 490, not built) open where no agency
+/// or outfitter has them.
 #[derive(Default)]
-pub struct Sponsors;
+pub struct Sponsors {
+    /// Whether this is for the plan (`DAT_0089f034` set).
+    plan: bool,
+    /// The pool's members and fee as the spinners set them (+0x1b88,
+    /// +0x1b8c).
+    members: u16,
+    fee: i32,
+}
 
 const SPONSORS: u16 = 125;
 const SPONSOR_NAME: u16 = 2349;
@@ -2059,28 +2074,93 @@ const BOARDS: usize = 0x530;
 const BOARD_COUNT: usize = 14;
 const OUTFITTER: usize = 0x5b1;
 const OUTFITTER_SUM: usize = 0x5b4;
+/// Last season's members (L+0xdc), in the extra data.
+const LAST_MEMBERS: usize = 0x6ec;
+/// The pool's spinners: the fee from 5,000 in steps of 500 to 50,000
+/// (`DAT_00a3b3cc`, `DAT_00a3b3ec`), the members to 500.
+const FEE_SPIN: u16 = 2364;
+const MEMBERS_SPIN: u16 = 2365;
+const FEE_LEAST: i32 = 5_000;
+const FEE_MOST: i32 = 50_000;
+const FEE_STEP: i32 = 500;
+const MEMBERS_MOST: i32 = 500;
+
+/// The pool's fee at a spinner's place, and the place of a fee (C's
+/// division).
+fn fee_at(p: i32) -> i32 {
+    p * FEE_STEP + FEE_LEAST
+}
+
+fn fee_place(fee: i32) -> i32 {
+    (fee - FEE_LEAST) / FEE_STEP
+}
+
+/// What the boards and the outfitter bring, and whether their details
+/// open (`FUN_005730e5`): the agency's sum or the let boards' prices
+/// (summed only from the finances where `summed`), the outfitter's sum.
+fn boards_and_outfitter(cx: &Cx, view: &mut View, plan: bool, summed: bool) -> Vec<u16> {
+    let (game, dialog) = (cx.game, cx.dialog);
+    let Some(team) = own_team(cx) else { return Vec::new() };
+    let club = |o: usize| o + CLUB_TO_TEAM;
+    let agency = team.get::<u8>(club(BOARDS_AGENCY)) != 0;
+    let boards = if agency {
+        team.get::<i32>(club(BOARDS_SUM))
+    } else if summed {
+        (0..BOARD_COUNT).fold(0i32, |sum, i| {
+            let at = club(BOARDS + 8 * i);
+            if team.get::<u8>(at + 1) == 0 {
+                return sum;
+            }
+            let count = i32::from(team.get::<u8>(at + 2));
+            sum.wrapping_add(count.wrapping_mul(team.get::<i32>(at + 4)))
+        })
+    } else {
+        0
+    };
+    set(view, dialog, BOARDS_FIGURE, money(game, boards.into()));
+    let outfitter = team.get::<u8>(club(OUTFITTER)) != 0;
+    let sum = if outfitter { team.get::<i32>(club(OUTFITTER_SUM)) } else { 0 };
+    set(view, dialog, OUTFITTER_FIGURE, money(game, sum.into()));
+    let mut open = Vec::new();
+    for (id, taken) in [(BOARDS_DETAILS, agency), (OUTFITTER_DETAILS, outfitter)] {
+        if plan && !taken { open.push(id) } else { lower_button(view, dialog, id) }
+    }
+    open
+}
+
+/// Crosses the buttons that open what is not built.
+fn mark_unbuilt(view: &mut View, dialog: &Dialog, unbuilt: &[u16]) {
+    mark_inert(view, dialog, |t| !matches!(t, Target::Button(c) if dialog.controls[c].id.is_some_and(|id| unbuilt.contains(&id))));
+}
 
 impl Screen for Sponsors {
     fn ids(&self) -> &[u16] {
         &[SPONSORS]
     }
 
-    /// `0x5728e4` in view mode.
-    fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
+    /// `0x5728e4`.
+    fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
         let (game, dialog) = (cx.game, cx.dialog);
         carousel(view, dialog);
+        self.plan = args == Args::Plan;
         let (Some(team), Some(records)) = (own_team(cx), cx.state.records.as_ref()) else { return };
         let club = |o: usize| o + CLUB_TO_TEAM;
-        let last_fee = super::finances::own_extra(game, cx)
-            .map_or(0, |(_, e)| e.get::<i32>(LAST_FEE - CLUB_TO_EXTRA));
+        let extra = super::finances::own_extra(game, cx);
+        let last_fee = extra.as_ref().map_or(0, |(_, e)| e.get::<i32>(LAST_FEE - CLUB_TO_EXTRA));
         set(view, dialog, LAST_FEE_FIGURE, money(game, last_fee.into()));
-        let booked = team.get::<i16>(club(BOOKED_MEMBERS));
-        set(view, dialog, LAST_MEMBERS_FIGURE, booked.to_string());
-        let (members, fee) = (team.get::<u16>(club(PLANNED_MEMBERS)), team.get::<i32>(club(FEE)));
-        set(view, dialog, MEMBERS_FIGURE, members.to_string());
-        set(view, dialog, FEE_FIGURE, money(game, fee.into()));
-        let pool = i32::from(members).wrapping_mul(fee);
-        set(view, dialog, POOL_FIGURE, money(game, pool.into()));
+        // The members booked, for the plan last season's.
+        let so_far = if self.plan {
+            extra.as_ref().map_or(0, |(_, e)| e.get::<i16>(LAST_MEMBERS - CLUB_TO_EXTRA))
+        } else {
+            team.get::<i16>(club(BOOKED_MEMBERS))
+        };
+        set(view, dialog, LAST_MEMBERS_FIGURE, so_far.to_string());
+        (self.members, self.fee) = (team.get::<u16>(club(PLANNED_MEMBERS)), team.get::<i32>(club(FEE)));
+        self.show(cx, view);
+        if self.plan {
+            plan_control(view, dialog, FEE_SPIN, (0, fee_place(FEE_MOST)), fee_place(self.fee));
+            plan_control(view, dialog, MEMBERS_SPIN, (0, MEMBERS_MOST), self.members.into());
+        }
         let years = team.get::<u8>(club(CONTRACT_YEARS));
         if years != 0 {
             let number = team.get::<i16>(club(SPONSOR));
@@ -2096,36 +2176,141 @@ impl Screen for Sponsors {
             set(view, dialog, SPONSOR_TERM, LOWER.to_owned());
             lower_button(view, dialog, CONTRACT_DETAILS);
         }
-        // `FUN_005730e5`: what the boards and the outfitter bring.
-        let boards = if team.get::<u8>(club(BOARDS_AGENCY)) != 0 {
-            team.get::<i32>(club(BOARDS_SUM))
-        } else {
-            (0..BOARD_COUNT).fold(0i32, |sum, i| {
-                let at = club(BOARDS + 8 * i);
-                if team.get::<u8>(at + 1) == 0 {
-                    return sum;
-                }
-                let count = i32::from(team.get::<u8>(at + 2));
-                sum.wrapping_add(count.wrapping_mul(team.get::<i32>(at + 4)))
-            })
-        };
-        set(view, dialog, BOARDS_FIGURE, money(game, boards.into()));
-        let outfitter = if team.get::<u8>(club(OUTFITTER)) != 0 {
-            team.get::<i32>(club(OUTFITTER_SUM))
-        } else {
-            0
-        };
-        set(view, dialog, OUTFITTER_FIGURE, money(game, outfitter.into()));
-        lower_button(view, dialog, BOARDS_DETAILS);
-        lower_button(view, dialog, OUTFITTER_DETAILS);
-        mark_inert(view, dialog, |_| true);
+        let unbuilt = boards_and_outfitter(cx, view, self.plan, true);
+        mark_unbuilt(view, dialog, &unbuilt);
     }
 
     fn input(&mut self, cx: &mut Cx, view: &mut View, target: Target, _: bool) -> Outcome {
-        if is_button(cx.dialog, target, CONTRACT_DETAILS) {
+        let dialog = cx.dialog;
+        if is_button(dialog, target, CONTRACT_DETAILS) {
             return Outcome::Popup(a3_core::cycle::Request::new(SPONSOR_CONTRACT));
         }
+        // The spinners, for the plan (`0x572ce5`): the fee or the members,
+        // the pool's income anew.
+        if let Target::Spin { control: c, .. } = target
+            && self.plan
+        {
+            let at = view.value(c).map_or(0, |v| v.value);
+            match dialog.controls[c].id {
+                Some(FEE_SPIN) => self.fee = fee_at(at),
+                Some(MEMBERS_SPIN) => self.members = at as u16,
+                _ => return Outcome::Stay,
+            }
+            self.show(cx, view);
+            return Outcome::Stay;
+        }
+        let Some((outcome, write)) = closing(cx, view, target) else { return Outcome::Stay };
+        // OK and the arrow bar write the copies back (`FUN_00572faa`).
+        if write
+            && self.plan
+            && let Some(team) = own_team_mut(cx)
+        {
+            team.put::<i32>(FEE + CLUB_TO_TEAM, self.fee);
+            team.put::<u16>(PLANNED_MEMBERS + CLUB_TO_TEAM, self.members);
+        }
+        outcome
+    }
+}
+
+impl Sponsors {
+    /// The pool's members, fee and income.
+    fn show(&self, cx: &Cx, view: &mut View) {
+        let (game, dialog) = (cx.game, cx.dialog);
+        set(view, dialog, MEMBERS_FIGURE, self.members.to_string());
+        set(view, dialog, FEE_FIGURE, money(game, self.fee.into()));
+        let pool = i32::from(self.members).wrapping_mul(self.fee);
+        set(view, dialog, POOL_FIGURE, money(game, pool.into()));
+    }
+}
+
+/// The sponsor search (dialog 124, `CKalkulationSponsoren`, §4.2), for
+/// the plan without a main sponsor: the sponsors' offers, made at the
+/// season's start and not kept in a save (0x1be10b8; the replica makes
+/// none yet, so their logos stay hidden), the sponsor pool, whose
+/// spinners set the club's fee and members at once, the boards and the
+/// outfitter. Comparing the offers (247) and the boards' and the
+/// outfitter's details are not built.
+#[derive(Default)]
+pub struct SponsorSearch;
+
+pub(crate) const SPONSOR_SEARCH: u16 = 124;
+const OFFER_LOGOS: [u16; 4] = [2328, 2329, 2330, 2331];
+const COMPARE_OFFERS: u16 = 2332;
+/// The pool: last season's fee, the fee, last season's members, the
+/// members planned, the income; the spinners.
+const SEARCH_FIGURES: [u16; 5] = [2345, 2344, 2343, 2342, 2341];
+const SEARCH_FEE_SPIN: u16 = 2346;
+const SEARCH_MEMBERS_SPIN: u16 = 2347;
+
+impl Screen for SponsorSearch {
+    fn ids(&self) -> &[u16] {
+        &[SPONSOR_SEARCH]
+    }
+
+    /// `0x4ef22b` (plan mode alone).
+    fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
+        let dialog = cx.dialog;
+        open_calculation(cx, view, &[]);
+        for id in OFFER_LOGOS {
+            if let Some(c) = control(dialog, id) {
+                view.controls[c].hidden = true;
+            }
+        }
+        // The fee kept within its bounds, in the club.
+        let Some(team) = own_team_mut(cx) else { return };
+        let fee = team.get::<i32>(FEE + CLUB_TO_TEAM).clamp(FEE_LEAST, FEE_MOST);
+        team.put::<i32>(FEE + CLUB_TO_TEAM, fee);
+        let members = team.get::<u16>(PLANNED_MEMBERS + CLUB_TO_TEAM);
+        plan_control(view, dialog, SEARCH_FEE_SPIN, (0, fee_place(FEE_MOST)), fee_place(fee));
+        plan_control(view, dialog, SEARCH_MEMBERS_SPIN, (0, MEMBERS_MOST), members.into());
+        self.show(cx, view);
+        let mut unbuilt = boards_and_outfitter(cx, view, true, false);
+        unbuilt.push(COMPARE_OFFERS);
+        mark_unbuilt(view, dialog, &unbuilt);
+    }
+
+    fn input(&mut self, cx: &mut Cx, view: &mut View, target: Target, _: bool) -> Outcome {
+        let dialog = cx.dialog;
+        // The spinners write the club at once (`0x4efa25`, `0x4efad2`).
+        if let Target::Spin { control: c, .. } = target {
+            let at = view.value(c).map_or(0, |v| v.value);
+            let id = dialog.controls[c].id;
+            let Some(team) = own_team_mut(cx) else { return Outcome::Stay };
+            match id {
+                Some(SEARCH_FEE_SPIN) => team.put::<i32>(FEE + CLUB_TO_TEAM, fee_at(at)),
+                Some(SEARCH_MEMBERS_SPIN) => team.put::<u16>(PLANNED_MEMBERS + CLUB_TO_TEAM, at as u16),
+                _ => return Outcome::Stay,
+            }
+            self.show(cx, view);
+            return Outcome::Stay;
+        }
+        // Nothing to write on leaving: all is live (`0x4f01fa`).
         carousel_input(cx, view, target).unwrap_or(Outcome::Stay)
+    }
+}
+
+impl SponsorSearch {
+    /// The pool's figures (`0x4ef22b`'s tail).
+    fn show(&self, cx: &Cx, view: &mut View) {
+        let (game, dialog) = (cx.game, cx.dialog);
+        let Some(team) = own_team(cx) else { return };
+        let last = super::finances::own_extra(game, cx).map(|(_, e)| {
+            (e.get::<i32>(LAST_FEE - CLUB_TO_EXTRA), e.get::<i16>(LAST_MEMBERS - CLUB_TO_EXTRA))
+        });
+        let (last_fee, last_members) = last.unwrap_or_default();
+        let fee = team.get::<i32>(FEE + CLUB_TO_TEAM);
+        let members = team.get::<i16>(PLANNED_MEMBERS + CLUB_TO_TEAM);
+        let pool = i32::from(members).wrapping_mul(fee);
+        let texts = [
+            money(game, last_fee.into()),
+            money(game, fee.into()),
+            last_members.to_string(),
+            members.to_string(),
+            money(game, pool.into()),
+        ];
+        for (id, text) in SEARCH_FIGURES.into_iter().zip(texts) {
+            set(view, dialog, id, text);
+        }
     }
 }
 
@@ -2248,8 +2433,10 @@ impl Screen for SponsorContract {
 }
 
 /// The merchandise (dialog 115, §5.1): the planned and the actual income,
-/// the agencies' offers (none from the finances) and the range of one's
-/// own (not built).
+/// the agencies' offers (none from the finances) and one's own range. For
+/// the plan the slider sets the plan's merchandise income at once; the
+/// agencies' offers, made at the season's start and not kept in a save
+/// (0x1be0e18), the replica makes none of yet.
 #[derive(Default)]
 pub struct Merchandise;
 
@@ -2267,21 +2454,39 @@ const MERCHANDISE_INCOME: usize = 0xe4;
 const AGENCY: usize = 0x5a8;
 const AGENCY_YEARS: usize = 0x5a9;
 const AGENCY_SUM: usize = 0x5ac;
+/// The slider's steps in thousands (0x883598, `FUN_005c690b`,
+/// `FUN_005c69c9`), to 50 Mio.
+const MERCHANDISE_STEPS: [(i32, i32); 7] =
+    [(10, 1), (50, 5), (100, 10), (1000, 20), (5000, 100), (50_000, 500), (-1, 1000)];
+const MERCHANDISE_MOST: i32 = 50_000;
+const THOUSAND: u32 = 1000;
 
 impl Screen for Merchandise {
     fn ids(&self) -> &[u16] {
         &[MERCHANDISE]
     }
 
-    /// `0x4e6d3c` in view mode, no agency engaged.
-    fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
+    /// `0x4e6d3c`, no agency engaged.
+    fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
         let (game, dialog) = (cx.game, cx.dialog);
         open_calculation(cx, view, &[MERCHANDISE_SLIDER]);
         let Some(team) = own_team(cx) else { return };
         let (plan, booked) = (Accounts::plan(team), Accounts::booked(team));
-        set(view, dialog, PLANNED_FIGURE, money(game, plan.i32_(MERCHANDISE_INCOME).into()));
-        for id in AGENCY_FIGURES {
-            set(view, dialog, id, LOWER.to_owned());
+        let planned = plan.i32_(MERCHANDISE_INCOME);
+        set(view, dialog, PLANNED_FIGURE, money(game, planned.into()));
+        // For the plan the slider at the planned income's step (an
+        // unsigned division); the agencies without an offer keep their
+        // names' file text (`FUN_004e713c`).
+        let planning = args == Args::Plan;
+        if planning {
+            let most = super::poaching::step_of(&MERCHANDISE_STEPS, MERCHANDISE_MOST);
+            let at = super::poaching::step_of(&MERCHANDISE_STEPS, (planned as u32 / THOUSAND) as i32);
+            plan_control(view, dialog, MERCHANDISE_SLIDER, (0, most), at);
+        }
+        for (k, id) in AGENCY_FIGURES.into_iter().enumerate() {
+            if !planning || k % 2 == 1 {
+                set(view, dialog, id, LOWER.to_owned());
+            }
         }
         for id in AGENCY_DETAILS {
             lower_button(view, dialog, id);
@@ -2300,6 +2505,20 @@ impl Screen for Merchandise {
     }
 
     fn input(&mut self, cx: &mut Cx, view: &mut View, target: Target, _: bool) -> Outcome {
+        // The slider (`0x4e70bd`): the plan's merchandise income at its
+        // step, into the club at once.
+        if let Target::SliderStep { control: c, .. } | Target::SliderAt { control: c, .. } | Target::SliderTrack(c) =
+            target
+            && cx.dialog.controls[c].id == Some(MERCHANDISE_SLIDER)
+        {
+            let at = view.value(c).map_or(0, |v| v.value);
+            let income = super::poaching::amount_at(&MERCHANDISE_STEPS, at).wrapping_mul(THOUSAND as i32);
+            if let Some(team) = own_team_mut(cx) {
+                team.put::<i32>(plan_at(MERCHANDISE_INCOME), income);
+            }
+            set(view, cx.dialog, PLANNED_FIGURE, money(cx.game, income.into()));
+            return Outcome::Stay;
+        }
         if let Target::Button(c) = target {
             match cx.dialog.controls[c].id {
                 Some(MERCHANDISE_OK) => return Outcome::Close(Reply::Ok),

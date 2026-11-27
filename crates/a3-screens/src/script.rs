@@ -14044,10 +14044,10 @@ mod tests {
     /// rows in the right column headed "Kalk", the plan alone to compare
     /// with, the finding "Fortführung" shut. The TV row opens 448 with
     /// its sliders shown at the plan's steps; a step up on the league's
-    /// names the next step's figure; the arrow bar goes on to the prizes
-    /// and past the sponsors and the merchandise, which do not plan yet,
-    /// to the other income, whose OK writes the plan: the plan's TV row
-    /// and the preparation's reckoned profit take it.
+    /// names the next step's figure; the arrow bar goes on to the prizes,
+    /// the sponsor search, the merchandise and the other income, whose OK
+    /// writes the plan: the plan's TV row and the preparation's reckoned
+    /// profit take it.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn the_preparation_plans_the_season_on_its_calculation() {
@@ -14127,7 +14127,8 @@ mod tests {
         let figure = runner.host.view().text(control(tv, 5706).unwrap()).to_owned();
         assert_eq!(figure, crate::screens::playerinfo::money(&game, stepped));
         assert_eq!(plan_of(&runner, 0x18), before, "nothing written before OK");
-        run(&mut runner, "now spin 5671 up\nuntil dialog 450\nnow spin 5671 up\nuntil dialog 451");
+        run(&mut runner, "now spin 5671 up\nuntil dialog 450\nnow spin 5671 up\nuntil dialog 124");
+        run(&mut runner, "now spin 5671 up\nuntil dialog 115\nnow spin 5671 up\nuntil dialog 451");
         assert_eq!(i64::from(plan_of(&runner, 0x18)), stepped, "the step writes");
         run(&mut runner, "now press 1\nuntil dialog 417");
         assert_eq!(text(&runner, 5094), amount(&game, forecast(&runner, &|f| f.season_plan()[1])));
@@ -14352,5 +14353,105 @@ mod tests {
         assert_eq!(text(&runner, 2411), format!("{more} %"));
         run(&mut runner, "now ok\nuntil dialog 417");
         assert_eq!(i16::from_le_bytes(club(&runner, 0x490)[..2].try_into().unwrap()), more);
+    }
+
+    /// The sponsors and the merchandise planned past SeasonEnd364's turn:
+    /// from the preparation's calculation the sponsors' row opens 125
+    /// with the pool's spinners shown and last season's members; a step
+    /// up on the fee names it and the pool's income but writes nothing,
+    /// and cancel drops it; a member more goes into the club by the arrow
+    /// bar, which opens the merchandise with its slider at the plan's
+    /// step, a step up writing the plan's income at once. Without a main
+    /// sponsor, as the turn leaves the club, the row opens the sponsor
+    /// search (124), no offers shown, whose fee spinner writes the club at
+    /// once.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_preparation_plans_the_sponsors_and_the_merchandise() {
+        use a3_core::finances::CLUB_TO_TEAM;
+        use crate::screens::playerinfo::money;
+        use crate::screens::season_start::{PREPARATION, TALKS};
+        let game = game();
+        let turn = format!(
+            "on 152 press 2594\non 417 ok\non 301 ok\non 22 ok\non 89 press 1875\non 287 ok\non 321 ok\non 25 ok\n\
+             on 341 ok\non 364 ok\non 120 ok\non 51 ok\non 392 ok\non 435 ok\non 96 ok\non 161 ok\nuntil dialog {TALKS}"
+        );
+        let Some(row) = game.save_games().iter().position(|s| s.name == "SeasonEnd364") else {
+            eprintln!("no SeasonEnd364 among the saves; the oracle's copy has it");
+            return;
+        };
+        let load = LOAD.replace("row 5144 0", &format!("row 5144 {row}")).replace("until dialog 147", &turn);
+        let (mut runner, result) = Runner::play(&game, &Script::parse(&load).unwrap());
+        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        };
+        fn with<R>(runner: &Runner, f: impl FnOnce(&mut a3_core::records::Team, &a3_core::records::Extra) -> R) -> R {
+            let mut state = runner.host.state();
+            let records = state.records.as_mut().unwrap();
+            let manager = records.humans().next().unwrap();
+            let (country, team) = (manager.country(), manager.team());
+            let index = records.team_index(country, team).unwrap();
+            let extra = records.extras[usize::from(records.teams[index].human()) - 1].clone();
+            f(&mut records.teams[index], &extra)
+        }
+        let long = |runner: &Runner, at: usize| with(runner, |t, _| t.get::<i32>(at + CLUB_TO_TEAM));
+        let short = |runner: &Runner, at: usize| with(runner, |t, _| t.get::<u16>(at + CLUB_TO_TEAM));
+        let text = |runner: &Runner, dialog: u16, id: u16| {
+            runner.host.view().text(control(&game.dialogs[&dialog], id).unwrap()).to_owned()
+        };
+        let value = |runner: &Runner, dialog: u16, id: u16| {
+            let view = runner.host.view();
+            let c = control(&game.dialogs[&dialog], id).unwrap();
+            assert!(!view.controls[c].hidden, "{dialog}'s {id} shows for the plan");
+            view.value(c).unwrap().value
+        };
+        run(&mut runner, &format!("now ok\nuntil dialog {PREPARATION}\nnow press 5052\nuntil dialog 417"));
+        // The main sponsor's contract ran out with the season; one poked
+        // in for 125.
+        assert_eq!(with(&runner, |t, _| t.get::<u8>(0x509 + CLUB_TO_TEAM)), 0);
+        with(&runner, |t, _| t.put::<u8>(0x509 + CLUB_TO_TEAM, 1));
+        run(&mut runner, "now press 5770\nuntil dialog 125");
+        let (fee, members) = (long(&runner, 0x504), short(&runner, 0x1fc));
+        let last = with(&runner, |_, e| e.get::<i16>(0x6ec - 0x148));
+        assert_eq!(text(&runner, 125, 2359), last.to_string(), "last season's members");
+        assert_eq!(value(&runner, 125, 2364), (fee - 5000) / 500);
+        assert_eq!(value(&runner, 125, 2365), i32::from(members));
+        run(&mut runner, "now spin 2364 up");
+        let more = ((fee - 5000) / 500 + 1).min(90) * 500 + 5000;
+        assert_eq!(text(&runner, 125, 2360), money(&game, more.into()));
+        assert_eq!(text(&runner, 125, 2357), money(&game, (i32::from(members) * more).into()));
+        assert_eq!(long(&runner, 0x504), fee, "nothing written before OK");
+        run(&mut runner, "now cancel\nuntil dialog 417");
+        assert_eq!(long(&runner, 0x504), fee, "cancel drops it");
+        run(&mut runner, "now press 5770\nuntil dialog 125\nnow spin 2365 up\nnow spin 5671 up\nuntil dialog 115");
+        assert_eq!(short(&runner, 0x1fc), members + 1, "the arrow bar writes");
+        // The merchandise's slider at the plan's step, a step up at once.
+        let steps = [(10, 1), (50, 5), (100, 10), (1000, 20), (5000, 100), (50_000, 500), (-1, 1000)];
+        let planned = long(&runner, 0x204);
+        let at = crate::screens::poaching::step_of(&steps, planned / 1000);
+        assert_eq!(value(&runner, 115, 2203), at);
+        assert_eq!((text(&runner, 115, 2205), text(&runner, 115, 2207)), ("Ag 1".to_owned(), "---".to_owned()));
+        run(&mut runner, "now spin 2203 up");
+        let income = crate::screens::poaching::amount_at(&steps, at + 1) * 1000;
+        assert_eq!(long(&runner, 0x204), income);
+        assert_eq!(text(&runner, 115, 2216), money(&game, income.into()));
+        run(&mut runner, "now press 2214\nuntil dialog 417");
+        // Without a main sponsor, the search.
+        with(&runner, |t, _| t.put::<u8>(0x509 + CLUB_TO_TEAM, 0));
+        run(&mut runner, "now press 5770\nuntil dialog 124");
+        let view = runner.host.view();
+        for id in [2328, 2329, 2330, 2331] {
+            assert!(view.controls[control(&game.dialogs[&124], id).unwrap()].hidden, "no offer {id}");
+        }
+        let fee = long(&runner, 0x504);
+        assert!((5000..=50_000).contains(&fee));
+        assert_eq!(text(&runner, 124, 2344), money(&game, fee.into()));
+        assert_eq!(text(&runner, 124, 2342), (members + 1).to_string());
+        run(&mut runner, "now spin 2346 up");
+        let more = ((fee - 5000) / 500 + 1).min(90) * 500 + 5000;
+        assert_eq!(long(&runner, 0x504), more, "the search writes at once");
+        assert_eq!(text(&runner, 124, 2341), money(&game, (i32::from(members + 1) * more).into()));
+        run(&mut runner, "now spin 5671 up\nuntil dialog 115\nnow press 2214\nuntil dialog 417");
     }
 }
