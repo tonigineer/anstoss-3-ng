@@ -83,8 +83,8 @@ pub fn day(records: &mut Records, weekday: i32, random: &mut Random) {
 /// the bank's rates move ([`quarter_rates`], `FUN_006489c8`). Then the
 /// human managers live their month ([`managers_month`]) and every
 /// referee's +8 halves ([`referees_month`]). Not here yet: the rest of
-/// `FUN_00784f66` (the quarter's `FUN_00648040`, the halvings) and the
-/// quarter's `FUN_006491c4`.
+/// `FUN_00784f66` (the quarter's `FUN_00648040`, the halvings). Behind
+/// the bank's rates the quarter's call money earns ([`quarter_interest`]).
 pub(crate) fn month(records: &mut Records, random: &mut Random) {
     let month = records.globals.date()[1];
     let mut walk = Vec::new();
@@ -106,6 +106,7 @@ pub(crate) fn month(records: &mut Records, random: &mut Random) {
     managers_month(records);
     if month % 3 == 1 {
         quarter_rates(&mut records.globals, random);
+        quarter_interest(&mut records.globals);
     }
     referees_month(records);
 }
@@ -449,6 +450,17 @@ fn quarter_rates(globals: &mut crate::records::Globals, random: &mut Random) {
     globals.set_credit_rate(globals.credit_rate().wrapping_add(step));
     globals.set_rate_below_credit(globals.rate_below_credit().wrapping_add(step));
     globals.set_deposit_rate(globals.deposit_rate().wrapping_add(step));
+}
+
+/// The quarter's interest on call money (`FUN_006491c4`): the first
+/// fund's price (`DAT_00b5cc8c`) grows by a quarter of what call money
+/// pays (`DAT_00b5cc8a`, in 1/100 %, the quarter cut toward nought),
+/// times 10000 plus that over 10000, in the original's 32 bits.
+fn quarter_interest(globals: &mut crate::records::Globals) {
+    let mut prices = globals.fund_prices();
+    let quarter = i32::from(globals.deposit_rate()) / 4;
+    prices[0] = prices[0].wrapping_mul(quarter + 10000) / 10000;
+    globals.set_fund_prices(prices);
 }
 
 /// The days of the months (`DAT_008a3088`, by the month; February's
@@ -1063,6 +1075,8 @@ mod tests {
             [g.loan_rate(), g.balance_rate(), g.overdraft_rate(), g.credit_rate(), g.rate_below_credit(), g.deposit_rate()]
         };
         assert_eq!(rates(&records.globals), rates(&next.globals));
+        assert_ne!(before.globals.fund_prices()[0], next.globals.fund_prices()[0], "the quarter moves call money");
+        assert_eq!(records.globals.fund_prices()[0], next.globals.fund_prices()[0], "call money's price");
         let main = records.globals.main_country() as u16;
         let (mut clubs, mut agree) = (0, 0);
         for number in 0..records.countries.team_count(usize::from(main)).max(0) as u16 {
@@ -1117,6 +1131,22 @@ mod tests {
     /// The date's day step: within a month, over a month's end, over
     /// February's in a leap year and not, and over the year's end, the
     /// day of the year counted from nought in the new January.
+    #[test]
+    fn a_quarter_grows_call_money_by_a_quarter_of_its_rate() {
+        let zeros = vec![0; crate::records::Globals::SIZE];
+        let mut g = crate::records::Globals::new(&zeros).unwrap();
+        g.set_fund_prices([100_000, 7, 8, 9, 10]);
+        g.set_deposit_rate(350);
+        quarter_interest(&mut g);
+        assert_eq!(g.fund_prices(), [100_870, 7, 8, 9, 10]);
+        g.set_deposit_rate(-3);
+        quarter_interest(&mut g);
+        assert_eq!(g.fund_prices()[0], 100_870, "a quarter cut toward nought");
+        g.set_deposit_rate(-7);
+        quarter_interest(&mut g);
+        assert_eq!(g.fund_prices()[0], 100_859);
+    }
+
     #[test]
     fn the_date_steps_over_months_and_years() {
         let zeros = vec![0; crate::records::Globals::SIZE];
