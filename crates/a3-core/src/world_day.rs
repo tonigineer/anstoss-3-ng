@@ -5,7 +5,7 @@
 //! played rest ([`rest_of_world`]); the game day counter stands in
 //! `DAT_00b5cbd4`, and the day's close steps it and the date
 //! (`step_date`), which every reckoning of days out and the autosaves
-//! go by.
+//! go by; into a new month it runs the month's business ([`month`]).
 //!
 //! One club's day (`FUN_00784a6d`) goes over every player of its
 //! squad: a roll of a hundred for the player's mood (`FUN_007849f3`,
@@ -40,6 +40,7 @@
 //! sixth).
 
 use crate::computer_training::{cond_percent, fresh_percent, train};
+use crate::finances::CLUB_TO_TEAM;
 use crate::mood;
 use crate::random::Random;
 use crate::records::{Player, Records, Team};
@@ -65,9 +66,78 @@ pub fn day(records: &mut Records, weekday: i32, random: &mut Random) {
     // step (`FUN_00675a73(1)`): the schedule walk, the date after it.
     records.globals.set_day(records.globals.day().wrapping_add(1));
     schedule_walk(&*records, random);
-    if step_date(&mut records.globals) {
-        fill_day_table(records);
+    if let Some(year) = step_date(&mut records.globals) {
+        if year {
+            fill_day_table(records);
+        }
+        month(records, random);
     }
+}
+
+/// A new month's business (`FUN_007853a7`, which the date's step calls
+/// once it stands in the new month, behind the year's table): every club
+/// of the main country by its number, then the first league's of each
+/// further country played in its listing's order (`FUN_00692045` with
+/// level 0), lives its month (`FUN_00784f66`, [`club_month`]); in the
+/// first month of a quarter (the month's number by three leaving one)
+/// the bank's rates move ([`quarter_rates`], `FUN_006489c8`). What draws
+/// nothing is not here yet: the clubs' monthly twelfths of wages and
+/// incomes, the human managers' salaries and living, and the quarter's
+/// `FUN_006491c4`.
+pub(crate) fn month(records: &mut Records, random: &mut Random) {
+    let month = records.globals.date()[1];
+    let mut walk = Vec::new();
+    if let Ok(main) = u16::try_from(records.globals.main_country()) {
+        for number in 0..records.countries.team_count(usize::from(main)).max(0) {
+            walk.push((main, number as u16));
+        }
+    }
+    let countries = records.globals.more_countries();
+    let more = (records.globals.more_count().max(0) as usize).min(countries.len());
+    for &country in &countries[..more] {
+        let Ok(country) = u16::try_from(country) else { continue };
+        let Some(league) = crate::opponent::League::of(records, country, 0) else { continue };
+        walk.extend((0..league.teams()).map(|place| (country, league.team(place) as u16)));
+    }
+    for club in walk {
+        club_month(records, club, month, random);
+    }
+    if month % 3 == 1 {
+        quarter_rates(&mut records.globals, random);
+    }
+}
+
+/// What a club's month draws (`FUN_007856fb`, 0x785bae): outside July the
+/// sum at +0x2b8 grows by a twentieth of the stadium's +0x1b0 and a roll
+/// of four twentieths more, the product divided unsigned; July's opening
+/// draws nothing and raises it to +0x1b0 at least (the run-time club's
+/// offsets, the team record's [`CLUB_TO_TEAM`] further on).
+fn club_month(records: &mut Records, (country, number): (u16, u16), month: u16, random: &mut Random) {
+    let roll = (month != 7).then(|| random.below(4) as i32);
+    let Some(team) = records.team_mut(country, number) else { return };
+    let (stadium, sum) = (team.get::<i32>(0x1b0 + CLUB_TO_TEAM), team.get::<i32>(0x2b8 + CLUB_TO_TEAM));
+    let sum = match roll {
+        None => sum.max(stadium),
+        Some(roll) => sum.wrapping_add(stadium / 20).wrapping_add((roll.wrapping_mul(stadium) as u32 / 20) as i32),
+    };
+    team.put::<i32>(0x2b8 + CLUB_TO_TEAM, sum);
+}
+
+/// The bank's quarter (`FUN_006489c8`): a roll of three raises its rates
+/// for loans, the overdraft, a year's credit, the credit less the band's
+/// cut and call money by a quarter of a percent on 0, lowers them on 1,
+/// and leaves them on 2; what the account earns stays.
+fn quarter_rates(globals: &mut crate::records::Globals, random: &mut Random) {
+    let step: i16 = match random.below(3) {
+        0 => 25,
+        1 => -25,
+        _ => return,
+    };
+    globals.set_loan_rate(globals.loan_rate().wrapping_add(step));
+    globals.set_overdraft_rate(globals.overdraft_rate().wrapping_add(step));
+    globals.set_credit_rate(globals.credit_rate().wrapping_add(step));
+    globals.set_rate_below_credit(globals.rate_below_credit().wrapping_add(step));
+    globals.set_deposit_rate(globals.deposit_rate().wrapping_add(step));
 }
 
 /// The days of the months (`DAT_008a3088`, by the month; February's
@@ -83,32 +153,34 @@ fn leap(year: u16) -> bool {
 /// day of the month and the day of the year count up; past the month's
 /// last day — February's 28th, or its 29th in a leap year — the month
 /// steps, and past December the year: January then, its day of the year
-/// counted from nought and the year's length set anew. Returns whether
-/// the year rolled — [`day`] then lays the day table down anew
-/// ([`fill_day_table`]). What a new month runs (`FUN_007853a7`) is not
-/// here.
-fn step_date(globals: &mut crate::records::Globals) -> bool {
+/// counted from nought and the year's length set anew. Returns, once the
+/// month stepped, whether the year rolled — [`day`] then lays the day
+/// table down anew ([`fill_day_table`]) and runs the new month's
+/// business ([`month`], `FUN_007853a7`).
+fn step_date(globals: &mut crate::records::Globals) -> Option<bool> {
     let [mut day, mut month, mut year] = globals.date();
     let mut of_year = globals.day_of_year().wrapping_add(1);
     day = day.wrapping_add(1);
-    let mut rolled = false;
+    let mut rolled = None;
     if month == 2 {
         let last = if leap(year) { 29 } else { 28 };
         if last < day {
             day -= last;
             month = 3;
+            rolled = Some(false);
         }
     } else if let Some(&last) = MONTH_DAYS.get(usize::from(month))
         && last < day
     {
         day -= last;
         month += 1;
+        rolled = Some(false);
         if 12 < month {
             of_year = day.wrapping_sub(1);
             month = 1;
             year = year.wrapping_add(1);
             globals.set_year_days(if leap(year) { 366 } else { 365 });
-            rolled = true;
+            rolled = Some(true);
         }
     }
     globals.set_date([day, month, year]);
@@ -612,6 +684,81 @@ mod tests {
         assert!(100 < clubs && 0 < bound, "{clubs} clubs rested, {bound} at a bound");
     }
 
+    /// The month's business against the original's trace of the season
+    /// run: from the dump of day 85 (30 September) the generator walks
+    /// the trace's draws up to the date's step into October, and there
+    /// the replica's month over the dump's records throws the 185 draws
+    /// the original's `FUN_007853a7` throws — a four for each club of the
+    /// main country and of the further countries' first leagues, then
+    /// the quarter's three — and leaves the generator to throw what the
+    /// trace throws next. The clubs' sums at +0x2b8 and the bank's rates
+    /// come out as the dump of day 86 holds them.
+    #[test]
+    #[ignore = "reads the oracle's season run from $ANSTOSS3_ORACLE"]
+    fn a_new_month_draws_as_the_original() {
+        use a3_files::an3::Save;
+        let Some(oracle) = std::env::var_os("ANSTOSS3_ORACLE") else {
+            eprintln!("no oracle season run among the saves: ANSTOSS3_ORACLE is not set");
+            return;
+        };
+        let runs = std::path::PathBuf::from(oracle).join("runs");
+        let read = |day: u16| Save::read(&runs.join(format!("season/day-{day:03}.an3")));
+        let (Ok(trace), Ok(dump), Ok(next)) = (std::fs::read(runs.join("draws.bin")), read(85), read(86)) else {
+            eprintln!("no oracle season run among the saves; tools/oracle/season.sh writes it");
+            return;
+        };
+        let u32_at = |r: &[u8], at: usize| u32::from_le_bytes(r[at..at + 4].try_into().unwrap());
+        // The main generator's draws that move it: range, result, and
+        // whether the month's business (0x7853a7..0x7856fb) stands on
+        // the draw's stack.
+        let draws: Vec<(u32, u32, bool)> = trace
+            .chunks_exact(48)
+            .filter(|r| r[12] == 0 && u32_at(r, 4) >= 2)
+            .map(|r| (u32_at(r, 4), u32_at(r, 8), (0..48).step_by(4).any(|at| at != 4 && at != 8 && at != 12 && (0x7853a7..0x7856fb).contains(&u32_at(r, at)))))
+            .collect();
+        let fits = |r: &Random, next: &[(u32, u32, bool)]| {
+            let (mut r, mut odds) = (r.clone(), 0.0f64);
+            for d in next {
+                if odds > 48.0 {
+                    return true;
+                }
+                if r.below(d.0) != d.1 {
+                    return false;
+                }
+                odds += f64::from(d.0).log2();
+            }
+            true
+        };
+        let word = |name: &str| i64::from(i32::from_le_bytes(dump.block(name).unwrap().data[..4].try_into().unwrap()));
+        let mut random = Random::from_state(word("0x89dcc0"), word("0x89dcc4"));
+        let start = (0..draws.len() - 8).find(|&i| fits(&random, &draws[i..])).expect("day 85's generator in the trace");
+        let from = (start..draws.len()).find(|&i| draws[i].2).expect("a month's business behind day 85");
+        let to = (from..draws.len()).find(|&i| !draws[i].2).unwrap();
+        assert_eq!(to - from, 185);
+        for d in &draws[start..from] {
+            random.below(d.0);
+        }
+        let mut records = Records::from_save(dump).unwrap();
+        let next = Records::from_save(next).unwrap();
+        assert_eq!(step_date(&mut records.globals), Some(false));
+        assert_eq!(records.globals.date(), [1, 10, 2025]);
+        month(&mut records, &mut random);
+        assert!(fits(&random, &draws[to..]), "the month leaves the generator where the trace goes on");
+        let rates = |g: &crate::records::Globals| {
+            [g.loan_rate(), g.balance_rate(), g.overdraft_rate(), g.credit_rate(), g.rate_below_credit(), g.deposit_rate()]
+        };
+        assert_eq!(rates(&records.globals), rates(&next.globals));
+        let main = records.globals.main_country() as u16;
+        let (mut clubs, mut agree) = (0, 0);
+        for number in 0..records.countries.team_count(usize::from(main)).max(0) as u16 {
+            let (ours, theirs) = (records.team(main, number).unwrap(), next.team(main, number).unwrap());
+            clubs += 1;
+            let sum = |team: &Team| team.get::<i32>(0x2b8 + CLUB_TO_TEAM);
+            agree += usize::from(sum(ours) == sum(theirs));
+        }
+        assert_eq!((clubs, agree), (clubs, clubs), "the main country's sums at +0x2b8");
+    }
+
     /// The date's day step: within a month, over a month's end, over
     /// February's in a leap year and not, and over the year's end, the
     /// day of the year counted from nought in the new January.
@@ -644,13 +791,16 @@ mod tests {
         let mut globals = crate::records::Globals::new(&zeros).unwrap();
         globals.set_date([15, 5, 2026]);
         globals.set_day_of_year(134);
-        assert!(!step_date(&mut globals));
+        assert_eq!(step_date(&mut globals), None);
         globals.set_date([30, 9, 2025]);
         globals.set_day_of_year(272);
-        assert!(!step_date(&mut globals));
+        assert_eq!(step_date(&mut globals), Some(false), "into October a month's business");
+        globals.set_date([28, 2, 2026]);
+        globals.set_day_of_year(58);
+        assert_eq!(step_date(&mut globals), Some(false), "into March as well");
         globals.set_date([31, 12, 2025]);
         globals.set_day_of_year(364);
-        assert!(step_date(&mut globals), "into January the table goes down anew");
+        assert_eq!(step_date(&mut globals), Some(true), "into January the table goes down anew");
     }
 
     /// The day table: from the day of the year on, every of the 2000
