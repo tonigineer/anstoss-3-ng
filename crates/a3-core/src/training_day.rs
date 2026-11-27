@@ -83,7 +83,6 @@ const FLAGS: [u32; 39] = [
     0x00_0020,
     0x00_0000,
     0x00_0000,
-    0x00_0000,
     0x04_0000,
     0x04_0000,
     0x00_0000,
@@ -95,10 +94,11 @@ const FLAGS: [u32; 39] = [
     0x00_0020,
     0x00_0000,
     0x08_0000,
+    0x00_0000,
 ];
 const TALENT: [i16; 39] = [
     150, 60, 150, 30, 60, 100, 60, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 80, 30, 50, 150, 50, -1,
-    50, 50, 50, -1, 500, 50, 50, 50, 30, 50, 50, 30, 50, 50, 80, 50,
+    50, 50, 500, -1, 50, 50, 50, 30, 50, 50, 30, 50, 50, 80, 50, 30,
 ];
 
 /// The rest of a unit's row that a session works with (`FUN_0074ae97`):
@@ -4216,5 +4216,28 @@ mod tests {
         records.player_mut(still).unwrap().put::<u16>(0x1de, today - 1);
         store_back(&mut records, still);
         assert_eq!(records.player(still).unwrap().get::<u16>(0x1de), today + 255);
+    }
+
+    /// The unit rows as the game holds them (`DAT_008aa590`, 0x34 bytes
+    /// each): the freshness and condition a session brings (+0 to +0xa),
+    /// the talent the training injury rolls over (+0xc, `FUN_0074a1ec`
+    /// at 0x74a789), the side effects' flags (+0x14) and what each
+    /// ability learns (+0x18 on).
+    #[test]
+    fn the_unit_rows_are_the_games() {
+        let Some(dir) = std::env::var_os("ANSTOSS3_DIR") else {
+            eprintln!("no installation; the unit rows go unchecked");
+            return;
+        };
+        let exe = a3_files::exe::Exe::open(&std::path::Path::new(&dir).join("anstoss3.exe")).unwrap();
+        let rows = exe.bytes(0x8aa590, 0x34 * TALENT.len()).unwrap();
+        for (unit, row) in rows.chunks(0x34).enumerate() {
+            let word = |at: usize| i16::from_le_bytes([row[at], row[at + 1]]);
+            let gains: Vec<i16> = (0..6).map(|k| word(2 * k)).collect();
+            assert_eq!(gains, GAINS[unit], "unit {unit}'s gains");
+            assert_eq!(word(0xc), TALENT[unit], "unit {unit}'s talent");
+            assert_eq!(u32::from_le_bytes(row[0x14..0x18].try_into().unwrap()), FLAGS[unit], "unit {unit}'s flags");
+            assert_eq!(row[0x18..0x18 + 25], TEACHES[unit], "unit {unit}'s lessons");
+        }
     }
 }
