@@ -2014,6 +2014,9 @@ impl Cycle {
             // His club cleared and planned before the talks
             // (`FUN_006720d8`).
             self.plan_human_season(manager, false);
+            // Its kits as they stand then (`FUN_00671d57`: club +0xe4,
+            // +0xe8), for the fans' word at the end.
+            let kits = self.on_club(manager, |records, i| crate::settlement::kits(&records.teams[i]));
             let ticks = match self.ask(Request::new(SEASON_START_TALKS))? {
                 Reply::Choice(ticks) => ticks,
                 _ => 0,
@@ -2046,6 +2049,11 @@ impl Cycle {
             }
             // The plan's rest over what they set (`FUN_00673566`).
             self.plan_human_season(manager, true);
+            // And the fans' word on the kits held against those before
+            // (`FUN_0075b6c0`, `FUN_00418394`).
+            if let Some(kits) = kits {
+                self.on_club(manager, |records, i| crate::settlement::cheer_new_kits(records, i, kits));
+            }
         }
         if !quick {
             self.ask(Request::new(SEASON_OVERVIEWS))?;

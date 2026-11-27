@@ -13999,4 +13999,43 @@ mod tests {
         drop(runner);
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// SeasonEnd364's season start ends with the fans' word on the kits
+    /// (`FUN_00671d57` after `FUN_00673566`): Union's home kit of pattern
+    /// 2 in two colours never compares as it stood (`FUN_0075b6c0`), so
+    /// the manager's popularity with the fans rises by 25 between the
+    /// talks and the overviews. (The original's turn ends in NewSeason000
+    /// at 19, 54 and 14 from 34, 44 and 19: its season end moves the
+    /// public's and the media's as well, which the replica's leaves.)
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_season_start_tells_the_fans_word_on_the_kits() {
+        use crate::screens::season_start::{OVERVIEWS, PREPARATION, TALKS};
+        let game = game();
+        let turn = format!(
+            "on 152 press 2594\non 417 ok\non 301 ok\non 22 ok\non 89 press 1875\non 287 ok\non 321 ok\non 25 ok\n\
+             on 341 ok\non 364 ok\non 120 ok\non 51 ok\non 392 ok\non 435 ok\non 96 ok\non 161 ok\nuntil dialog {TALKS}"
+        );
+        let Some(row) = game.save_games().iter().position(|s| s.name == "SeasonEnd364") else {
+            eprintln!("no SeasonEnd364 among the saves; the oracle's copy has it");
+            return;
+        };
+        let load = LOAD.replace("row 5144 0", &format!("row 5144 {row}")).replace("until dialog 147", &turn);
+        let (mut runner, result) = Runner::play(&game, &Script::parse(&load).unwrap());
+        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let fans = |runner: &Runner| {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let manager = records.humans().next().unwrap();
+            let team = records.team(manager.country(), manager.team()).unwrap();
+            (manager.popularity()[1], a3_core::settlement::kits(team))
+        };
+        let (before, kits) = fans(&runner);
+        assert_eq!(kits[0], [0x21, 1, 1, 0], "Union's home kit");
+        let steps = format!("now ok\nuntil dialog {PREPARATION}\nnow press 1\nuntil dialog {OVERVIEWS}");
+        runner.run(&Script::parse(&steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let (after, now) = fans(&runner);
+        assert_eq!(now, kits, "the kits stay as they were");
+        assert_eq!(after, (before + 25).min(100), "{before} before the talks");
+    }
 }

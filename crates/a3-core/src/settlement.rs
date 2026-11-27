@@ -765,6 +765,72 @@ pub fn start_human_season(records: &mut Records, i: usize, random: &mut Random) 
     }
 }
 
+/// A club's two kits, home and away, four bytes each (team +0x114, the
+/// club object's +0xe4 and +0xe8, `FUN_0063b75a`): the first byte's high
+/// nibble the pattern, its low nibble and the fourth byte's the two
+/// colours the comparisons read (`FUN_0075b5aa`). The preparation's
+/// Trikots button alone writes them (`CVorbereitung::
+/// OnClicked_IDC_SAISONS_EINST_TRIKOTS`).
+const KITS_AT: usize = 0x114;
+
+/// Which of the other kit's two colours each of a kit's two colours is
+/// held against, a bit each, by the pattern (`DAT_008abd50`, laid out
+/// [pattern][colour][other pattern]; the clash test `FUN_0075b5d1` reads
+/// it too). The season start compares a kit with itself, so only the
+/// diagonal counts here: one colour for patterns 0 and 5, both against
+/// both for the others. The table holds ten patterns; past them nothing
+/// is compared.
+const KIT_COLOURS: [[u8; 2]; 10] =
+    [[1, 0], [3, 3], [3, 3], [3, 3], [3, 3], [1, 0], [3, 3], [3, 3], [3, 3], [3, 3]];
+
+/// What the fans think of a new home kit, and of a new away kit when
+/// the home kit stayed (`FUN_00671d57`'s 0x19 and 10).
+const NEW_HOME_KIT: i8 = 25;
+const NEW_AWAY_KIT: i8 = 10;
+
+/// The club's two kits as they stand.
+pub fn kits(team: &Team) -> [[u8; 4]; 2] {
+    std::array::from_fn(|k| std::array::from_fn(|b| team.get::<u8>(KITS_AT + k * 4 + b)))
+}
+
+/// Whether a kit stands as it stood (`CMyStartDialog::FUN_0075b6c0`): the
+/// same pattern, and each colour the pattern's row marks equal to each
+/// of the other kit's colours its bits name. With both bits set a colour
+/// must equal both of the other's, so a two-coloured kit of those
+/// patterns never counts as the same, unchanged or not.
+pub fn same_kit(before: [u8; 4], now: [u8; 4]) -> bool {
+    let pattern = before[0] >> 4;
+    if pattern != now[0] >> 4 {
+        return false;
+    }
+    let colours = |kit: [u8; 4]| [kit[0] & 0xf, kit[3] & 0xf];
+    let (was, is) = (colours(before), colours(now));
+    let rows = KIT_COLOURS.get(usize::from(pattern)).copied().unwrap_or([0, 0]);
+    (0..2).all(|k| (0..2).all(|j| rows[k] & 1 << j == 0 || was[k] == is[j]))
+}
+
+/// The fans' word on the kits after a human's season start
+/// (`FUN_00671d57` after `FUN_00673566`): the kits as they stood behind
+/// the clearing (`FUN_006720d8`) held against the ones now — a home kit
+/// not the same 25, else an away kit not the same 10 — go to his
+/// popularity with the fans (`FUN_00418394(0, n, 0)`, the byte added
+/// as a signed one and kept to 0..100, `FUN_004184d4`).
+pub fn cheer_new_kits(records: &mut Records, i: usize, before: [[u8; 4]; 2]) {
+    let now = kits(&records.teams[i]);
+    let by = if !same_kit(before[0], now[0]) {
+        NEW_HOME_KIT
+    } else if !same_kit(before[1], now[1]) {
+        NEW_AWAY_KIT
+    } else {
+        0
+    };
+    let Some(m) = manager_of(records, i) else { return };
+    let manager = &mut records.managers[m];
+    let [public, fans, media] = manager.popularity();
+    let fans = (fans as i8).wrapping_add(by).clamp(0, 100) as u8;
+    manager.set_popularity([public, fans, media]);
+}
+
 /// The human's season start after the talks and the preparation: the
 /// plan's rest over what they set (`FUN_00673566` with the season block
 /// as it stood before the start, the kept last season's): the ticket
@@ -3493,6 +3559,21 @@ mod tests {
 
     fn team() -> Team {
         Team::new(&[0; Team::SIZE]).unwrap()
+    }
+
+    /// The season start's comparison of kits (`FUN_0075b6c0`): Union's
+    /// away kit of pattern 0 is the same as itself, its two-coloured home
+    /// kit of pattern 2 is not even unchanged, one of a single colour is;
+    /// a pattern or a colour changed is not.
+    #[test]
+    fn a_two_coloured_kit_never_stands_as_it_stood() {
+        let (home, away) = ([0x21, 1, 1, 0], [0x0b; 4]);
+        assert!(same_kit(away, away));
+        assert!(!same_kit(home, home));
+        assert!(same_kit([0x23, 0, 0, 3], [0x23, 5, 5, 3]));
+        assert!(!same_kit([0x23, 0, 0, 3], [0x33, 0, 0, 3]));
+        assert!(!same_kit(away, [0x0c, 0x0b, 0x0b, 0x0b]));
+        assert!(same_kit(away, [0x0b, 0, 0, 0]), "pattern 0 reads the first colour alone");
     }
 
     /// A champion of 20 men in mode 0 with a sponsor: the title bonus for
