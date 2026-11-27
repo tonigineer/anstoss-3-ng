@@ -80,9 +80,9 @@ pub fn day(records: &mut Records, weekday: i32, random: &mut Random) {
 /// further country played in its listing's order (`FUN_00692045` with
 /// level 0), lives its month (`FUN_00784f66`, [`club_month`]); in the
 /// first month of a quarter (the month's number by three leaving one)
-/// the bank's rates move ([`quarter_rates`], `FUN_006489c8`). What draws
-/// nothing is not here yet: the clubs' monthly twelfths of wages and
-/// incomes, the human managers' salaries and living, and the quarter's
+/// the bank's rates move ([`quarter_rates`], `FUN_006489c8`). Not here
+/// yet: the rest of `FUN_00784f66` (the quarter's `FUN_00648040`, the
+/// halvings, the human managers' living) and the quarter's
 /// `FUN_006491c4`.
 pub(crate) fn month(records: &mut Records, random: &mut Random) {
     let month = records.globals.date()[1];
@@ -113,6 +113,7 @@ pub(crate) fn month(records: &mut Records, random: &mut Random) {
 /// draws nothing and raises it to +0x1b0 at least (the run-time club's
 /// offsets, the team record's [`CLUB_TO_TEAM`] further on).
 fn club_month(records: &mut Records, (country, number): (u16, u16), month: u16, random: &mut Random) {
+    book_month(records, (country, number), month);
     let roll = (month != 7).then(|| random.below(4) as i32);
     let Some(team) = records.team_mut(country, number) else { return };
     let (stadium, sum) = (team.get::<i32>(0x1b0 + CLUB_TO_TEAM), team.get::<i32>(0x2b8 + CLUB_TO_TEAM));
@@ -121,6 +122,242 @@ fn club_month(records: &mut Records, (country, number): (u16, u16), month: u16, 
         Some(roll) => sum.wrapping_add(stadium / 20).wrapping_add((roll.wrapping_mul(stadium) as u32 / 20) as i32),
     };
     team.put::<i32>(0x2b8 + CLUB_TO_TEAM, sum);
+    let Some(index) = records.team_index(country, number) else { return };
+    fans_month(records, index);
+}
+
+/// The salary's unit (`DAT_00a3b3e4`), the unit of the January remainder
+/// a man's own account takes (`DAT_00a3b420`), and of the sum at +0x2c0
+/// (`DAT_00a3b3bc`).
+const THOUSAND: i32 = 1000;
+const TEN: i32 = 10;
+const RELEASE_UNIT: i32 = 50_000;
+/// The days an injured man's salary passes over to the insurance.
+const SICK_PAY_DAYS: i16 = 30;
+/// The country whose clubs pay the compulsory insurance on the wages.
+const COMPULSORY_COUNTRY: u8 = 0x0e;
+/// The club object's wage fields (+0x260 the trainer's, +0x25c the
+/// manager's, +0x264 the co-trainer's, +0x268 the second coach's, +0x280
+/// the staff's sum, +0x284 the squad's, +0x29c the insurance, +0x298 the
+/// sick pay the insurance takes over, +0x290 the youth's) and +0x1ec,
+/// the sponsors' money.
+const TRAINER_WAGES: usize = 0x260;
+const MANAGER_WAGES: usize = 0x25c;
+const CO_TRAINER_WAGES: usize = 0x264;
+const COACH_WAGES: usize = 0x268;
+const STAFF_WAGES: usize = 0x280;
+const SQUAD_WAGES: usize = 0x284;
+const INSURANCE: usize = 0x29c;
+const SICK_PAY: usize = 0x298;
+const YOUTH_WAGES: usize = 0x290;
+const SPONSORS: usize = 0x1ec;
+/// The club object's +0x303: set, its men's own insurance stays unpaid.
+const NO_OWN_INSURANCE: usize = 0x303;
+/// The players' own extra insurance a year, in thousands (player +0x1f4,
+/// the object's +0xbc).
+const OWN_INSURANCE: usize = 0x1f4;
+/// A person's pay a year (+0x30 of `0xbe3920`'s and `0xbe17f8`'s
+/// records, the copy's +0x10), and the ids a person may have.
+const PERSON_PAY: usize = 0x30;
+const PERSONS_MOST: i16 = 0x5db;
+const KEEPER_POOL: &str = "0xbe17f8";
+/// A human manager's pay a year, the years his contract runs, his own
+/// money, his status (3: the board's man, unpaid as manager) and the
+/// seasons' pay with its slots (the record's +0x15c, +0x172, +0x118,
+/// +0x22, +0x18a8 and +0x18ac; the object's +0x50, +0x66, +0x98, +0x22,
+/// +0x1758, +0x175c).
+const PAY_SEASONS: usize = 0x18a8;
+const PAY_SLOTS: usize = 0x18ac;
+const UNPAID_STATUS: u8 = 3;
+
+/// Adds to a club object's field, as the team record holds it.
+fn add_club(team: &mut Team, at: usize, v: i32) {
+    let at = at + CLUB_TO_TEAM;
+    team.put::<i32>(at, team.get::<i32>(at).wrapping_add(v));
+}
+
+/// A twelfth of a year's sum, and in January (`DAT_00b5cbdc` 1) the
+/// remainder the twelve months leave besides.
+fn twelfth(sum: i32, month: u16) -> i32 {
+    let rest = if month == 1 { sum % 12 } else { 0 };
+    (sum / 12).wrapping_add(rest)
+}
+
+/// The month's bookings of a club (`FUN_007856fb` before its draw): the
+/// staff's wages a twelfth into their fields and the staff's sum — the
+/// trainer (+0x80) or the human trainer (+0x8a, `FUN_00785d6e`), the
+/// manager who is also trainer (+0x7e), else the manager (+0x82), or the
+/// human manager (+0x8b, `FUN_00785edd`), the co-trainer (+0x84) and the
+/// second coach (+0x86, `FUN_00785c58`); a human's twelfth goes to his
+/// own money and his season's pay as well, none while his contract has
+/// no year left. Each man of the squad under contract books his salary
+/// a twelfth on his account, in thousands (`FUN_007062ad`; in January the
+/// remainder of ten times it); an injured one's thirty days on from the
+/// injury pass to the insurance (+0x298) by thirtieths. The squad's
+/// twelfth at +0x284, a hundredth of it in the compulsory country at
+/// +0x29c with the twelfth of the men's own insurance; the youth's
+/// wages (`FUN_00623118`) at +0x290; a month of perimeter advertising
+/// at +0x1ec (`FUN_0061ffe4`).
+fn book_month(records: &mut Records, (country, number): (u16, u16), month: u16) {
+    let Some(team) = records.team(country, number) else { return };
+    let [staff, trainer, manager] = team.staff().map(|id| id as i16);
+    let (co_trainer, coach) = (team.co_trainer(), team.second_coach());
+    let [human_trainer, human_manager] = team.humans();
+    let (club_country, club_number) = (team.country(), team.number());
+    let own_insurance = team.get::<u8>(NO_OWN_INSURANCE + CLUB_TO_TEAM) == 0;
+    let players = team.players();
+    let person = |records: &Records, id: i16| {
+        if (1..=PERSONS_MOST).contains(&id) {
+            records.persons.get(id as usize).map_or(0, |p| p.get::<i32>(PERSON_PAY))
+        } else {
+            0
+        }
+    };
+    let keeper = |records: &Records, id: i16| {
+        records
+            .block(&format!("{KEEPER_POOL}[{id}]"))
+            .and_then(|b| b.get(PERSON_PAY - 0x20..PERSON_PAY - 0x1c))
+            .map_or(0, |b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let mut wages: Vec<(usize, i32)> = Vec::new();
+    // The humans' pay, booked on them as on the club.
+    let human = |records: &mut Records, n: u8, manager: bool| -> Option<i32> {
+        let m = records.managers.get_mut(usize::from(n).checked_sub(1)?)?;
+        if m.contract_years() < 1 || (manager && m.status() == UNPAID_STATUS) {
+            return None;
+        }
+        let pay = twelfth(m.pay_fixed(), month);
+        m.set_cash(m.cash().wrapping_add(pay));
+        let slot = PAY_SLOTS + 4 * usize::try_from(m.get::<i16>(PAY_SEASONS)).ok()?;
+        m.put::<i32>(slot, m.get::<i32>(slot).wrapping_add(pay));
+        Some(pay)
+    };
+    if human_trainer == 0 {
+        if trainer > 0 {
+            wages.push((TRAINER_WAGES, twelfth(person(records, trainer), month)));
+        }
+    } else if let Some(pay) = human(records, human_trainer, false) {
+        wages.push((TRAINER_WAGES, pay));
+    }
+    if human_manager == 0 {
+        if staff != 0 {
+            wages.push((MANAGER_WAGES, twelfth(person(records, staff), month)));
+        } else if manager > 0 {
+            wages.push((MANAGER_WAGES, twelfth(person(records, manager), month)));
+        }
+    } else if let Some(pay) = human(records, human_manager, true) {
+        wages.push((MANAGER_WAGES, pay));
+    }
+    if co_trainer > 0 {
+        wages.push((CO_TRAINER_WAGES, twelfth(person(records, co_trainer), month)));
+    }
+    if coach > 0 {
+        wages.push((COACH_WAGES, twelfth(keeper(records, coach), month)));
+    }
+    let today = records.globals.day() as i16;
+    let (mut squad, mut sick, mut cover) = (0i32, 0i32, 0i32);
+    for id in players {
+        let days_out = records.player(id).map_or(0, |p| crate::load::days_to(&records.globals, p.injured_to()));
+        let start = i32::from(records.globals.start_year());
+        let Some(p) = records.player_mut(id) else { continue };
+        let left = i32::from(p.contract() & 0xfff) - start;
+        if 0 < left {
+            let salary = i32::from(p.salary());
+            if days_out < 1 {
+                squad = squad.wrapping_add(salary);
+            } else {
+                let mut since = today.wrapping_sub(p.injured_on() as i16);
+                if !(0..=SICK_PAY_DAYS).contains(&since) {
+                    since = SICK_PAY_DAYS;
+                }
+                let since = i32::from(since);
+                squad = squad.wrapping_add(salary * (i32::from(SICK_PAY_DAYS) - since) / i32::from(SICK_PAY_DAYS));
+                sick = sick.wrapping_add(salary * since / i32::from(SICK_PAY_DAYS));
+            }
+            let mut earned = p.earned().wrapping_add((salary / 12).wrapping_mul(THOUSAND));
+            if month == 1 {
+                earned = earned.wrapping_add(salary.wrapping_mul(TEN) % 12);
+            }
+            p.set_earned(earned);
+        }
+        if own_insurance {
+            cover = cover.wrapping_add(i32::from(p.get::<i16>(OWN_INSURANCE)));
+        }
+    }
+    let (squad, cover, sick) = (squad.wrapping_mul(THOUSAND), cover.wrapping_mul(THOUSAND), sick.wrapping_mul(THOUSAND));
+    let youth = crate::youth::youths(records, club_country, u16::from(club_number))
+        .0
+        .iter()
+        .filter_map(|&id| records.player(id))
+        .filter(|p| i32::from(records.globals.start_year()) < i32::from(p.contract() & 0xfff))
+        .fold(0i32, |sum, p| sum.wrapping_add(i32::from(p.salary())))
+        .wrapping_mul(THOUSAND);
+    let perimeter = records
+        .team_index(country, number)
+        .map_or(0, |i| crate::forecast::perimeter_by(records, i, &crate::settlement::PERIMETER_PER_LEVEL));
+    let Some(team) = records.team_mut(country, number) else { return };
+    for (at, v) in wages {
+        add_club(team, STAFF_WAGES, v);
+        add_club(team, at, v);
+    }
+    add_club(team, SQUAD_WAGES, squad / 12);
+    if club_country == COMPULSORY_COUNTRY {
+        add_club(team, INSURANCE, squad / 100);
+    }
+    add_club(team, INSURANCE, cover / 12);
+    add_club(team, SICK_PAY, sick / 12);
+    add_club(team, YOUTH_WAGES, youth / 12);
+    if month == 1 {
+        add_club(team, SQUAD_WAGES, squad % 12);
+        add_club(team, INSURANCE, cover % 12);
+        add_club(team, YOUTH_WAGES, youth % 12);
+    }
+    add_club(team, SPONSORS, perimeter);
+}
+
+/// The club object's +0xf9 (the record's +0x127) and +0xfa (+0x128).
+const FAN_BITS: usize = 0x127;
+const FAN_MONTHS: usize = 0x128;
+/// A person's popularity with the public, the fans and the media (+0x4a
+/// of `0xbe3920`'s record), and a human's (+0x126).
+const PERSON_POPULARITY: usize = 0x4a;
+
+/// The end of `FUN_007856fb`: with bit 0 of the club's +0xf9, bit 2 set
+/// books a sum at +0x2c0 and counts a month at +0xfa, and the man who
+/// runs the club wins a point with the fans (`FUN_00418394(0, 1, 0)`,
+/// each of the three kept to 0..100, `FUN_004184d4`); without bit 2,
+/// bits 0 and 2 go.
+fn fans_month(records: &mut Records, index: usize) {
+    let Some(team) = records.teams.get_mut(index) else { return };
+    let bits = team.get::<u8>(FAN_BITS);
+    if bits & 1 == 0 {
+        return;
+    }
+    if bits & 2 == 0 {
+        team.put::<u8>(FAN_BITS, bits & 0xfa);
+        return;
+    }
+    add_club(team, 0x2c0, RELEASE_UNIT);
+    team.put::<u8>(FAN_MONTHS, team.get::<u8>(FAN_MONTHS).wrapping_add(1));
+    let cheer = |p: [u8; 3]| p.map(|v| v as i8).map(|v| v.max(0).min(100) as u8);
+    let human_manager = team.humans()[1];
+    let [staff, _, manager] = team.staff().map(|id| id as i16);
+    if human_manager != 0 {
+        let Some(m) = records.managers.get_mut(usize::from(human_manager) - 1) else { return };
+        let [public, fans, media] = m.popularity();
+        m.set_popularity(cheer([public, (fans as i8).wrapping_add(1) as u8, media]));
+    } else {
+        let id = if staff != 0 { staff } else { manager };
+        if id == 0 || !(1..=PERSONS_MOST).contains(&id) {
+            return;
+        }
+        let Some(p) = records.persons.get_mut(id as usize) else { return };
+        let [public, fans, media] = [0, 1, 2].map(|k| p.get::<u8>(PERSON_POPULARITY + k));
+        let now = cheer([public, (fans as i8).wrapping_add(1) as u8, media]);
+        for (k, v) in now.into_iter().enumerate() {
+            p.put::<u8>(PERSON_POPULARITY + k, v);
+        }
+    }
 }
 
 /// The bank's quarter (`FUN_006489c8`): a roll of three raises its rates
@@ -691,8 +928,10 @@ mod tests {
     /// the original's `FUN_007853a7` throws — a four for each club of the
     /// main country and of the further countries' first leagues, then
     /// the quarter's three — and leaves the generator to throw what the
-    /// trace throws next. The clubs' sums at +0x2b8 and the bank's rates
-    /// come out as the dump of day 86 holds them.
+    /// trace throws next. The clubs' sums at +0x2b8, the bank's rates and
+    /// the month's bookings — the staff's, the squad's and the youth's
+    /// wages, the insurance, the sick pay, the perimeter advertising and
+    /// the men's accounts — come out as the dump of day 86 holds them.
     #[test]
     #[ignore = "reads the oracle's season run from $ANSTOSS3_ORACLE"]
     fn a_new_month_draws_as_the_original() {
@@ -742,6 +981,8 @@ mod tests {
         let next = Records::from_save(next).unwrap();
         assert_eq!(step_date(&mut records.globals), Some(false));
         assert_eq!(records.globals.date(), [1, 10, 2025]);
+        records.globals.set_day(records.globals.day().wrapping_add(1));
+        let before = Records::from_save(read(85).unwrap()).unwrap();
         month(&mut records, &mut random);
         assert!(fits(&random, &draws[to..]), "the month leaves the generator where the trace goes on");
         let rates = |g: &crate::records::Globals| {
@@ -757,6 +998,41 @@ mod tests {
             agree += usize::from(sum(ours) == sum(theirs));
         }
         assert_eq!((clubs, agree), (clubs, clubs), "the main country's sums at +0x2b8");
+        // The month's bookings: the wages' and incomes' fields of every
+        // club the month walks, and the men's accounts.
+        // Only the clubs whose squads the day's other business leaves as
+        // they stood: the same men on the same terms, none fresh hurt.
+        let booked = [0x260, 0x25c, 0x264, 0x268, 0x280, 0x284, 0x29c, 0x298, 0x290, 0x1ec, 0x2c0];
+        let men = |r: &Records, t: &Team| {
+            t.players().iter().map(|&id| r.player(id).map(|p| (id, p.salary(), p.contract(), p.injured_to()))).collect::<Vec<_>>()
+        };
+        let (mut wrong, mut compared, mut paid) = (Vec::new(), 0, Vec::new());
+        for (ours, theirs) in records.teams.iter().zip(&next.teams) {
+            if men(&records, ours) != men(&next, theirs) {
+                continue;
+            }
+            compared += 1;
+            if u16::from(ours.country()) == main {
+                paid.extend(ours.players());
+            }
+            for at in booked {
+                let (a, b) = (ours.get::<i32>(at + CLUB_TO_TEAM), theirs.get::<i32>(at + CLUB_TO_TEAM));
+                if a != b {
+                    wrong.push((ours.country(), ours.number(), at, a, b));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} fields off, first {:x?}", wrong.len(), &wrong[..wrong.len().min(8)]);
+        assert!(compared > 150, "{compared} clubs compared");
+        // The accounts of the main country's men, of those no match bonus
+        // of the day reached (the day's bonuses come in hundreds).
+        let account = |r: &Records, id: u16| r.player(id).map_or(0, |p| p.earned());
+        let earned = paid
+            .into_iter()
+            .filter(|&id| (account(&next, id) - account(&before, id)) % 1000 == 0)
+            .filter(|&id| account(&records, id) != account(&next, id))
+            .collect::<Vec<_>>();
+        assert!(earned.is_empty(), "{} accounts off, first {:?}", earned.len(), &earned[..earned.len().min(8)]);
     }
 
     /// The date's day step: within a month, over a month's end, over

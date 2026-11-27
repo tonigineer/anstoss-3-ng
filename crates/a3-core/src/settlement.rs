@@ -2299,7 +2299,7 @@ fn plan_club(team: &mut Team, system: usize) {
 const SEASON_TICKETS: usize = 0x124;
 /// The thousands a season perimeter advertising brings by the stadium's
 /// level (`0x89e230`).
-const PERIMETER_PER_LEVEL: [i16; 5] = [0, 10, 100, 180, 800];
+pub(crate) const PERIMETER_PER_LEVEL: [i16; 5] = [0, 10, 100, 180, 800];
 const SEASON_TICKETS_BOOKED: usize = 0x22c;
 const TICKET_BASES: [i32; 24] = [2000, 800, 150, 150, 150, 150, 2000, 800, 200, 100, 2000, 800, 4000, 800, 4000, 800, 3000, 2000, 1000, 1000, 1000, 4000, 2000, 0];
 const NO_LEAGUE_TICKETS: i32 = 100;
