@@ -2481,7 +2481,7 @@ fn at_cross_purposes(records: &Records, one: u16, other: u16) -> bool {
 /// (`FUN_00703854`, going on to the other's list only when it found
 /// him) and dislikes (`FUN_00703930`, its slip zeroing a friend); then
 /// each the other's best friend.
-fn become_best_friends(records: &mut Records, one: u16, other: u16) {
+pub(crate) fn become_best_friends(records: &mut Records, one: u16, other: u16) {
     for who in [one, other] {
         let mut at = who;
         while let Some(p) = records.player_mut(at).filter(|p| p.best_friend() != 0) {

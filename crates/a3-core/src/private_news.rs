@@ -194,6 +194,71 @@ const TRAINER: [(u32, u16); 16] = [
 ];
 const TRAINER_MET: i32 = 18_000;
 const TRAINER_DRAWS: usize = 2;
+
+/// The team-mates' family and its forty-five happenings by weight (the
+/// table at `0x88e460`, registered by `FUN_005f54a7`, drawn by
+/// `FUN_005f54bf` as the trainer's: met lately as its code plus 19000,
+/// a second draw after one, none after two; `FUN_005f5556`).
+const TEAMMATES_FAMILY: u16 = 6;
+const TEAMMATES: [(u32, u16); 45] = [
+    (1, 1),
+    (1, 2),
+    (1, 3),
+    (1, 4),
+    (6, 5),
+    (1, 6),
+    (1, 7),
+    (1, 8),
+    (1, 9),
+    (1, 10),
+    (1, 11),
+    (1, 12),
+    (1, 13),
+    (1, 14),
+    (1, 15),
+    (1, 16),
+    (1, 17),
+    (1, 18),
+    (1, 19),
+    (1, 20),
+    (1, 21),
+    (1, 22),
+    (1, 23),
+    (1, 24),
+    (1, 25),
+    (1, 26),
+    (10, 27),
+    (10, 28),
+    (1, 29),
+    (1, 30),
+    (1, 31),
+    (25, 32),
+    (25, 33),
+    (4, 34),
+    (2, 35),
+    (1, 36),
+    (2, 37),
+    (2, 38),
+    (1, 39),
+    (1, 40),
+    (1, 41),
+    (40, 42),
+    (20, 43),
+    (5, 44),
+    (5, 45),
+];
+const TEAMMATES_MET: i32 = 19_000;
+/// A player-manager's friendships (`FUN_005f5556`'s 0x2c and 0x2d): the
+/// team-mate his career's second list chose (record +0x1f66,
+/// `FUN_006a6705`) takes to him while his contentment with the trainer
+/// (`FUN_007008b9`) stands at ninety or more and he has no best friend;
+/// his best friend in the squad drops him below it.
+const BEFRIEND: u16 = 0x2c;
+const FRIENDSHIP_ENDS: u16 = 0x2d;
+const FRIENDLY_FROM: i32 = 0x5a;
+/// "Ihr Spieler %s kündigt seine Freundschaft mit Ihnen auf." — the
+/// original copies it as it stands, its `%s` unfilled (`FUN_005f1eaf`).
+const FRIENDSHIP_ENDS_TEXT: u16 = 0x712;
 /// The happenings that move his standing alone (`FUN_005f4c42`): the
 /// code, its text, the board's confidence it asks (from, under), and
 /// what it does to the public's liking and to the confidence
@@ -315,7 +380,8 @@ const PROTEST_TEXT: u16 = 0x71f;
 /// goes to `posted`; the family drawn last is handed back, 0 for none or
 /// for a day ended before the draw. Of the families' happenings the
 /// training's ([`training`]), the trainer's ([`trainer`]), the fans' ([`fans`]), the ground's
-/// ([`ground`]) and the board's ([`boardroom`]) are built; the others
+/// ([`ground`]) and the board's ([`boardroom`]) are built, and of the
+/// team-mates' ([`teammates`]) a player-manager's friendships; the others
 /// take their draw of the day all the same. `mood` gives a man his
 /// reasons.
 pub fn day(
@@ -349,6 +415,8 @@ pub fn day(
         training(records, (slot, club), today, (mood, planned), posted, random);
     } else if family == TRAINER_FAMILY {
         trainer(records, (slot, club), (league, planned), recent, posted, random);
+    } else if family == TEAMMATES_FAMILY {
+        teammates(records, (slot, club), recent, posted, random);
     } else if family == FAN_FAMILY {
         fans(records, club, recent, posted, random);
     } else if family == GROUND_FAMILY {
@@ -613,6 +681,80 @@ fn trainer_happening(
                 return false;
             }
             posted.push(Posted { club, code: PRESIDENT_EVENT, text: BIRTHDAY_TEXT, fill: Fill::President });
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The team-mates' family (6, `FUN_005f54bf`): a happening drawn, and
+/// drawn again when it was met lately; one not met has its turn
+/// ([`teammate_happening`]) and goes among the recent ones when it told.
+/// Whether one had its turn.
+pub fn teammates(
+    records: &mut Records,
+    (slot, club): (usize, (u16, u16)),
+    recent: &mut Vec<i32>,
+    posted: &mut Vec<Posted>,
+    random: &mut Random,
+) -> bool {
+    for _ in 0..TRAINER_DRAWS {
+        let code = crate::news::weighed_within(&TEAMMATES, 0, random);
+        if code == 0 {
+            return false;
+        }
+        let key = i32::from(code) + TEAMMATES_MET;
+        if !recent.contains(&key) {
+            if teammate_happening(records, (slot, club), code, posted) {
+                crate::news::add_recent(recent, key);
+            }
+            return true;
+        }
+    }
+    false
+}
+
+/// One of the team-mates' happenings by its code (`FUN_005f5556`). Built:
+/// the player-manager's two friendships, which always count as told.
+/// 0x2c: the team-mate he means to befriend, found in the squad
+/// (`FUN_006968c4`), becomes his own player's best friend
+/// (`FUN_00703c28`) unless he has one or is not content enough with the
+/// trainer — then the wish stands for another day; else, or when the
+/// man is gone, the wish is cleared (`FUN_006a66dd(0)`). 0x2d: his own
+/// player's best friend in the squad, discontented with the trainer,
+/// ends it (`FUN_00703a0c` on the manager's player), told.
+fn teammate_happening(records: &mut Records, (slot, club): (usize, (u16, u16)), code: u16, posted: &mut Vec<Posted>) -> bool {
+    let own = crate::mood::LAST_REAL_ID + slot as u16 + 1;
+    let in_squad = |records: &Records, id: u16| {
+        id != 0 && records.team(club.0, club.1).is_some_and(|t| t.players().contains(&id))
+    };
+    let content = |records: &Records, id: u16| records.player(id).map_or(0, |p| crate::mood::parts(p)[0]);
+    match code {
+        BEFRIEND => {
+            let friend = records.managers[slot].friend() as u16;
+            if friend == 0 {
+                return true;
+            }
+            if in_squad(records, friend) {
+                let taken = records.player(friend).is_some_and(|p| p.best_friend() != 0);
+                if taken || content(records, friend) < FRIENDLY_FROM {
+                    return true;
+                }
+                crate::news::become_best_friends(records, friend, own);
+            }
+            records.managers[slot].set_friend(0);
+            true
+        }
+        FRIENDSHIP_ENDS => {
+            let best = records.player(own).map_or(0, |p| p.best_friend());
+            if in_squad(records, best) && content(records, best) < FRIENDLY_FROM {
+                let mut at = own;
+                while let Some(p) = records.player_mut(at).filter(|p| p.best_friend() != 0) {
+                    at = p.best_friend();
+                    p.set_best_friend(0);
+                }
+                posted.push(Posted::plain(club, CHAT_EVENT, FRIENDSHIP_ENDS_TEXT));
+            }
             true
         }
         _ => false,
@@ -1915,5 +2057,71 @@ mod tests {
         } else {
             assert!(posted.is_empty(), "not going down");
         }
+    }
+
+    /// A's player-manager on the team-mates' family (cumulative 1100 to
+    /// 1299 of the ten thousand, then 178 to 182 of 188 for the friendship
+    /// sought): the team-mate chosen in his career becomes his player's
+    /// best friend once content with the trainer, the wish cleared and
+    /// the happening met; a discontented one keeps the wish waiting; his
+    /// best friend falling below ninety ends it, told.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_teammates_family_makes_and_ends_the_player_managers_friendship() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut r = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let league = LeagueTables::load(&a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap();
+        let (hc, hn) = crate::statistics::human_clubs(&r)[0];
+        let club = (u16::from(hc), hn as u16);
+        let slot = usize::from(r.team(club.0, club.1).unwrap().humans()[1]) - 1;
+        let own = crate::mood::LAST_REAL_ID + slot as u16 + 1;
+        assert_eq!(r.managers[slot].playing(), 1);
+        assert!(r.team(club.0, club.1).unwrap().players().contains(&own));
+        let today = i32::from(r.globals.day());
+        r.managers[slot].set_confidence(100);
+        r.globals.put::<u16>(0xb5cbdc, 8);
+        assert_eq!(TEAMMATES.iter().map(|&(w, _)| w).sum::<u32>(), 188);
+        let seed = |keep: &dyn Fn(&mut Random) -> bool| (0..400_000u64).find(|&s| keep(&mut Random::new(s))).unwrap();
+        let befriend_day = |random: &mut Random| {
+            random.below(100) >= 50 && (1100..1300).contains(&random.below(FAMILIES_CAP)) && (178..183).contains(&random.below(188))
+        };
+        let s = seed(&befriend_day);
+        let friend = r.team(club.0, club.1).unwrap().players().into_iter().find(|&id| id != own && r.player(id).unwrap().best_friend() == 0).unwrap();
+        r.player_mut(own).unwrap().set_best_friend(0);
+        r.managers[slot].set_friend(friend as i16);
+        let content = |r: &mut Records, id: u16, trainer: u8| {
+            let p = r.player_mut(id).unwrap();
+            let mut c = p.contentment();
+            c[0] = trainer;
+            p.set_contentment(c);
+            p.set_flags(0);
+        };
+
+        content(&mut r, friend, 80);
+        let mut recent = Vec::new();
+        let mut posted = Vec::new();
+        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut recent, &mut posted, &mut Random::new(s)), TEAMMATES_FAMILY);
+        assert_eq!(r.managers[slot].friend(), friend as i16, "the wish waits");
+        assert_eq!(r.player(friend).unwrap().best_friend(), 0);
+        assert_eq!(recent, [19_044]);
+
+        content(&mut r, friend, 90);
+        let mut recent = Vec::new();
+        day(&mut r, club, today, (&league, &mood(), false), &mut recent, &mut posted, &mut Random::new(s));
+        assert_eq!((r.player(friend).unwrap().best_friend(), r.player(own).unwrap().best_friend()), (own, friend));
+        assert_eq!(r.managers[slot].friend(), 0);
+        assert!(posted.is_empty());
+
+        // Ninety and more with a manager for a best friend; under it he
+        // goes, his own player let go with him.
+        assert!(!teammate_happening(&mut r, (slot, club), 1, &mut posted));
+        assert!(teammate_happening(&mut r, (slot, club), FRIENDSHIP_ENDS, &mut posted));
+        assert_eq!(r.player(own).unwrap().best_friend(), friend);
+        content(&mut r, friend, 79);
+        assert!(teammate_happening(&mut r, (slot, club), FRIENDSHIP_ENDS, &mut posted));
+        assert_eq!((r.player(friend).unwrap().best_friend(), r.player(own).unwrap().best_friend()), (0, 0));
+        assert_eq!(posted, [Posted::plain(club, CHAT_EVENT, FRIENDSHIP_ENDS_TEXT)]);
     }
 }
