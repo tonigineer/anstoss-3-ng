@@ -1567,8 +1567,8 @@ impl Report {
 /// The league's Elf des Tages (`FUN_00451e0d`, `DAT_00b1300c` in the
 /// lists block, 0x2c a league): its eleven players' ids, 0 an empty
 /// place, each with the number of the club he played for that day.
-const DAY_ELEVEN: usize = 0x7954;
-const DAY_ELEVEN_LEAGUE: usize = 0x2c;
+pub(crate) const DAY_ELEVEN: usize = 0x7954;
+pub(crate) const DAY_ELEVEN_LEAGUE: usize = 0x2c;
 
 pub fn day_eleven(records: &Records, country: u16, level: u8) -> [(u16, u8); 11] {
     let mut eleven = [(0, 0); 11];
@@ -2721,7 +2721,7 @@ pub fn league_stars(records: &Records, country: u16, level: u8) -> [Star; STAR_P
 /// A country's Elf des Jahres so far (`FUN_004523ce` by `FUN_0064214b`:
 /// 0x2c bytes at `DAT_00a2e0f8` by the country's slot): as the day's,
 /// and how often each made the day's eleven.
-const YEAR_ELEVEN: u32 = 0xa2e0d8;
+pub(crate) const YEAR_ELEVEN: u32 = 0xa2e0d8;
 
 pub fn year_eleven(records: &Records, country: u16) -> [(u16, u8, u8); 11] {
     let mut eleven = [(0, 0, 0); 11];
@@ -2906,7 +2906,7 @@ const LUCK_BELOW: u32 = 30;
 /// Which league's list a page reads (`FUN_00677b07`): the main country's
 /// by its level, and the more countries' first leagues, behind the main
 /// country's six.
-fn league_of(records: &Records, country: u16, level: u8) -> Option<usize> {
+pub(crate) fn league_of(records: &Records, country: u16, level: u8) -> Option<usize> {
     let country = i16::try_from(country).ok()?;
     let globals = &records.globals;
     if globals.main_country() == country {

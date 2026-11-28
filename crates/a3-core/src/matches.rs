@@ -101,6 +101,9 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     for played in &reports {
         report::write(records, played, &mut season.random);
     }
+    // The day's Elf des Tages of each league played on its men, and the
+    // first leagues' into the Elf des Jahres (`FUN_005dd992`).
+    crate::day_eleven::day_end(records, &played, &mut season.random);
     crate::training_day::refresh_individual(records, &mut season.clubs, world);
     let reported = faced.iter().map(|f| f.club).collect();
     MatchDay { leagues: played, reported, faced, controls, cups, posted }
@@ -1450,6 +1453,9 @@ fn settle(
 ) -> Vec<Faced> {
     let rules = &data.rules;
     let individual = &rules.individual;
+    // The league's first match of the day clears its Elf des Tages
+    // (`FUN_00635aaf`); its matches fill it below.
+    crate::day_eleven::clear(records, (nation, level));
     let Some(league) = League::of(records, nation, level) else {
         return Vec::new();
     };
@@ -1687,6 +1693,9 @@ fn settle(
         for club in [home, away] {
             crate::year::note_next_match(records, data, nation, club, day, random);
         }
+        // Both sides' men offered for the league's Elf des Tages, the
+        // keepers first (`FUN_005dc8ef`).
+        crate::day_eleven::after_match(records, &rules.pitch, (nation, level), (home, away), [result[0], result[1]], chances);
         // What the match leaves on the minds of both squads' men, home
         // first (`FUN_00770bae` twice, after the men's books). The
         // league's count it reads (`FUN_00692744`) is the block's, which

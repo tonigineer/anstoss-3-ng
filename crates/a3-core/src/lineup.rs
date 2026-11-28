@@ -115,6 +115,14 @@ const HANGING_AT: u32 = 0x8a50ac;
 const HANGING: i16 = 10;
 const KEEP_QUESTION_AT: u32 = 0x884990;
 const KEEP_QUESTION_LENGTH: usize = 0x80;
+/// The formation the Elf des Tages stands in, by the country's slot
+/// (`DAT_0089e470`, read by `FUN_005dc8ef` only), and the kinds of
+/// position a wide man or a midfielder may take in it, best first: three
+/// rows of six (`DAT_0088d60c`, `FUN_005dd53e`).
+const ELEVEN_FORMATIONS_AT: u32 = 0x89e470;
+const ELEVEN_SLOTS: usize = 10;
+const ELEVEN_ROWS_AT: u32 = 0x88d60c;
+pub const ELEVEN_ROW: usize = 6;
 const EUROPEAN_AT: u32 = 0x89e0b8;
 const NATIONS: usize = 0x80;
 
@@ -149,6 +157,8 @@ pub struct Tables {
     pub european: Vec<bool>,
     hanging: Vec<bool>,
     pub keep_question: String,
+    eleven_formations: Vec<u16>,
+    pub eleven_rows: [[i16; ELEVEN_ROW]; 3],
 }
 
 impl Tables {
@@ -215,7 +225,21 @@ impl Tables {
                 let text = exe.bytes(KEEP_QUESTION_AT, KEEP_QUESTION_LENGTH)?;
                 a3_files::sav::cp1252(text.split(|&b| b == 0).next().unwrap_or_default())
             },
+            eleven_formations: exe.u16s(ELEVEN_FORMATIONS_AT, ELEVEN_SLOTS)?,
+            eleven_rows: {
+                let rows = exe.u16s(ELEVEN_ROWS_AT, 3 * ELEVEN_ROW)?;
+                std::array::from_fn(|r| std::array::from_fn(|k| rows[r * ELEVEN_ROW + k] as i16))
+            },
         })
+    }
+
+    /// The kind of position under each place of the Elf des Tages of a
+    /// country's slot (`FUN_005dc8ef`: `FUN_00696cc5` over the spots of
+    /// the slot's formation).
+    pub fn eleven_kinds(&self, slot: usize) -> [u8; FIELD] {
+        let formation = self.eleven_formations.get(slot).map_or(0, |&f| usize::from(f));
+        let spots = self.formations.get(formation).map(|f| f.1).unwrap_or_default();
+        spots.map(|spot| self.kind_at(spot))
     }
 
     /// The graphics of a player's abilities, the good ones first, three at
