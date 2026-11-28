@@ -1053,6 +1053,20 @@ fn travel(records: &mut Records, side: Side, ground: (u8, i16)) {
     }
 }
 
+/// A national cup side's travel (`FUN_00622472` with 0, club +0x2a8),
+/// to a ground not its own: the distance (`FUN_0067792f`) times
+/// `DAT_00a3b418` where the ground's club number is not its own, whatever
+/// the ground's country.
+pub(crate) fn cup_travel(records: &mut Records, (country, number): (u8, u16), ground: (u8, i16)) {
+    if ground.1 == number as i16 {
+        return;
+    }
+    let cost = distance(records, (country, number as i16), ground).wrapping_mul(TRIP_PER_UNIT);
+    if let Some(t) = records.team_mut(u16::from(country), number) {
+        t.put::<i32>(TRAVEL, t.get::<i32>(TRAVEL).wrapping_add(cost));
+    }
+}
+
 /// Two clubs' distance (`FUN_0067792f`): the root of their map places'
 /// squares, truncated; a club of a country not played, or past its
 /// country's clubs, at the map's origin (`FUN_0063e837`).
@@ -1088,7 +1102,7 @@ fn shift(records: &mut Records, mood: &MoodTables, side: Side, [will, by, respec
 /// Two legs' winner (`FUN_00677ed4`(+8, +0xa, +9, +0xb)): 1 the
 /// pairing's first side by the sum, or level on it by the away goals, 2
 /// the second, 0 level on both.
-fn decided(tie: &[u8; PAIRING]) -> i32 {
+pub(crate) fn decided(tie: &[u8; PAIRING]) -> i32 {
     let (a, b, c, d) = (i32::from(tie[8]), i32::from(tie[0xa]), i32::from(tie[9]), i32::from(tie[0xb]));
     if c + d < a + b {
         1

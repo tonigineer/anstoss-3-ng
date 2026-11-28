@@ -76,13 +76,15 @@ pub fn book_career_goals(records: &mut Records, (nation, level): (u16, u8), team
 }
 
 /// The dates the match books for the men of a club's squad
-/// (`FUN_006a78a3(club, 1)`), on the season's `day`.
-pub fn after_match(records: &mut Records, (nation, team): (u16, u16), day: usize, random: &mut Random) {
+/// (`FUN_006a78a3(club, 1)`), on the season's `day`; after a cup tie
+/// (`FUN_006a78a3(club, 0)`, `league` false) only the drought's, the
+/// goals' talks skipped.
+pub fn after_match(records: &mut Records, (nation, team): (u16, u16), day: usize, league: bool, random: &mut Random) {
     let Some(t) = records.team(nation, team) else { return };
     let (squad, human) = (t.players(), t.human());
     let slot = crate::merchandise::goals_slot(records, t.country(), t.level());
     let today = crate::free_agents::today(records);
-    let mut told = false;
+    let mut told = !league;
     for id in squad {
         let Some(p) = records.player(id) else { continue };
         let mut kinds = Vec::new();
@@ -173,7 +175,7 @@ mod tests {
             random.below(1_000_000) == fresh.below(1_000_000)
         };
         let mut random = Random::new(7);
-        after_match(&mut records, (nation, team), 1, &mut random);
+        after_match(&mut records, (nation, team), 1, true, &mut random);
         assert!(went(random, 1), "the talk drew other than once");
         let after = list(&records);
         let booked = (0..20)
@@ -182,7 +184,7 @@ mod tests {
         assert!(booked.is_some(), "no talk booked for the youngster: {before:?} -> {after:?}");
         book_career_goals(&mut records, (nation, level), team);
         let mut random = Random::new(7);
-        after_match(&mut records, (nation, team), 1, &mut random);
+        after_match(&mut records, (nation, team), 1, true, &mut random);
         assert!(went(random, 0), "a second career goal still drew");
     }
 }

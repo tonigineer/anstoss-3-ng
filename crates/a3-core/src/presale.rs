@@ -675,6 +675,13 @@ const FINAL: i16 = 7;
 /// league side with few fans doubled; the classes apart weigh on the home
 /// side.
 fn cup_demand(home: &Side, away: &Side, sale: &Sale, issuer: (u8, i16), t: &PresaleTables) -> i32 {
+    let (own, other) = cup_halves(home, away, sale, issuer, t);
+    own + other
+}
+
+/// [`cup_demand`]'s two halves apart, as `FUN_0078ee04` hands them back:
+/// the home fans, the visitors.
+fn cup_halves(home: &Side, away: &Side, sale: &Sale, issuer: (u8, i16), t: &PresaleTables) -> (i32, i32) {
     let f = distance(home, away);
     let (lh, la) = (fan_class(home, away, t), fan_class(away, home, t));
     let issued = |side: &Side| issuer == (side.country, i16::from(side.number));
@@ -712,7 +719,65 @@ fn cup_demand(home: &Side, away: &Side, sale: &Sale, issuer: (u8, i16), t: &Pres
     }
     let (s, w_side, w_stand) = shares(class, [3.0, 30.0, 10.0], 100.0, sale.prices);
     let own = over(h, s);
-    if neutral { own + over(a, s) } else { own + guests(a, w_side, w_stand) }
+    if neutral { (own, over(a, s)) } else { (own, guests(a, w_side, w_stand)) }
+}
+
+/// The prices of a cup final on its neutral ground (`DAT_00a3b420`,
+/// `DAT_00a3b418`, `DAT_00a3b408`, `DAT_00a3b3fc`), standing first, and
+/// the fans it takes on each side whatever the demand.
+const CUP_FINAL_PRICES: [i16; 4] = [10, 20, 50, 100];
+const CUP_FINAL_FANS: i32 = 250_000;
+
+/// A national cup tie's crowd on its day (`FUN_0078b26c`'s branch for the
+/// kinds 0x40000000 and 0x01000000): the record the pair sells on today
+/// ([`sale_today`]), else one of the match's own — its round the
+/// listing's stage (+0x26), its ground the match's (+0x28) — priced at
+/// the home club's cup column (`FUN_0077bf84`); a final on a neutral
+/// ground (stage 7, a first game that decides) at [`CUP_FINAL_PRICES`]
+/// whichever record it found. The demand is the cup tie's
+/// ([`cup_halves`]), a neutral final's a quarter of a million each side;
+/// the whole is shared again by the home fans' part of it (ftol of the
+/// whole times that part as a float, the visitors the rest). Beside the
+/// halves the prices and the percent kept off what pays: three at a
+/// neutral final, else the home club's (club +0x494). Nothing is drawn.
+pub(crate) fn cup_crowd(
+    records: &Records,
+    home: (u8, i16),
+    away: (u8, i16),
+    ground: (u8, i16),
+    stage: i16,
+    neutral_final: bool,
+    today: i16,
+    t: &PresaleTables,
+) -> Option<((i32, i32), [i16; 4], i16)> {
+    let (h, a) = (Side::of(records, home.0, home.1)?, Side::of(records, away.0, away.1)?);
+    let mut sale = sale_today(records, home, away, today).unwrap_or(Sale {
+        at: 0,
+        home,
+        away,
+        issuer: ground,
+        day: 0,
+        kind: 0,
+        extra: stage,
+        sold: 0,
+        prices: h.cup_prices(),
+    });
+    let neutral = stage == FINAL && neutral_final;
+    if neutral {
+        sale.prices = CUP_FINAL_PRICES;
+    }
+    let (fans, guests) = if neutral { (CUP_FINAL_FANS, CUP_FINAL_FANS) } else { cup_halves(&h, &a, &sale, sale.issuer, t) };
+    let part: f32 = if guests == 0 {
+        1.0
+    } else if fans == 0 {
+        0.0
+    } else {
+        (f64::from(fans) / f64::from(fans.wrapping_add(guests))) as f32
+    };
+    let deduction = if neutral { 3 } else { h.team.get::<i16>(0x494 + CLUB_TO_TEAM) };
+    let whole = fans.wrapping_add(guests);
+    let own = ftol(f64::from(whole) * f64::from(part));
+    Some(((own, whole.wrapping_sub(own)), sale.prices, deduction))
 }
 
 /// How the distance to the ground carries a side's fans

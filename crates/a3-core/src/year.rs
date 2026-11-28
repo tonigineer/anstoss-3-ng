@@ -726,6 +726,16 @@ fn book_cup(records: &Records, cup: &[u8], team: &crate::records::Team, d: usize
     planner.set_entry(d, e);
 }
 
+/// A national cup final's neutral ground (`FUN_006d1d93`): the cup's
+/// country (the cup object's +0x20) and the club number the entry of its
+/// cup system names (`DAT_00b21aa6`).
+pub(crate) fn cup_final_ground(records: &Records, country: u8) -> (u8, i16) {
+    let system = usize::from(records.countries.cup_system(usize::from(country)));
+    let at = FINAL_GROUNDS + system * 4;
+    let number = records.block(FINALS_BLOCK).and_then(|b| b.get(at..at + 2)).map_or(0, |b| i16::from_le_bytes([b[0], b[1]]));
+    (country, number)
+}
+
 /// A day's match taken off when the club plays none there.
 fn drop_match(planner: &mut Planner, d: usize) {
     let mut e = planner.entry(d);

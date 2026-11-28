@@ -4036,8 +4036,9 @@ mod tests {
         );
         // The gate split between the clubs: the home club booked half of
         // it, the visitor the other half less the manager's cup share,
-        // and the black cash box gained that share — ftol of the home
-        // club's half times the 0.3 the patch set.
+        // and the black cash box gained that share — ftol of the whole
+        // gate times the 0.3 the patch set (`FUN_0078b26c` at 0x78c37d
+        // loads the match's +0x38).
         let Some((h, box0, away0)) = cup_box else {
             panic!("no human home tie against a computer's to measure");
         };
@@ -4055,14 +4056,14 @@ mod tests {
             home,
             "the visitor booked {away} and the box kept {kept}, against the home club's half {home}"
         );
-        assert_eq!(
-            kept,
-            i64::from((f64::from(home as i32) * f64::from(0.3f32)) as i32),
-            "the manager kept {kept} of the half {home}, not his three tenths"
+        let share = |gate: i64| i64::from((f64::from(gate as i32 as f32) * f64::from(0.3f32)) as i32);
+        assert!(
+            [share(2 * home), share(2 * home + 1)].contains(&kept),
+            "the manager kept {kept} of the gate twice the half {home}, not his three tenths"
         );
         // And the tie marked its men: the eleven each side sent out stand
         // in the career's cup appearances (+0x25f), and its goals — all
-        // of the tie's, drawn over the eleven — in the season's cup
+        // of the tie's scorers the engine named — in the season's cup
         // goals (+0x23d) and the career's (+0x23f).
         let q = (0..32)
             .find(|&q| {
@@ -11825,8 +11826,10 @@ mod tests {
     }
 
 
-    /// Walking on from A, a league matchday's doping control falls on
-    /// Union's match and dialog 41 opens behind the half-time talk, before
+    /// Walking on from A with the generator at 12350/67890 (the cups'
+    /// walked ties move the save's own numbers' later days), a league
+    /// matchday's doping control falls on Union's match of day 69 and
+    /// dialog 41 opens behind the half-time talk, before
     /// the match report: the club in the caption, two of Union's men by
     /// name, their A samples negative — nobody in A took anything — and
     /// nothing behind. With every man of Union's given a dose that can be
@@ -11836,7 +11839,7 @@ mod tests {
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn the_doping_control_reports_after_the_match() {
-        let handlers = "on 89 press 1875\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\n\
+        let handlers = "now random 12350 67890\non 89 press 1875\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\n\
                         on 364 ok\non 120 ok\non 51 ok\non 392 ok\non 435 ok\non 96 ok\non 161 ok\non 419 ok\n\
                         on 477 ok\non 380 press 4731\non 384 press 4741\non 218 click bar 0\non 147 click bar 18\n\
                         on 302 click bar 18\non 308 choose 4095 0\non 332 ok\non 269 ok\non 93 press 1943\non 499 ok\n\

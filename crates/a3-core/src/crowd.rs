@@ -415,6 +415,78 @@ pub(crate) fn european_gate(records: &Records, home: (u8, i16), ground: (u8, i16
     fill_at(&subs[0], h, a, prices, class, EUROPEAN_DEDUCTION).gate
 }
 
+/// A club's season's cup takings (club +0x234), and where a human
+/// manager notes the share he kept off a cup visitor's half: the sum and
+/// the visitor by country and number (the manager object's +0x110, +0x10a
+/// and +0x10c, `FUN_0069cc5c`; the record's +0x1c0, +0x1ba, +0x1bc).
+const BOOKED_CUP: usize = 0x234 + crate::finances::CLUB_TO_TEAM;
+const KEPT_SUM: usize = 0x1c0;
+const KEPT_FROM: [usize; 2] = [0x1ba, 0x1bc];
+/// A cup tie's kind: a first game that decides, and the stage of a final.
+const SINGLE: u32 = 0x8008_0000;
+const DECIDES: u32 = 0x0008_0000;
+const FINAL_STAGE: i16 = 7;
+
+/// A national cup tie's gate, the match's +0x38 (`FUN_0078b26c`'s branch
+/// for the kinds 0x40000000 and 0x01000000 → `FUN_0078d3e0`): the
+/// ground's first stadium takes the home fans and the visitors at the
+/// day's prices, its shares weighed by the home club's class (+0x11e0),
+/// the given percent off what pays. A single game that decides (0x80000
+/// without the second game's bit) and is no final books half of it on
+/// each club's cup takings (club +0x234) — where a human's home club
+/// meets a computer's, its manager first keeps his cup share of the whole
+/// gate off the visitor's half (`FUN_0069c962`: ftol of the gate as a
+/// float times the share, never below nought) into his black cash box
+/// (`FUN_0069c869`) and notes it and the visitor (`FUN_0069cc5c`); a
+/// final on such a game books nothing; any other game the whole gate on
+/// the home club. Nothing is drawn.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn cup_gate(
+    records: &mut Records,
+    home: (u8, i16),
+    away: (u8, i16),
+    ground: (u8, i16),
+    [h, a]: [i32; 2],
+    prices: [i16; 4],
+    deduction: i16,
+    (kind, stage): (u32, i16),
+) -> Gate {
+    let number = |c: (u8, i16)| u16::try_from(c.1).ok();
+    let class = number(home).and_then(|n| records.team(home.0.into(), n)).map_or(0, |t| i32::from(t.get::<u8>(EUROPEAN_CLASS)));
+    let taken = number(ground)
+        .and_then(|n| crate::stadium::subs(records, ground.0, n))
+        .map(|subs| fill_at(&subs[0], h, a, prices, class, f64::from(deduction)))
+        .unwrap_or_default();
+    let gate = taken.gate;
+    let book = |records: &mut Records, c: (u8, i16), money: i32| {
+        if let Some(t) = number(c).and_then(|n| records.team_mut(c.0.into(), n)) {
+            t.put::<i32>(BOOKED_CUP, t.get::<i32>(BOOKED_CUP).wrapping_add(money));
+        }
+    };
+    if kind & SINGLE == DECIDES {
+        if stage != FINAL_STAGE {
+            book(records, home, gate / 2);
+            let humans = |c: (u8, i16)| number(c).and_then(|n| records.team(c.0.into(), n)).map_or(0, |t| t.humans()[0]);
+            let (host, guest) = (humans(home), humans(away));
+            let mut kept = 0;
+            if host > 0
+                && guest == 0
+                && let Some(m) = records.managers.get_mut(usize::from(host) - 1)
+            {
+                kept = ((gate as f32 as f64 * f64::from(m.cup_share_kept())) as i32).max(0);
+                m.set_black_cash(m.black_cash().wrapping_add(kept));
+                m.put::<i32>(KEPT_SUM, kept);
+                m.put::<i16>(KEPT_FROM[0], i16::from(away.0));
+                m.put::<i16>(KEPT_FROM[1], away.1);
+            }
+            book(records, away, gate / 2 - kept);
+        }
+    } else {
+        book(records, home, gate);
+    }
+    taken
+}
+
 /// A league fixture's reckoning (`FUN_0078b26c`'s branch for kind 0):
 /// the season tickets sold (club +0x22c), the free tickets given away
 /// (club +0x9e8, team +0x25c, `FUN_0063b75a`), the percent kept off what
