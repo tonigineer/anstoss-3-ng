@@ -607,7 +607,7 @@ fn cup_day(
             crowd = att;
             takings = money;
         }
-        book_tie_crowd(records, (country, number), (an, away_id), [hg, ag], crowd);
+        book_tie_crowd(records, (country, number), (an, away_id), [hg, ag], crowd, CUP_CODE);
         // The match as its record would keep it for the report: a second
         // leg with the first's goals as the tie keeps them, the away
         // side's first (+0x08, +0x09), and the extra time and penalties.
@@ -928,7 +928,7 @@ fn supercup_day(records: &mut Records, nation: u16, calendar: &Calendar, day: us
         }
         winner = Some(u8::from(won == std::cmp::Ordering::Less));
     }
-    book_tie_crowd(records, sides[0], sides[1], [hg, ag], crowd);
+    book_tie_crowd(records, sides[0], sides[1], [hg, ag], crowd, SUPERCUP_CODE);
     // What the match leaves on both squads' fitness (`FUN_006f86e1`,
     // [`crate::sim::competition_wear`]): each side's eleven — the saved
     // formation where its record stands one, as the engine walk reads it
@@ -1168,7 +1168,7 @@ fn league_cup_day(records: &mut Records, nation: u16, calendar: &Calendar, day: 
     }
     book_cup_gates(records, &gates, code);
     for (home, away, score, att) in crowds {
-        book_tie_crowd(records, home, away, score, att);
+        book_tie_crowd(records, home, away, score, att, LEAGUE_CUP_CODE);
     }
     for (hc, hn, ac, an, hg, ag, extra) in marks {
         mark_cup(records, hc, hn, ac, an, hg, ag, extra, individual, random);
@@ -1240,12 +1240,14 @@ fn league_cup_day(records: &mut Records, nation: u16, calendar: &Calendar, day: 
 /// family at +0x20 with `0x7f000000` and compares it against `0x3f`, so
 /// that only the league's family nought reaches the league's list. The
 /// row's ground is the home club's and its second result stays nought.
-fn book_tie_crowd(records: &mut Records, home: (u8, u16), away: (u8, u16), score: [u8; 2], att: i32) {
+fn book_tie_crowd(records: &mut Records, home: (u8, u16), away: (u8, u16), score: [u8; 2], att: i32, code: u32) {
     // The walk marks both clubs' week with a competitive match
-    // (`FUN_006f94a2`).
+    // (`FUN_006f94a2`), and the human managers' counts (`FUN_006f0efd`).
     for (country, number) in [home, away] {
         crate::staff_look::mark_played(records, (u16::from(country), number), false);
     }
+    crate::career::book_match(records, home, code, score[0] > score[1]);
+    crate::career::book_match(records, away, code, score[1] > score[0]);
     statistics::book_crowd(
         records,
         false,
@@ -1687,6 +1689,8 @@ fn settle(
         for club in [home, away] {
             crate::staff_look::mark_played(records, (nation, club), true);
         }
+        crate::career::book_match(records, (nat, home), 0, result[0] > result[1]);
+        crate::career::book_match(records, (nat, away), 0, result[1] > result[0]);
         // Both clubs' runs, moods, premiums and bonuses by the result,
         // before its fans (`FUN_007108d3` up to `FUN_00717388`).
         crate::league_clubs::book(records, (nation, level), (home, away), [result[0], result[1]], worn, random);

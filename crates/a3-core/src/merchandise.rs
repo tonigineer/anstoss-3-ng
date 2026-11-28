@@ -872,6 +872,224 @@ pub fn sales_day(
     sales_day_others(records, tables, league, country, number, fixed, weekday, random);
 }
 
+/// What the marketing man proposes this week (+0xc96: a kind, 0x100 more
+/// when found without him, -1 none) and the last ten kinds he proposed
+/// (+0xcd8, a byte each, the newest last).
+const PROPOSED: usize = 0xc96;
+const LAST_PROPOSED: usize = 0xcd8;
+const LAST_PROPOSALS: usize = 10;
+const FOUND_ALONE: i16 = 0x100;
+/// The kinds' flags the proposals read (`DAT_00890194`): none to
+/// propose; a rival's (club +0xf4, team +0x122) needed, and his short
+/// name; the club's own short name; and a kind's fixed word (+0x10) at 1.
+const NEVER_PROPOSED: u32 = 0x800_0000;
+const RIVALS: u32 = 0x2000_0000;
+const RIVAL_NAMED: u32 = 0x200_0000;
+const OWN_NAMED: u32 = 0x400_0000;
+const NEEDS_ANY_BITS: u32 = 0x3e00;
+const FIXED_KIND: u16 = 1;
+const RIVAL_AT: usize = 0x122;
+/// A short name's kind (team +0x120), up to 2 (`FUN_0063e9f4`).
+const NAME_KIND_AT: usize = 0x120;
+const NAME_KIND_MOST: u8 = 2;
+const NO_NAME: &str = "---";
+/// The fan article agency's years (club +0x5a9): while it runs the club
+/// makes no proposals.
+const AGENCY_YEARS: usize = 0x5a9 + crate::finances::CLUB_TO_TEAM;
+/// The merchandise bought (club +0x308).
+const BOUGHT_AT: usize = 0x308 + crate::finances::CLUB_TO_TEAM;
+/// The buyer's reorder: the sold pieces ten (a seasonal kind's five)
+/// times over, up to the next of the sizes (`FUN_00610945`), at most
+/// 100,000, once what is held is no more than the delivery weeks and
+/// three of last week's sales.
+const REORDER: [i32; 2] = [10, 5];
+const REORDER_MOST: i32 = 100_000;
+const SIZES: [i32; 7] = [100, 500, 1000, 10_000, 25_000, 50_000, 100_000];
+const SIZE_TOP: i32 = 200_000;
+
+/// The order's size the buyer rounds up to (`FUN_00610945`).
+fn order_size(pieces: i32) -> i32 {
+    SIZES.iter().copied().find(|&s| pieces < s).unwrap_or(pieces.min(SIZE_TOP))
+}
+
+/// Whether a club's short name serves an article (`FUN_0063e9f4`,
+/// `FUN_0063e8bd`): of a played country, a club with teams whose name has
+/// three letters and is no "---", of a name kind up to 2.
+fn named(records: &Records, country: u8, number: i16) -> bool {
+    if !records.globals.played(i16::from(country)) || number < 0 || number >= records.countries.team_count(usize::from(country)) {
+        return false;
+    }
+    records.team(u16::from(country), number as u16).is_some_and(|t| {
+        let name = t.short_name();
+        name.len() == 3 && t.get::<u8>(NAME_KIND_AT) <= NAME_KIND_MOST && name != NO_NAME
+    })
+}
+
+/// A human club's merchandise week (`FUN_00614208`, from `FUN_0064e25b`'s
+/// loop over the human clubs, a club of a human slot 1 to 4): the orders
+/// move a week on (`FUN_006113f2`); a buyer orders anew what runs low
+/// (`FUN_006116bc`); and the marketing man may propose a new kind
+/// (`FUN_00611894`).
+pub fn week(records: &mut Records, tables: &MerchandiseTables, (country, number): (u16, u16), random: &mut crate::random::Random) {
+    let Some(team) = records.team(country, number) else { return };
+    let Some(slot) = usize::from(team.human()).checked_sub(1).filter(|&s| s < 4) else { return };
+    let Some(mut range) = Range::of(records, team) else { return };
+    let (agency, rival) = (team.get::<u8>(AGENCY_YEARS), team.get::<i8>(RIVAL_AT));
+    let weeks = delivery_weeks(records);
+    for place in 0..ARTICLES {
+        let at = place * ARTICLE;
+        if range.0[at + ACTIVE] == 0 {
+            continue;
+        }
+        range.put_i32(at + STOCK, range.i32_(at + STOCK).wrapping_add(range.i32_(at + ORDERED)));
+        for w in 0..3 {
+            range.put_i32(at + ORDERED + 4 * w, range.i32_(at + ORDERED + 4 * (w + 1)));
+        }
+        range.put_i32(at + ORDERED + 12, 0);
+    }
+    let mut bought = 0i32;
+    if range.buyer() {
+        for place in 0..ARTICLES {
+            let at = place * ARTICLE;
+            if range.0[at + ACTIVE] == 0 || range.0[at + EXCLUDED] != 0 {
+                continue;
+            }
+            let kind = usize::try_from(range.i16_(at + KIND)).unwrap_or(0);
+            let held = (0..5).fold(0i32, |s, k| s.wrapping_add(range.i32_(at + STOCK + 4 * k)));
+            let sold = range.i32_(at + SOLD);
+            let wait = i32::from(weeks.get(kind).copied().unwrap_or(0));
+            if held > (wait + 3).wrapping_mul(sold) {
+                continue;
+            }
+            let seasonal = tables.kinds.get(kind).is_some_and(|k| k.flags & SEASONAL != 0);
+            let pieces = order_size(sold.wrapping_mul(REORDER[usize::from(seasonal)])).min(REORDER_MOST);
+            bought = bought.wrapping_add(range.order(tables, &weeks, place, pieces).unwrap_or(0));
+        }
+    }
+    let proposed = if agency != 0 {
+        -1
+    } else if (0..ARTICLES).any(|p| range.0[p * ARTICLE + ACTIVE] == 0) {
+        propose(records, tables, &mut range, (country as u8, number as i16), rival, random)
+    } else {
+        range.i16_(PROPOSED)
+    };
+    range.0[PROPOSED..PROPOSED + 2].copy_from_slice(&proposed.to_le_bytes());
+    range.write(records, slot);
+    if let Some(team) = records.team_mut(country, number) {
+        team.put::<i32>(BOUGHT_AT, team.get::<i32>(BOUGHT_AT).wrapping_add(bought));
+    }
+}
+
+/// The week's proposal (`FUN_00611894` with a free place): the marketing
+/// man's, one week in fifteen (`FUN_00611b27`), from the kinds of the
+/// season when there are, else the others; failing him one in thirty
+/// among the others (`FUN_00611e04`). A kind proposed among the last ten
+/// is none; a kind that carries the keeper's or another man's name takes
+/// the club's best keeper or best man (`FUN_006a115b`), and none without.
+fn propose(
+    records: &Records,
+    tables: &MerchandiseTables,
+    range: &mut Range,
+    club: (u8, i16),
+    rival: i8,
+    random: &mut crate::random::Random,
+) -> i16 {
+    let month = records.globals.date()[1];
+    let given_up = |k: usize| range.0.get(GIVEN_UP + k).copied().unwrap_or(0) != 0;
+    let open = |k: usize, kind: &Kind| kind.fixed != FIXED_KIND && kind.flags & NEVER_PROPOSED == 0 && !given_up(k);
+    let mut proposed = -1i16;
+    if range.marketing() && random.below(15) == 0 {
+        let (mut seasonal, mut others) = (Vec::new(), Vec::new());
+        for (k, kind) in tables.kinds.iter().enumerate().take(KINDS) {
+            if !open(k, kind) {
+                continue;
+            }
+            if kind.flags & RIVALS != 0 && (rival < 0 || (kind.flags & RIVAL_NAMED != 0 && !named(records, club.0, i16::from(rival)))) {
+                continue;
+            }
+            if kind.flags & WINTER != 0 {
+                if matches!(month, 10 | 11) {
+                    seasonal.push(k as i16);
+                }
+            } else if kind.flags & SPRING != 0 {
+                if matches!(month, 2 | 3) {
+                    seasonal.push(k as i16);
+                }
+            } else if kind.flags & OWN_NAMED == 0 || named(records, club.0, club.1) {
+                if kind.flags & NEEDS_ANY_BITS == 0 {
+                    others.push(k as i16);
+                }
+            }
+        }
+        let from = if !seasonal.is_empty() { seasonal } else { others };
+        if !from.is_empty() {
+            proposed = from[random.below(from.len() as u32) as usize];
+        }
+    }
+    if proposed < 0 && random.below(30) == 0 {
+        let others: Vec<i16> = tables
+            .kinds
+            .iter()
+            .enumerate()
+            .take(KINDS)
+            .filter(|&(k, kind)| {
+                open(k, kind)
+                    && (kind.flags & RIVALS == 0 || (rival >= 0 && named(records, club.0, i16::from(rival))))
+                    && kind.flags & (WINTER | SPRING | NEEDS_ANY_BITS) == 0
+                    && (kind.flags & OWN_NAMED == 0 || named(records, club.0, club.1))
+            })
+            .map(|(k, _)| k as i16)
+            .collect();
+        if !others.is_empty() {
+            proposed = others[random.below(others.len() as u32) as usize] | FOUND_ALONE;
+        }
+    }
+    if proposed < 0 {
+        return proposed;
+    }
+    // `FUN_0061181c`: the byte ring compared with the whole word.
+    let ring = &range.0[LAST_PROPOSED..LAST_PROPOSED + LAST_PROPOSALS];
+    if ring.iter().any(|&b| i16::from(b) == proposed) {
+        return proposed;
+    }
+    range.0.copy_within(LAST_PROPOSED + 1..LAST_PROPOSED + LAST_PROPOSALS, LAST_PROPOSED);
+    range.0[LAST_PROPOSED + LAST_PROPOSALS - 1] = proposed as u8;
+    let flags = tables.kinds.get((proposed & 0xff) as usize).map_or(0, |k| k.flags);
+    let squad = records.team(u16::from(club.0), club.1 as u16).map_or_else(Vec::new, |t| t.players());
+    let best = |keepers: bool| -> Option<u16> {
+        let mut best = (0, 0u16);
+        for &id in &squad {
+            let Some(p) = records.player(id) else { continue };
+            if keepers && p.positions()[0] != 1 {
+                continue;
+            }
+            let s = crate::lineup::strength(&crate::load::player(records, p), crate::load::fitness(p), p.doping());
+            if best.0 < s {
+                best = (s, id);
+            }
+        }
+        (best.1 != 0).then_some(best.1)
+    };
+    for (bit, set, name) in [(KEEPER_MAN, KEEPER_SET, KEEPER_NAME), (OTHER_MAN, OTHER_SET, OTHER_NAME)] {
+        if flags & bit == 0 {
+            continue;
+        }
+        let man = best(bit == KEEPER_MAN);
+        range.0[set..set + 2].copy_from_slice(&man.unwrap_or(0).to_le_bytes());
+        match man {
+            Some(id) => {
+                let text = records.known_as(id).unwrap_or_default();
+                let field = &mut range.0[name.0..name.0 + name.1];
+                field.fill(0);
+                let n = text.len().min(name.1 - 1);
+                field[..n].copy_from_slice(&text.as_bytes()[..n]);
+            }
+            None => return -1,
+        }
+    }
+    proposed
+}
+
 /// A human club's fixed articles sold on a sales day (`FUN_006120e1` up
 /// to club +0x30c, whose takings it raises). The shirts' sharing out
 /// over the names follows in [`share_shirts`], the other articles in

@@ -1663,6 +1663,11 @@ impl Luck {
 /// count and two bytes before its 100 entries of 0x28 bytes
 /// (`FUN_0070f77a`, `FUN_0070f410`).
 const AGREED_AT: u32 = 0x1be0b40;
+/// A club abroad's squad in its block (from the record's +0x20): the
+/// count (+0x36), the ids (+0x38) up to its line-up (+0x92).
+const ABROAD_SQUAD_COUNT: usize = 0x36 - 0x20;
+const ABROAD_SQUAD: usize = 0x38 - 0x20;
+const ABROAD_LINEUP: usize = 0x92 - 0x20;
 const AGREED_PAGE: usize = 4000;
 const AGREED_PAGE_ENTRIES: usize = 100;
 const AGREED_PAGE_HEAD: usize = 4;
@@ -2070,6 +2075,41 @@ impl Records {
         let first = usize::from(self.countries.abroad(usize::from(country)));
         let index = first.checked_sub(1)? + usize::from(number);
         Some(text(self.block(&format!("0x1a28dd8[{index}]"))?, LEN))
+    }
+
+    /// How many clubs abroad a country has (`DAT_00ae5c22`).
+    pub fn abroad_count(&self, country: u8) -> u8 {
+        self.countries.get(0xae5c22 + usize::from(country))
+    }
+
+    /// The block of a club abroad (`0x1a28dd8[k]`, from its +0x20), while
+    /// its number stays below the country's count.
+    fn abroad_block(&self, country: u8, number: u16) -> Option<String> {
+        let first = usize::from(self.countries.abroad(usize::from(country)));
+        (number < u16::from(self.abroad_count(country)))
+            .then(|| first.checked_sub(1).map(|f| format!("0x1a28dd8[{}]", f + usize::from(number))))
+            .flatten()
+    }
+
+    /// The squad of a club abroad: its count at +0x36, the ids from +0x38
+    /// (`FUN_0063d5fa` loading them, `FUN_0063d860` writing them back).
+    pub fn abroad_squad(&self, country: u8, number: u16) -> Option<Vec<u16>> {
+        let b = self.block(&self.abroad_block(country, number)?)?;
+        let count = usize::from(*b.get(ABROAD_SQUAD_COUNT)?);
+        (0..count)
+            .map(|k| b.get(ABROAD_SQUAD + 2 * k..ABROAD_SQUAD + 2 * k + 2).map(|w| u16::from_le_bytes([w[0], w[1]])))
+            .collect()
+    }
+
+    pub fn set_abroad_squad(&mut self, country: u8, number: u16, ids: &[u16]) {
+        let Some(name) = self.abroad_block(country, number) else { return };
+        let Some(b) = self.block_mut(&name) else { return };
+        let room = (ABROAD_LINEUP - ABROAD_SQUAD) / 2;
+        let ids = &ids[..ids.len().min(room)];
+        for (k, id) in ids.iter().enumerate() {
+            b[ABROAD_SQUAD + 2 * k..ABROAD_SQUAD + 2 * k + 2].copy_from_slice(&id.to_le_bytes());
+        }
+        b[ABROAD_SQUAD_COUNT] = ids.len() as u8;
     }
 
     /// A sponsor's name, by its number from 1 (`0xbdeea0`, a name every

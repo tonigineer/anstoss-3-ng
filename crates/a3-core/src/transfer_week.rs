@@ -45,13 +45,13 @@
 //!
 //! Last, every club's squad goes into the human national coaches' lists
 //! of the best by position (`FUN_00427494`, [`crate::national::Bests`]),
-//! which land in the coaches' records once all clubs are through.
+//! which land in the coaches' records once all clubs are through; one
+//! week in three a thin club abroad takes a new man for the list
+//! (`FUN_004290b3`), and the stale listings go (`FUN_00428ea5`).
 //!
 //! Left out so far: the rest of the computer clubs' business that follows
 //! in `FUN_004279f8` and `FUN_004297e1` — the youth's poaching and the
-//! amateur pools (`FUN_006c41b1`'s rest) — and the closing pass
-//! `FUN_004290b3`; the draws between clubs are
-//! not the original's while those are missing.
+//! amateur pools (`FUN_006c41b1`'s rest).
 
 use chrono::NaiveDate;
 
@@ -120,8 +120,44 @@ pub fn week(records: &mut Records, rules: &crate::season::Rules, random: &mut Ra
         }
     }
     bests.store(records);
+    restock_abroad(records, rules, random);
     stale_listings(records, false, random);
     posted
+}
+
+/// The countries abroad the closing pass looks at (`DAT_00877420`).
+const ABROAD_COUNTRIES: [u8; 17] = [4, 4, 4, 5, 7, 8, 8, 8, 15, 22, 31, 33, 36, 41, 44, 60, 72];
+/// A club abroad thinner than this takes a man (`FUN_004290b3`).
+const ABROAD_THIN: usize = 3;
+
+/// A club abroad loaded afresh (`FUN_0063d5fa` with 0x100, its slot new):
+/// it draws club +0x9e, 100 to 129, which only the loaded object holds
+/// and its write-back (`FUN_0063d860`) never keeps.
+pub(crate) fn load_abroad(random: &mut Random) {
+    random.below(30);
+}
+
+/// The closing pass (`FUN_004290b3`): one week in three, a club abroad
+/// of a country drawn from the table, of a number drawn, with under
+/// three men takes a new one (`FUN_0066cb41`), who goes onto the
+/// transfer list for a fee (`FUN_0075a129(L, 0, 0)`).
+fn restock_abroad(records: &mut Records, rules: &crate::season::Rules, random: &mut Random) {
+    if random.below(3) != 0 {
+        return;
+    }
+    let country = ABROAD_COUNTRIES[random.below(17) as usize];
+    let count = records.abroad_count(country);
+    if count == 0 {
+        return;
+    }
+    let number = random.below(u32::from(count)) as u16;
+    load_abroad(random);
+    if records.abroad_squad(country, number).is_some_and(|s| s.len() < ABROAD_THIN) {
+        let tables = (&rules.contract, &rules.value);
+        if let Some(id) = crate::newplayer::for_abroad_club(records, (country, number), tables, random) {
+            crate::transfers::list_for_sale(records, &rules.value, id, false);
+        }
+    }
 }
 
 /// A listing stands this long before its club takes it off: a kept
@@ -158,7 +194,15 @@ pub(crate) fn stale_listings(records: &mut Records, season_end: bool, random: &m
             if age == 0 && !season_end {
                 continue;
             }
-            leave(records, club, l.id, random);
+            // `FUN_00428dc7`: the club loaded, and only a man of its
+            // squad (`FUN_006968c4`) leaves.
+            load_abroad(random);
+            let squad = records.abroad_squad(l.country, l.number).unwrap_or_default();
+            if squad.contains(&l.id) {
+                let rest: Vec<u16> = squad.into_iter().filter(|&q| q != l.id).collect();
+                records.set_abroad_squad(l.country, l.number, &rest);
+                leave(records, club, l.id, random);
+            }
             continue;
         }
         let played = records.globals.played(i16::from(l.country));
@@ -197,7 +241,8 @@ pub(crate) fn stale_listings(records: &mut Records, season_end: bool, random: &m
 /// over (`FUN_0066d975`).
 fn leave(records: &mut Records, (country, number): (u8, i16), id: u16, random: &mut Random) {
     let Ok(number) = u16::try_from(number) else { return };
-    if let Some(team) = records.team_mut(u16::from(country), number) {
+    let teams = records.countries.kind(usize::from(country)) != ABROAD;
+    if let Some(team) = records.team_mut(u16::from(country), number).filter(|_| teams) {
         let squad: Vec<u16> = team.players().into_iter().filter(|&p| p != id).collect();
         team.set_players(&squad);
         let mut lineup = team.lineup();
@@ -964,7 +1009,7 @@ mod tests {
     /// in their last year, 265 with two left, 108 with three, the human
     /// club none): each count within a quarter (the draws move with every
     /// further part of the market built, the seed with them: of seeds 1
-    /// to 8 two leave the replica's three-year count a third over), the
+    /// to 12 three leave the replica's three-year count a third over), the
     /// replica's every new
     /// contract of a last year worth 80 at least to the man (the
     /// original's one of 233 below came another way).
@@ -974,7 +1019,7 @@ mod tests {
         let a = kept("A.an3");
         let (theirs, _) = extended(&a, &kept("SeasonEnd364.an3"));
         let mut records = kept("A.an3");
-        let (rules, mut random) = (rules(), Random::new(8));
+        let (rules, mut random) = (rules(), Random::new(1));
         for day in (70..=364).step_by(7) {
             on_day(&mut records, day);
             week(&mut records, &rules, &mut random);
@@ -1050,6 +1095,39 @@ mod tests {
         assert!((100..150).contains(&played), "{played} listed for a fee");
         assert!((9..=18).contains(&kept), "{kept} of the kept countries");
     }
+
+    /// A club abroad with under three men takes a new one of strength one
+    /// or two, aged 19 to 22, on two years' terms, into its squad by his
+    /// position, and he goes onto the transfer list for a fee
+    /// (`FUN_004290b3`'s `FUN_0066cb41` and `FUN_0075a129(L, 0, 0)`).
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_thin_club_abroad_takes_a_new_man_onto_the_list() {
+        let mut records = kept("A.an3");
+        let rules = rules();
+        let (country, number) = ABROAD_COUNTRIES
+            .iter()
+            .flat_map(|&c| (0..u16::from(records.abroad_count(c))).map(move |n| (c, n)))
+            .find(|&(c, n)| records.abroad_squad(c, n).is_some_and(|s| s.len() < ABROAD_THIN))
+            .expect("a thin club abroad in A");
+        let before = records.abroad_squad(country, number).unwrap();
+        let mut random = Random::from_state(12345, 67890);
+        let id = crate::newplayer::for_abroad_club(&mut records, (country, number), (&rules.contract, &rules.value), &mut random)
+            .expect("a new man");
+        assert!(crate::transfers::list_for_sale(&mut records, &rules.value, id, false));
+        let squad = records.abroad_squad(country, number).unwrap();
+        assert_eq!(squad.len(), before.len() + 1);
+        assert!(squad.contains(&id));
+        let position = |q: &u16| records.player(*q).unwrap().positions()[0];
+        assert!(squad.windows(2).all(|w| position(&w[0]) <= position(&w[1])), "{squad:?} by position");
+        let p = records.player(id).unwrap();
+        assert_eq!(p.club(), [country, number as u8]);
+        assert!((1..=2).contains(&p.strength()) && (0..=2).contains(&p.talent()));
+        assert_eq!(p.retiring() & !LISTED, 8);
+        assert_eq!(i32::from(p.contract() & 0xfff), i32::from(records.globals.start_year()) + 2);
+        assert_eq!(crate::transfers::listed_terms(&records, id), Some(crate::transfers::FOR_A_FEE));
+    }
+
 }
 
 #[cfg(test)]

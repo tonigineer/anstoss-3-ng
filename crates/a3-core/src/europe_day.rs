@@ -299,6 +299,12 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, random: &mut Ran
                 crate::staff_look::mark_played(records, (u16::from(country), number), false);
             }
         }
+        // And the human managers' counts (`FUN_006f0efd`).
+        for (k, &(country, number)) in sides.iter().enumerate() {
+            if let Some(number) = number {
+                crate::career::book_match(records, (country, number), EUROPEAN, goals[k] > goals[1 - k]);
+            }
+        }
         // `FUN_00422775`: the Intertoto's games book nothing.
         if run.block == ENTRANTS {
             intertoto_records(records, sides, goals);

@@ -746,6 +746,60 @@ pub fn for_kept_club(
     Some(id)
 }
 
+/// What a club abroad's new player is drawn by (`DAT_00a3b314`).
+const ABROAD_WORTH: i32 = 2_000_000;
+/// The languages he is taught besides his own (`FUN_00705d4c` with 0x3f
+/// and 0x33).
+const ABROAD_LANGUAGES: [u8; 2] = [0x3f, 0x33];
+
+/// A club abroad takes a new player (`FUN_0066cb41`): of a position drawn,
+/// strength one or two, talent 0 to 2, aged 19 to 22, his abilities drawn
+/// once more as a human club's, fresh terms of two years at the club's
+/// league (club +0x105: one where `0x89dfc8` marks the country, the
+/// load's `FUN_0063d5fa`), R+0x161 two, two languages more, his foot;
+/// into its squad by his position (`FUN_0070df0b`).
+pub(crate) fn for_abroad_club(
+    records: &mut Records,
+    (country, number): (u8, u16),
+    tables: (&ContractTables, &ValueTables),
+    random: &mut Random,
+) -> Option<u16> {
+    let position = DRAWN_POSITIONS[random.below(12) as usize];
+    let id = make(records, (country, number as i16), position, ABROAD_WORTH, true, random)?;
+    {
+        let p = records.player_mut(id)?;
+        freshen(p, random);
+        p.set_strength(random.below(2) as u8 + 1);
+        p.set_talent(random.below(3) as i8);
+    }
+    let age = random.below(4) as i32 + 19;
+    let mut p = records.player(id)?.clone();
+    born(records, &mut p, age, random);
+    abilities(&mut p, false, random);
+    *records.player_mut(id)? = p;
+    terms(records, id, u8::from(tables.0.marked_country(country)), tables);
+    let p = records.player_mut(id)?;
+    p.put::<u8>(SEASONS, 2);
+    for language in ABROAD_LANGUAGES {
+        speaks(p, language);
+    }
+    foot(p, random);
+    p.set_retiring(8);
+    p.set_picks(0);
+    let mut squad = records.abroad_squad(country, number)?;
+    let positions: Vec<u8> = squad.iter().map(|&q| records.player(q).map_or(0, |p| p.positions()[0])).collect();
+    let mut at = squad.len();
+    while at > 0 && position < positions[at - 1] {
+        at -= 1;
+    }
+    squad.insert(at, id);
+    records.set_abroad_squad(country, number, &squad);
+    if let Some(p) = records.player_mut(id) {
+        p.set_club([country, number as u8]);
+    }
+    Some(id)
+}
+
 /// The least a computer club of the countries played keeps at each
 /// position (`DAT_008acba0`), the strength its new youngsters come at by
 /// its league's class and how many it has there (`DAT_008acb90`), the worth

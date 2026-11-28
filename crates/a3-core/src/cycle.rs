@@ -1311,9 +1311,25 @@ impl Cycle {
                         // The week's negotiations and the court's day go
                         // into the human clubs' planners (`FUN_0072d850`).
                         crate::court::book_week(records);
+                        // Each human club in turn (`FUN_0064e25b`'s loop):
+                        // its manager's image weighed (`FUN_00757da9`),
+                        // its merchandise's week (`FUN_00614208`).
+                        for (country, number) in crate::statistics::human_clubs(records) {
+                            crate::image::weigh(records, (country, number), &mut season.random);
+                            crate::merchandise::week(
+                                records,
+                                &self.data.rules.merchandise,
+                                (u16::from(country), number as u16),
+                                &mut season.random,
+                            );
+                        }
                         // Its entries pushed to the floor of five euros
                         // tell their holders, behind the trials above.
                         trials.extend(crate::stock::roll_week(records, &mut season.random));
+                        // The week's sales of the records standing
+                        // (`FUN_0077d47c` → `FUN_0077c7f6`).
+                        let today = i32::from(records.globals.day());
+                        crate::presale::week(records, today, &mut season.random, &self.data.presale);
                     }
                 }
             }

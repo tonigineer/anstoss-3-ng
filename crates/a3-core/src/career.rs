@@ -30,6 +30,59 @@
 
 use crate::records::Records;
 
+/// A human manager's matches of the season (record +0x182, the object's
+/// +0x96) and his station's two running figures, games and wins (+0x214,
+/// +0x216, the object's +0xe0 and +0xe2); then by the match's family the
+/// games and wins of the league (+0x21c, +0x220, dwords), the cup
+/// (+0x224, +0x226), the European cups (+0x228, +0x22a) and his national
+/// team (+0x22c, +0x22e).
+const SEASON_MATCHES: usize = 0x182;
+const STATION_GAMES: usize = 0x214;
+const STATION_WINS: usize = 0x216;
+const LEAGUE_GAMES: usize = 0x21c;
+const LEAGUE_WINS: usize = 0x220;
+const CUP_GAMES: usize = 0x224;
+const EUROPE_GAMES: usize = 0x228;
+const NATIONAL_GAMES: usize = 0x22c;
+const FAMILY: u32 = 0x7f00_0000;
+const CUP: u32 = 0x4000_0000;
+const EUROPE: u32 = 0x5000_0000;
+const NATIONAL_TEAM: u16 = 200;
+
+/// A competitive match booked on the human manager of one of its sides
+/// (`FUN_006f0efd` after each match's books, home side then away): a
+/// human club (`FUN_00677428`) with a manager (club +0x8b) counts it, a
+/// win when it scored more; `family` is the match record's +0x20.
+pub(crate) fn book_match(records: &mut Records, (country, number): (u8, u16), family: u32, won: bool) {
+    let human = if number == NATIONAL_TEAM {
+        false
+    } else {
+        crate::statistics::human_clubs(records).contains(&(country, number as i16))
+    };
+    let Some(manager) = records.team(u16::from(country), number).filter(|_| human).map(|t| t.humans()[1]) else { return };
+    let Some(m) = usize::from(manager).checked_sub(1).and_then(|s| records.managers.get_mut(s)) else { return };
+    let won = i16::from(won);
+    for (at, by) in [(SEASON_MATCHES, 1), (STATION_GAMES, 1), (STATION_WINS, won)] {
+        m.put::<i16>(at, m.get::<i16>(at).wrapping_add(by));
+    }
+    match family & FAMILY {
+        0 => {
+            m.put::<i32>(LEAGUE_GAMES, m.get::<i32>(LEAGUE_GAMES).wrapping_add(1));
+            m.put::<i32>(LEAGUE_WINS, m.get::<i32>(LEAGUE_WINS).wrapping_add(i32::from(won)));
+        }
+        f => {
+            let at = match f {
+                EUROPE => EUROPE_GAMES,
+                CUP => CUP_GAMES,
+                _ if number == NATIONAL_TEAM => NATIONAL_GAMES,
+                _ => return,
+            };
+            m.put::<i16>(at, m.get::<i16>(at).wrapping_add(1));
+            m.put::<i16>(at + 2, m.get::<i16>(at + 2).wrapping_add(won));
+        }
+    }
+}
+
 /// The window's count (`+0x26`) and the count of all marked titles
 /// (`+0x28`), both fifteen at the window's fiftieth entry.
 const WINDOW_COUNT: usize = 0x26;

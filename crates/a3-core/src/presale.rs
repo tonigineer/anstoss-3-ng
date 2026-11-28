@@ -57,6 +57,9 @@ const INTERTOTO: i16 = 8;
 const FIRST_SALES_DAY: i32 = 41;
 const AHEAD: i32 = 28;
 const WEEK: i32 = 7;
+/// The week's pass sells the records up to this many days ahead
+/// (`FUN_0077c7f6`).
+const WEEKS_AHEAD: i32 = 0x1e;
 /// The days of a season the home matches are looked for in, and how many
 /// are kept (`FUN_0062af24`).
 const FIRST_DAY: usize = 0xc;
@@ -1250,6 +1253,25 @@ pub fn day(records: &mut Records, today: i32, random: &mut Random, t: &PresaleTa
                 b[k * SALE + SALE_OPEN..k * SALE + SALE_OPEN + 2].copy_from_slice(&0i16.to_le_bytes());
             }
         } else if i32::from(sale.day) <= today + WEEK {
+            sell(records, &sale, today, random, t);
+        }
+    }
+}
+
+/// The week's sales (`FUN_0077c7f6`, from `FUN_0077d47c` as the week
+/// begins, behind the market's roll): a record whose day has passed is
+/// let go, those of the second to the fourth week sell on; the next
+/// week's sell by the day's pass.
+pub fn week(records: &mut Records, today: i32, random: &mut Random, t: &PresaleTables) {
+    for k in 0..SALES {
+        let Some(sale) = records.block(SALES_AT).and_then(|b| read(b, k)) else { continue };
+        let day = i32::from(sale.day);
+        if day < today {
+            if let Some(b) = records.block_mut(SALES_AT) {
+                b[k * SALE] = 0;
+                b[k * SALE + SALE_OPEN..k * SALE + SALE_OPEN + 2].copy_from_slice(&0i16.to_le_bytes());
+            }
+        } else if today + WEEK < day && day < today + WEEKS_AHEAD {
             sell(records, &sale, today, random, t);
         }
     }

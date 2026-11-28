@@ -53,6 +53,7 @@ pub mod honours;
 pub mod headlines;
 pub mod human_day;
 pub mod illegal;
+pub mod image;
 pub mod individual;
 pub mod internationals;
 pub mod halftime;
