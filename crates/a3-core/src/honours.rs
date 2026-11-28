@@ -270,19 +270,41 @@ pub fn enter_all_time(records: &mut Records, country: u16, row: &[u8; ALL_TIME_R
     let slot = records.countries.slot(usize::from(country));
     let Some(b) = records.block_mut(&format!("{ALL_TIME:#x}[{slot}]")) else { return };
     let Some(b) = b.get_mut(..ALL_TIME_ROWS * ALL_TIME_ROW) else { return };
-    let at = |k: usize| k * ALL_TIME_ROW..(k + 1) * ALL_TIME_ROW;
-    if rank(row, &b[at(ALL_TIME_ROWS - 1)]) <= 0 {
+    enter_ranked(b, row, rank);
+}
+
+/// The sorted insert of a `CNormaleAngestelltenListe` (its vtable +0xc,
+/// keyed by the id at +0) into its rows `b`, each as long as `row`, by the
+/// list's comparator `rank`.
+pub(crate) fn enter_ranked(b: &mut [u8], row: &[u8], rank: impl Fn(&[u8], &[u8]) -> i32) {
+    let size = row.len();
+    let rows = b.len() / size;
+    if rows == 0 {
         return;
     }
-    let place = (0..ALL_TIME_ROWS).find(|&k| rank(row, &b[at(k)]) > 0).unwrap_or(ALL_TIME_ROWS);
-    let same = (0..ALL_TIME_ROWS).find(|&k| b[at(k)][..2] == row[..2]).unwrap_or(ALL_TIME_ROWS);
-    let end = if same == ALL_TIME_ROWS { ALL_TIME_ROWS - 1 } else { same };
+    let at = |k: usize| k * size..(k + 1) * size;
+    if rank(row, &b[at(rows - 1)]) <= 0 {
+        return;
+    }
+    let place = (0..rows).find(|&k| rank(row, &b[at(k)]) > 0).unwrap_or(rows);
+    let same = (0..rows).find(|&k| b[at(k)][..2] == row[..2]).unwrap_or(rows);
+    let end = if same == rows { rows - 1 } else { same };
     if place <= end {
-        b.copy_within(place * ALL_TIME_ROW..end * ALL_TIME_ROW, (place + 1) * ALL_TIME_ROW);
+        b.copy_within(place * size..end * size, (place + 1) * size);
         b[at(place)].copy_from_slice(row);
     } else {
         b[at(same)].copy_from_slice(row);
     }
+}
+
+/// A person's name as the lists write it, "Surname, F." (`FUN_00408caf`),
+/// 29 letters at most, into the thirty bytes `field`.
+pub(crate) fn put_short_name(records: &Records, id: u16, field: &mut [u8]) {
+    let Some(p) = records.persons.get(usize::from(id)) else { return };
+    let [first, last] = p.names();
+    let initial = records.name(first).chars().next().map(String::from).unwrap_or_default();
+    let name = format!("{}, {initial}.", records.name(last));
+    crate::records::put_text(field, &name.chars().take(ROW_NAME - 1).collect::<String>());
 }
 
 /// A person's row (`FUN_00725f33`): his id, "Surname, F." (`FUN_00408caf`,
@@ -293,10 +315,7 @@ fn person_row(records: &Records, id: u16) -> [u8; ALL_TIME_ROW] {
     let mut row = [0u8; ALL_TIME_ROW];
     row[..2].copy_from_slice(&id.to_le_bytes());
     let Some(p) = records.persons.get(usize::from(id)) else { return row };
-    let [first, last] = p.names();
-    let initial = records.name(first).chars().next().map(String::from).unwrap_or_default();
-    let name = format!("{}, {initial}.", records.name(last));
-    crate::records::put_text(&mut row[2..2 + ROW_NAME], &name.chars().take(ROW_NAME - 1).collect::<String>());
+    put_short_name(records, id, &mut row[2..2 + ROW_NAME]);
     for (k, at) in [0x3c, 0x3e, 0x40, 0x44, 0x42].into_iter().enumerate() {
         row[0x20 + 2 * k..0x22 + 2 * k].copy_from_slice(&p.get::<i16>(at).to_le_bytes());
     }

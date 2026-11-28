@@ -1211,8 +1211,8 @@ fn holder(holders: &[u8], country: u8, number: usize) -> u8 {
 /// club held last season (`FUN_006231e0`). A human club the walk passes
 /// by (its +0x8b stands); its season start plans them
 /// ([`start_human_season`]).
-const MONTHS_LEFT: [i32; 13] = [0, 6, 5, 4, 3, 2, 1, 12, 11, 10, 9, 8, 7];
-const MONTH_AT: usize = 0xb5cbdc;
+pub(crate) const MONTHS_LEFT: [i32; 13] = [0, 6, 5, 4, 3, 2, 1, 12, 11, 10, 9, 8, 7];
+pub(crate) const MONTH_AT: usize = 0xb5cbdc;
 const PERSON_SALARY: usize = 0x30;
 const FIRST_HALF: i16 = 6;
 const OTHER_PERSONS: &str = "0xbe17f8";

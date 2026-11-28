@@ -288,7 +288,7 @@ fn hire(records: &mut Records, club: Club, post: i16, notes: &mut Vec<JobNote>, 
 /// `FUN_0040a569`: five picks of the country's co-trainers' market by the
 /// competences the class prefers — under 3 up to seven, under 7 from
 /// seven, beyond any — for a free man whose competence fits it.
-fn pick_trainer(records: &Records, country: u16, class: i8, random: &mut Random) -> i16 {
+pub(crate) fn pick_trainer(records: &Records, country: u16, class: i8, random: &mut Random) -> i16 {
     let market = read_market(records, &market_name(CO_MARKET, records, country));
     let (least, most) = if class >= BIG_CLASS {
         (0, BEST)
@@ -314,7 +314,7 @@ fn pick_trainer(records: &Records, country: u16, class: i8, random: &mut Random)
 /// man whose second rating fits the class. A list the season's end did
 /// not make stands as the band does now, as the original's weekly walk
 /// (`FUN_0040a2d4`) would have left it.
-fn pick_manager(records: &Records, country: u16, class: i8, random: &mut Random) -> i16 {
+pub(crate) fn pick_manager(records: &Records, country: u16, class: i8, random: &mut Random) -> i16 {
     let fresh;
     let list = match records.manager_lists.get(&slot(records, country)) {
         Some(list) => list,

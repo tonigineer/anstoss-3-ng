@@ -270,7 +270,7 @@ fn result_mood(records: &mut Records, data: &Data, club: (u16, u16), slot: usize
 /// The confidence moved (`FUN_0041857b`, held to 0..100), the human's
 /// difficulty (`FUN_006a64c7`) softening a fall: at nought to one down,
 /// under three to two.
-fn move_confidence(records: &mut Records, slot: usize, mut by: i16) {
+pub(crate) fn move_confidence(records: &mut Records, slot: usize, mut by: i16) {
     let Some(m) = records.managers.get_mut(slot) else { return };
     let difficulty = m.difficulty() & 0x7f;
     if difficulty < 1 {

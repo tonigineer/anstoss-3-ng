@@ -1189,6 +1189,7 @@ impl Cycle {
             // itself (the load opens 147); that short week then ends at
             // the day boundary below, where the turns here keep counting
             // from — the saved week's own start stands until then.
+            let mut stood_by = Vec::new();
             if wait {
                 let mut guard = self.state();
                 let guard = &mut *guard;
@@ -1206,6 +1207,11 @@ impl Cycle {
                             crate::staff_look::week_start(records, &self.data, &mut season.random);
                         }
                         crate::stock::vote(records);
+                        // and the clubs let their endangered staff go
+                        // (`FUN_00751d76`'s walk of the clubs).
+                        if let Some(season) = guard.season.as_mut() {
+                            crate::staff_sackings::week_start(records, &mut season.job_notes, &mut stood_by, &mut season.random);
+                        }
                         // The block closes with the ticker's told jobs
                         // dropped and the humans weighed for posts
                         // (`FUN_00751180`).
@@ -1221,6 +1227,9 @@ impl Cycle {
                     }
                 }
             }
+            // The board's word for a trainer it stands by, shown as the
+            // walk posts it (`FUN_005f1dfa`).
+            self.day_events(stood_by)?;
             if wait {
                 self.newcomers()?;
             }

@@ -112,6 +112,7 @@ pub mod stadium;
 pub mod staff_aging;
 pub mod staff_hires;
 pub mod staff_look;
+pub mod staff_sackings;
 pub mod staff_market;
 pub mod start_offers;
 pub mod statistics;
