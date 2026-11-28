@@ -1181,13 +1181,18 @@ impl Cycle {
             // from — the saved week's own start stands until then.
             if wait {
                 let mut guard = self.state();
+                let guard = &mut *guard;
                 if let Some(records) = guard.records.as_mut() {
                     let today = records.globals.day();
                     records.globals.set_week_start(today as i16);
-                    // Past the season's first half week the shareholders
-                    // vote (`DAT_00b5cbd2 != 0` → `FUN_00751d76` →
-                    // `FUN_00406baf`).
+                    // Past the season's first half week the co-trainers'
+                    // markets take the free men (`DAT_00b5cbd2 != 0` →
+                    // `FUN_00751194`), then the shareholders vote
+                    // (`FUN_00751d76` → `FUN_00406baf`).
                     if records.globals.half_weeks() != 0 {
+                        if let Some(season) = guard.season.as_mut() {
+                            crate::staff_hires::week_start(records, &mut season.random);
+                        }
                         crate::stock::vote(records);
                         // The block closes with the ticker's told jobs
                         // dropped (`FUN_00751180`).

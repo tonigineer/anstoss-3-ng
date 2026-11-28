@@ -112,6 +112,19 @@ pub fn open_season(records: &mut Records, random: &mut Random) {
     }
 }
 
+/// The week's start past the season's first half week (`FUN_006da3a9`'s
+/// state 1 under `DAT_00b5cbd2 != 0`, `FUN_00751194` → `FUN_0040a2d4`):
+/// the game's country's band walked, then each further country's — the
+/// free men for the co-trainers' market asking terms and entered in it as
+/// it stands, the managers' list made anew. The clubs' weekly look at
+/// their staff behind it (`FUN_007511fa`, `FUN_00751270` →
+/// `FUN_0075133e`) is not built.
+pub fn week_start(records: &mut Records, random: &mut Random) {
+    for country in crate::opponent::played_nations(records) {
+        walk_band(records, country, random);
+    }
+}
+
 /// The week's turn (`FUN_006da3a9` case 2, and case 0xc in the weeks past
 /// the season's last, behind the careers ended by `FUN_006c5190`, the
 /// game not ending): every club of the played countries looks for the
@@ -520,6 +533,49 @@ mod tests {
 
     /// The classes' men (`FUN_0040a8b2`): a small club one below seven, a
     /// middling one from seven, a big one anyone.
+    /// The week's start on save A: each played country's co-trainers'
+    /// market holds no man twice and at most thirty, the men it took free
+    /// and promised to none, each of its band's free men past the
+    /// managers' list asking years and a salary; the list holds at most
+    /// fifty free men whose second rating is not below their competence.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_week_start_fills_the_co_trainers_markets() {
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let save = dir.parent().unwrap().join("saves-kept/A.an3");
+        if !save.exists() {
+            eprintln!("no A among the saves");
+            return;
+        }
+        let mut ours = Records::from_save(Save::read(&save).unwrap()).unwrap();
+        let before: Vec<Vec<(i16, i16)>> = crate::opponent::played_nations(&ours)
+            .into_iter()
+            .map(|c| read_market(&ours, &market_name(CO_MARKET, &ours, c)))
+            .collect();
+        week_start(&mut ours, &mut Random::new(7));
+        for (k, country) in crate::opponent::played_nations(&ours).into_iter().enumerate() {
+            let market = read_market(&ours, &market_name(CO_MARKET, &ours, country));
+            assert!(market.len() <= 30);
+            let (first, past) = band(&ours, country);
+            for (n, &(id, comp)) in market.iter().enumerate() {
+                assert!(market[..n].iter().all(|&(other, _)| other != id), "{id} twice in {country}'s market");
+                if before[k].contains(&(id, comp)) {
+                    continue;
+                }
+                let b = block(&ours, id as u16);
+                assert!((first..past).contains(&id) && b[YEARS] == 0 && b[PROMISED] == 0, "{id} in {country}'s market");
+                assert_eq!(i16::from(b[COMPETENCE] as i8), comp);
+                assert!(b[YEARS_ASKED] != 0 && b[SALARY..SALARY + 4] != [0; 4], "{id} asks no terms");
+            }
+            let list = &ours.manager_lists[&slot(&ours, country)];
+            assert!(list.len() <= LIST_MOST);
+            for &id in list {
+                let b = block(&ours, id as u16);
+                assert!(b[YEARS] == 0 && b[PROMISED] == 0 && b[SECOND_RATING] as i8 >= b[COMPETENCE] as i8);
+            }
+        }
+    }
+
     #[test]
     fn a_class_takes_the_men_that_fit_it() {
         assert!(fits(6, 0) && !fits(7, 2));
