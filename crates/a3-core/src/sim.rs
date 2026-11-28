@@ -422,8 +422,9 @@ pub struct Side {
     pub marked: u16,
     /// The marking pairs of this side's club (+0xabe/+0xad2, a bit by
     /// pair) the match cleared ([`marked_places`]'s `FUN_00698404`): the
-    /// original clears them in its live club object, the record keeps
-    /// them, so the later reckonings and the duel's markers skip them.
+    /// original clears them in its live club object, so the later
+    /// reckonings and the duel's markers skip them; the grades clear
+    /// every pair after the match ([`post_match_grades`]).
     pub unpaired: u16,
     /// The club object's formation at +0xa9a as the shot event's picks
     /// weigh it ([`Shooter`], laid at the kick-off).
@@ -4161,7 +4162,7 @@ fn side_shooters(data: &crate::data::Data, records: &Records, team: &crate::reco
 /// stands in (`FUN_00698404` on the live club object, the pairs read
 /// after it seeing them clear); `unpaired` gathers them, a bit by pair,
 /// and the pairs a former reckoning cleared stand clear here. The record
-/// keeps them.
+/// keeps them until the grades clear every pair ([`post_match_grades`]).
 fn marked_places(
     def: &crate::records::Team,
     def_men: &[Shooter; 11],
@@ -5621,7 +5622,11 @@ pub fn match_grade(kickoff_form: i32, form_now: i32, own: i16, against: i16, ran
 /// ([`national_minute`]), takes the grades its minutes left
 /// ([`marked_grade`]) and throws nothing. The best man's talks (`FUN_0069e008` and its kin) and the
 /// clubs' ledgers (`FUN_00714236`, `FUN_00744d02`) wait with the club
-/// objects. Returns the mean, the best grade and its men.
+/// objects. Then the club's marking goes, every pair (`FUN_006982d9` on
+/// the club object's +0xabe at 0x6f89c2, the record's +0x16c/+0x180), so
+/// the next turn lays the tactics' marking against the next opponent
+/// ([`crate::marking::lay_by_tactics`]). Returns the mean, the best grade
+/// and its men.
 pub fn post_match_grades(
     m: &Match,
     which: usize,
@@ -5669,6 +5674,10 @@ pub fn post_match_grades(
         }
     }
     let mean = if count < 1 { 0 } else { (sum * 10 / count) as u8 };
+    if let Some(team) = records.team_mut(m.ids[at], m.ids[at + 1]) {
+        team.set_markers([0; marking::PAIRS]);
+        team.set_marked([0; marking::PAIRS]);
+    }
     (mean, best, men)
 }
 
@@ -7692,6 +7701,33 @@ mod tests {
         assert!(!best.is_empty() && best.iter().all(|id| records.player(*id).unwrap().grade() == low));
         let sum: i32 = grades.iter().map(|&g| i32::from(g)).sum();
         assert_eq!(i32::from(mean), sum * 10 / 11);
+    }
+
+    /// Save A's human 14/84, marking 14/2's 1089 and 1092 as the load's
+    /// turn lays it: his grades after the match clear every pair
+    /// (`FUN_006982d9` at 0x6f89c2), so the turn before the next match
+    /// lays the tactics' marking anew — the original's dumps hold no pair
+    /// on days 70 and 77, after the league matches of days 69 and 76.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_grades_clear_the_clubs_marking() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let team = records.team_mut(14, 84).unwrap();
+        let mut marking = crate::marking::Marking::of(team);
+        marking.set(8378, 1089);
+        marking.set(3261, 1092);
+        marking.write(team);
+        let mut m = Match::default();
+        m.ids = [14, 84, 14, 2];
+        let kickoff: Vec<(u16, i32)> = saved_eleven(&m, 0, &records)
+            .iter()
+            .filter_map(|&id| records.player(id).map(|p| (id, statistics::form_today(p))))
+            .collect();
+        post_match_grades(&m, 0, &kickoff, &mut records, &mut Random::new(3));
+        let team = records.team(14, 84).unwrap();
+        assert_eq!((team.markers(), team.marked()), ([0; marking::PAIRS], [0; marking::PAIRS]));
     }
 
     /// Open play's formation throws shift each man's grade from the
