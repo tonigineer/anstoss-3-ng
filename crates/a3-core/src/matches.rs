@@ -1652,7 +1652,14 @@ fn settle(
         homes.iter().zip(&aways).zip(&scored).zip(&takings).zip(&visiting).enumerate()
     {
         let worn = walked.and_then(|row| row.get(k));
+        // Both clubs' runs, moods, premiums and bonuses by the result,
+        // before its fans (`FUN_007108d3` up to `FUN_00717388`).
+        crate::league_clubs::book(records, (nation, level), (home, away), [result[0], result[1]], worn, random);
         fans_after(records, (nat, home), (nat, away), i16::from(result[0]) - i16::from(result[1]), attendance, random);
+        // The sides' chances after the fans (the match record's +0x95 and
+        // +0x289 on club +0xd8c and its matchday rows).
+        let chances = worn.map_or([0, 0], |m| [m.sides[0].chances, m.sides[1].chances]);
+        crate::league_clubs::book_chances(records, nation, (home, away), chances, md);
         let scorers = match worn {
             Some(m) => settle_men(records, nation, level, (day, calendar), (home, away), m, individual, random, controls),
             None => mark_match(records, nation, level, md, home, away, result[0], result[1], individual, random),

@@ -408,7 +408,7 @@ const FINAL_WIN: f32 = 6.0;
 /// One club's ranking points and games in a slot (`FUN_0069e453`(slot,
 /// points, games) on the club object; a club whose id has the top bits
 /// 0xe000 books none).
-fn rank(records: &mut Records, side: Side, slot: usize, points: f32, games: i16) {
+pub(crate) fn rank(records: &mut Records, side: Side, slot: usize, points: f32, games: i16) {
     let (country, Some(number)) = side else { return };
     if let Some(t) = records.team_mut(u16::from(country), number) {
         let (p, g) = (RANK_POINTS + 4 * slot, RANK_GAMES + 2 * slot);
