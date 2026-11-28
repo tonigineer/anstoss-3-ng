@@ -74,7 +74,7 @@ pub fn day(records: &mut Records, weekday: i32, mood: &MoodTables, random: &mut 
     // The game's day counter steps on (`DAT_00b5cbd4`), then the day's
     // step (`FUN_00675a73(1)`): the schedule walk, the date after it.
     records.globals.set_day(records.globals.day().wrapping_add(1));
-    schedule_walk(&*records, random);
+    schedule_walk(records, random);
     if let Some(year) = step_date(&mut records.globals) {
         if year {
             fill_day_table(records);
@@ -596,9 +596,10 @@ fn fill_day_pairs(block: &mut [u8], base: u16, of_year: u16) {
 /// nothing); the day then re-rolls the table's fives ([`reroll_fives`])
 /// and in the late phases fades some of its threes ([`fade_threes`],
 /// `FUN_0078418b`). The phase is the date's month (+0xb5cbdc), which
-/// [`step_date`] moves on after the walk; the shifted table is not
-/// written back.
-fn schedule_walk(records: &Records, random: &mut Random) {
+/// [`step_date`] moves on after the walk. Index and table stay as the
+/// day left them: the table is the sales grid the crowds of the coming
+/// days take their part from ([`crate::presale`]'s `FUN_00783a13`).
+fn schedule_walk(records: &mut Records, random: &mut Random) {
     /// The walk's target per phase (`DAT_008acfec`, `FUN_00675a73`'s
     /// `_DAT_00b5cbdc` index).
     const TARGETS: [i16; 13] = [0, 5, 4, 3, 3, 2, 1, 0, 0, 1, 2, 3, 4];
@@ -607,10 +608,10 @@ fn schedule_walk(records: &Records, random: &mut Random) {
     const SHIFTS: [(i16, i16); 6] = [(0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1)];
     let phase = records.globals.get::<i16>(0xb5cbdc);
     let target = TARGETS.get(phase.max(0) as usize).copied().unwrap_or(0);
-    let walk = records.globals.get::<i16>(0xb5df6a);
+    let walk = records.globals.get::<i16>(WALK);
     let roll = i16::try_from(random.below(100)).unwrap();
     let walk = walk_next(walk, target, roll);
-    let mut table: [u8; TABLE] = records.globals.get(0xb5d92a);
+    let mut table: [u8; TABLE] = records.globals.get(SCHEDULE);
     if let Some(&(dx, dy)) = usize::try_from(walk).ok().and_then(|w| SHIFTS.get(w)) {
         rotate(&mut table, dx, dy);
     }
@@ -619,7 +620,14 @@ fn schedule_walk(records: &Records, random: &mut Random) {
     if 5 < phase && phase < 9 {
         fade_threes(&mut table, random);
     }
+    records.globals.put::<i16>(WALK, walk);
+    records.globals.put(SCHEDULE, table);
 }
+
+/// The walk index (`DAT_00b5df6a`) and the schedule table
+/// (`DAT_00b5d92a`) in the globals.
+const WALK: usize = 0xb5df6a;
+const SCHEDULE: usize = 0xb5d92a;
 
 /// The schedule table: forty rows of forty cells of small numbers,
 /// at +0xb5d92a in the globals.
@@ -1804,5 +1812,24 @@ mod tests {
         assert_eq!(p.morale(), mood::morale(&checked), "his morale reckoned anew");
         let p = records.player(two).unwrap();
         assert_eq!((p.visits(), p.flags() & NOT_VISITED), (7, 0));
+    }
+
+    /// The day's walk leaves its index and its table for the next day:
+    /// the table comes back shifted and re-rolled, with no five left.
+    #[test]
+    fn the_day_keeps_its_schedule_table() {
+        let Some(mut records) = save_a() else { return };
+        let before: [u8; TABLE] = records.globals.get(SCHEDULE);
+        let walk = records.globals.get::<i16>(WALK);
+        let mut random = Random::from_state(20261128, 3);
+        let mut copy = random.clone();
+        schedule_walk(&mut records, &mut random);
+        let phase = records.globals.get::<i16>(0xb5cbdc);
+        let target = [0, 5, 4, 3, 3, 2, 1, 0, 0, 1, 2, 3, 4][phase.max(0) as usize];
+        let next = walk_next(walk, target, copy.below(100) as i16);
+        assert_eq!(records.globals.get::<i16>(WALK), next, "the walk's index kept");
+        let after: [u8; TABLE] = records.globals.get(SCHEDULE);
+        assert!(after != before, "the table kept as the day left it");
+        assert!(!after.contains(&5), "its fives re-rolled");
     }
 }

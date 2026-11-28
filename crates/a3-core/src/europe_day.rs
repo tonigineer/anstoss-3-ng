@@ -53,6 +53,7 @@
 //! bonus ([`after_honours`]). Left to the cups' other parts: the results
 //! page (`FUN_0062dfa3`) but for its groups ([`crate::europe_groups`]).
 
+use crate::calendar::Calendar;
 use crate::data::Data;
 use crate::mood::MoodTables;
 use crate::europe_entry::{CHAMPIONS, ENTRANTS, INTERTOTO_TIES, UEFA_CUP, UEFA_TIES};
@@ -276,6 +277,15 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, random: &mut Ran
     if !row.is_empty() {
         posted = sim::pre_match_walk(&mut row, records, data, random);
         sim::play_matches(&mut row, true, Some(records), None, Some(data), random);
+        // The graded pass's men off the pitch (`FUN_006f86e1`'s
+        // `FUN_006f8d88`): each a sat-out step, the walk having worn
+        // those who stood.
+        for m in &row {
+            for which in 0..2 {
+                let stood: Vec<u16> = sim::stood_men(m, which, records).into_iter().map(|(id, _)| id).collect();
+                sim::sat_out_rest(records, (m.ids[which * 2] as u8, m.ids[which * 2 + 1]), &stood);
+            }
+        }
     }
     // The matchday's end (`FUN_007108d3`) over the row in its order.
     for ((r, k, at, mut tie), m) in listed.into_iter().zip(&row) {
@@ -285,6 +295,8 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, random: &mut Ran
         // `FUN_00422775`: the Intertoto's games book nothing.
         if run.block == ENTRANTS {
             intertoto_records(records, sides, goals);
+            let played: Vec<Side> = sides.into_iter().filter(|s| records.globals.played(i16::from(s.0))).collect();
+            next_marks(records, calendar, &played, day);
         } else {
             before_money(records, sides, goals);
             book_money(records, mood, run.block == CHAMPIONS, k, run.code, &tie, m.gate);
@@ -300,6 +312,7 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, random: &mut Ran
                 _ => club(sides[0]).unwrap_or_default(),
             };
             after_honours(records, ground, sides, goals);
+            next_marks(records, calendar, &sides, day);
         }
         if let Some(p) = records.block_mut(run.block).and_then(|b| b.get_mut(at..at + PAIRING)) {
             p.copy_from_slice(&tie);
@@ -839,7 +852,8 @@ fn before_money(records: &mut Records, [home, away]: [Side; 2], [h, a]: [u8; 2])
 
 /// And after its honours (`FUN_00421d45`'s tail): each kept club's
 /// European record in its history ([`crate::honours::history_european_game`]),
-/// both squads' bans run down ([`bans_served`]), each side away from
+/// both squads' men booked ([`bans_served`]) and marked for their
+/// next match ([`next_marks`], called after it), each side away from
 /// `ground` (the match's +0x28, `FUN_006782aa`) its travel ([`travel`]),
 /// and a human club's special bonus spent (club +0xb0 = 0). The club's
 /// next match, its men's marks for it and a computer side's line-up
@@ -891,29 +905,100 @@ const EUROPE_BAN_KIND: usize = 0x239;
 const BAN_GAMES: u8 = 0x1f;
 
 /// The squad's men after a game (`FUN_00744fe1` → `FUN_00744ffe`,
-/// `FUN_00745049` for each man of club +0xb50): the replica's European
-/// games line nobody up, so each is one who did not play — his European
-/// ban (R+0x238, the object's +0x3a) a game shorter, its kind cleared
-/// when it is served —, and every man's ban of weeks (R+0x22a) one
-/// shorter (`FUN_0070304f`, `FUN_0070302d`). What a man who played
-/// takes — his matches, cards, positions — and the human trainer's count
-/// of young men played (`FUN_006dd3dd`) have none to count.
+/// `FUN_00745049` for each man of club +0xb50), by the bits the game's
+/// walk left them (R+0x25b, the object's +0x57). One who played (bit 0)
+/// counts the game among his season's and his career's European
+/// appearances (R+0x264, R+0x265); a second yellow (0x10) counts his
+/// yellow (R+0x235) and bans him a game, its kind 0x40; else a yellow
+/// (8) counts, a straight red (0x20) keeps the ban's games and marks its
+/// length not known yet (kind 0x80), and a man with neither stands
+/// unbanned, his third yellow and every second after it, under no ban
+/// kind yet, banning him a game (kind 0x20) — the check the second
+/// yellow's branch makes reads the kind it just set and never bans. One
+/// who did not play serves a game of his European ban (R+0x238, the
+/// object's +0x3a), its kind (R+0x239) cleared with it. Every man's ban
+/// of weeks (R+0x22a) runs a week shorter (`FUN_0070304f`,
+/// `FUN_0070302d`). The position a human club's man learns from the
+/// game (`FUN_00745281`, clubs with a manager at +0x8a/+0x8b) and the
+/// human trainer's count of young men played (`FUN_006dd3dd`) wait.
 fn bans_served(records: &mut Records, side: Side) {
     let Some((country, number)) = club(side) else { return };
     let Some(squad) = records.team(u16::from(country), number as u16).map(|t| t.players()) else { return };
     for id in squad {
         let Some(p) = records.player_mut(id) else { continue };
-        let ban = p.europe_ban();
-        if ban & BAN_GAMES != 0 {
-            let left = ban.wrapping_sub(1);
-            p.set_europe_ban(left);
-            if left & BAN_GAMES == 0 {
-                p.put::<u8>(EUROPE_BAN_KIND, 0);
-                p.set_europe_ban(0);
+        let bits = p.match_bits();
+        if bits & PLAYED == 0 {
+            let ban = p.europe_ban();
+            if ban & BAN_GAMES != 0 {
+                let left = ban.wrapping_sub(1);
+                p.set_europe_ban(left);
+                if left & BAN_GAMES == 0 {
+                    p.put::<u8>(EUROPE_BAN_KIND, 0);
+                    p.set_europe_ban(0);
+                }
+            }
+        } else {
+            p.put::<u8>(EUROPE_APPEARANCES, p.get::<u8>(EUROPE_APPEARANCES).wrapping_add(1));
+            p.set_career_europe_appearances(p.career_europe_appearances().wrapping_add(1));
+            let mut cards = p.europe_cards();
+            if bits & SECOND_YELLOW != 0 {
+                cards[0] = cards[0].wrapping_add(1);
+                p.set_europe_cards(cards);
+                p.put::<u8>(EUROPE_BAN_KIND, SECOND_YELLOW_BAN);
+                p.set_europe_ban(1);
+            } else {
+                if bits & CAUTIONED != 0 {
+                    cards[0] = cards[0].wrapping_add(1);
+                    p.set_europe_cards(cards);
+                }
+                if bits & STRAIGHT_RED != 0 {
+                    p.set_europe_ban(p.europe_ban() & BAN_GAMES);
+                    p.put::<u8>(EUROPE_BAN_KIND, p.get::<u8>(EUROPE_BAN_KIND) | RED_BAN);
+                } else {
+                    p.set_europe_ban(0);
+                    let yellows = cards[0];
+                    if yellows >= 3 && yellows & 1 == 1 && bits & CAUTIONED != 0 && p.get::<u8>(EUROPE_BAN_KIND) == 0 {
+                        p.set_europe_ban(1);
+                        p.put::<u8>(EUROPE_BAN_KIND, YELLOWS_BAN);
+                    }
+                }
             }
         }
         if p.banned_weeks() > 0 {
             p.set_banned_weeks(p.banned_weeks() - 1);
+        }
+    }
+}
+
+/// The bits of a man's game (R+0x25b): he played, was cautioned, sent
+/// off with a second yellow or straight (`sim`'s ledger bits), and the
+/// European ban's kinds they leave (R+0x239).
+const PLAYED: u8 = 1;
+const CAUTIONED: u8 = 8;
+const SECOND_YELLOW: u8 = 0x10;
+const STRAIGHT_RED: u8 = 0x20;
+const SECOND_YELLOW_BAN: u8 = 0x40;
+const RED_BAN: u8 = 0x80;
+const YELLOWS_BAN: u8 = 0x20;
+/// His season's European appearances (R+0x264, the object's +0x5f).
+const EUROPE_APPEARANCES: usize = 0x264;
+
+/// Each side's men marked anew for the club's next match after the game
+/// (`FUN_00710893` → `FUN_0062f609(club, −1)`): the match the club notes
+/// next (`FUN_0062bfc9`, [`crate::year::next_match`] from the day after
+/// `day`), its kind setting each man's suspension (R+0x229) by
+/// [`crate::cards::next_match_mark`]. The computer side's line-up for it
+/// (`FUN_0042a76e`) is reckoned where it is asked for.
+fn next_marks(records: &mut Records, calendar: &Calendar, sides: &[Side], day: usize) {
+    for &side in sides {
+        let Some((country, number)) = club(side) else { continue };
+        let Some(team) = records.team(u16::from(country), number as u16) else { continue };
+        let kind = crate::year::next_match(records, calendar, team, day).map_or(0, |m| m.kind);
+        for id in team.players() {
+            let Some(mark) = records.player(id).map(|p| crate::cards::next_match_mark(records, kind, p)) else { continue };
+            if let Some(p) = records.player_mut(id) {
+                p.set_suspension(mark);
+            }
         }
     }
 }
@@ -1397,6 +1482,9 @@ mod tests {
         // a week in the league.
         let men = team(&ours, a).players();
         let (one, two) = (men[0], men[1]);
+        // neither played the game
+        ours.player_mut(one).unwrap().set_match_bits(0x80);
+        ours.player_mut(two).unwrap().set_match_bits(0);
         ours.player_mut(one).unwrap().set_europe_ban(2);
         ours.player_mut(one).unwrap().put::<u8>(EUROPE_BAN_KIND, 0x80);
         ours.player_mut(two).unwrap().set_europe_ban(1);
@@ -1454,5 +1542,75 @@ mod tests {
             }
         }
         assert!(abroad > 0, "a visitor from abroad");
+    }
+
+    /// The men who played a European game take it as `FUN_00745049` books
+    /// it: an appearance this season and in the career; a yellow counted,
+    /// the third banning a game (kind 0x20); a second yellow counting its
+    /// yellow and banning a game (kind 0x40); a straight red keeping the
+    /// ban's games and its length not known (0x80). After it each man's
+    /// mark for the club's next match is the ban that match's kind reads
+    /// (`FUN_0062f66d`): a league match the league ban a red left while
+    /// its day stands, the European cup the European ban.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_men_who_played_a_european_game_book_it_and_their_next_marks() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut ours = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let club = (63u8, 14u16);
+        let men = ours.team(u16::from(club.0), club.1).unwrap().players();
+        let set = |r: &mut Records, id: u16, bits: u8, yellows: u8, ban: u8, kind: u8| {
+            let p = r.player_mut(id).unwrap();
+            p.set_match_bits(bits);
+            p.set_europe_cards([yellows, 0, 0]);
+            p.set_europe_ban(ban);
+            p.put::<u8>(EUROPE_BAN_KIND, kind);
+            p.set_banned_weeks(0);
+        };
+        set(&mut ours, men[0], PLAYED | CAUTIONED | 0x80, 2, 0, 0);
+        set(&mut ours, men[1], PLAYED | SECOND_YELLOW, 0, 0, 0);
+        set(&mut ours, men[2], PLAYED | STRAIGHT_RED, 0, 0, 0);
+        set(&mut ours, men[3], 0x80, 0, 2, RED_BAN);
+        set(&mut ours, men[4], PLAYED | CAUTIONED, 0, 0, 0);
+        let apps = |r: &Records, id: u16| {
+            let p = r.player(id).unwrap();
+            (p.get::<u8>(EUROPE_APPEARANCES), p.career_europe_appearances())
+        };
+        let was: Vec<(u8, u8)> = men[..5].iter().map(|&id| apps(&ours, id)).collect();
+        bans_served(&mut ours, (club.0, Some(club.1)));
+        let r = |id: u16| {
+            let p = ours.player(id).unwrap();
+            (p.europe_cards()[0], p.europe_ban(), p.get::<u8>(EUROPE_BAN_KIND))
+        };
+        assert_eq!(r(men[0]), (3, 1, YELLOWS_BAN), "the third yellow bans a game");
+        assert_eq!(r(men[1]), (1, 1, SECOND_YELLOW_BAN), "a second yellow bans a game");
+        assert_eq!(r(men[2]), (0, 0, RED_BAN), "a red waits for its length");
+        assert_eq!(r(men[3]), (0, 1, RED_BAN), "a game of the ban served");
+        assert_eq!(r(men[4]), (1, 0, 0), "a first yellow counts");
+        for (k, &id) in men[..5].iter().enumerate() {
+            let (season, career) = was[k];
+            let played = k != 3;
+            assert_eq!(apps(&ours, id), (season + u8::from(played), career + u8::from(played)));
+        }
+        // The marks: a red's league ban while its day stands, gone once it
+        // is past; the European cup's own ban.
+        let today = ours.globals.day() as i16;
+        let p = ours.player_mut(men[5]).unwrap();
+        p.set_banned_weeks(0);
+        p.set_league_ban([2, 0x8d]);
+        p.set_sent_off_on(today + 10);
+        p.set_europe_ban(1);
+        let p = ours.player(men[5]).unwrap();
+        assert_eq!(crate::cards::next_match_mark(&ours, 2, p), 2, "the league match: the red's games");
+        assert_eq!(crate::cards::next_match_mark(&ours, 5, p), 1, "the European cup: its ban");
+        assert_eq!(crate::cards::next_match_mark(&ours, 3, p), 2, "the cup: the red's games too");
+        ours.player_mut(men[5]).unwrap().set_sent_off_on(today - 1);
+        let p = ours.player(men[5]).unwrap();
+        assert_eq!(crate::cards::next_match_mark(&ours, 2, p), 0, "the red's day past");
+        ours.player_mut(men[5]).unwrap().set_banned_weeks(3);
+        let p = ours.player(men[5]).unwrap();
+        assert_eq!(crate::cards::next_match_mark(&ours, 5, p), 3, "a ban of weeks stands for any match");
     }
 }

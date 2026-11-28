@@ -2831,6 +2831,7 @@ impl Cycle {
     /// in the office, until it is ended; false once the game is given up.
     fn turn(&self) -> Result<bool, Gone> {
         let Some(mut screen) = self.season(|s| self.turn_screen(s)) else { return Ok(true) };
+        self.turn_opens();
         // The next match within the week is announced before all else, when
         // "Spielankündigung vor jedem Spiel" is on (`FUN_00650b84`).
         if let Some(announcement) = self.announcement() {
@@ -2920,6 +2921,35 @@ impl Cycle {
     /// grand one for the grandest clubs — the text menu for one who chose
     /// that, else the line-up, or the dressing room for a manager without
     /// a club.
+    /// The club's turn opens on its next opponent (`FUN_00650b84`): a
+    /// computer opponent lined up by his co-trainer (`FUN_0042a76e`,
+    /// [`crate::autolineup::line_up_computer`]), and at the end of the
+    /// turn's opening the tactics' marking laid against his eleven where
+    /// no pair stands yet (`FUN_006971c7`,
+    /// [`crate::marking::lay_by_tactics`]), the club's screens taking it.
+    /// The men's marks for the next match (`FUN_0062f609` with the club's
+    /// next kind) wait: the replica's league cards keep their own
+    /// suspension, which the league ban the marks read does not hold.
+    fn turn_opens(&self) {
+        let mut guard = self.state();
+        let state = &mut *guard;
+        let (Some(season), Some(records)) = (state.season.as_mut(), state.records.as_mut()) else { return };
+        let Some((slot, index)) = season.manager().and_then(|m| m.club) else { return };
+        let Some(nation) = self.data.world.country(slot).map(|c| c.nation) else { return };
+        let Ok(number) = u16::try_from(index) else { return };
+        let Some(team) = records.team(nation, number) else { return };
+        let (country, opponent) = (u16::from(team.next_country()), team.next_number());
+        let Ok(opponent) = u16::try_from(opponent) else { return };
+        if country == 0 || records.team(country, opponent).is_none() {
+            return;
+        }
+        crate::autolineup::line_up_computer(records, &self.data, country, opponent);
+        crate::marking::lay_by_tactics(records, &self.data.rules.pitch, (nation, number), (country, opponent));
+        if let (Some(club), Some(team)) = (season.clubs.get_mut(&(slot, index)), records.team(nation, number)) {
+            club.marking = crate::marking::Marking::of(team);
+        }
+    }
+
     fn turn_screen(&self, season: &Season) -> u16 {
         let Some(manager) = season.manager() else { return DRESSING_ROOM };
         if manager.menu == TEXT_MENU_CHOICE {

@@ -78,3 +78,53 @@ pub fn before_match(records: &Records, country: u16, level: u8, kind: u8, player
         false
     }
 }
+
+/// A man's suspension for his club's next match, of `kind` (`FUN_0062f66d`
+/// with the club object's next kind +0xb4c, into his object's +0x30 that
+/// goes back to R+0x229): a national match's (12 to 15) his nation's list
+/// keeps (`FUN_006b871a`, [`crate::national::national_ban`]); a man whose
+/// contract has run out (no year left, his object's +0x94) and the low
+/// bits of R+0x271 clear stands at 0x40; else a ban of weeks in force
+/// (R+0x22a) is the mark, and without one the match's kind picks it: a
+/// European cup's (5 to 10) the European ban (R+0x238), one for a man
+/// whose terms bar him from those cups (0x10); the cup's and the
+/// supercup's (3, 4) the league's ban where it is a straight red's (bit
+/// 7 of its second byte), else one where a cup ban stands; the league's
+/// and the relegation's (2, 0xb) the league ban's games; kind 1 those of
+/// a straight red's league ban; any other none.
+pub fn next_match_mark(records: &Records, kind: u8, p: &Player) -> u8 {
+    if (12..=15).contains(&kind) {
+        return crate::national::national_ban(records, p.nation(), p.id());
+    }
+    if crate::free_agents::years_left(records, p) == 0 && p.picks() & 0xf == 0 {
+        return RUN_OUT;
+    }
+    if p.banned_weeks() != 0 {
+        return p.banned_weeks();
+    }
+    let [games, bits] = league_ban_loaded(records, p);
+    match kind {
+        5..=10 if p.terms() & NOT_IN_EUROPE != 0 => 1,
+        5..=10 => p.europe_ban(),
+        3 | 4 if bits & STRAIGHT_RED == 0 => u8::from(p.cup_ban() != 0),
+        3 | 4 | 2 | 0xb => games,
+        1 if games != 0 && bits & STRAIGHT_RED != 0 => games,
+        _ => 0,
+    }
+}
+
+/// The mark of a man without a contract, a contract term barring him
+/// from the European cups, and the league ban's straight red.
+const RUN_OUT: u8 = 0x40;
+const NOT_IN_EUROPE: u16 = 0x10;
+const STRAIGHT_RED: u8 = 0x80;
+
+/// The league ban (R+0x22f, R+0x230) as the club object loads it
+/// (`FUN_00636638`, its +0x35/+0x36): a straight red's (bit 7 of the
+/// second byte) only while the day of the sending-off (R+0x1f2) is set
+/// and not yet past (`DAT_00b5cbd4`), any other as it stands.
+fn league_ban_loaded(records: &Records, p: &Player) -> [u8; 2] {
+    let ban = p.league_ban();
+    let on = p.sent_off_on();
+    if (on == 0 || on < records.globals.day() as i16) && ban[1] & STRAIGHT_RED != 0 { [0, 0] } else { ban }
+}

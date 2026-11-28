@@ -3117,8 +3117,9 @@ fn pass_on_marks(m: &mut Match, clock: &Clock, mut records: Option<&mut Records>
 /// ([`bench_keeper`]) and nobody else comes on; with no bench keeper or
 /// no substitution left a man of the eleven goes into goal
 /// ([`into_goal`]) and the place he leaves is filled as any other. A
-/// field man off for the bench's keeper (a mark without a man gone) is a
-/// seam. Whatever came on or not, the formation stands anew after
+/// keeper sent off (a mark without a man gone) brings the bench's keeper
+/// on for the eleven's weakest field man ([`weakest_field`]), whose place
+/// stays empty. Whatever came on or not, the formation stands anew after
 /// ([`restand_side`], `FUN_0042ef3b`).
 fn replace_gone(m: &mut Match, which: usize, gone: bool, clock: &Clock, records: &mut Records, data: &crate::data::Data, random: &mut Random) {
     bring_on_gone(m, which, gone, clock, records, data, random);
@@ -3136,9 +3137,26 @@ fn bring_on_gone(m: &mut Match, which: usize, gone: bool, clock: &Clock, records
                 come_on(m, which, 0, at, world::GOALKEEPER, clock, records, random);
                 return;
             }
-            // a field man off for the bench's keeper (`FUN_00414b75`)
-            // with no man gone: a seam
-            Some(_) => return,
+            // no man gone (a keeper sent off): the weakest field man
+            // goes off for the bench's keeper, a foreigner where the
+            // keeper would make four (`FUN_00414cb2` with the flag,
+            // `FUN_00414b75`), his place left empty, and nobody else
+            // comes on
+            Some(at) => {
+                let foreigner = !foreigners_fit(m, which, &eleven, 0, bench[at], records, data);
+                let place = weakest_field(m, which, &eleven, records, data, foreigner);
+                if place != 0 {
+                    mark_off(&mut m.sides[which], eleven[place], clock.minute);
+                    let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
+                    if let Some(team) = records.team_mut(country, number) {
+                        let mut lineup = team.lineup();
+                        lineup[place] = 0;
+                        team.set_lineup(lineup);
+                    }
+                }
+                come_on(m, which, 0, at, world::GOALKEEPER, clock, records, random);
+                return;
+            }
             None => into_goal(m, which, &mut eleven, records, data),
         }
     }
@@ -3162,20 +3180,18 @@ fn bring_on_gone(m: &mut Match, which: usize, gone: bool, clock: &Clock, records
     come_on(m, which, place, at, kind, clock, records, random);
 }
 
-/// A man of the eleven into the keeper's empty place (`FUN_004145c7`
-/// with no bench keeper or no substitution left, `FUN_00414cb2`): the
-/// weakest on the kind under his spot (`FUN_00696cc5`, `FUN_006a144e`,
-/// the first of equals) among the midfield's kinds 6..9
-/// (`FUN_00677ccf`), else among the others; his place stands empty, the
-/// record keeping the gone keeper's name in it. Nobody standing moves
-/// nobody.
-fn into_goal(m: &Match, which: usize, eleven: &mut [u16; 11], records: &mut Records, data: &crate::data::Data) {
+/// The eleven's weakest field man (`FUN_00414cb2`): over the places
+/// one to ten, by his strength on the kind under his spot
+/// (`FUN_00696cc5`, `FUN_006a144e`, the first of equals), a midfielder's
+/// kinds 6..9 (`FUN_00677ccf`) before the others; with `foreigner` only
+/// the men the foreigners' rule counts (`FUN_007058c8`). Nought for none.
+fn weakest_field(m: &Match, which: usize, eleven: &[u16; 11], records: &Records, data: &crate::data::Data, foreigner: bool) -> usize {
     let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
-    let Some(team) = records.team(country, number) else { return };
+    let Some(team) = records.team(country, number) else { return 0 };
     let spots = team.spots();
     let (mut mid, mut other) = ((0, 9999), (0, 9999));
     for place in 1..11 {
-        if eleven[place] == 0 {
+        if eleven[place] == 0 || foreigner && !counts_foreign(records, data, eleven[place]) {
             continue;
         }
         let kind = duel::zone(spots[place]);
@@ -3185,10 +3201,23 @@ fn into_goal(m: &Match, which: usize, eleven: &mut [u16; 11], records: &mut Reco
             *weakest = (place, value);
         }
     }
-    let place = if mid.0 != 0 { mid.0 } else { other.0 };
+    if mid.0 != 0 { mid.0 } else { other.0 }
+}
+
+/// A man of the eleven into the keeper's empty place (`FUN_004145c7`
+/// with no bench keeper or no substitution left, `FUN_00414cb2`): the
+/// weakest on the kind under his spot (`FUN_00696cc5`, `FUN_006a144e`,
+/// the first of equals) among the midfield's kinds 6..9
+/// (`FUN_00677ccf`), else among the others; his place stands empty, the
+/// record keeping the gone keeper's name in it. Nobody standing moves
+/// nobody.
+fn into_goal(m: &Match, which: usize, eleven: &mut [u16; 11], records: &mut Records, data: &crate::data::Data) {
+    let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
+    let place = weakest_field(m, which, eleven, records, data, false);
     if place == 0 {
         return;
     }
+    let Some(team) = records.team(country, number) else { return };
     let mut lineup = team.lineup();
     lineup.swap(0, place);
     if let Some(team) = records.team_mut(country, number) {
@@ -4854,11 +4883,7 @@ fn weakest_on_pitch(
 /// the man coming on counted the same in any league; four is too many.
 fn foreigners_fit(m: &Match, which: usize, eleven: &[u16; 11], out: usize, on: u16, records: &Records, data: &crate::data::Data) -> bool {
     let european = |n: u8| data.rules.pitch.european.get(usize::from(n)).copied().unwrap_or(false);
-    let foreign = |id: u16| {
-        records.player(id).is_some_and(|p| {
-            !european(p.nation()) && (p.second_nation() == 0 || !european(p.second_nation())) && p.manner() & HOME_GROWN == 0
-        })
-    };
+    let foreign = |id: u16| counts_foreign(records, data, id);
     let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
     let counted = !national_side(number)
         && european(country as u8)
@@ -4874,6 +4899,16 @@ fn foreigners_fit(m: &Match, which: usize, eleven: &[u16; 11], out: usize, on: u
     }
     count += usize::from(foreign(on));
     count < 4
+}
+
+/// Whether the foreigners' rule counts the man (`FUN_007058c8`'s first
+/// answer): both his nations outside the Union (`FUN_00706f44`) and he
+/// not one of the club's own.
+fn counts_foreign(records: &Records, data: &crate::data::Data, id: u16) -> bool {
+    let european = |n: u8| data.rules.pitch.european.get(usize::from(n)).copied().unwrap_or(false);
+    records.player(id).is_some_and(|p| {
+        !european(p.nation()) && (p.second_nation() == 0 || !european(p.second_nation())) && p.manner() & HOME_GROWN == 0
+    })
 }
 
 /// The record's +0x282 bit that makes a foreign man one of the club's
@@ -9208,6 +9243,43 @@ mod tests {
         assert_eq!((p(eleven[0]).match_bits() & !UNSUSPENDED, p(eleven[0]).minutes()), (STARTED, 90));
         assert_eq!(p(eleven[1]).match_bits() & !UNSUSPENDED, STARTED | CAUTIONED);
         assert_eq!((p(on).match_bits() & !UNSUSPENDED, p(on).minutes(), p(on).get::<u8>(PLAYED_KIND)), (3, 30, 7));
+    }
+
+    /// A keeper sent off with a keeper on the bench and a substitution
+    /// left (`FUN_004145c7` with no man gone): the eleven's weakest field
+    /// man goes off (`FUN_00414cb2`, `FUN_00414b75`), his place left
+    /// empty, and the bench's keeper comes on into goal.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_keeper_sent_off_brings_the_bench_keeper_for_a_field_man() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&game).unwrap();
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let team = records.team(0, 0).unwrap().clone();
+        let squad = team.players();
+        let keeper = squad.iter().copied().find(|&id| !team.lineup().contains(&id) && records.player(id).is_some_and(|p| p.positions()[0] == world::GOALKEEPER)).unwrap();
+        let mut bench = team.bench();
+        bench[6] = keeper;
+        records.team_mut(0, 0).unwrap().set_bench(bench);
+        let mut m = fixture();
+        m.ids = [0, 0, 0, 1];
+        (m.sides[0].men, m.sides[0].talk_max, m.sides[0].assistant, m.sides[0].talks) = (11, 3, 1, 0);
+        let eleven: [u16; 11] = pitch_eleven(&m, 0, &records).try_into().unwrap();
+        let weakest = weakest_field(&m, 0, &eleven, &records, &data, false);
+        assert!(weakest != 0);
+        let (off, gone) = (eleven[weakest], eleven[0]);
+        book_in(&mut m.sides[0].sent_off, gone);
+        mark_sent_off(&mut m.sides[0], gone, STRAIGHT_RED, 40);
+        m.sides[0].men -= 1;
+        m.cards[0] = CARD_MARK;
+        let clock = Clock { minute: 40, ..Clock::default() };
+        pass_on_marks(&mut m, &clock, Some(&mut records), Some(&data), &mut Random::new(1));
+        let now = pitch_eleven(&m, 0, &records);
+        assert_eq!(now[0], keeper, "the bench's keeper in goal");
+        assert!(!now.contains(&off) && now.iter().filter(|&&id| id != 0).count() == 10, "the field man's place empty");
+        assert!(m.sides[0].stood.iter().any(|e| e.0 == off && e.1 & 4 != 0), "the field man goes off");
+        assert_eq!((m.sides[0].talks, records.team(0, 0).unwrap().bench()[6]), (1, 0));
     }
 
     /// The kick-off's parts toll a man the record still shows cautioned
