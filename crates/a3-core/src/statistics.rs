@@ -3863,6 +3863,21 @@ pub fn player_substitutions(
 const REFEREE_LIST: usize = 0x12bd8;
 const REFEREE_LEAGUE: usize = 0x60;
 
+/// A league match's mark on the referees' favourites (`FUN_007466b2`
+/// for each club): the club's count, found among as many pairs as its
+/// league has clubs (`FUN_00692a88`), moves by `by` — the other side's
+/// straight reds of the other table less its own.
+pub(crate) fn favour_by_referees(records: &mut Records, country: u16, level: u8, team: u16, by: i16) {
+    let Some(slot) = league_of(records, country, level) else { return };
+    let teams = League::of(records, country, level).map_or(0, |l| l.teams()).min(24);
+    let from = REFEREE_LIST + slot * REFEREE_LEAGUE;
+    let Some(b) = records.block_mut(LISTS).and_then(|b| b.get_mut(from..from + REFEREE_LEAGUE)) else { return };
+    if let Some(e) = (0..teams).map(|k| k * 4).find(|&e| u16::from_le_bytes([b[e], b[e + 1]]) == team) {
+        let count = i16::from_le_bytes([b[e + 2], b[e + 3]]).wrapping_add(by);
+        b[e + 2..e + 4].copy_from_slice(&count.to_le_bytes());
+    }
+}
+
 /// The Schirilieblinge (`FUN_0044c57e`): as many of the pairs as the
 /// league has clubs, by the page's exchange sort — the most favoured
 /// first, every place swapping with the first of the rest that beats it.

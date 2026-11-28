@@ -249,6 +249,14 @@ pub struct Side {
     /// +0x3d (+0x99/+0x28d): the straight reds whose kind came from the
     /// other table (`FUN_006748ea`, see `straight_red`).
     pub other_reds: u8,
+    /// +0x3a (+0x96/+0x28a): the side's mean grade in tenths, as the
+    /// graded pass leaves it ([`post_match_grades`], `FUN_006f86e1`).
+    pub grade_mean: u8,
+    /// Each straight red's man and the kind he was sent off for, the
+    /// kind his ban is reckoned by (`FUN_00674e74` → `FUN_00674a06`,
+    /// which the original runs on the live man at the sending-off and
+    /// the settlement books here, [`crate::matches`]).
+    pub red_kinds: [(u16, i16); LEDGER_SLOTS],
     /// +0x43 (+0x9f/+0x293): the side's bookings of the foul kinds 4 and
     /// 12, a first card lifting it (`FUN_0065a6b0`, `FUN_0065ab3a`).
     pub hard_fouls: u8,
@@ -707,7 +715,7 @@ pub fn play_matches(
     // national ties bulk-simulated at pre-match wait with their lists.
     // Only the grades draw, one number a graded man.
     if let Some(records) = records.as_deref_mut() {
-        for m in matches.iter() {
+        for m in matches.iter_mut() {
             if m.exhibition {
                 // The friendlies' walk ends on the plain pass alone
                 // (`FUN_006f3b7a`'s last loop, `FUN_006f8f44` with the
@@ -730,7 +738,8 @@ pub fn play_matches(
                     .iter()
                     .enumerate()
                     .map(|(which, form)| {
-                        let (_, best, men) = post_match_grades(m, which, form, records, random);
+                        let (mean, best, men) = post_match_grades(m, which, form, records, random);
+                        m.sides[which].grade_mean = mean;
                         (best, men)
                     })
                     .collect();
@@ -749,6 +758,7 @@ pub fn play_matches(
                     post_match_lessons(m, records, tables);
                 }
                 match_bytes(m, records);
+                matchday_strips(m, records);
             }
         }
     }
@@ -2561,8 +2571,9 @@ const REDS_OTHER: [i16; 36] = [
 /// (`FUN_00674825`); his live +0x57 takes 0x20, his place empties, the
 /// side's men drop by one and its straight reds rise, a mood above
 /// nought takes 105 of a hundred, and before the 31st minute the foul
-/// mark 0x20 stands. The kind goes only to the news and the books
-/// (`FUN_00674e74`, `FUN_0073ebb6`). His place in the club's formation
+/// mark 0x20 stands. The kind stands beside him for his ban
+/// ([`Side::red_kinds`], `FUN_00674e74`) and goes to the news
+/// (`FUN_0073ebb6`). His place in the club's formation
 /// empties (+0xa9a), and the side is reckoned anew over the eleven left
 /// ([`reckon_after_red`]) before the next minute rates it, and his club
 /// stands marked as at [`book_card`]'s sending-off ([`CARD_MARK`]);
@@ -2600,6 +2611,7 @@ fn straight_red(
     mark_place_off(m, which, &eleven, p.id());
     let side = &mut m.sides[which];
     book_in(&mut side.sent_off, p.id());
+    book_red_kind(side, p.id(), kind);
     mark_sent_off(side, p.id(), STRAIGHT_RED, minute);
     side.men -= 1;
     side.straight_reds += 1;
@@ -3864,6 +3876,64 @@ fn big_chance(m: &mut Match, which: usize, taker: Option<u16>, random: &mut Rand
 fn book_in(list: &mut [u16; LEDGER_SLOTS], id: u16) {
     if let Some(slot) = list.iter_mut().find(|s| **s == 0) {
         *slot = id;
+    }
+}
+
+/// A straight red's kind beside its man ([`Side::red_kinds`]), first
+/// free slot.
+pub(super) fn book_red_kind(side: &mut Side, id: u16, kind: i16) {
+    if let Some(slot) = side.red_kinds.iter_mut().find(|s| s.0 == 0) {
+        *slot = (id, kind);
+    }
+}
+
+/// The matchday's strips of each man who stood on a league match's pitch
+/// (`FUN_006ff2f7` in the graded pass, for a match whose +0x45e holds a
+/// matchday: a league kind, below 0x3f, of a game not of the day's own
+/// list, its kind's low six bits the index): R+0x2eb his goals and
+/// assists of the match, at most fifteen each, in the high and the low
+/// nibble; R+0x319, held to the forty-sixth, 0x40 he started, 0x80 he
+/// came on, 0xc0 he went off, his grade in bits 2 to 5 and his card in
+/// the low two — 1 a yellow, 2 a second yellow, 3 a straight red. The
+/// original writes them at the man's grade, from his live object's
+/// match goals and assists (+0x4a, +0x4b), bits (+0x57) and grade
+/// (+0xb8), all of which the record holds once the walk's books stand
+/// ([`post_match_books`], [`match_bytes`], [`post_match_grades`]). A
+/// man of no minutes keeps his strips as they were.
+fn matchday_strips(m: &Match, records: &mut Records) {
+    if m.kind & 0x7f00_0000 != 0 || m.exhibition {
+        return;
+    }
+    let at = (m.kind & 0x3f) as usize;
+    for which in 0..2 {
+        for (id, _) in stood_men(m, which, records) {
+            let Some(p) = records.player_mut(id) else { continue };
+            let bits = p.match_bits();
+            let card = if bits & STRAIGHT_RED != 0 {
+                3
+            } else if bits & SECOND_YELLOW != 0 {
+                2
+            } else {
+                u8::from(bits & CAUTIONED != 0)
+            };
+            let played = if bits & 1 == 0 {
+                0
+            } else if bits & SWAPPED_OFF != 0 {
+                0xc0
+            } else if bits & (CAME_ON & !STARTED) != 0 {
+                0x80
+            } else {
+                0x40
+            };
+            let mut goals = p.matchday_goals();
+            if let Some(g) = goals.get_mut(at) {
+                *g = p.last_goals().min(15) << 4 | p.last_assists().min(15);
+                p.set_matchday_goals(goals);
+            }
+            let mut strip = p.matchdays();
+            strip[at.min(0x2d)] = played | card | (p.grade() & 0xf) << 2;
+            p.set_matchdays(strip);
+        }
     }
 }
 

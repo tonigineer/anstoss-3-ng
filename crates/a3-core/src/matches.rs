@@ -83,7 +83,7 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
             });
             if due {
                 let walked = spans.iter().find(|(league, _)| *league == (nation, level)).map(|(_, at)| &day_row[at.clone()]);
-                faced.extend(settle(records, nation, level, day, individual, walked, &mut season.random, &mut controls));
+                faced.extend(settle(records, nation, level, (day, calendar), individual, walked, &mut season.random, &mut controls));
                 played.push((nation, level));
             }
         }
@@ -1433,7 +1433,7 @@ fn settle(
     records: &mut Records,
     nation: u16,
     level: u8,
-    day: usize,
+    (day, calendar): (usize, &Calendar),
     individual: &IndividualTables,
     walked: Option<&[sim::Match]>,
     random: &mut Random,
@@ -1652,8 +1652,10 @@ fn settle(
     {
         let worn = walked.and_then(|row| row.get(k));
         fans_after(records, (nat, home), (nat, away), i16::from(result[0]) - i16::from(result[1]), attendance, random);
-        let scorers =
-            mark_match(records, nation, level, md, home, away, result[0], result[1], worn, individual, random);
+        let scorers = match worn {
+            Some(m) => settle_men(records, nation, level, (day, calendar), (home, away), m, individual, random, controls),
+            None => mark_match(records, nation, level, md, home, away, result[0], result[1], individual, random),
+        };
         // The home club's free tickets served their game (club +0x9e8,
         // `FUN_007108d3` after `FUN_00770bae`).
         if let Some(t) = records.team_mut(nation, home) {
@@ -1675,18 +1677,6 @@ fn settle(
             };
             report::write(records, &played, random);
             reported.push(Faced { club, sides, attendance, fans: Some(fans), half: [result[2], result[3]] });
-        }
-    }
-    // The matchday's doping control: the pair the day's list marked
-    // (+0x460, drawn in `FUN_00690a9e`; in a split league's second phase
-    // one in each group of four), both sides' men picked (`FUN_005dad80`,
-    // home first) and those of a human's club tested (`FUN_00741aef` →
-    // `FUN_005dae5f`). The walk picked them before its first minute
-    // ([`sim::ready_row`]).
-    for m in walked.unwrap_or_default().iter().filter(|m| m.doping) {
-        for which in 0..2 {
-            let men: Vec<u16> = m.picked[which].iter().copied().filter(|&id| id != 0).collect();
-            controls.extend(crate::doping_control::test(records, nation, m.ids[which * 2 + 1], &men, random));
         }
     }
     // Every offered Toto match keeps its result, wherever it stands in
@@ -1729,8 +1719,9 @@ fn settle(
     // And the day has served: one match off every suspension of the
     // clubs that played. A card drawn this day set its count two matches
     // high — the day itself among them — so that one still stands when
-    // the next matchday picks its men.
-    for &team in homes.iter().chain(&aways) {
+    // the next matchday picks its men. A walked match's men were marked
+    // for their next match instead ([`settle_men`]).
+    for &team in homes.iter().chain(&aways).filter(|_| walked.is_none()) {
         let squad =
             records.team(nation, team).map(|t| t.players()).unwrap_or_default();
         for id in squad {
@@ -1838,10 +1829,7 @@ const SUB_MINUTE: i32 = 70;
 /// cards and the suspensions they bring are the replica's own, held to
 /// what the saves read. The fitness its men keep follows the graded
 /// pass ([`crate::sim::competition_wear`]). A match the day's row walked
-/// (`walked`) stands the eleven the walk entered, its booked takers'
-/// goals counted already ([`sim::post_match_books`]) and the men its
-/// minutes stood worn ([`sim::post_match_wear`]), so only the men off its
-/// pitch take their sat-out step.
+/// books its men from the walk instead ([`settle_men`]).
 fn mark_match(
     records: &mut Records,
     nation: u16,
@@ -1851,22 +1839,16 @@ fn mark_match(
     away: u16,
     full: u8,
     a_full: u8,
-    walked: Option<&sim::Match>,
     individual: &IndividualTables,
     random: &mut Random,
 ) -> [Vec<u16>; 2] {
     let mut scorers: [Vec<u16>; 2] = Default::default();
-    for (which, (team, goals, at_home)) in [(home, full, true), (away, a_full, false)].into_iter().enumerate() {
+    for (team, goals, at_home) in [(home, full, true), (away, a_full, false)] {
         let squad = records
             .team(nation, team)
             .map(|t| t.players())
             .unwrap_or_default();
-        // A walked match stood the eleven its walk entered: the saved
-        // line-up the co-trainer or the manager left.
-        let eleven: Vec<u16> = match walked {
-            Some(m) => sim::kick_off_eleven(m, which, records).into_iter().filter(|&id| id != 0).collect(),
-            None => eleven(&squad, records),
-        };
+        let eleven: Vec<u16> = eleven(&squad, records);
         let weights: Vec<u32> = eleven
             .iter()
             .map(|&id| {
@@ -1875,23 +1857,10 @@ fn mark_match(
                 })
             })
             .collect();
-        // A walked match's goals its books name a taker for (the side's
-        // goal list, `post_match_books`) stand on him already, counted
-        // in his season's goals; only the rest are drawn.
-        let booked: Vec<(u16, i16)> = walked
-            .map(|m| m.sides[which].goal_book.iter().copied().take_while(|&(id, _)| id != 0).collect())
-            .unwrap_or_default();
-        let booked = &booked[..booked.len().min(usize::from(goals))];
         let mut scored = vec![0u8; eleven.len()];
-        let mut counted = vec![0u8; eleven.len()];
-        let mut takers: Vec<(u16, i16)> = booked.to_vec();
-        for &(id, _) in booked {
-            if let Some(k) = eleven.iter().position(|&e| e == id) {
-                scored[k] = scored[k].saturating_add(1);
-                counted[k] = counted[k].saturating_add(1);
-            }
-        }
-        for _ in booked.len()..usize::from(goals) {
+        let counted = vec![0u8; eleven.len()];
+        let mut takers: Vec<(u16, i16)> = Vec::new();
+        for _ in 0..usize::from(goals) {
             let Some(k) = draw(&weights, random) else {
                 break;
             };
@@ -1900,34 +1869,7 @@ fn mark_match(
         }
         for (id, kind) in takers {
             scorers[usize::from(!at_home)].push(id);
-            // Every goal teaches its scorer (`FUN_00740aad`) by its kind;
-            // the replica's draw names none, so only Torinstinkt.
-            crate::training_day::goal_lessons(records, individual, (nation, team), id, kind);
-            let names = records.player(id).map(|p| (p.first_name(), p.last_name()));
-            if let Some((first, last)) = names {
-                statistics::book_goal(
-                    records,
-                    nation,
-                    level,
-                    id,
-                    first,
-                    last,
-                    u8::try_from(team).unwrap_or(0),
-                );
-            }
-            // The league's first scorer of the season stands for the
-            // Toto's scorer tip, once and in the low leagues only
-            // (`FUN_00692045` writes the field at +0x1a04).
-            if level < 6 {
-                if let Some(name) = League::block_name(records, nation, level)
-                    && let Some(b) = records.block_mut(&name)
-                {
-                    let at = crate::opponent::LEAGUE_FIELDS + 0x1a04;
-                    if b.get(at..at + 2).is_some_and(|f| f == [0, 0]) {
-                        b[at..at + 2].copy_from_slice(&id.to_le_bytes());
-                    }
-                }
-            }
+            book_scorer(records, (nation, level), team, (id, kind), individual);
         }
         // The side's substitutions: one to three of the strongest waiting
         // men replace the weakest field men of the eleven. The original
@@ -2049,16 +1991,7 @@ fn mark_match(
             eleven.iter().map(|&id| (id, if outs.contains(&id) { SUB_MINUTE } else { 90 })).collect();
         minutes.extend(ins.iter().map(|&id| (id, 90 - SUB_MINUTE)));
         let club = (u8::try_from(nation).unwrap_or(0), team);
-        match walked {
-            // the walk wore the men its minutes stood
-            // ([`sim::stood_men`]); one of none sits out
-            // (`FUN_006f86e1`'s `FUN_006f8d88`)
-            Some(m) => {
-                let stood: Vec<u16> = sim::stood_men(m, which, records).into_iter().map(|(id, _)| id).collect();
-                sim::sat_out_rest(records, club, &stood);
-            }
-            None => sim::competition_wear(records, club, &minutes, false),
-        }
+        sim::competition_wear(records, club, &minutes, false);
         // The men who stood leave the youth round (`FUN_007471bd`),
         // in the squad's order as the graded pass walks them.
         for &id in squad.iter().filter(|id| eleven.contains(id) || ins.contains(id)) {
@@ -2086,6 +2019,321 @@ fn mark_match(
         }
     }
     scorers
+}
+
+/// What a league goal leaves beside the scorer's own counters: its
+/// lesson by the goal's kind (`FUN_00740aad`; a drawn goal names none,
+/// so only Torinstinkt), his line in the league's top scorers, and the
+/// season's first scorer of a low league for the Toto's scorer tip, once
+/// (`FUN_00692045` writes the field at +0x1a04).
+fn book_scorer(
+    records: &mut Records,
+    (nation, level): (u16, u8),
+    team: u16,
+    (id, kind): (u16, i16),
+    individual: &IndividualTables,
+) {
+    crate::training_day::goal_lessons(records, individual, (nation, team), id, kind);
+    let names = records.player(id).map(|p| (p.first_name(), p.last_name()));
+    if let Some((first, last)) = names {
+        statistics::book_goal(records, nation, level, id, first, last, u8::try_from(team).unwrap_or(0));
+    }
+    if level < 6
+        && let Some(name) = League::block_name(records, nation, level)
+        && let Some(b) = records.block_mut(&name)
+    {
+        let at = crate::opponent::LEAGUE_FIELDS + 0x1a04;
+        if b.get(at..at + 2).is_some_and(|f| f == [0, 0]) {
+            b[at..at + 2].copy_from_slice(&id.to_le_bytes());
+        }
+    }
+}
+
+/// What a walked league match leaves on its clubs' men, as the
+/// matchday's end books it after the fans (`FUN_007108d3`'s league
+/// branch from `FUN_0069e937` on). Nothing here draws but the doping
+/// control. The walk's graded pass wore the men who stood and gave a
+/// sat-out step to the rest (`FUN_006f86e1`'s `FUN_006f8b3f` and
+/// `FUN_006f8d88`), and those who stood leave the youth round
+/// (`FUN_007471bd`); the goals its books name a taker for stand on him
+/// ([`sim::post_match_books`]) and his line in the lists
+/// ([`book_scorer`]). Then both teams' runs, the league's among them
+/// (`FUN_0069e937` with 1); each side's fair-play points of the match
+/// (`FUN_00745e29`) and both sides' mean grades into a human club's
+/// matchday rows ([`human_matchday`]); each club's men booked
+/// ([`book_men`], `FUN_00741aef` → `FUN_00744654`) and its picked men
+/// tested (`FUN_005dae5f`, closing `FUN_00741aef`), home first; each
+/// club's count among the referees' favourites (`FUN_007466b2`); and
+/// both squads marked for their next match (`FUN_00710893` →
+/// `FUN_0062f609`, [`crate::europe_day::mark_for_next`]). The human
+/// clubs' runs and the game's records (`FUN_007148f7`) wait with the
+/// clubs' books; the computer's line-up for its next match
+/// (`FUN_0042a76e`) is reckoned where it is asked for. The scorers,
+/// home side first.
+#[allow(clippy::too_many_arguments)]
+fn settle_men(
+    records: &mut Records,
+    nation: u16,
+    level: u8,
+    (day, calendar): (usize, &Calendar),
+    (home, away): (u16, u16),
+    m: &sim::Match,
+    individual: &IndividualTables,
+    random: &mut Random,
+    controls: &mut Vec<crate::doping_control::Control>,
+) -> [Vec<u16>; 2] {
+    let nat = u8::try_from(nation).unwrap_or(0);
+    let clubs = [home, away];
+    let goals = m.goals.map(|g| u8::try_from(g.max(0)).unwrap_or(u8::MAX));
+    for (which, &team) in clubs.iter().enumerate() {
+        let stood: Vec<u16> = sim::stood_men(m, which, records).into_iter().map(|(id, _)| id).collect();
+        sim::sat_out_rest(records, (nat, team), &stood);
+        for &id in &stood {
+            crate::training_day::leave_youth_round(records, (nation, team), id);
+        }
+    }
+    let mut scorers: [Vec<u16>; 2] = Default::default();
+    for (which, &team) in clubs.iter().enumerate() {
+        let side = &m.sides[which];
+        let takers: Vec<(u16, i16)> =
+            side.goal_book.iter().copied().take_while(|&(id, _)| id != 0).take(usize::from(goals[which])).collect();
+        for taker in takers {
+            scorers[which].push(taker.0);
+            book_scorer(records, (nation, level), team, taker, individual);
+        }
+    }
+    crate::europe_day::team_runs(records, (nat, home), goals[0], goals[1], true);
+    crate::europe_day::team_runs(records, (nat, away), goals[1], goals[0], true);
+    let points = clubs.map(|team| fair_points(records, nation, team));
+    let means = [m.sides[0].grade_mean, m.sides[1].grade_mean];
+    let at = m.kind as usize;
+    human_matchday(records, (nation, home), at, [points[0], points[1]], means);
+    human_matchday(records, (nation, away), at, [points[1].wrapping_add(0x80), points[0].wrapping_add(0x80)], [means[1], means[0]]);
+    for (which, &team) in clubs.iter().enumerate() {
+        book_men(records, nation, level, team, &m.sides[which]);
+        if m.doping {
+            let men: Vec<u16> = m.picked[which].iter().copied().filter(|&id| id != 0).collect();
+            controls.extend(crate::doping_control::test(records, nation, team, &men, random));
+        }
+    }
+    let reds = [m.sides[0].other_reds, m.sides[1].other_reds].map(i16::from);
+    statistics::favour_by_referees(records, nation, level, home, reds[1] - reds[0]);
+    statistics::favour_by_referees(records, nation, level, away, reds[0] - reds[1]);
+    for team in clubs {
+        crate::europe_day::mark_for_next(records, calendar, (nat, team), day);
+    }
+    scorers
+}
+
+/// The bits of a man's match (R+0x25b) the books read: he played, came
+/// on, went off, was cautioned, sent off with a second yellow or
+/// straight.
+const PLAYED: u8 = 1;
+const CAME_ON: u8 = 2;
+const WENT_OFF: u8 = 4;
+const CAUTIONED: u8 = 8;
+const SECOND_YELLOW: u8 = 0x10;
+const STRAIGHT_RED: u8 = 0x20;
+/// The country whose fair play counts a second yellow among the
+/// yellows as well (`FUN_0067800a`).
+const SECOND_YELLOW_COUNTS: u16 = 0x1c;
+
+/// A club's fair-play points of the match (`FUN_00745e29` over its men
+/// who played, `FUN_00745eb2`): five a straight red, three a second
+/// yellow — in [`SECOND_YELLOW_COUNTS`] one more as a yellow — and one
+/// a yellow.
+fn fair_points(records: &Records, nation: u16, team: u16) -> u8 {
+    let squad = records.team(nation, team).map(|t| t.players()).unwrap_or_default();
+    let (mut red, mut yellow, mut second) = (0i32, 0i32, 0i32);
+    for bits in squad.iter().filter_map(|&id| records.player(id)).map(|p| p.match_bits()).filter(|b| b & PLAYED != 0) {
+        if bits & SECOND_YELLOW != 0 {
+            second += 1;
+            if nation == SECOND_YELLOW_COUNTS {
+                yellow += 1;
+            }
+        } else if bits & STRAIGHT_RED != 0 {
+            red += 1;
+        } else if bits & CAUTIONED != 0 {
+            yellow += 1;
+        }
+    }
+    (red * 5 + second * 3 + yellow) as u8
+}
+
+/// A human club's rows of a league matchday in its extra block, at the
+/// match's kind (its matchday from nought): the fair-play points, its
+/// own and the other side's — the away club's with 0x80 — at +0xaa4
+/// and +0xad2 (`FUN_00632310`, below the forty-fifth), and the mean
+/// grades in tenths, its own and the other side's, at +0xb00 and +0xb2e
+/// (`FUN_006324f6`, below the forty-sixth). A computer club keeps none.
+fn human_matchday(records: &mut Records, (nation, team): (u16, u16), at: usize, points: [u8; 2], grades: [u8; 2]) {
+    let Some(slot) = records.team(nation, team).map(|t| usize::from(t.human())).filter(|h| (1..=4).contains(h)) else {
+        return;
+    };
+    let Some(x) = records.extras.get_mut(slot - 1) else { return };
+    if at < 0x2d {
+        x.put::<u8>(0xaa4 + at, points[0]);
+        x.put::<u8>(0xad2 + at, points[1]);
+    }
+    if at < 0x2e {
+        x.put::<u8>(0xb00 + at, grades[0]);
+        x.put::<u8>(0xb2e + at, grades[1]);
+    }
+}
+
+/// The straight red's ban in matches by its kind's low five bits
+/// (`DAT_008a06b8`), and the countries that take six tenths of a ban
+/// over four (`FUN_00674a06`) and lengthen a yellow's ban by the
+/// matchdays played (`FUN_00746658`).
+const RED_BANS: [u8; 32] = [0, 2, 2, 0, 4, 0, 0, 2, 2, 5, 10, 4, 2, 8, 4, 2, 4, 10, 10, 10, 2, 4, 8, 6, 6, 4, 2, 2, 1, 1, 1, 1];
+const RED_BANS_SHORTER: [u16; 2] = [0x10, 0x3f];
+const YELLOW_BANS_LONGER: [u16; 2] = [0x10, 0x39];
+/// The league ban's kinds (its second byte, R+0x230): a second yellow's,
+/// a yellow's, a straight red's; the first byte's 0x80 leaves a human
+/// club's straight red its length to come, its low five bits the games.
+const BAN_SECOND_YELLOW: u8 = 0x40;
+const BAN_YELLOWS: u8 = 0x20;
+const BAN_RED: u8 = 0x80;
+const BAN_GAMES: u8 = 0x1f;
+/// His straight reds (R+0x269, the object's +0x64).
+const STRAIGHT_REDS: usize = 0x269;
+/// The contract's term that lengthens it by a year at his twentieth
+/// league match (`FUN_007073f6`), the bits of R+0x271 that bar it, and
+/// the retiring byte's bit that does.
+const TWENTY_GAMES_YEAR: u16 = 0x80;
+const TWENTY_GAMES: u8 = 20;
+const PICKS_STATE: u8 = 0xc0;
+const RETIRING: u8 = 0x80;
+/// Where a career station keeps the appearances there (+0xe of the
+/// station at R+0x20, `FUN_00704c20`).
+const STATIONS: usize = 0x20;
+const STATION: usize = 0x14;
+const STATION_GAMES: usize = 0xe;
+
+/// Each man of a club's squad, in its order, after a league match
+/// (`FUN_00744654` → `FUN_00744496`), his league ban as the club object
+/// loads it ([`cards::league_ban_on_load`]). One who did not play
+/// (`FUN_00744ec1`) serves a game of his league ban, counting a matchday
+/// suspended (R+0x267), the ban and its day cleared once its games are
+/// gone; his ban of weeks (R+0x22a) runs a week shorter, and his run of
+/// matches (R+0x34e) ends. One who played counts the match among those
+/// he stood (R+0x276), his league matches (R+0x253) and his run, among
+/// his career's appearances in the league's slot ([`crate::merchandise::goals_slot`],
+/// R+0x1a0) and at his career's last station (`FUN_00704c20`); among
+/// those he came on in or went off in (R+0x254, R+0x255); and his card
+/// (`FUN_00744bce`): a second yellow (R+0x22e) bans him a game; a
+/// straight red (R+0x22d, and R+0x269) takes the ban its kind gave at
+/// the sending-off (`FUN_00674a06`: [`RED_BANS`], six tenths past four in
+/// [`RED_BANS_SHORTER`]), marked a red's with its day the games' weeks
+/// ahead, a human club's length still to come; a yellow (R+0x22c) that
+/// the country's rule makes the last ([`cards::league`]) bans him a game
+/// — in [`YELLOW_BANS_LONGER`] three to the seventeenth matchday, two to
+/// the thirtieth. At his twentieth league match a contract whose term
+/// says so runs a year longer, where one year is left, no club waits
+/// for him, his picks' state is not one and he is not retiring
+/// (`FUN_007073f6`). Seams: the humans' watched men (`FUN_00418d23`,
+/// `DAT_00a4d118`), the country's all-time appearances
+/// (`FUN_005db9b7`), the used men's list (`FUN_0064033b`), the position
+/// a human club's man learns (`FUN_00745281`, which may draw), the human
+/// club's list of its men (`FUN_007441f4`, `FUN_00633384`) and its
+/// trainer's record of the run (`FUN_006d586f`); and the rest of
+/// `FUN_00741aef`'s lists but the scorers'.
+fn book_men(records: &mut Records, nation: u16, level: u8, team: u16, side: &sim::Side) {
+    let Some(t) = records.team(nation, team) else { return };
+    let human = t.humans() != [0, 0];
+    let squad = t.players();
+    let nat = u8::try_from(nation).unwrap_or(0);
+    let slot = crate::merchandise::goals_slot(records, nat, level);
+    let today = records.globals.day() as i16;
+    let played = League::of(records, nation, level).map_or(0, |l| l.played());
+    let yellow_games = match played {
+        _ if !YELLOW_BANS_LONGER.contains(&nation) => 1,
+        ..=17 => 3,
+        ..=30 => 2,
+        _ => 1,
+    };
+    for id in squad {
+        let Some(p) = records.player(id) else { continue };
+        let last_yellow = cards::league(records, nation, level, p);
+        let (mut ban, mut on) = cards::league_ban_on_load(records, p);
+        let years = crate::free_agents::years_left(records, p);
+        let red_kind = side.red_kinds.iter().find(|r| r.0 == id && id != 0).map(|r| r.1);
+        let Some(p) = records.player_mut(id) else { continue };
+        let bits = p.match_bits();
+        if bits & PLAYED == 0 {
+            if ban[0] != 0 {
+                p.set_banned_matchdays(p.banned_matchdays().wrapping_add(1));
+                if ban[0] & BAN_GAMES != 0 {
+                    ban[0] -= 1;
+                }
+                if ban[0] & BAN_GAMES == 0 {
+                    (ban, on) = ([0, 0], 0);
+                }
+            }
+            if p.banned_weeks() > 0 {
+                p.set_banned_weeks(p.banned_weeks() - 1);
+            }
+            p.set_matches_in_a_row(0);
+        } else {
+            p.set_matches_stood(p.matches_stood().wrapping_add(1));
+            p.set_league_matches(p.league_matches().wrapping_add(1));
+            p.set_matches_in_a_row(p.matches_in_a_row().wrapping_add(1));
+            if slot < 8 {
+                let mut games = p.career_appearances();
+                games[slot] = games[slot].wrapping_add(1);
+                p.set_career_appearances(games);
+            }
+            if p.career_count() > 0 {
+                let at = STATIONS + usize::try_from(p.career_count() - 1).unwrap_or(0) * STATION + STATION_GAMES;
+                p.put::<u16>(at, p.get::<u16>(at).wrapping_add(1));
+            }
+            let mut less = p.league_less();
+            if bits & CAME_ON != 0 {
+                less[0] = less[0].wrapping_add(1);
+            }
+            if bits & WENT_OFF != 0 {
+                less[1] = less[1].wrapping_add(1);
+            }
+            p.set_league_less(less);
+            let mut counted = p.league_cards();
+            if bits & SECOND_YELLOW != 0 {
+                counted[2] = counted[2].wrapping_add(1);
+                ban = [1, BAN_SECOND_YELLOW];
+            } else if bits & STRAIGHT_RED != 0 {
+                if let Some(kind) = red_kind {
+                    let mut games = RED_BANS[(kind & 0x1f) as usize];
+                    if games > 4 && RED_BANS_SHORTER.contains(&nation) {
+                        games = games * 6 / 10;
+                    }
+                    ban = [games, kind as u8 | BAN_RED];
+                }
+                counted[1] = counted[1].wrapping_add(1);
+                p.put::<u8>(STRAIGHT_REDS, p.get::<u8>(STRAIGHT_REDS).wrapping_add(1));
+                ban = [ban[0] & BAN_GAMES, ban[1] | BAN_RED];
+                on = today.wrapping_add(i16::from(ban[0]) * 7);
+                if human {
+                    ban[0] |= 0x80;
+                }
+            } else if bits & CAUTIONED != 0 {
+                counted[0] = counted[0].wrapping_add(1);
+                if last_yellow {
+                    ban = [yellow_games, ban[1] | BAN_YELLOWS];
+                }
+            }
+            p.set_league_cards(counted);
+            if p.league_matches() == TWENTY_GAMES
+                && years == 1
+                && p.terms() & TWENTY_GAMES_YEAR != 0
+                && (p.picks() & PICKS_STATE) >> 6 != 1
+                && p.next_club()[0] == 0
+                && p.retiring() & RETIRING == 0
+            {
+                p.set_contract((p.contract() & 0xfff) + 1);
+            }
+        }
+        p.set_league_ban(ban);
+        p.set_sent_off_on(on);
+    }
 }
 
 /// Whether the player stands fit and free for his club's match: no
@@ -2465,7 +2713,8 @@ mod crowd_tests {
         let day = usize::from(records.globals.day());
         let exe = a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap();
         let tables = IndividualTables::load(&exe).unwrap();
-        settle(&mut records, 14, 0, day, &tables, None, &mut random, &mut Vec::new());
+        let data = crate::data::Data::load(&dir).unwrap();
+        settle(&mut records, 14, 0, (day, &data.calendar), &tables, None, &mut random, &mut Vec::new());
         let gates: Vec<i32> = held
             .iter()
             .map(|&(t, at)| records.team(14, t).unwrap().gates()[at])
@@ -2674,7 +2923,7 @@ mod listing_tests {
                 .collect();
             sim::ready_row(&mut row, &mut records, &data, &mut random);
             let walked = picks.map(|_| &row[..]);
-            settle(&mut records, nation, level, 69, &data.rules.individual, walked, &mut random, &mut controls);
+            settle(&mut records, nation, level, (69, &data.calendar), &data.rules.individual, walked, &mut random, &mut controls);
             controls.iter().map(|c| c.club).collect::<Vec<_>>()
         };
         assert_eq!(controlled(Some(&[own as u32])), [(country, number)]);
@@ -2727,11 +2976,109 @@ mod listing_tests {
         // the walk's crowd leaned every match by its fans, mostly the home side's way
         assert!(walked.iter().all(|m| m.fans[0] > 0 && m.form == sim::crowd_lean(m.fans[0], m.fans[1])));
         assert!(walked.iter().any(|m| m.form < 0), "{:?}", walked.iter().map(|m| m.fans).collect::<Vec<_>>());
-        settle(&mut records, nation, level, day, &data.rules.individual, Some(walked), &mut random, &mut Vec::new());
+        settle(&mut records, nation, level, (day, &data.calendar), &data.rules.individual, Some(walked), &mut random, &mut Vec::new());
         let name = League::block_name(&records, nation, level).unwrap();
         let block = records.block(&name).unwrap();
         let written: Vec<u8> = games.iter().flat_map(|&(_, _, at)| block.get(at..at + 4).unwrap().to_vec()).collect();
         assert_eq!(written, results);
         assert_eq!(League::of(&records, nation, level).unwrap().played(), played + 1);
+    }
+
+    /// A walked league matchday books its men from the walk, drawing
+    /// nothing for them: on A's next day of the human's league every man
+    /// who played counts the match and his run, his matchday's strip
+    /// holds his start and his grade, his yellow counts, one who sat out
+    /// ends his run; every man stands marked for his club's next match;
+    /// the league's runs move with the plain ones; and the human club's
+    /// row of the matchday keeps both sides' mean grades. The only draws
+    /// the settlement's own lines ask are the fans'.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_walked_league_day_books_its_men_from_the_walk() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let save = dir.parent().unwrap().join("saves-kept").join("A.an3");
+        let mut records = Records::from_save(Save::read(&save).unwrap()).unwrap();
+        let data = crate::data::Data::load(&dir).unwrap();
+        let (country, number) = statistics::human_clubs(&records)[0];
+        let nation = u16::from(country);
+        let level = records.team(nation, number as u16).unwrap().level();
+        let played = League::of(&records, nation, level).unwrap().played();
+        let at = data.calendar.row(nation, usize::from(level)).unwrap();
+        let day =
+            (usize::from(records.globals.day())..365).find(|&d| data.calendar.matchday(at, d) == Some(played + 1)).unwrap();
+        let mut random = Random::from_state(4711, 815);
+        let listed = list_day(&records, &data.calendar, day, &mut random);
+        let (mut row, spans) = walk_row(&records, &data.calendar, day, &listed);
+        let span = spans.iter().find(|(l, _)| *l == (nation, level)).map(|(_, s)| s.clone()).unwrap();
+        sim::pre_match_walk(&mut row, &mut records, &data, &mut random);
+        sim::play_matches(&mut row, true, Some(&mut records), None, Some(&data), &mut random);
+        let walked = &row[span];
+        let clubs: Vec<u16> = walked.iter().flat_map(|m| [m.ids[1], m.ids[3]]).collect();
+        let men: std::collections::HashMap<u16, (u8, u8, u8)> = clubs
+            .iter()
+            .flat_map(|&t| records.team(nation, t).unwrap().players())
+            .map(|id| records.player(id).map(|p| (id, (p.league_matches(), p.matches_in_a_row(), p.league_cards()[0]))).unwrap())
+            .collect();
+        let runs: std::collections::HashMap<u16, [i16; 4]> = clubs
+            .iter()
+            .map(|&t| (t, [0x94c, 0x94e, 0x954, 0x956].map(|at| records.team(nation, t).unwrap().get::<i16>(at))))
+            .collect();
+        crate::random::record(true);
+        settle(&mut records, nation, level, (day, &data.calendar), &data.rules.individual, Some(walked), &mut random, &mut Vec::new());
+        let draws = crate::random::recorded();
+        crate::random::record(false);
+        let own: Vec<String> = draws
+            .iter()
+            .filter(|d| d.at.file().ends_with("matches.rs") && d.range != 21)
+            .map(|d| format!("{} below {} at {}", d.result, d.range, d.at.line()))
+            .collect();
+        assert!(own.is_empty(), "the settlement drew for its men: {own:?}");
+        let (mut stood, mut yellows, mut human) = (0, 0, false);
+        for m in walked {
+            for which in 0..2 {
+                let team = m.ids[which * 2 + 1];
+                let t = records.team(nation, team).unwrap();
+                let kind = crate::year::next_match(&records, &data.calendar, t, day).map_or(0, |n| n.kind);
+                for id in t.players() {
+                    let ((matches, in_a_row, carded), new) = (men[&id], records.player(id).unwrap());
+                    let bits = new.match_bits();
+                    if bits & PLAYED != 0 {
+                        stood += 1;
+                        assert_eq!(new.league_matches(), matches + 1, "man {id}");
+                        assert_eq!(new.matches_in_a_row(), in_a_row + 1, "man {id}");
+                        let strip = new.matchdays()[m.kind as usize];
+                        assert_ne!(strip & 0xc0, 0, "man {id}'s strip");
+                        assert_eq!((strip >> 2) & 0xf, new.grade() & 0xf, "man {id}'s grade");
+                        let yellow = u8::from(bits & (CAUTIONED | SECOND_YELLOW | STRAIGHT_RED) == CAUTIONED);
+                        yellows += u32::from(yellow);
+                        assert_eq!(new.league_cards()[0], carded + yellow, "man {id}'s yellows");
+                    } else {
+                        assert_eq!(new.league_matches(), matches, "man {id}");
+                        assert_eq!(new.matches_in_a_row(), 0, "man {id}");
+                    }
+                    assert_eq!(new.suspension(), cards::next_match_mark(&records, kind, new), "man {id}'s mark");
+                }
+                let is = records.team(nation, team).unwrap();
+                for (k, run) in [0x948, 0x94a, 0x950, 0x952].into_iter().enumerate() {
+                    let league = is.get::<i16>(run + 4);
+                    if is.get::<i16>(run) == 0 {
+                        assert_eq!(league, 0, "run {run:#x} of {team}");
+                    } else {
+                        assert_eq!(league, runs[&team][k] + 1, "run {run:#x} of {team}");
+                    }
+                }
+                if let Some(x) = usize::from(is.human()).checked_sub(1).map(|s| &records.extras[s]) {
+                    human = true;
+                    let at = m.kind as usize;
+                    assert_ne!(m.sides[which].grade_mean, 0);
+                    assert_eq!(x.get::<u8>(0xb00 + at), m.sides[which].grade_mean);
+                    assert_eq!(x.get::<u8>(0xb2e + at), m.sides[1 - which].grade_mean);
+                }
+            }
+        }
+        assert!(stood >= 22 * walked.len(), "{stood} men played");
+        assert!(yellows > 0, "no yellow among {stood}");
+        assert!(human, "the human's club played");
     }
 }

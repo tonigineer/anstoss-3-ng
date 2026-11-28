@@ -793,21 +793,29 @@ fn game(tie: &[u8; PAIRING], code: u32) -> ([Side; 2], [u8; 2]) {
     if code & SECOND_LEG != 0 { ([side(4), side(0)], [tie[0xb], tie[0xa]]) } else { ([side(0), side(4)], [tie[8], tie[9]]) }
 }
 
-/// The team's runs (`FUN_0069e937` with its third argument 0, team
-/// +0x948 …): games without a goal, without one conceded, won and lost
-/// in a row, a draw ending the last two; the four words the third
-/// argument also moves (+0x94c, +0x94e, +0x954, +0x956) a European game
-/// leaves.
+/// The team's runs (`FUN_0069e937`, team +0x948 …): games without a
+/// goal, without one conceded, won and lost in a row, a draw ending the
+/// last two; the league's own four (+0x94c, +0x94e, +0x954, +0x956) the
+/// third argument moves beside them, which a European game leaves (0)
+/// and a league match does not (1, `FUN_007108d3`).
 const NO_GOAL_RUN: usize = 0x948;
 const CLEAN_RUN: usize = 0x94a;
 const WON_RUN: usize = 0x950;
 const LOST_RUN: usize = 0x952;
+const LEAGUE_RUNS: usize = 4;
 
 fn streaks(records: &mut Records, side: Side, own: u8, other: u8) {
     let Some((country, number)) = club(side) else { return };
-    let Some(t) = records.team_mut(u16::from(country), number as u16) else { return };
+    team_runs(records, (country, number as u16), own, other, false);
+}
+
+pub(crate) fn team_runs(records: &mut Records, (country, number): (u8, u16), own: u8, other: u8, league: bool) {
+    let Some(t) = records.team_mut(u16::from(country), number) else { return };
     for (at, on) in [(NO_GOAL_RUN, own == 0), (CLEAN_RUN, other == 0), (WON_RUN, own > other), (LOST_RUN, own < other)] {
-        t.put::<i16>(at, if on { t.get::<i16>(at).wrapping_add(1) } else { 0 });
+        let ats: &[usize] = if league { &[at, at + LEAGUE_RUNS] } else { &[at] };
+        for &at in ats {
+            t.put::<i16>(at, if on { t.get::<i16>(at).wrapping_add(1) } else { 0 });
+        }
     }
 }
 
@@ -992,13 +1000,18 @@ const EUROPE_APPEARANCES: usize = 0x264;
 fn next_marks(records: &mut Records, calendar: &Calendar, sides: &[Side], day: usize) {
     for &side in sides {
         let Some((country, number)) = club(side) else { continue };
-        let Some(team) = records.team(u16::from(country), number as u16) else { continue };
-        let kind = crate::year::next_match(records, calendar, team, day).map_or(0, |m| m.kind);
-        for id in team.players() {
-            let Some(mark) = records.player(id).map(|p| crate::cards::next_match_mark(records, kind, p)) else { continue };
-            if let Some(p) = records.player_mut(id) {
-                p.set_suspension(mark);
-            }
+        mark_for_next(records, calendar, (country, number as u16), day);
+    }
+}
+
+/// One club's men marked for its next match ([`next_marks`]).
+pub(crate) fn mark_for_next(records: &mut Records, calendar: &Calendar, (country, number): (u8, u16), day: usize) {
+    let Some(team) = records.team(u16::from(country), number) else { return };
+    let kind = crate::year::next_match(records, calendar, team, day).map_or(0, |m| m.kind);
+    for id in team.players() {
+        let Some(mark) = records.player(id).map(|p| crate::cards::next_match_mark(records, kind, p)) else { continue };
+        if let Some(p) = records.player_mut(id) {
+            p.set_suspension(mark);
         }
     }
 }

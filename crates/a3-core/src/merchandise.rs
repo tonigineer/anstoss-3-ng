@@ -956,7 +956,7 @@ fn add_shirts(rows: &mut [u8], id: u16, shirts: i32) {
 /// (`FUN_00677bdb`): the main country's by its level (`FUN_006755b8`, to
 /// the second, England's to the third), a further country's its place
 /// among them and four, any other nought.
-fn goals_slot(records: &Records, country: u8, level: u8) -> usize {
+pub(crate) fn goals_slot(records: &Records, country: u8, level: u8) -> usize {
     let country = i16::from(country);
     if country == records.globals.main_country() {
         return usize::from(level.min(if country == 0x10 { 3 } else { 2 }));

@@ -15,7 +15,7 @@ use a3_files::textmodus::Block;
 use super::steps::Attack;
 use super::{weights, Duel, CELLS};
 use crate::sim::{
-    book_card, book_event, book_in, book_keeper, book_shot, mark_place_off, mark_sent_off, pitch_eleven, reckon_after_red, shift_grades, tally, Match, DUELS_LOST,
+    book_card, book_event, book_in, book_keeper, book_red_kind, book_shot, mark_place_off, mark_sent_off, pitch_eleven, reckon_after_red, shift_grades, tally, Match, DUELS_LOST,
     DUELS_WON, FOULS_MADE, LEDGER_SHOT, SHOTS, STRAIGHT_RED, TOUCHES,
 };
 
@@ -247,14 +247,17 @@ fn card(d: &mut Duel, a: &mut Attack, id: u16) {
 /// [`super::super::CARD_MARK`]). The side is reckoned anew over the ten
 /// left as after a straight red (`FUN_006f794a` twice, `FUN_006f6c20`,
 /// `FUN_006f6c35`: [`reckon_after_red`]). The man joins the duel's list,
-/// standing or not. Seams: the news (`FUN_006fcc39`, `FUN_006fabf0`), his
-/// ban (`FUN_00674e74`), the sending-off's own calls (`FUN_0070497d`,
+/// standing or not. The kind stands beside the man sent off for his
+/// ban's length, which the settlement reckons (`FUN_00674e74`,
+/// [`crate::sim::Side::red_kinds`]). Seams: the news (`FUN_006fcc39`,
+/// `FUN_006fabf0`), the sending-off's own calls (`FUN_0070497d`,
 /// `FUN_00414b25`, `FUN_004fc3c8`), as at [`book_card`]'s sending-off.
 fn red(d: &mut Duel, a: &mut Attack, id: u16) {
     if let Some(records) = a.records {
         for which in 0..2 {
             let eleven = pitch_eleven(a.m, which, records);
             if send_off(a.m, which, id, &eleven, a.clock.minute) {
+                book_red_kind(&mut a.m.sides[which], id, d.incident as i16);
                 if let Some(data) = a.data {
                     reckon_after_red(a.m, which, records, data);
                 }

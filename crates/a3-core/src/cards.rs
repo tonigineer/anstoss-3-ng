@@ -123,6 +123,17 @@ const STRAIGHT_RED: u8 = 0x80;
 /// (`FUN_00636638`, its +0x35/+0x36): a straight red's (bit 7 of the
 /// second byte) only while the day of the sending-off (R+0x1f2) is set
 /// and not yet past (`DAT_00b5cbd4`), any other as it stands.
+/// The league ban and the sending-off's day (R+0x1f2, the object's
+/// +0xc6) as the club object loads them and its write-back keeps them
+/// (`FUN_00636638`, `FUN_00637177`): the ban as [`league_ban_loaded`]
+/// leaves it, the day cleared once past or where no ban's games stand.
+pub(crate) fn league_ban_on_load(records: &Records, p: &Player) -> ([u8; 2], i16) {
+    let ban = league_ban_loaded(records, p);
+    let on = p.sent_off_on();
+    let on = if on == 0 || on < records.globals.day() as i16 || ban[0] == 0 { 0 } else { on };
+    (ban, on)
+}
+
 fn league_ban_loaded(records: &Records, p: &Player) -> [u8; 2] {
     let ban = p.league_ban();
     let on = p.sent_off_on();
