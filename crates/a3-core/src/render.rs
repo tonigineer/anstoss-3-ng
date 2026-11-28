@@ -29,6 +29,12 @@ const GRAPHICS_OPTION: usize = 0x0d;
 const RECORDS_OPTION: usize = 0x0e;
 const ON: u8 = 1;
 
+/// Whether the 3D graphics are on (`DAT_00b5d149`), without which neither
+/// this window nor the cup draw's opens.
+pub fn graphics(records: &Records) -> bool {
+    records.globals.game_options()[GRAPHICS_OPTION] == ON
+}
+
 /// The records, by their bits in the word (the hub's loop up to 0x15).
 pub const RECORDS: u16 = 21;
 /// Their texts, by bit (the table at `0x886750`): the lines below the
@@ -54,8 +60,7 @@ pub struct Broken {
 /// The records the manager in `slot` broke that open a window, in the
 /// order of their bits; his word cleared as the hub clears it.
 pub fn take_broken(records: &mut Records, slot: usize) -> Vec<Broken> {
-    let options = records.globals.game_options();
-    let shown = options[RECORDS_OPTION] == ON && options[GRAPHICS_OPTION] == ON;
+    let shown = records.globals.game_options()[RECORDS_OPTION] == ON && graphics(records);
     let Some(manager) = records.managers.get_mut(slot) else { return Vec::new() };
     let word = manager.render_events();
     manager.set_render_events(0);

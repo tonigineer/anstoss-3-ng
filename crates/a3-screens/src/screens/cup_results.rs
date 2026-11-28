@@ -25,10 +25,12 @@
 //! games, points, goal difference and goals. With any European round on
 //! it the dialog takes the European picture (`FUN_0052c679`).
 //!
-//! Not built: the draw's animation the draw page opens for each cup once
-//! with the graphic option on (dialog 338, `CDiAuslosung`, `DAT_00b5d149`),
-//! and the other competitions the original lists after the national
-//! cups, and the European supercup's and club world cup's pages.
+//! The draw page opens the draw's window over a national cup's round the
+//! first time it shows the cup (dialog 338, [`super::cup_draw`]), where
+//! [`a3_core::cup_results::opens_draw`] says so.
+//!
+//! Not built: the other competitions the original lists after the
+//! national cups, and the European supercup's and club world cup's pages.
 
 use std::collections::HashMap;
 
@@ -39,7 +41,7 @@ use a3_files::rch::{Align, Dialog};
 
 use super::discipline::CAPTION_ID;
 use super::youth_tables::set_columns;
-use super::{Args, Cx, Outcome, Reply, Screen, control, mark_inert, set};
+use super::{Args, Cx, Outcome, Reply, Request, Screen, control, mark_inert, set};
 use crate::controls::bitmap::Picture;
 use crate::controls::slider;
 use crate::game::Game;
@@ -47,6 +49,7 @@ use crate::pointer::Target;
 use crate::view::View;
 
 pub const CUP_RESULTS: u16 = a3_core::cycle::dialogs::CUP_RESULTS;
+use a3_core::cycle::dialogs::CUP_DRAW;
 const OK: u16 = 2762;
 const LIST: u16 = 2763;
 const BAR: u16 = 4778;
@@ -62,7 +65,7 @@ const NATIONAL_CUP: u16 = 0xb52;
 const CUP_LABEL: u16 = 0x616;
 /// The rounds' names by their number (`0x886198`): Runde 1 for 0 and 1,
 /// Runde 2, Achtelfinale, Viertelfinale, Halbfinale, Finale.
-const ROUND_NAMES: [u16; 8] = [0xb45, 0xb45, 0xb46, 0xb47, 0xb48, 0xb49, 0xb4a, 0xb4a];
+pub(super) const ROUND_NAMES: [u16; 8] = [0xb45, 0xb45, 0xb46, 0xb47, 0xb48, 0xb49, 0xb4a, 0xb4a];
 /// "%s Liga" with the class's ordinal, "Amat." from class 10 on.
 const WHICH_LEAGUE: u16 = 0xc45;
 const AMATEURS: u16 = 0xb41;
@@ -85,7 +88,7 @@ const COLUMNS: [(u16, u16); 8] =
 /// start (`FUN_007a94db` with one tab of `0x886270`).
 const PAIR_LEFT: f32 = 50.0;
 /// A human's tie red (0xff), the classes' line blue (0xff0000).
-const OWN_INK: [u8; 3] = [255, 0, 0];
+pub(super) const OWN_INK: [u8; 3] = [255, 0, 0];
 const PAIR_INK: [u8; 3] = [0, 0, 255];
 
 /// The European cups' rounds by their number on the Champions League's
@@ -150,12 +153,16 @@ pub struct CupResults {
     cups: Vec<Entry>,
     /// The page's title (+0x1010), which a final overwrites.
     title: u16,
+    /// The national cups the draw page has shown, by slot (+0x1006).
+    drawn: [bool; SLOTS],
+    /// The draw's window to open over the page as it opens.
+    pending: Option<Request>,
 }
 
 impl CupResults {
     /// The page (`FUN_0052c84e`): its cups, the European ones first, the
-    /// bar over them, the first shown.
-    fn fill(&mut self, cx: &Cx, view: &mut View) {
+    /// bar over them, the first shown; the draw's window it opens over it.
+    fn fill(&mut self, cx: &Cx, view: &mut View) -> Option<Request> {
         let dialog = cx.dialog;
         self.title = if self.draw { DRAW_TITLE } else { RESULTS_TITLE };
         let at = usize::from(self.draw);
@@ -187,18 +194,20 @@ impl CupResults {
             }
             view.controls[c].hidden = n < 1;
         }
-        self.show(cx, view, 0);
+        self.show(cx, view, 0)
     }
 
-    /// The bar's cup: its name beside the bar, its round in the list.
-    fn show(&mut self, cx: &Cx, view: &mut View, at: usize) {
-        let Some(&entry) = self.cups.get(at) else { return };
+    /// The bar's cup: its name beside the bar, its round in the list; on
+    /// the draw page, a national cup's first time, the draw's window it
+    /// opens over the page (`FUN_0052eb17`).
+    fn show(&mut self, cx: &Cx, view: &mut View, at: usize) -> Option<Request> {
+        let &entry = self.cups.get(at)?;
         let Entry::National(slot) = entry else {
             self.show_european(cx, view, entry);
-            return;
+            return None;
         };
         let (game, dialog) = (cx.game, cx.dialog);
-        let Some(records) = cx.state.records.as_ref() else { return };
+        let records = cx.state.records.as_ref()?;
         // The slot's country (`DAT_00ae5d8e`, from the main one's).
         let country = usize::try_from(records.countries.slot_country(slot + 1)).unwrap_or(0);
         let letters = game.world.nation_codes.get(country).cloned().unwrap_or_default();
@@ -208,6 +217,14 @@ impl CupResults {
         if round >= FINAL_ROUND {
             self.title = FINAL_TITLE;
         }
+        let mut draw = None;
+        if self.draw && !self.drawn[slot] && round != FINAL_ROUND {
+            self.drawn[slot] = true;
+            let ties = statistics::cup_pairings(records, slot, round).len();
+            if cups::opens_draw(records, round, ties) {
+                draw = Some(Request::with(CUP_DRAW, Args::CupDraw { slot: slot as u8, round }));
+            }
+        }
         let name = ROUND_NAMES.get(usize::try_from(round).unwrap_or(0)).map_or("", |&t| game.text(t));
         let caption = format!(
             "{} {name} {} {}",
@@ -216,7 +233,7 @@ impl CupResults {
             game.world.nation(country as u16)
         );
         set(view, dialog, CAPTION_ID, caption);
-        let Some(c) = control(dialog, LIST) else { return };
+        let Some(c) = control(dialog, LIST) else { return draw };
         set_columns(view, c, &COLUMNS);
         let (rows, inks, spans) = rows(game, records, slot, country, round);
         if let Some(list) = view.list_mut(c) {
@@ -228,6 +245,7 @@ impl CupResults {
             list.selected = None;
             list.scroll = 0;
         }
+        draw
     }
 }
 
@@ -434,10 +452,7 @@ fn rows(
             pair = Some(now);
         }
         rows.push(tie(game, records, &p));
-        let human = |c: u8, n: i16| {
-            u16::try_from(n).ok().and_then(|n| records.team(c.into(), n)).is_some_and(|t| t.human() > 0)
-        };
-        let own = human(p.home_country, p.home) || human(p.away_country, p.away);
+        let own = human(records, p.home_country, p.home) || human(records, p.away_country, p.away);
         inks.push(own.then_some(OWN_INK));
         spans.push(false);
     }
@@ -447,14 +462,7 @@ fn rows(
 /// A tie as `FUN_0052e430` writes it: "%s (%s)\t- %s (%s)\t%s\t%s\t%s",
 /// each leg "%d\t:%d" where it stands, else a tab.
 fn tie(game: &Game, records: &Records, p: &CupPairing) -> String {
-    let league = |c: u8, n: i16| {
-        let class = class(records, c, n);
-        if class < AMATEUR_CLASS {
-            game.text(WHICH_LEAGUE).replacen("%s", &format!("{}.", class + 1), 1)
-        } else {
-            game.text(AMATEURS).to_owned()
-        }
-    };
+    let league = |c: u8, n: i16| league(game, records, c, n);
     let leg = |leg: Option<(u8, u8)>| leg.map_or_else(|| "\t".to_owned(), |(a, b)| format!("{a}\t:{b}"));
     let note = if p.penalties {
         game.text(PENALTIES)
@@ -472,6 +480,22 @@ fn tie(game: &Game, records: &Records, p: &CupPairing) -> String {
         leg(p.first),
         leg(p.second)
     )
+}
+
+/// Whether a human runs the club (`FUN_00677428`).
+pub(super) fn human(records: &Records, country: u8, number: i16) -> bool {
+    u16::try_from(number).ok().and_then(|n| records.team(country.into(), n)).is_some_and(|t| t.human() > 0)
+}
+
+/// A club's league as a tie names it: "%s Liga" with its class's
+/// ordinal, "Amat." from class 10 on.
+pub(super) fn league(game: &Game, records: &Records, country: u8, number: i16) -> String {
+    let class = class(records, country, number);
+    if class < AMATEUR_CLASS {
+        game.text(WHICH_LEAGUE).replacen("%s", &format!("{}.", class + 1), 1)
+    } else {
+        game.text(AMATEURS).to_owned()
+    }
 }
 
 /// A club's class (`FUN_0063e388`): in a country of the first kind by its
@@ -517,12 +541,13 @@ impl Screen for CupResults {
         let Args::CupResults(day) = args else { return };
         self.day = day;
         self.draw = !day.any(false);
+        self.drawn = [false; SLOTS];
         if let Some(c) = control(dialog, BACKDROP) {
             let european = day.european(false) || day.european(true);
             view.controls[c].hidden = !european;
             view.set_picture(c, european.then(|| Picture::graphic(EUROPEAN_PICTURE)));
         }
-        self.fill(cx, view);
+        self.pending = self.fill(cx, view);
         mark_inert(view, dialog, |t| match t {
             Target::Button(c) => dialog.controls[c].id == Some(OK),
             _ => false,
@@ -536,8 +561,7 @@ impl Screen for CupResults {
             Target::Button(c) if control(dialog, OK) == Some(c) => {
                 if !self.draw && self.day.any(true) {
                     self.draw = true;
-                    self.fill(cx, view);
-                    Outcome::Stay
+                    self.fill(cx, view).map_or(Outcome::Stay, Outcome::Popup)
                 } else {
                     Outcome::Close(Reply::Ok)
                 }
@@ -546,11 +570,14 @@ impl Screen for CupResults {
                 if control(dialog, BAR) == Some(c) =>
             {
                 let at = view.value(c).map_or(0, |v| v.value);
-                self.show(cx, view, usize::try_from(at).unwrap_or(0));
-                Outcome::Stay
+                self.show(cx, view, usize::try_from(at).unwrap_or(0)).map_or(Outcome::Stay, Outcome::Popup)
             }
             _ => Outcome::Stay,
         }
+    }
+
+    fn shown(&mut self, _: &mut Cx, _: &mut View) -> Outcome {
+        self.pending.take().map_or(Outcome::Stay, Outcome::Popup)
     }
 }
 

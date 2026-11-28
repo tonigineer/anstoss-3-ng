@@ -192,6 +192,7 @@ impl Host {
                 }
                 self.open.push(opened);
                 self.answered = false;
+                self.shown(game);
                 Change::Screen
             }
             // The cycle goes on as if the screen had been cancelled.
@@ -205,7 +206,10 @@ impl Host {
             Outcome::Popup(request) => match self.opened(game, request) {
                 Some(opened) => {
                     self.open.push(opened);
-                    Change::Screen
+                    match self.shown(game) {
+                        Change::Quit => Change::Quit,
+                        _ => Change::Screen,
+                    }
                 }
                 None => Change::Same,
             },
@@ -260,6 +264,13 @@ impl Host {
         self.screens[screen].open(&mut cx, &mut view, request.args);
         crate::screens::cross_corner_buttons(&mut view, dialog, game.help().is_some());
         Some((screen, view))
+    }
+
+    /// The screen just put on top, once it is there: what it opens over
+    /// itself at once, or its close where it has nothing to show.
+    fn shown(&mut self, game: &Game) -> Change {
+        let outcome = self.with_top(game, |screen, cx, view| screen.shown(cx, view));
+        self.apply(game, outcome)
     }
 
     /// Calls the screen on top with its view.

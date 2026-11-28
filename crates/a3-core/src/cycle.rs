@@ -256,6 +256,9 @@ pub mod dialogs {
     /// The cup results after the matchday, `CPokalNachSpieltag`
     /// (`IDD_POKAL_NACH_DEM_SPIEL`).
     pub const CUP_RESULTS: u16 = 161;
+    /// The draw's window the cup results' draw page opens over a national
+    /// cup's round, `CDiAuslosung` (`IDD_RENDERMODAL`).
+    pub const CUP_DRAW: u16 = 338;
     /// The association's court on its planner day, `CGerichtDialog`
     /// (`IDD_GERICHT`).
     pub const COURT: u16 = 89;
@@ -509,6 +512,9 @@ pub enum Args {
     /// The day's national or European cups for the cup results (the
     /// block at `0xa3b488`).
     CupResults(crate::cup_results::CupDay),
+    /// A national cup's round drawn, by the cup's slot, for the draw's
+    /// window (dialog 338's +0xf3e and the round behind +0xf34/+0xf36).
+    CupDraw { slot: u8, round: i16 },
     /// A day's event for its window (the block at `0xa2f6d8`).
     Event(crate::event_text::Posted),
     /// A record the current manager broke, for its window over the 3D

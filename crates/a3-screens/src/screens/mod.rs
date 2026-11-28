@@ -12,6 +12,7 @@ pub mod camp;
 pub mod comparison;
 pub mod contacts;
 pub mod court;
+pub mod cup_draw;
 pub mod cup_results;
 pub mod discipline;
 pub mod donations;
@@ -107,6 +108,13 @@ pub trait Screen: Send + Sync {
     /// in the view it has says so; the others open anew.
     fn again(&mut self, _cx: &mut Cx, _view: &mut View, _args: Args) -> bool {
         false
+    }
+
+    /// Right after it opens and stands on top: a popup it opens over
+    /// itself at once, as a dialog's OnInitDialog may run one, or its
+    /// close where it has nothing to show.
+    fn shown(&mut self, _cx: &mut Cx, _view: &mut View) -> Outcome {
+        Outcome::Stay
     }
 
     /// A click or key on one of its targets, once the controls have taken
@@ -317,6 +325,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(season_terms::SeasonTerms::default()),
         Box::new(season_start::SeasonStart::default()),
         Box::new(cup_results::CupResults::default()),
+        Box::new(cup_draw::CupDraw::default()),
         Box::<event_text::EventText>::default(),
         Box::new(render::Render::default()),
         Box::new(prematch::Prematch),
@@ -411,6 +420,7 @@ pub fn compose(game: &mut Game) {
     national_offer::compose(&mut game.dialogs);
     season_start::compose(&mut game.dialogs);
     cup_results::compose(&mut game.dialogs);
+    cup_draw::compose(&mut game.dialogs);
     event_text::compose(&mut game.dialogs);
     render::compose(&mut game.dialogs);
     year::compose(&mut game.dialogs, &game.data.rules);

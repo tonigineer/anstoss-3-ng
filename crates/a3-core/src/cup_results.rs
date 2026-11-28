@@ -33,6 +33,10 @@
 //! parts of the block and open the dialog by the same event; and the
 //! cup's prize and bonus dialogs the entries behind it (`0xa3b4f8`,
 //! `FUN_0077d510`) open after it.
+//!
+//! The draw page opens the draw's window (dialog 338, `CDiAuslosung`) over
+//! a national cup's round the first time it shows it ([`opens_draw`]),
+//! which draws the order its ties come up in ([`draw_order`]).
 
 use crate::calendar::Calendar;
 use crate::europe_entry::{CHAMPIONS, ENTRANTS, INTERTOTO_TIES, UEFA_CUP, UEFA_TIES};
@@ -362,9 +366,36 @@ fn decided(cup: &[u8], round: i16, first: i16) -> bool {
     (start..start + count).all(|q| cup.get(PAIRINGS + q * PAIRING + 0xc).is_some_and(|&f| f & DECIDED != 0))
 }
 
+/// Whether the draw page opens the draw's window over a national cup's
+/// round, the first time it shows the cup (`FUN_0052eb17`, 0x52ee02 to
+/// 0x52ef4c, the page's flag by slot at +0x1006 set either way): never for
+/// the final, only for more than one tie and with the 3D graphics on
+/// (`DAT_00b5d149`).
+pub fn opens_draw(records: &Records, round: i16, ties: usize) -> bool {
+    round != FINAL_ROUND && ties > 1 && crate::render::graphics(records)
+}
+
+/// The order the draw's window brings a round's ties up in, by their
+/// place in the round (`FUN_0047b3de` at 0x47b63a, `FUN_00675630` into
+/// +0xf40): none for fewer than two ties or more than 32, where the
+/// window closes before it draws.
+pub fn draw_order(ties: usize, random: &mut crate::random::Random) -> Option<Vec<usize>> {
+    (2..=32).contains(&ties).then(|| crate::cup_draw::order(ties, random))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_draw_window_orders_two_to_thirty_two_ties() {
+        let mut random = crate::random::Random::from_state(12345, 67890);
+        assert_eq!(draw_order(1, &mut random), None);
+        assert_eq!(draw_order(33, &mut random), None);
+        let mut order = draw_order(16, &mut random).unwrap();
+        order.sort_unstable();
+        assert_eq!(order, (0..16).collect::<Vec<_>>());
+    }
 
     #[test]
     fn a_page_holds_a_round_where_a_slot_names_one() {

@@ -12016,17 +12016,21 @@ mod tests {
         let Some((caption, _, rows, _)) = shown("now slide 4778 3") else { return };
         assert_eq!(caption, title(0xb4c, 0xb45, 63));
         assert!(rows.iter().any(|r| r.0 == "FC Barcelona (1. Liga)\t- CA Osasuna (1. Liga)\t0\t:1\t\t\t"));
-        // OK: the draw of the two second rounds.
-        let Some((caption, cup, rows, range)) = shown("now press 2762") else { return };
+        // OK: the draw of the two second rounds, the first cup's draw
+        // window over it, its ties up and closed by two OKs.
+        let Some((caption, cup, rows, range)) = shown("now press 2762\nnow ok\nnow ok") else { return };
         assert_eq!((caption, cup, range), (title(0xb43, 0xb46, 14), label("DEU"), (0, 1)));
         let drawn = "Hamburger SV (1. Liga)\t- VfL Wolfsburg (1. Liga)\t\t\t\t\t";
         assert!(rows.contains(&(drawn.into(), None, false)));
-        let Some((caption, ..)) = shown("now press 2762\nnow slide 4778 1") else { return };
+        let next = "now press 2762\nnow ok\nnow ok\nnow slide 4778 1\nnow ok\nnow ok";
+        let Some((caption, ..)) = shown(next) else { return };
         assert_eq!(caption, title(0xb43, 0xb46, 20));
-        let on = format!("{play}\nnow press 2762\nnow press 2762\nuntil day 60");
+        let on = format!("{play}\nnow press 2762\nnow ok\nnow ok\nnow press 2762\nuntil day 60");
         let Some(runner) = on_save(&game, "cup-results", &on) else { return };
         assert_eq!(runner.host.state().season.as_ref().unwrap().day, 60);
-        assert_eq!(runner.log.iter().filter(|l| *l == "screen 161").count(), 1);
+        // The page shows again as each draw window closes over it.
+        let count = |screen: &str| runner.log.iter().filter(|l| *l == screen).count();
+        assert_eq!((count("screen 161"), count("screen 338")), (2, 1));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -14896,5 +14900,46 @@ mod tests {
         assert_eq!(&coach[0x58..0x5a], &[0, 0], "the man to foul goes");
         drop(state);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The cup results' draw page opens the draw's window over the
+    /// national cup's round on save A's walk (`FUN_0052eb17`): its list
+    /// fills only as time passes, the first OK brings up every tie of the
+    /// round at once, each just once, and the second closes it back to
+    /// the page.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_cup_draw_window_brings_up_the_round_s_ties() {
+        let game = game();
+        let walk: String = include_str!("../../../tools/oracle/scripts/season.txt")
+            .lines()
+            .filter(|line| !line.starts_with("until") && !line.starts_with("once 9") && !line.starts_with("on 424"))
+            .filter(|line| *line != "on 338 ok")
+            .map(|line| line.to_owned() + "\n")
+            .collect();
+        let then = format!("{walk}until dialog 338");
+        let Some(mut runner) = on_save(&game, "A", &then) else { return };
+        let dialog = &game.dialogs[&338];
+        let list = crate::screens::control(dialog, 5261).unwrap();
+        let rows = |runner: &Runner| runner.host.view().list(list).unwrap().rows.clone();
+        assert!(rows(&runner).is_empty(), "the window opens before its first tie");
+        // Three passes of the video's 46 frames at 15 a second: the first
+        // tie whole and the second's home side.
+        _ = runner.host.tick(&game, 9.3);
+        let early = rows(&runner);
+        assert_eq!(early.len(), 2, "{early:?}");
+        assert!(early[0].contains("\t- ") && !early[1].contains("\t- "), "{early:?}");
+        runner.run(&Script::parse("now ok").unwrap()).unwrap();
+        let ties = rows(&runner);
+        assert!(ties.len() >= 2 && ties.iter().all(|t| t.contains(" (") && t.contains("\t- ")), "{ties:?}");
+        let mut distinct = ties.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(distinct.len(), ties.len(), "{ties:?}");
+        assert_eq!(ties[0], early[0]);
+        assert!(ties[1].starts_with(&early[1]));
+        assert_eq!(runner.dialog(), Some(338));
+        runner.run(&Script::parse("now ok").unwrap()).unwrap();
+        assert_eq!(runner.dialog(), Some(161));
     }
 }
