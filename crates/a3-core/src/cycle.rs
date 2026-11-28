@@ -1293,17 +1293,18 @@ impl Cycle {
                         // matches (`FUN_006da3a9`'s case 2 polling
                         // `FUN_0062a325` on the day six on): each league
                         // playing then draws its pair for the doping
-                        // control, the list going on to `FUN_0078046d`
-                        // (unported). After a load the poll runs before
-                        // the turn's screen, its draws from the seed the
-                        // loader takes from `rand()`, so the replica's
-                        // fresh seed stands for them.
-                        crate::matches::list_day(
+                        // control, the row going on to the betting
+                        // shop's offer below. After a load the poll runs
+                        // before the turn's screen, its draws from the
+                        // seed the loader takes from `rand()`, so the
+                        // replica's fresh seed stands for them.
+                        let listed = crate::matches::list_day(
                             records,
                             &self.data.calendar,
                             season.day + 6,
                             &mut season.random,
                         );
+                        let ahead = crate::matches::listed_row(records, &self.data.calendar, season.day + 6, &listed);
                         // The clubs' week on the transfer market comes
                         // first (`FUN_0042958d`): last years weighed,
                         // retirements announced.
@@ -1333,6 +1334,9 @@ impl Cycle {
                                 &mut season.random,
                             );
                         }
+                        // The betting shop's offer on that day's league
+                        // matches (`FUN_0078046d`), before the market.
+                        crate::betting::make_offer(records, &ahead, &mut season.random);
                         // Its entries pushed to the floor of five euros
                         // tell their holders, behind the trials above.
                         trials.extend(crate::stock::roll_week(records, &mut season.random));
@@ -2707,7 +2711,7 @@ impl Cycle {
                 });
                 booked.and_then(|(club, party)| {
                     season.planner_message = Some((crate::party::MESSAGE, season.managers[n].last_name.clone()));
-                    crate::party::hold(records, &self.data.rules.discipline.mood, club, party)
+                    crate::party::hold(records, &self.data.rules.discipline.mood, club, party, &mut season.random)
                 })
             };
             if let Some(posted) = party {

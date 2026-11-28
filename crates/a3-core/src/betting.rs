@@ -965,6 +965,365 @@ pub fn page_report(records: &Records, human: usize, page: usize) -> Option<PageR
     Some(out)
 }
 
+/// A ranked list of fifty (`FUN_00429c90`, `FUN_00429cb0`): an entry
+/// goes in behind those worth as much or more, the search starting at
+/// the 49th, so on a full list the last place takes whoever comes in
+/// there.
+struct Ranked {
+    count: usize,
+    ids: [i16; RANKED],
+    values: [i16; RANKED],
+}
+
+const RANKED: usize = 50;
+
+impl Ranked {
+    fn new() -> Self {
+        Self { count: 0, ids: [0; RANKED], values: [0; RANKED] }
+    }
+
+    fn add(&mut self, id: i16, value: i16) {
+        let mut k = RANKED - 1;
+        while k > 0 && self.values[k - 1] < value {
+            self.values[k] = self.values[k - 1];
+            self.ids[k] = self.ids[k - 1];
+            k -= 1;
+        }
+        self.values[k] = value;
+        self.ids[k] = id;
+        self.count = (self.count + 1).min(RANKED);
+    }
+
+    /// The best `n` standing, their worth summed and how many.
+    fn best(&self, n: usize) -> (i32, i32) {
+        (0..n).filter(|&i| self.ids[i] > 0).fold((0, 0), |(sum, k), i| (sum + i32::from(self.values[i]), k + 1))
+    }
+}
+
+/// What a man is worth to the betting shop (`FUN_00777544` on his club
+/// handle): his strength (L+0x2) ten times, five more for the traits'
+/// bit 0x01 of L+0x12 or 0x101 of L+0x10 (R+0x1ca, R+0x1c8), one for
+/// each of the first eleven abilities he is good at (L+0xc, R+0x1c4).
+fn bet_worth(p: &crate::records::Player) -> i16 {
+    let [traits, more] = p.traits();
+    let gifted = more & 1 != 0 || traits & 0x101 != 0;
+    i16::from(p.strength()) * 10 + if gifted { 5 } else { 0 } + (p.good() & 0x7ff).count_ones() as i16
+}
+
+/// The positions' lists the club's strength takes its best from
+/// (`FUN_007779e4`'s switch on L+0x3): two keepers, six defenders,
+/// five midfielders and three forwards.
+const STRENGTH_BEST: [usize; 4] = [2, 6, 5, 3];
+const FORWARD: u8 = 10;
+
+fn strength_list(position: u8) -> Option<usize> {
+    match position {
+        1 => Some(0),
+        2..=5 => Some(1),
+        6..=9 => Some(2),
+        FORWARD => Some(3),
+        _ => None,
+    }
+}
+
+/// A club's strength in the offer (`FUN_007779e4`): its squad ranked by
+/// position, the best of each list ([`STRENGTH_BEST`]) averaged ten
+/// times; one where none stands.
+fn bet_strength(records: &Records, (country, number): (u16, u16)) -> i16 {
+    let mut lists = [Ranked::new(), Ranked::new(), Ranked::new(), Ranked::new()];
+    for id in records.team(country, number).map(|t| t.players()).unwrap_or_default() {
+        let Some(p) = records.player(id) else { continue };
+        if let Some(list) = strength_list(p.positions()[0]) {
+            lists[list].add(id as i16, bet_worth(p));
+        }
+    }
+    let (sum, n) = lists.iter().zip(STRENGTH_BEST).fold((0i32, 0i32), |(s, k), (list, best)| {
+        let (more, m) = list.best(best);
+        (s + more, k + m)
+    });
+    if n < 1 { 1 } else { ((sum as i16 as i32) * 10 / n) as i16 }
+}
+
+/// The club's forwards fit to score into the first scorers' list
+/// (`FUN_0077763f`): position 10 (L+0x3), no league ban as the club
+/// object loads it (L+0x35) and no day out hurt (L+0x2c).
+fn add_forwards(records: &Records, (country, number): (u16, u16), list: &mut Ranked) {
+    for id in records.team(country, number).map(|t| t.players()).unwrap_or_default() {
+        let Some(p) = records.player(id) else { continue };
+        if p.positions()[0] == FORWARD
+            && crate::cards::league_ban_on_load(records, p).0[0] == 0
+            && crate::load::days_to(&records.globals, p.injured_to()) == 0
+        {
+            list.add(id as i16, bet_worth(p));
+        }
+    }
+}
+
+/// The tip the shop expects of a match (`FUN_0077fd0b`), from both club
+/// objects' four strengths (+0x94..+0x9a, team +0xb8) a tenth less their
+/// table place (+0x109, team +0x132), the home side six more, each over
+/// its level and one (+0x105, team +0x12e) up to three: a home win
+/// (4) or an away one (1) more than ten apart, else a draw (2); and in
+/// the high bits how far: 0x70 under seven, 0x40 and 0x10 more than ten
+/// for the home and the away side, 0x60 and 0x30 less.
+fn expected(records: &Records, home: (u16, u16), away: (u16, u16)) -> u8 {
+    let side = |(country, number): (u16, u16), lift: i32| {
+        let Some(team) = records.team(country, number) else { return 0 };
+        let level = (i32::from(team.level()) + 1).min(3);
+        let sum: i32 = team.strengths().iter().map(|&s| i32::from(s)).sum();
+        ((sum / 10 - i32::from(team.table_place()) + lift) / level) as i16 as i32
+    };
+    let (h, a) = (side(home, 6), side(away, 0));
+    let tip = if a < h - 10 {
+        HOME
+    } else if h < a - 10 {
+        AWAY
+    } else {
+        DRAW
+    };
+    let apart = if (h - a).abs() < 7 {
+        0x70
+    } else if a < h {
+        if a < h - 10 { 0x40 } else { 0x60 }
+    } else if h < a - 10 {
+        0x10
+    } else {
+        0x30
+    };
+    tip | apart
+}
+
+/// The quotas a match's share of the page's strength gaps pays
+/// (`DAT_008acdb0`): the first whose share in a hundred it reaches.
+const QUOTAS: [(i32, i16); 14] = [
+    (30, 20), (20, 30), (15, 40), (10, 50), (8, 60), (7, 70), (7, 80),
+    (6, 90), (5, 100), (4, 110), (3, 120), (2, 130), (1, 140), (0, 150),
+];
+
+/// The first scorers' odds (`FUN_0078046d`): from 130 less his worth,
+/// its cube times 0.0014 or, where the list's mean worth is over 120,
+/// it times 0.14, and one, thirty times (single floats `0x8351fc`,
+/// `0x8351f8`, `0x80dcb0`, `0x80db38`).
+const CUBE: f32 = 0.0014;
+const LINEAR: f32 = 0.14;
+const ODDS_TOP: i32 = 0x82;
+const ODDS_MEAN: i32 = 0x78;
+
+/// A trainer's odds of the sack (`FUN_0078031f`): a person's kind
+/// (+0x24 of `0xbe3920`) or a human's standing (`FUN_006a61e5`, with his
+/// board's confidence less fifty a fifth, `FUN_007701b2`), and five,
+/// and three times the board (club +0xf5, team +0x123); ten at least
+/// (`FUN_0077f3bf`).
+const PERSON_KIND: usize = 0x24;
+const LEAST_TRAINER_ODDS: i16 = 10;
+
+fn trainer_odds(records: &Records, (country, number): (u16, u16)) -> Option<(i16, i16)> {
+    let team = records.team(country, number)?;
+    let board = i32::from(team.board()) * 3;
+    let human = team.humans()[0];
+    let (id, odds) = if human > 0 {
+        let index = usize::from(human) - 1;
+        let standing = records.managers.get(index)?.standing();
+        (-i16::from(human), standing + 5 + board + (crate::stock::confidence(records, index) - 50) / 5)
+    } else {
+        let [both, trainer, _] = team.staff().map(|s| s as i16);
+        let id = if both >= 1 { both } else { trainer.max(0) };
+        let kind = records.persons.get(usize::try_from(id).ok()?).map_or(0, |p| i32::from(p.get::<i8>(PERSON_KIND)));
+        (id, kind + 5 + board)
+    };
+    (id != 0).then_some((id, (odds as i16).max(LEAST_TRAINER_ODDS)))
+}
+
+/// The pages' entries: up to 64 of the page's country, and while a page
+/// holds under twenty the main country's matches as well, fifty behind.
+const PAGE_ENTRIES: usize = 0x40;
+const PADDED_BELOW: usize = 0x14;
+const PADDED_BEHIND: i16 = 50;
+const PICKED: usize = 11;
+/// The page countries (`DAT_00ae5d8e`, by slot).
+const PAGE_COUNTRY: usize = 0xae5d8e;
+/// The offer's first scorers' fields: their count, ids, names and odds.
+const SCORER_IDS: usize = 4;
+const SCORER_FIRST: usize = 0xcc;
+const SCORER_LAST: usize = 0x130;
+const SCORER_ODDS: usize = 0x194;
+/// The trainers' fields: count, ids, clubs and odds; 49 counted at most.
+const TRAINER_MOST: usize = 0x31;
+
+/// A team's league as the day's row marks it (`FUN_0063e2df`): its level,
+/// ten for a number past the country's teams.
+fn level_of(records: &Records, (country, number): (u16, u16)) -> u8 {
+    match records.countries.kind(usize::from(country)) {
+        1 | 2 if number < records.countries.team_count(usize::from(country)).max(0) as u16 => {
+            records.team(country, number).map_or(10, |t| t.level())
+        }
+        1 | 2 => 10,
+        _ => 0,
+    }
+}
+
+/// A team's table place as the offer sorts it (`FUN_0063ee2a`): none in
+/// a country not played or outside the leagues.
+fn place_of(records: &Records, (country, number): (u16, u16)) -> i16 {
+    if !records.globals.played(country as i16) {
+        return 0;
+    }
+    let level = level_of(records, (country, number));
+    if level >= 10 {
+        return 0;
+    }
+    crate::opponent::League::of(records, country, level).map_or(0, |l| i16::from(l.place_of(number as i16)))
+}
+
+/// The next matchday's offer (`FUN_0078046d`, the week's start under
+/// `FUN_006da3a9`'s state 2, on the row `FUN_0062a325` lists for the day
+/// six on): the offer is wiped (`FUN_007cff4b`), and with eleven league
+/// matches in the row each page takes those of its country (`DAT_00ae5c97`)
+/// by level and the home side's place — a page holding under twenty
+/// also the main country's, fifty behind — and of a page with eleven
+/// (`FUN_0077ffb8`) the first eleven stand with the tip expected
+/// ([`expected`]), both clubs' strengths ([`bet_strength`]) and their
+/// gap, whose share of the page's gaps sets the quota ([`QUOTAS`]; none
+/// where no gap: 20, 30 or 40); the page's own clubs' forwards fit make
+/// the first scorers' list with their odds (eleven to fifteen where it
+/// comes out ten or under). Every page then lists the trainers of its
+/// country's first league by their odds ([`trainer_odds`]).
+pub fn make_offer(records: &mut Records, row: &[crate::sim::Match], random: &mut Random) {
+    let Some(b) = records.block_mut(OFFER_AT) else { return };
+    b.fill(0);
+    if row.len() < PICKED {
+        return;
+    }
+    type Entry = ((u16, u8, u16), (u16, u8, u16), i16);
+    let mut pages: Vec<Vec<Entry>> = vec![Vec::new(); PAGES];
+    let main_page = records.globals.get::<i16>(MAIN_PAGE);
+    for m in row.iter().filter(|m| m.kind & LISTING_KIND == 0) {
+        let (home, away) = ((m.ids[0], m.ids[1]), (m.ids[2], m.ids[3]));
+        let (hl, al) = (level_of(records, home), level_of(records, away));
+        let key = i16::from(hl) * 100 + place_of(records, home);
+        let e = ((home.0, hl, home.1), (away.0, al, away.1), key);
+        let page = usize::from(records.countries.slot(usize::from(home.0)));
+        if let Some(list) = pages.get_mut(page)
+            && list.len() < PAGE_ENTRIES
+        {
+            list.push(e);
+        }
+        if page as i16 == main_page {
+            for (other, list) in pages.iter_mut().enumerate() {
+                if other != page && list.len() < PADDED_BELOW {
+                    list.push((e.0, e.1, key + PADDED_BEHIND));
+                }
+            }
+        }
+    }
+    let more = usize::try_from(records.globals.more_count()).unwrap_or(0);
+    for page in 0..=more.min(PAGES - 1) {
+        let country = records.countries.get::<i16>(PAGE_COUNTRY + 2 * page) as u16;
+        let mut list = pages[page].clone();
+        if list.len() >= PICKED {
+            let mut writes: Vec<(usize, Vec<u8>)> = vec![(page * MATCH_PAGE, 1i16.to_le_bytes().to_vec())];
+            let mut scorers = Ranked::new();
+            let mut matches = Vec::new();
+            let mut gaps = 0i32;
+            for _ in 0..PICKED {
+                let Some(k) = (0..list.len()).filter(|&k| list[k].2 < 9999).min_by_key(|&k| (list[k].2, k)) else { break };
+                let ((hc, hl, hn), (ac, al, an), _) = list[k];
+                list[k].2 = 9999;
+                let tip = expected(records, (hc, hn), (ac, an));
+                let hs = bet_strength(records, (hc, hn));
+                if hc == country {
+                    add_forwards(records, (hc, hn), &mut scorers);
+                }
+                let aws = bet_strength(records, (ac, an));
+                if ac == country {
+                    add_forwards(records, (ac, an), &mut scorers);
+                }
+                let gap = (i32::from(hs) - i32::from(aws)).abs();
+                gaps += gap;
+                matches.push(((hc, hl, hn), (ac, al, an), tip, hs, aws, gap as i16));
+            }
+            let s = SCORERS_AT + page * SCORER_PAGE;
+            writes.push((s, (scorers.count.min(RANKED) as i32).to_le_bytes().to_vec()));
+            let mut worth = 0i32;
+            for j in 0..scorers.count {
+                let id = scorers.ids[j];
+                let names = records.player(id as u16).map_or((0, 0), |p| (p.first_name(), p.last_name()));
+                writes.push((s + SCORER_IDS + 4 * j, i32::from(id).to_le_bytes().to_vec()));
+                writes.push((s + SCORER_FIRST + 2 * j, names.0.to_le_bytes().to_vec()));
+                writes.push((s + SCORER_LAST + 2 * j, names.1.to_le_bytes().to_vec()));
+                worth += i32::from(scorers.values[j]);
+            }
+            if scorers.count != 0 {
+                let mean = worth / scorers.count as i32;
+                for j in 0..scorers.count {
+                    let x = f64::from((ODDS_TOP - i32::from(scorers.values[j])) as f32);
+                    let raw = if mean <= ODDS_MEAN { x * x * x * f64::from(CUBE) } else { x * f64::from(LINEAR) };
+                    let mut odds = ((raw + 1.0) * 30.0) as i32;
+                    if odds <= 10 {
+                        odds = random.below(5) as i32 + 11;
+                    }
+                    writes.push((s + SCORER_ODDS + 4 * j, odds.to_le_bytes().to_vec()));
+                }
+            }
+            for (k, &((hc, hl, hn), (ac, al, an), tip, hs, aws, gap)) in matches.iter().enumerate() {
+                let mut quota = 0i16;
+                if gaps != 0 {
+                    let share = i32::from(gap) * 100 / gaps;
+                    quota = QUOTAS.iter().find(|&&(least, _)| least <= share).map_or(0, |&(_, q)| q);
+                }
+                if quota < 10 {
+                    quota = random.below(3) as i16 * 10 + 20;
+                }
+                let mut m = [0u8; MATCH];
+                m[0] = hc as u8;
+                m[1] = hl;
+                m[2..4].copy_from_slice(&hn.to_le_bytes());
+                m[4] = ac as u8;
+                m[5] = al;
+                m[6..8].copy_from_slice(&an.to_le_bytes());
+                m[8] = tip;
+                m[0xe..0x10].copy_from_slice(&quota.to_le_bytes());
+                m[0x10..0x12].copy_from_slice(&hs.to_le_bytes());
+                m[0x12..0x14].copy_from_slice(&aws.to_le_bytes());
+                m[0x14..0x16].copy_from_slice(&gap.to_le_bytes());
+                writes.push((entry(page, k), m.to_vec()));
+            }
+            if let Some(b) = records.block_mut(OFFER_AT) {
+                for (at, bytes) in writes {
+                    put(b, at, &bytes);
+                }
+            }
+        }
+        // The trainers of the page country's first league (`FUN_00692045`
+        // with level 0), each by his odds behind those as low.
+        let teams: Vec<u16> = crate::opponent::League::of(records, country, 0)
+            .map(|l| (0..l.teams()).map(|p| l.team(p) as u16).collect())
+            .unwrap_or_default();
+        let mut trainers: Vec<(i16, u8, u8, i16)> = Vec::new();
+        for number in teams {
+            let Some((id, odds)) = trainer_odds(records, (country, number)) else { continue };
+            let at = trainers.iter().rposition(|t| t.3 <= odds).map_or(0, |k| k + 1);
+            if at < TRAINER_MOST {
+                trainers.insert(at, (id, country as u8, number as u8, odds));
+                trainers.truncate(TRAINER_MOST);
+            }
+        }
+        if let Some(b) = records.block_mut(OFFER_AT) {
+            let t = TRAINERS_AT + page * TRAINER_PAGE;
+            put(b, t, &(trainers.len() as i16).to_le_bytes());
+            for (j, &(id, c, n, odds)) in trainers.iter().enumerate() {
+                put(b, t + 2 + 2 * j, &id.to_le_bytes());
+                put(b, t + 0x66 + 2 * j, &i16::from(c).to_le_bytes());
+                put(b, t + 0xca + 2 * j, &i16::from(n).to_le_bytes());
+                put(b, t + 0x12e + 2 * j, &odds.to_le_bytes());
+            }
+        }
+    }
+}
+
+/// A row entry's competition, its top bits: the leagues' none.
+const LISTING_KIND: u32 = 0x7f00_0000;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1000,5 +1359,61 @@ mod tests {
             assert_eq!(corrected(tip, actual).1, points, "{tip} vs {actual}");
         }
         assert_eq!(corrected(1 | 0x10, 1).0, 1); // the high nibble goes off
+    }
+}
+
+#[cfg(test)]
+mod offer_tests {
+    use super::*;
+
+    /// The week's start of day 70 offers day 76's league matches as the
+    /// original did (`FUN_0078046d`): from its day-70 dump the replica's
+    /// offer holds the day-71 dump's pages — matches, tips, strengths,
+    /// gaps and quotas, the first scorers with their odds, the trainers
+    /// with theirs — byte for byte on the pages played.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season dumps from $ANSTOSS3_ORACLE"]
+    fn the_week_offers_the_next_matchday_as_the_original() {
+        use a3_files::an3::Save;
+        let (Some(game), Some(oracle)) = (std::env::var_os("ANSTOSS3_DIR"), std::env::var_os("ANSTOSS3_ORACLE")) else {
+            eprintln!("no oracle season dumps among the saves: ANSTOSS3_DIR or ANSTOSS3_ORACLE is not set");
+            return;
+        };
+        let run = std::path::PathBuf::from(oracle).join("runs/season");
+        let (Ok(before), Ok(after)) = (Save::read(&run.join("day-070.an3")), Save::read(&run.join("day-071.an3"))) else {
+            eprintln!("no oracle season dumps of days 70 and 71 among the saves; tools/oracle/season.sh writes them");
+            return;
+        };
+        let data = crate::data::Data::load(std::path::Path::new(&game)).unwrap();
+        let mut records = Records::from_save(before).unwrap();
+        let theirs = Records::from_save(after).unwrap();
+        // The board's confidence in the human moves on day 70 before the
+        // offer (80 to 79), which his odds count: his record as the
+        // day left it.
+        records.managers.clone_from(&theirs.managers);
+        let mut random = Random::from_state(4711, 815);
+        let listed = crate::matches::list_day(&records, &data.calendar, 76, &mut random);
+        let row = crate::matches::listed_row(&records, &data.calendar, 76, &listed);
+        make_offer(&mut records, &row, &mut random);
+        let (mut ours, mut theirs) = (records.block(OFFER_AT).unwrap().to_vec(), theirs.block(OFFER_AT).unwrap().to_vec());
+        let more = usize::try_from(records.globals.more_count()).unwrap() + 1;
+        for page in 0..more {
+            // The result's bytes (+0x09..+0x0d) come along from the
+            // original's stack unset: the match's result writes them.
+            for k in 0..MATCHES {
+                for b in [&mut ours, &mut theirs] {
+                    b[entry(page, k) + 9..entry(page, k) + 0xe].fill(0);
+                }
+            }
+            let span = |at: usize, len: usize| at..at + len;
+            for (what, range) in [
+                ("count", span(page * MATCH_PAGE, 2)),
+                ("matches", span(entry(page, 0), MATCHES * MATCH)),
+                ("scorers", span(SCORERS_AT + page * SCORER_PAGE, SCORER_PAGE)),
+                ("trainers", span(TRAINERS_AT + page * TRAINER_PAGE, TRAINER_PAGE)),
+            ] {
+                assert_eq!(ours[range.clone()], theirs[range], "page {page}'s {what}");
+            }
+        }
     }
 }

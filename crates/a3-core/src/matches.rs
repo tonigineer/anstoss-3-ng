@@ -291,6 +291,13 @@ fn cup_listing(records: &Records, calendar: &Calendar, country: u16, day: usize)
     Some((family, row))
 }
 
+/// The row the day's listing lays out ([`walk_row`]), as the week's start
+/// reads it for the betting shop's offer of the day six on
+/// ([`crate::betting::make_offer`]).
+pub fn listed_row(records: &Records, calendar: &Calendar, day: usize, listed: &[Listed]) -> Vec<sim::Match> {
+    walk_row(records, calendar, day, listed).0
+}
+
 /// The day's row as the listing fills it (`FUN_00692045`'s
 /// `FUN_00690a9e` into the buffer at `0x1baf714`): each listed league
 /// due today puts its open pairs in its schedule's order, both sides'

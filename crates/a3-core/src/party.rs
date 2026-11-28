@@ -18,13 +18,23 @@
 //! fifth one's headline (`FUN_00789c32(7, 0x625, …)`) is not posted, as
 //! no headline is yet.
 //!
+//! The Italian dinner (2) costs 2 000 (`DAT_00a3b3dc`) and counts up to
+//! three (team +0x8e8 bits 0 and 1, `FUN_00699835`); up to the second
+//! it brings two men at odds together ([`at_odds`], `FUN_005ecf3b`), the
+//! one making up with the other (`FUN_00703d61`) and the news naming
+//! both (code 0x63, text 0x62f; none to bring together 0x62e), the third
+//! on only says so (0x630). The association's party (5) costs 50 000
+//! (`DAT_00a3b38c`); the first (team +0x8e8 bits 4 and 5, `FUN_00699a5b`)
+//! tells one of two texts on a toss (0x64c, 0x64b), any later one
+//! tells 0x64d.
+//!
 //! Not ported yet, and drawing in the original: the "Saufabend" (1), the
-//! Italian dinner (2), the Christmas party (3), the season's end party
-//! (4) and the association's party (5), with their costs (club +0x2c0)
-//! and their own counters (team +0x8e8).
+//! Christmas party (3) and the season's end party (4), with their costs
+//! (club +0x2c0) and their own counters.
 
 use crate::event_text::Posted;
 use crate::mood::MoodTables;
+use crate::random::Random;
 use crate::records::Records;
 
 /// The calendar's party entry and the "Vereinsfest" among its values.
@@ -51,9 +61,12 @@ const DISLIKED: (u16, u16) = (0x53, 0x3a3);
 
 /// Holds the party of value `party` for the human club `club`, and gives
 /// the event it posts.
-pub fn hold(records: &mut Records, mood: &MoodTables, club: (u8, i16), party: u16) -> Option<Posted> {
-    if party != CLUB_PARTY {
-        return None;
+pub fn hold(records: &mut Records, mood: &MoodTables, club: (u8, i16), party: u16, random: &mut Random) -> Option<Posted> {
+    match party {
+        CLUB_PARTY => {}
+        DINNER => return dinner(records, (u16::from(club.0), club.1 as u16), random),
+        ASSOCIATION_PARTY => return association_party(records, (u16::from(club.0), club.1 as u16), random),
+        _ => return None,
     }
     let (country, number) = (u16::from(club.0), club.1 as u16);
     let team = records.team_mut(country, number)?;
@@ -72,6 +85,95 @@ pub fn hold(records: &mut Records, mood: &MoodTables, club: (u8, i16), party: u1
     }
     let (code, text) = if by < 1 { DISLIKED } else { LIKED };
     Some(Posted::plain((country, number), code, text))
+}
+
+/// The parties' values: the Italian dinner and the association's party.
+const DINNER: u16 = 2;
+const ASSOCIATION_PARTY: u16 = 5;
+/// The club's other costs (club +0x2c0) a party goes to, and what the
+/// dinner and the association's party cost (`DAT_00a3b3dc`, `DAT_00a3b38c`).
+const COSTS: usize = 0x2c0 + crate::finances::CLUB_TO_TEAM;
+const DINNER_COST: i32 = 2_000;
+const ASSOCIATION_COST: i32 = 50_000;
+/// The team's party counters (+0x8e8): the dinners in bits 0 and 1, the
+/// association's parties in bits 4 and 5, three at most.
+const PARTY_COUNTS: usize = 0x8e8;
+const DINNERS: (u32, u8) = (0, 3);
+const ASSOCIATION_PARTIES: (u32, u8) = (4, 3);
+const COUNTED_MOST: u8 = 3;
+/// The news a party posts (code 0x63, the plain text window): the dinner
+/// with two men made up, with none to, and once too often; the
+/// association's party once too often.
+const PARTY_NEWS: u16 = 0x63;
+const DINNER_MADE_UP: u16 = 0x62f;
+const DINNER_NONE: u16 = 0x62e;
+const DINNER_AGAIN: u16 = 0x630;
+/// The association's first party by the toss: nought 0x64c, one 0x64b.
+const ASSOCIATION_TOSSED: [u16; 2] = [0x64c, 0x64b];
+const ASSOCIATION_AGAIN: u16 = 0x64d;
+/// The men the pick looks at: no manager's own record (ids over 0x4268),
+/// 35 at most.
+const MANAGERS_FROM: u16 = 0x4268;
+const AT_ODDS_MOST: usize = 0x23;
+
+/// The party's cost booked with the club's other costs.
+fn pay(records: &mut Records, (country, number): (u16, u16), cost: i32) {
+    if let Some(team) = records.team_mut(country, number) {
+        let costs: i32 = team.get(COSTS);
+        team.put(COSTS, costs.wrapping_add(cost));
+    }
+}
+
+/// One more of a party on the team's counter, three at most
+/// (`FUN_00699835`, `FUN_00699a5b`), and the count before.
+fn count_up(records: &mut Records, (country, number): (u16, u16), (shift, mask): (u32, u8)) -> u8 {
+    let Some(team) = records.team_mut(country, number) else { return 0 };
+    let counts: u8 = team.get(PARTY_COUNTS);
+    let before = (counts >> shift) & mask;
+    team.put(PARTY_COUNTS, counts & !(mask << shift) | (before + 1).min(COUNTED_MOST) << shift);
+    before
+}
+
+/// Two men of the squad at odds (`FUN_005ecf3b`): of those who hate a
+/// team-mate (R+0x206) or dislike one first (R+0x1fe), one drawn, and
+/// the one he hates, else the first he dislikes, if he plays here.
+fn at_odds(records: &Records, (country, number): (u16, u16), random: &mut Random) -> Option<(u16, u16)> {
+    let squad = records.team(country, number)?.players();
+    let odds: Vec<u16> = squad
+        .iter()
+        .copied()
+        .filter(|&id| id <= MANAGERS_FROM && records.player(id).is_some_and(|p| p.hates() != 0 || p.dislikes()[0] != 0))
+        .take(AT_ODDS_MOST)
+        .collect();
+    let one = *odds.get(random.below(odds.len() as u32) as usize)?;
+    let p = records.player(one)?;
+    let here = |id: u16| (id != 0 && squad.contains(&id)).then_some(id);
+    Some((one, here(p.hates()).or_else(|| here(p.dislikes()[0]))?))
+}
+
+/// The Italian dinner (`FUN_005f0a47`'s case 2).
+fn dinner(records: &mut Records, club: (u16, u16), random: &mut Random) -> Option<Posted> {
+    pay(records, club, DINNER_COST);
+    if count_up(records, club, DINNERS) + 1 >= COUNTED_MOST {
+        return Some(Posted::plain(club, PARTY_NEWS, DINNER_AGAIN));
+    }
+    let Some((one, other)) = at_odds(records, club, random) else {
+        return Some(Posted::plain(club, PARTY_NEWS, DINNER_NONE));
+    };
+    crate::talk::make_up(records, one, other);
+    Some(Posted { club, code: PARTY_NEWS, text: DINNER_MADE_UP, fill: crate::event_text::Fill::Numbered(one, other) })
+}
+
+/// The association's party (`FUN_005f0a47`'s case 5).
+fn association_party(records: &mut Records, club: (u16, u16), random: &mut Random) -> Option<Posted> {
+    pay(records, club, ASSOCIATION_COST);
+    let held = records.team(club.0, club.1).map_or(0, |t| (t.get::<u8>(PARTY_COUNTS) >> ASSOCIATION_PARTIES.0) & ASSOCIATION_PARTIES.1);
+    if held != 0 {
+        return Some(Posted::plain(club, PARTY_NEWS, ASSOCIATION_AGAIN));
+    }
+    count_up(records, club, ASSOCIATION_PARTIES);
+    let text = ASSOCIATION_TOSSED[random.below(2) as usize];
+    Some(Posted::plain(club, PARTY_NEWS, text))
 }
 
 #[cfg(test)]
@@ -103,7 +205,8 @@ mod tests {
         let held = (flags & PARTIES) >> PARTIES_SHIFT;
         let squad = team.players();
         let fresh: Vec<i16> = squad.iter().map(|&id| records.player(id).unwrap().freshness()[0]).collect();
-        let posted = hold(&mut records, &mood, club, CLUB_PARTY).unwrap();
+        let mut random = Random::from_state(4711, 815);
+        let posted = hold(&mut records, &mood, club, CLUB_PARTY, &mut random).unwrap();
         let team = records.team(u16::from(club.0), club.1 as u16).unwrap();
         assert_eq!((team.get::<u32>(CLUB_FLAGS) & PARTIES) >> PARTIES_SHIFT, held + 1);
         let by = if before < 100 { 5 } else { MOOD_BY_COUNT[held as usize] };
@@ -112,6 +215,27 @@ mod tests {
             assert_eq!(records.player(id).unwrap().freshness()[0], (was - 1000).max(0), "{id}");
         }
         assert_eq!((posted.code, posted.text), if by < 1 { DISLIKED } else { LIKED });
-        assert!(hold(&mut records, &mood, club, 2).is_none(), "the Italian dinner waits");
+        // Day 77's Italian dinner: its cost with the other costs, one more
+        // dinner counted, and the two men it brings together made up.
+        assert_eq!(records.calendars[slot].day(77).player, DINNER);
+        let at = (u16::from(club.0), club.1 as u16);
+        let team = records.team(at.0, at.1).unwrap();
+        let (costs, counts): (i32, u8) = (team.get(COSTS), team.get(PARTY_COUNTS));
+        let pair = at_odds(&records, at, &mut random.clone()).expect("men at odds in Union");
+        let posted = hold(&mut records, &mood, club, DINNER, &mut random).unwrap();
+        let team = records.team(at.0, at.1).unwrap();
+        assert_eq!(team.get::<i32>(COSTS), costs + DINNER_COST);
+        assert_eq!(team.get::<u8>(PARTY_COUNTS) & 3, (counts & 3) + 1);
+        assert_eq!((posted.code, posted.text), (PARTY_NEWS, DINNER_MADE_UP));
+        assert!(matches!(posted.fill, crate::event_text::Fill::Numbered(one, other) if (one, other) == pair));
+        let one = records.player(pair.0).unwrap();
+        assert!(one.hates() != pair.1 && !one.dislikes().contains(&pair.1), "{pair:?} made up");
+        // The association's party: the first a toss, the next said again.
+        let posted = hold(&mut records, &mood, club, ASSOCIATION_PARTY, &mut random).unwrap();
+        assert!(ASSOCIATION_TOSSED.contains(&posted.text));
+        let posted = hold(&mut records, &mood, club, ASSOCIATION_PARTY, &mut random).unwrap();
+        assert_eq!(posted.text, ASSOCIATION_AGAIN);
+        let team = records.team(at.0, at.1).unwrap();
+        assert_eq!(team.get::<i32>(COSTS), costs + DINNER_COST + 2 * ASSOCIATION_COST);
     }
 }

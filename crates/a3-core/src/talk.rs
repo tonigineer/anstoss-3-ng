@@ -482,7 +482,7 @@ impl Talk<'_> {
         }
         let level = self.records.managers.get(self.slot).map_or(0, |m| i32::from(m.level()));
         if (self.random.below(100) as i32) < level * 3 + 20 {
-            reconcile(self.records, self.player, mate);
+            make_up(self.records, self.player, mate);
             Some(RECONCILED)
         } else {
             Some(NOT_RECONCILED)
@@ -496,14 +496,25 @@ fn team_mut(records: &mut Records, club: Club) -> Option<&mut crate::records::Te
 }
 
 /// Makes two players up (`FUN_00703d61`): the one no longer hates the
-/// other, and each leaves the other off those he dislikes — as the
-/// original does it, which zeroes the third friend instead of the third
-/// dislike when one is taken out (`FUN_00703930`).
-fn reconcile(records: &mut Records, player: u16, mate: u16) {
+/// other — and the other no longer the one he hates, and so on down the
+/// line (`FUN_00703b8e`, `FUN_00703b1a`) — and each leaves the other off
+/// those he dislikes — as the original does it, which zeroes the third
+/// friend instead of the third dislike when one is taken out
+/// (`FUN_00703930`).
+pub(crate) fn make_up(records: &mut Records, player: u16, mate: u16) {
     if let Some(r) = records.players.get_mut(usize::from(player))
         && r.hates() == mate
     {
         r.set_hates(0);
+        let mut at = mate;
+        while let Some(r) = records.players.get_mut(usize::from(at)) {
+            let next = r.hates();
+            if next == 0 {
+                break;
+            }
+            r.set_hates(0);
+            at = next;
+        }
     }
     for (who, other) in [(player, mate), (mate, player)] {
         let Some(r) = records.players.get_mut(usize::from(who)) else { continue };
