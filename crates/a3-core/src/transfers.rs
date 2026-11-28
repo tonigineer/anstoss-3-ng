@@ -1639,8 +1639,8 @@ pub fn close_purchase_talk(records: &mut Records, player: u16) {
 /// contract's renewal, not built). No fee is talked over for a man listed
 /// "ablösefrei" (E+0xd 2), one whose contract runs out — no year left, or
 /// its last and the bid not "ab sofort" (+0x3a 0x20, which day 216 past
-/// clears, `FUN_0075827a`) —, nor between clubs of a country (the youth's
-/// and amateurs' compensation, `FUN_0069d8b2` … `FUN_00708836`), and a
+/// clears, `FUN_0075827a`) —, nor to the seller's partner club ([`partners`],
+/// the compensation `FUN_0070899f` … `FUN_00708836`, not built), and a
 /// release fee is paid as it stands; a human seller goes with those
 /// moves too ([`computer_fee`]). Of the rest a human seller's is talked
 /// over ([`crate::fee_talk::FeeTalk`], its seller's computer turns
@@ -1663,7 +1663,7 @@ fn fee_opening(
     if listed_terms(records, talk.player) == Some(FREE_TRANSFER) || years < 1 || (years == 1 && !at_once) {
         return None;
     }
-    if buyer.0 == talk.seller.0 || p.fixed_fee() > 0 {
+    if partners(records, talk.seller, buyer) || p.fixed_fee() > 0 {
         return None;
     }
     let managers = [talk.asking.manager, offer.manager];
@@ -1671,6 +1671,26 @@ fn fee_opening(
         crate::fee_talk::FeeTalk::open(records, random, tables, medical, talk.player, talk.seller, buyer, managers)?;
     fee.at_once = at_once;
     (managers[0] != 0).then_some(fee)
+}
+
+/// Team +0x92a, +0x92c: the number of a club's partner in its country and
+/// the season its cooperation runs until.
+const PARTNER_AT: usize = 0x92a;
+const PARTNER_UNTIL: usize = 0x92c;
+
+/// Whether the bidder is the seller's partner club (`FUN_00768638` asm
+/// 0x7695de–0x769636): of its country, named at the seller's team +0x92a
+/// (`FUN_0069d8b2`) with seasons of the cooperation left (`FUN_0069d930`,
+/// +0x92c past `DAT_00b5cbc8`). Only then can the move go on the
+/// compensation instead of a fee talk; any other club of the country
+/// talks over the fee as one abroad.
+fn partners(records: &Records, seller: Side, buyer: Side) -> bool {
+    if seller.0 != buyer.0 {
+        return false;
+    }
+    let Some(team) = records.team(u16::from(seller.0), seller.1 as u16) else { return false };
+    let seasons = i32::from(records.globals.seasons());
+    i32::from(team.get::<i16>(PARTNER_UNTIL)) > seasons && team.get::<u16>(PARTNER_AT) == buyer.1 as u16
 }
 
 /// The fee of the man a talk's rounds gave to a bidder, settled without a

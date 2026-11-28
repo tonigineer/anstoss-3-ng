@@ -1521,8 +1521,12 @@ impl Cycle {
                                 );
                             }
                         }
-                        let gates =
-                            crate::human_day::event_slots(&mut season.random, (today % 7) as i16);
+                        let month_first = chrono::Datelike::day(&season.date()) == 1;
+                        let gates = crate::human_day::event_slots(
+                            &mut season.random,
+                            (today % 7) as i16,
+                            state.records.as_mut().filter(|_| month_first),
+                        );
                         slots = Some(gates);
                         if let Some(records) = state.records.as_mut() {
                             // The dated private lives run their day just

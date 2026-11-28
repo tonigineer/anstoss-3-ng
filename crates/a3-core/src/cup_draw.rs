@@ -80,9 +80,6 @@ pub(crate) fn joining(kind: usize, round: usize) -> (usize, usize) {
     ROUNDS.get(kind).and_then(|r| r.get(round)).map_or((0, 0), |&(_, _, from, count)| (from, count))
 }
 
-/// The entrants' table of a cup object, four bytes each.
-pub(crate) const ENTRANTS_AT: usize = ENTRANTS;
-
 /// England's league cup (the object `0x1ba7488`, a cup's layout).
 const ENGLAND: u16 = 0x10;
 pub(crate) const LEAGUE_CUP: &str = "0x1ba7488";

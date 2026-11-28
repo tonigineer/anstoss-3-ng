@@ -845,12 +845,24 @@ pub(crate) fn team_runs(records: &mut Records, (country, number): (u8, u16), own
 /// +0x8a) at his record's +0x2132 (`FUN_006a6727`), its trainer's and
 /// its manager-trainer's (club +0x80, +0x7e) at their persons' +0x52
 /// (`FUN_00408f6d`). The month's best is named from them
-/// (`FUN_007489cb`, not built). A draw brings none.
-const MONTH_POINTS_HUMAN: usize = 0x2132;
-const MONTH_POINTS_PERSON: usize = 0x52;
+/// ([`crate::month_award`]). A draw brings none.
+pub(crate) const MONTH_POINTS_HUMAN: usize = 0x2132;
+pub(crate) const MONTH_POINTS_PERSON: usize = 0x52;
 const GAME_WON_POINTS: i16 = 2;
 
-fn month_points(records: &mut Records, side: Side) {
+/// A person's points of the month moved, in both copies the replica
+/// keeps of him (the pool's block the save holds and the parsed person).
+pub(crate) fn add_month_points(records: &mut Records, id: u16, by: i16) {
+    let Some(p) = records.persons.get_mut(usize::from(id)) else { return };
+    let v = p.get::<i16>(MONTH_POINTS_PERSON).wrapping_add(by);
+    p.put::<i16>(MONTH_POINTS_PERSON, v);
+    let at = MONTH_POINTS_PERSON - 0x20;
+    if let Some(w) = records.block_mut(&format!("{}[{id}]", crate::staff_market::CO_POOL)).and_then(|b| b.get_mut(at..at + 2)) {
+        w.copy_from_slice(&v.to_le_bytes());
+    }
+}
+
+pub(crate) fn month_points(records: &mut Records, side: Side) {
     let Some((country, number)) = club(side) else { return };
     let Some(t) = records.team(u16::from(country), number as u16) else { return };
     let (trainer, [manager_trainer, coach, _]) = (t.humans()[0], t.staff());
@@ -858,10 +870,8 @@ fn month_points(records: &mut Records, side: Side) {
         m.put::<i16>(MONTH_POINTS_HUMAN, m.get::<i16>(MONTH_POINTS_HUMAN).wrapping_add(GAME_WON_POINTS));
     }
     for id in [coach, manager_trainer] {
-        if id != 0
-            && let Some(p) = records.persons.get_mut(usize::from(id))
-        {
-            p.put::<i16>(MONTH_POINTS_PERSON, p.get::<i16>(MONTH_POINTS_PERSON).wrapping_add(GAME_WON_POINTS));
+        if id != 0 {
+            add_month_points(records, id, GAME_WON_POINTS);
         }
     }
 }
@@ -954,6 +964,20 @@ const BAN_GAMES: u8 = 0x1f;
 /// `FUN_0070302d`). The position a human club's man learns from the
 /// game (`FUN_00745281`, clubs with a manager at +0x8a/+0x8b) and the
 /// human trainer's count of young men played (`FUN_006dd3dd`) wait.
+/// A straight red's ban as `FUN_00674a06` books it for a European game —
+/// and for any family it does not know, England's league cup's among
+/// them: half the league's [`crate::matches::RED_BANS`] and one, ten at
+/// most (R+0x238), its kind beside it (R+0x239), a human club's man an
+/// offence of level 2 where the kind is one of [`NOTED_REDS`].
+pub(crate) fn european_red(p: &mut crate::records::Player, kind: i16, human: bool) {
+    let k = usize::from(kind as u8 & BAN_GAMES);
+    p.set_europe_ban(((crate::matches::RED_BANS[k] >> 1) + 1).min(MOST_RED_GAMES));
+    p.put::<u8>(EUROPE_BAN_KIND, kind as u8);
+    if human && NOTED_REDS[k] != 0 {
+        crate::discipline::note_offence(p, RED_OFFENCE);
+    }
+}
+
 fn bans_served(records: &mut Records, side: Side, reds: &[(u16, i16)]) {
     let Some((country, number)) = club(side) else { return };
     let Some(team) = records.team(u16::from(country), number as u16) else { return };
@@ -962,12 +986,7 @@ fn bans_served(records: &mut Records, side: Side, reds: &[(u16, i16)]) {
         if let Some(&(_, kind)) = reds.iter().find(|r| r.0 == id)
             && let Some(p) = records.player_mut(id)
         {
-            let k = usize::from(kind as u8 & BAN_GAMES);
-            p.set_europe_ban(((crate::matches::RED_BANS[k] >> 1) + 1).min(MOST_RED_GAMES));
-            p.put::<u8>(EUROPE_BAN_KIND, kind as u8);
-            if human && NOTED_REDS[k] != 0 {
-                crate::discipline::note_offence(p, RED_OFFENCE);
-            }
+            european_red(p, kind, human);
         }
         let Some(p) = records.player_mut(id) else { continue };
         let bits = p.match_bits();

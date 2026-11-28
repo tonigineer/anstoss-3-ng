@@ -74,6 +74,7 @@ pub mod match_dates;
 pub mod matches;
 pub mod medical;
 pub mod merchandise;
+pub mod month_award;
 pub mod mood;
 pub mod national;
 pub mod newplayer;
