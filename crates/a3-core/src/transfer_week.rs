@@ -104,7 +104,7 @@ pub fn week(records: &mut Records, rules: &crate::season::Rules, random: &mut Ra
             let (level, human, squad) = (team.level(), team.humans() != [0, 0], team.players());
             if level < LEVELS {
                 for id in squad {
-                    weigh(records, id, human, today, random);
+                    weigh(records, &rules.value, id, human, today, random);
                 }
                 if !human {
                     keep_asked(records, rules, (country, number), random);
@@ -114,7 +114,7 @@ pub fn week(records: &mut Records, rules: &crate::season::Rules, random: &mut Ra
                 }
             }
             if played {
-                crate::bids::wished(records, (country, number), &mut busy, random);
+                crate::bids::wished(records, &rules.value, (country, number), &mut busy, random);
             }
             bests.offer(records, &rules.pitch, (country, number));
         }
@@ -248,7 +248,7 @@ fn passed_over(p: &Player) -> bool {
 }
 
 /// One player of a club's squad weighed for the week.
-fn weigh(records: &mut Records, id: u16, human: bool, today: i32, random: &mut Random) {
+fn weigh(records: &mut Records, value: &crate::value::ValueTables, id: u16, human: bool, today: i32, random: &mut Random) {
     let Some(p) = records.player(id) else { return };
     let years = years_left(records, p);
     if passed_over(p) || p.retiring() & RETIRES != 0 || p.next_club()[0] != 0 || years <= 0 {
@@ -259,7 +259,7 @@ fn weigh(records: &mut Records, id: u16, human: bool, today: i32, random: &mut R
         if wants_to_retire(records, p) {
             retire(records, id);
         } else {
-            crate::transfers::list_for_terms(records, id, 0);
+            crate::transfers::list_for_terms(records, value, id, 0);
         }
     }
     let Some(p) = records.player(id) else { return };
@@ -657,7 +657,7 @@ fn sell(records: &mut Records, rules: &crate::season::Rules, (country, number): 
             let surplus = (list.len() - usize::from(kept)) as i32;
             let chance = MONTH_CHANCE.get(month).copied().unwrap_or(0) + surplus * (CLASS_BASE - class);
             if (random.below(100) as i32) < chance {
-                crate::transfers::list_for_sale(records, id, false);
+                crate::transfers::list_for_sale(records, &rules.value, id, false);
             }
             continue;
         }
@@ -678,9 +678,9 @@ fn sell(records: &mut Records, rules: &crate::season::Rules, (country, number): 
         };
         let prices = rules.value.loan_prices(&worth, years_left(records, p), month as u32);
         if counted_on {
-            crate::transfers::list_for_loan(records, id, false, prices.fee, 0);
+            crate::transfers::list_for_loan(records, &rules.value, id, false, prices.fee, 0);
         } else {
-            crate::transfers::list_for_loan(records, id, true, prices.with_option, prices.option);
+            crate::transfers::list_for_loan(records, &rules.value, id, true, prices.with_option, prices.option);
         }
     }
 }
@@ -853,9 +853,12 @@ mod tests {
         }
         assert!(before.iter().any(|&(_, human)| human), "no human last year");
         assert!(onto > 200 && retiring > 0, "{onto} listed, {retiring} retiring of {}", before.len());
-        // Those left over found the list full — before the week's end took
-        // its stale listings off —, or were in talks.
-        assert!(left == 0 || listed_before + onto >= 400, "{left} left, {onto} onto {listed_before}");
+        // Those left over found the list full — the week's own listings,
+        // of any man, on those before it, before the week's end took its
+        // stale listings off —, or were in talks.
+        let today = records.globals.day() as i16;
+        let new = crate::transfers::listings(&records).iter().filter(|l| l.day == today).count();
+        assert!(left == 0 || listed_before + new >= 400, "{left} left, {new} new onto {listed_before}");
         assert!(listed.len() > listed_before);
         let start = i32::from(records.globals.start_year());
         for l in crate::transfers::listings(&records) {

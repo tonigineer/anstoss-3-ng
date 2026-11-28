@@ -468,13 +468,13 @@ fn look(
             let asked = if second {
                 let booked = book(records, busy, id, seller, buyer, status, purchase, Some(d), SECOND_WEIGHT);
                 if booked {
-                    crate::transfers::list_for_terms(records, id, crate::transfers::POACHED);
+                    crate::transfers::list_for_terms(records, &rules.value, id, crate::transfers::POACHED);
                 }
                 booked
             } else {
                 let years = records.player(id).map_or(0, |p| crate::transfer_week::years_left(records, p));
                 let terms = if years == 1 { NO_TERMS } else { crate::transfers::POACHED };
-                crate::transfers::list_for_terms(records, id, terms)
+                crate::transfers::list_for_terms(records, &rules.value, id, terms)
                     && book(records, busy, id, seller, buyer, status, purchase, Some(d), 0)
             };
             if asked {
@@ -512,12 +512,12 @@ const WISHED_WEIGHT: u8 = 10;
 /// wished for, it asks for him (`FUN_0042767a`), and the second moves up
 /// into his place — his club's four bytes with him — and leaves his own
 /// empty (the id and the country byte nought, the number left).
-pub(crate) fn wished(records: &mut Records, buyer: (u16, u16), busy: &mut Busy, random: &mut Random) {
+pub(crate) fn wished(records: &mut Records, value: &crate::value::ValueTables, buyer: (u16, u16), busy: &mut Busy, random: &mut Random) {
     let Some(team) = records.team(buyer.0, buyer.1) else { return };
     if team.get::<u16>(WISHED) == 0 {
         return;
     }
-    ask_wished(records, (buyer.0 as u8, buyer.1 as i16), busy, random);
+    ask_wished(records, value, (buyer.0 as u8, buyer.1 as i16), busy, random);
     let Some(team) = records.team_mut(buyer.0, buyer.1) else { return };
     let (next, club) = (team.get::<u16>(WISHED_NEXT), team.get::<u32>(WISHED_NEXT_CLUB));
     team.put::<u16>(WISHED, next);
@@ -537,7 +537,7 @@ pub(crate) fn wished(records: &mut Records, buyer: (u16, u16), busy: &mut Busy, 
 /// listed for sale without a talk gets it on such a day at weight
 /// nought; one listed otherwise nothing; with a talk the club joins it
 /// at weight ten (`FUN_00426a9c`). Its status is nought.
-fn ask_wished(records: &mut Records, buyer: Side, busy: &mut Busy, random: &mut Random) {
+fn ask_wished(records: &mut Records, value: &crate::value::ValueTables, buyer: Side, busy: &mut Busy, random: &mut Random) {
     let Some(team) = records.team(u16::from(buyer.0), buyer.1 as u16) else { return };
     let (id, country, number) = (team.get::<u16>(WISHED), team.get::<u8>(WISHED_CLUB), team.get::<u16>(WISHED_CLUB + 2));
     if country == 0 || team.humans()[1] != 0 {
@@ -572,7 +572,7 @@ fn ask_wished(records: &mut Records, buyer: Side, busy: &mut Busy, random: &mut 
         (None, false) => {
             let Some(d) = crate::transfers::this_week_day(records, random, seller, buyer) else { return };
             if book(records, busy, id, seller, buyer, 0, purchase, Some(d), WISHED_WEIGHT) {
-                crate::transfers::list_for_terms(records, id, crate::transfers::POACHED);
+                crate::transfers::list_for_terms(records, value, id, crate::transfers::POACHED);
             }
         }
     }
@@ -694,6 +694,7 @@ mod tests {
     fn a_club_asks_for_the_men_its_next_manager_wished_for() {
         use a3_files::an3::Save;
         let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let value = crate::data::Data::load(&dir).unwrap().rules.value;
         let keeps = dir.parent().unwrap().join("saves-kept");
         let mut r = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
         let main = r.globals.main_country() as u16;
@@ -721,7 +722,7 @@ mod tests {
         t.put::<u16>(WISHED_NEXT, other);
         t.put::<u32>(WISHED_NEXT_CLUB, u32::from(main) | u32::from(buyer) << 16);
         let (mut busy, mut random) = (Busy::default(), Random::new(1));
-        wished(&mut r, (main, buyer), &mut busy, &mut random);
+        wished(&mut r, &value, (main, buyer), &mut busy, &mut random);
         let start = r.globals.week_start();
         let talk = crate::transfers::appointments(&r).into_iter().find(|t| t.player == id).expect("a talk for the first");
         assert_eq!(talk.kind, crate::transfers::PURCHASE);
@@ -734,7 +735,7 @@ mod tests {
         assert_eq!((t.get::<u16>(WISHED), t.get::<u32>(WISHED_CLUB)), (other, u32::from(main) | u32::from(buyer) << 16));
         assert_eq!((t.get::<u16>(WISHED_NEXT), t.get::<u8>(WISHED_NEXT_CLUB)), (0, 0));
         let talks = crate::transfers::appointments(&r).len();
-        wished(&mut r, (main, buyer), &mut busy, &mut random);
+        wished(&mut r, &value, (main, buyer), &mut busy, &mut random);
         assert_eq!(crate::transfers::appointments(&r).len(), talks);
         assert!(crate::transfers::talk_day(&r, other).is_none());
         let t = r.team(main, buyer).unwrap();

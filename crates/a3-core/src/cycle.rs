@@ -2471,7 +2471,7 @@ impl Cycle {
                 .map(|t| (t.country(), i16::from(t.number())));
             if let Some(buyer) = buyer {
                 let talk = season.day_talks[slot].clone();
-                crate::transfers::after_poaching(records, &mut season.random, &talk, buyer);
+                crate::transfers::after_poaching(records, &self.data.rules.value, &mut season.random, &talk, buyer);
             }
         }
         // The day's last loop: the loan talks, then the purchase talks. A

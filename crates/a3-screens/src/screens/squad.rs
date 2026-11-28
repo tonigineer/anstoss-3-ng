@@ -779,7 +779,7 @@ fn player_mut<'a>(cx: &'a mut Cx, id: u16) -> Option<&'a mut a3_core::records::P
 /// Onto the list for sale (`FUN_0075a129(L, free, 1)`): whether it took
 /// him.
 fn list(cx: &mut Cx, id: u16, free: bool) -> bool {
-    cx.state.records.as_mut().is_some_and(|r| a3_core::transfers::list_for_sale(r, id, free))
+    cx.state.records.as_mut().is_some_and(|r| a3_core::transfers::list_for_sale(r, &cx.game.rules.value, id, free))
 }
 
 /// Whether he is happy with his contract as it runs (`FUN_00767cb9`):
@@ -1962,6 +1962,7 @@ impl Screen for LoanConditions {
                         if self.without_option { (fee, 0) } else { (with_fee, option) };
                     a3_core::transfers::list_for_loan(
                         records,
+                        &cx.game.rules.value,
                         self.player,
                         !self.without_option,
                         fee,

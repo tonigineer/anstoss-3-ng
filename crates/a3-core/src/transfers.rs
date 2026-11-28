@@ -584,22 +584,25 @@ pub fn listed_terms(records: &Records, id: u16) -> Option<u8> {
 /// Him onto the transfer list for sale (`FUN_0075a129` → `FUN_007592fa`
 /// with kind 1): his club, main position and strength, today, the terms
 /// — `free` "ablösefrei" —, and his record marked; false when the list is
-/// full or holds him. The entry's +8 (a strength outlook,
-/// `FUN_006ff516`) and +0xe (a value factor, `FUN_00708b80`), which the
-/// list's screen does not show, stay 0.
-pub fn list_for_sale(records: &mut Records, id: u16, free: bool) -> bool {
-    list_for_terms(records, id, if free { FREE_TRANSFER } else { FOR_A_FEE })
+/// full or holds him. The entry's +8 holds the strength he promises as
+/// he is listed (`FUN_006ff516`, [`crate::free_agents::promise`]), which
+/// the computer clubs' bids hold their wishes against, and its +0xe word
+/// the best players' pick of him (`FUN_00708b80`).
+pub fn list_for_sale(records: &mut Records, value: &crate::value::ValueTables, id: u16, free: bool) -> bool {
+    list_for_terms(records, value, id, if free { FREE_TRANSFER } else { FOR_A_FEE })
 }
 
 /// Him onto the transfer list for sale on `terms` (`FUN_00758b34` with
 /// kind 1): as `list_for_sale`; a manager who plays is never listed.
-pub(crate) fn list_for_terms(records: &mut Records, id: u16, terms: u8) -> bool {
+pub(crate) fn list_for_terms(records: &mut Records, value: &crate::value::ValueTables, id: u16, terms: u8) -> bool {
     if id > crate::mood::LAST_REAL_ID {
         return false;
     }
     let Some(r) = records.player(id) else { return false };
     let [country, number] = r.club();
     let (position, strength) = (r.positions()[0], r.strength());
+    let outlook = crate::free_agents::promise(r, crate::free_agents::age(records, r)) as u8;
+    let pick = value.pick_value(r) as i16;
     let day = records.globals.day() as i16;
     let Some(b) = records.block_mut(&list_name()) else { return false };
     let count = usize::try_from(word(b, 0)).unwrap_or(0).min(LIST_SIZE);
@@ -617,9 +620,11 @@ pub(crate) fn list_for_terms(records: &mut Records, id: u16, terms: u8) -> bool 
     put16(b, e + 4, i16::from(number));
     b[e + 6] = position;
     b[e + 7] = strength;
+    b[e + 8] = outlook;
     put16(b, e + 0xa, day);
     b[e + 0xc] = SALE;
     b[e + 0xd] = terms;
+    put16(b, e + 0xe, pick);
     put16(b, 0, count as i16 + 1);
     if let Some(r) = records.players.get_mut(usize::from(id)) {
         r.set_retiring(r.retiring() | LISTED);
@@ -663,12 +668,13 @@ pub(crate) fn fix_late_terms(records: &mut Records) {
 /// built reads, stays 0.
 pub fn list_for_loan(
     records: &mut Records,
+    value: &crate::value::ValueTables,
     id: u16,
     with_option: bool,
     fee: i32,
     option: i32,
 ) -> bool {
-    if !list_for_sale(records, id, false) {
+    if !list_for_sale(records, value, id, false) {
         return false;
     }
     let Some(b) = records.block_mut(&list_name()) else { return false };
@@ -833,6 +839,7 @@ fn free_day(records: &Records, random: &mut crate::random::Random, his: Side, bu
 /// agreed). The day booked, if one was.
 pub fn after_poaching(
     records: &mut Records,
+    value: &crate::value::ValueTables,
     random: &mut crate::random::Random,
     talk: &DayTalk,
     buyer: Side,
@@ -842,7 +849,7 @@ pub fn after_poaching(
     }
     let his = records.player(talk.player).map(|r| r.club())?;
     let his = (his[0], i16::from(his[1]));
-    if !list_for_terms(records, talk.player, POACHED) {
+    if !list_for_terms(records, value, talk.player, POACHED) {
         return None;
     }
     let day = records.globals.week_start() + 7 + purchase_day(records, random, his, buyer);
@@ -2523,11 +2530,41 @@ mod tests {
     /// with terms 3, and the human club meets his club next week on one of
     /// the table's days, on the contract agreed; a second time he is
     /// listed already, and nothing more is booked.
+    /// A listing holds what the original puts beside the man at listing:
+    /// the strength he promises (E+8, `FUN_006ff516`) and the best players'
+    /// pick of him (E+0xe, `FUN_00708b80`); the men the kept saves listed
+    /// on the day they were kept, listed anew, read as the original wrote
+    /// them.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_listing_holds_his_outlook_and_pick_as_the_original() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let value = crate::data::Data::load(&dir).unwrap().rules.value;
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut checked = 0;
+        for name in ["A.an3", "A2.an3", "Forl.an3"] {
+            let Ok(save) = Save::read(&keeps.join(name)) else { continue };
+            let mut records = Records::from_save(save).unwrap();
+            let today = records.globals.day() as i16;
+            let theirs: Vec<_> = list_entries(&records).into_iter().filter(|e| word(e, 0xa) == today).collect();
+            put16(records.block_mut(&list_name()).unwrap(), 0, 0);
+            for e in theirs {
+                assert!(list_for_terms(&mut records, &value, word(&e, 0) as u16, e[0xd]));
+                let ours = *list_entries(&records).last().unwrap();
+                assert_eq!((ours[8], word(&ours, 0xe)), (e[8], word(&e, 0xe)), "{name}: {} listed", word(&e, 0));
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "no listing of the day among the saves");
+    }
+
     #[test]
     #[ignore = "reads the kept saves next to $ANSTOSS3_DIR"]
     fn an_agreed_poaching_talk_books_the_purchase_talk() {
         use a3_files::an3::Save;
         let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let value = crate::data::Data::load(&dir).unwrap().rules.value;
         let save = dir.parent().unwrap().join("saves-kept").join("A.an3");
         let mut records = Records::from_save(Save::read(&save).unwrap()).unwrap();
         let human = records.teams.iter().find(|t| t.human() != 0).unwrap();
@@ -2547,10 +2584,10 @@ mod tests {
         let mut talk = DayTalk { player, kind: 0, terms: terms(&records, player) };
         talk.terms[4] = 7;
         let mut random = crate::random::Random::from_state(1, 1);
-        assert_eq!(after_poaching(&mut records, &mut random, &talk, buyer), None);
+        assert_eq!(after_poaching(&mut records, &value, &mut random, &talk, buyer), None);
         talk.kind = AGREED;
         let before = appointments(&records).len();
-        let day = after_poaching(&mut records, &mut random, &talk, buyer).expect("no talk booked");
+        let day = after_poaching(&mut records, &value, &mut random, &talk, buyer).expect("no talk booked");
         let start = records.globals.week_start();
         assert!((start + 7..=start + 12).contains(&day), "day {day} not next week");
         assert_eq!(listed_terms(&records, player), Some(POACHED));
@@ -2562,7 +2599,7 @@ mod tests {
         let b = records.block(&format!("{TALKS_AT:#x}")).unwrap();
         let e = TALKS_FIRST + (all.len() - 1) * TALK + TALK_TERMS;
         assert_eq!(&b[e..e + TERMS], &talk.terms);
-        assert_eq!(after_poaching(&mut records, &mut random, &talk, buyer), None);
+        assert_eq!(after_poaching(&mut records, &value, &mut random, &talk, buyer), None);
         assert_eq!(appointments(&records).len(), before + 1);
     }
 

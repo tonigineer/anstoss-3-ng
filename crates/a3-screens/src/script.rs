@@ -779,6 +779,7 @@ mod tests {
              on 269 ok
              on 383 click at 460 210
              on 51 ok
+             on 435 ok
              until day 64",
         )
         .unwrap();
