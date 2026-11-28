@@ -4954,6 +4954,23 @@ pub fn league_attendance(records: &Records, slot: usize) -> Option<[Attendance; 
     }))
 }
 
+/// A club's gates as the league day writes them anew at its place in the
+/// slot (`FUN_00724739`).
+pub(crate) fn set_attendance(records: &mut Records, slot: usize, place: usize, a: Attendance) {
+    let Some(base) = slot.checked_mul(ATTENDANCE_SLOT) else { return };
+    let Some(block) = records.block_mut(ATTENDANCE_BLOCK) else { return };
+    let fields: [(usize, &[u8]); 3] = [
+        (4 * place, &a.total.to_le_bytes()),
+        (ATTENDANCE_GAMES + 2 * place, &a.games.to_le_bytes()),
+        (ATTENDANCE_PERCENT + 2 * place, &a.percent.to_le_bytes()),
+    ];
+    for (at, bytes) in fields {
+        if let Some(b) = block.get_mut(base + at..base + at + bytes.len()) {
+            b.copy_from_slice(bytes);
+        }
+    }
+}
+
 /// Book one played home match of a league's club into its slot: the gate
 /// added to the club's total, its home games raised, and the utilisation
 /// re-reckoned — the total against the stadium's places over the games

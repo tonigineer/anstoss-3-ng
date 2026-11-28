@@ -24,8 +24,9 @@
 //! counts the day's on and off and the comers-on's goals on, and its rows
 //! of the substitutions' lists follow.
 //!
-//! Not here yet: the fans, the form, the market values and the
-//! attendances.
+//! Between them the fans, the day's form and the men's months at the
+//! club go to their lists, and the club's gates of the season are written
+//! anew at its place in the league's attendance slot.
 
 use crate::league::LeagueTables;
 use crate::opponent::League;
@@ -38,9 +39,10 @@ struct List {
     rows: usize,
     row: usize,
     clear: Clear,
-    /// A byte the original leaves as its stack held it (the row's byte
-    /// behind a country stored as a byte); the replica writes nought.
-    loose: Option<usize>,
+    /// Bytes the original leaves as its stack held them (the row's byte
+    /// behind a country stored as a byte, the fans' row's last word); the
+    /// replica writes nought.
+    loose: &'static [usize],
 }
 
 enum Clear {
@@ -63,48 +65,98 @@ const ROWS: usize = 24;
 /// league): country, number, the points of the run (+4), its games (+6),
 /// the draws since the last defeat resp. win (+8), and the number last
 /// lost to resp. beaten (+0xa, −1 none).
-const BEST_SERIES: List = List { base: 0xae6e50, rows: ROWS, row: 12, clear: Clear::Series, loose: None };
-const WORST_SERIES: List = List { base: 0xae7b98, rows: ROWS, row: 12, clear: Clear::Series, loose: None };
+const BEST_SERIES: List = List { base: 0xae6e50, rows: ROWS, row: 12, clear: Clear::Series, loose: &[] };
+const WORST_SERIES: List = List { base: 0xae7b98, rows: ROWS, row: 12, clear: Clear::Series, loose: &[] };
 /// The minutes without a goal and without one against (`DAT_00ae8900`,
 /// `DAT_00ae90a8`, 0xc4 a league): the team's +0x108 and +0x10a.
-const NO_GOAL: List = List { base: 0xae88e0, rows: ROWS, row: 6, clear: Clear::All, loose: None };
-const NO_GOAL_AGAINST: List = List { base: 0xae9088, rows: ROWS, row: 6, clear: Clear::All, loose: None };
+const NO_GOAL: List = List { base: 0xae88e0, rows: ROWS, row: 6, clear: Clear::All, loose: &[] };
+const NO_GOAL_AGAINST: List = List { base: 0xae9088, rows: ROWS, row: 6, clear: Clear::All, loose: &[] };
 /// The penalties awarded and scored (`DAT_00aeab60`, 0xf4 a league; the
 /// club's +0xdea and +0xdeb, the team's +0x332 and +0x333).
-const PENALTIES: List = List { base: 0xaeab40, rows: ROWS, row: 8, clear: Clear::All, loose: None };
+const PENALTIES: List = List { base: 0xaeab40, rows: ROWS, row: 8, clear: Clear::All, loose: &[] };
 /// The places above the season's target (`DAT_00aec230`, 0xc4 a league).
-const TARGET: List = List { base: 0xaec210, rows: ROWS, row: 6, clear: Clear::Target, loose: None };
+const TARGET: List = List { base: 0xaec210, rows: ROWS, row: 6, clear: Clear::Target, loose: &[] };
 const NO_TARGET: i16 = -100;
 /// When the goals fell (`DAT_00aed360`, 0x1a0 a league): no list but a row
 /// a club in the league's order, its goals for and against in the six
 /// quarter hours (the team's +0x88c and +0x892, a byte each).
-const SLICES: List = List { base: 0xaed340, rows: ROWS, row: 16, clear: Clear::All, loose: None };
+const SLICES: List = List { base: 0xaed340, rows: ROWS, row: 16, clear: Clear::All, loose: &[] };
 /// The clean sheets (`DAT_00af07b8`, 0xf4 a league): the team's +0x338, and
 /// its games, the club's +0xd24 and +0xd25 (the team's +0x260, +0x261).
-const CLEAN: List = List { base: 0xaf0798, rows: ROWS, row: 8, clear: Clear::All, loose: None };
+const CLEAN: List = List { base: 0xaf0798, rows: ROWS, row: 8, clear: Clear::All, loose: &[] };
 /// The clubs' substitutions (`DAT_00ae9850`, `DAT_00aea1d8`, 0xf4 a
 /// league): the men brought on (the team's +0x339, `FUN_00722d1c`, only
 /// with any) and their goals (+0x33b), the men taken off (+0x33a,
 /// `FUN_00722dda`, only with any; its second word nought).
-const SUBS_ON: List = List { base: 0xae9830, rows: ROWS, row: 8, clear: Clear::All, loose: None };
-const SUBS_OFF: List = List { base: 0xaea1b8, rows: ROWS, row: 8, clear: Clear::All, loose: None };
+const SUBS_ON: List = List { base: 0xae9830, rows: ROWS, row: 8, clear: Clear::All, loose: &[] };
+const SUBS_OFF: List = List { base: 0xaea1b8, rows: ROWS, row: 8, clear: Clear::All, loose: &[] };
 /// The comers-on's goals (`DAT_00af1140`, 0xf4 a league, `FUN_007236b4`):
 /// all of them (+0x33b) and today's (+0x33c), every club.
-const SUB_GOALS: List = List { base: 0xaf1120, rows: ROWS, row: 8, clear: Clear::All, loose: None };
+const SUB_GOALS: List = List { base: 0xaf1120, rows: ROWS, row: 8, clear: Clear::All, loose: &[] };
 /// The men most often brought on and taken off (`DAT_00aee3a0`,
 /// `DAT_00aeef08`, 0x124 a league, `FUN_00723291`, `FUN_0072336f`): twenty
 /// rows of the man's id and names, his count (+6), and his club's country
 /// (a byte, +8) and number (+0xa); by the count, more first
 /// (`FUN_00723244`, `FUN_00723322`).
-const MOST_ON: List = List { base: 0xaee380, rows: PLAYER_ROWS, row: 12, clear: Clear::All, loose: Some(9) };
-const MOST_OFF: List = List { base: 0xaeeee8, rows: PLAYER_ROWS, row: 12, clear: Clear::All, loose: Some(9) };
+const MOST_ON: List = List { base: 0xaee380, rows: PLAYER_ROWS, row: 12, clear: Clear::All, loose: &[9] };
+const MOST_OFF: List = List { base: 0xaeeee8, rows: PLAYER_ROWS, row: 12, clear: Clear::All, loose: &[9] };
 /// The scorers' quota (`DAT_00af3968`, 0x174 a country by its slot,
 /// `FUN_00723b58`): twenty rows of the man's id and names, his own club's
 /// country (a byte, +6) and number (+8), his goals (+0xa) and games
 /// (+0xc) in its league's slot, and 1; by goals a hundred games, on the
 /// same by more goals (`FUN_00723ab2`). The day never clears it.
-const QUOTA: List = List { base: 0xaf3948, rows: PLAYER_ROWS, row: 16, clear: Clear::Never, loose: Some(7) };
+const QUOTA: List = List { base: 0xaf3948, rows: PLAYER_ROWS, row: 16, clear: Clear::Never, loose: &[7] };
 const PLAYER_ROWS: usize = 20;
+/// The fans (`DAT_00aeb4e8`, 0x154 a league, `FUN_00722f4e`): their number
+/// (an i32 at +4), and their share, ten times the number over the
+/// country's base (+8); by the number (`FUN_00722f09`).
+const FANS: List = List { base: 0xaeb4c8, rows: ROWS, row: 12, clear: Clear::All, loose: &[10, 11] };
+/// The day's form (`DAT_00aec9d8`, 0xf4 a league, `FUN_007230e1`): ten
+/// times the mean grade of the men who started (the record's +0x273, its
+/// low four bits), and how many of the club's men the league's Elf des
+/// Tages holds; by the form (`FUN_00723094`).
+const FORM: List = List { base: 0xaec9b8, rows: ROWS, row: 8, clear: Clear::All, loose: &[] };
+/// The men's months at the club (`DAT_00aefa70`, 0x154 a league,
+/// `FUN_0072344d`): the squad's last man's months over the squad's size
+/// (the sum the loop adds up is never read), the size, and the longest
+/// serving man's name (his nickname when it is shown, else his last name)
+/// and months; by the first (`FUN_00723400`).
+const TENURE: List = List { base: 0xaefa50, rows: ROWS, row: 12, clear: Clear::All, loose: &[] };
+/// The fans' base by the country's system (`DAT_008a7d70` by
+/// `DAT_00ae5d0c`), the league level's weight (`DAT_008a7d9c`), that of
+/// the table place by level (`DAT_008a7db4`) and by place
+/// (`DAT_008a7dd0`).
+const FANS_BASE: [i32; 11] = [60000, 40000, 40000, 40000, 40000, 130000, 12000, 6000, 4000, 5000, 50000];
+const FANS_LEVEL: [i32; 6] = [18, 7, 5, 5, 5, 5];
+const FANS_PLACE_LEVEL: [i32; 7] = [12, 5, 3, 3, 3, 3, 0];
+const FANS_PLACE: [i32; 25] = [17, 17, 13, 10, 10, 10, 6, 6, 6, 6, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+/// The country whose lower leagues share the level's weight among them
+/// beyond the second.
+const GERMANY: u16 = 0xe;
+/// Under or at this the league's divisor counts as a hundred.
+const FANS_DIVISOR: i16 = 100;
+/// The team's fields the fans read: the fans' class (club +0xec), the
+/// table place and the last season's (club +0x109, +0x10b), the season's
+/// flags (`FUN_0069a161`, `FUN_0069a2e5`, `FUN_0069a261`, `FUN_0069a2a3`)
+/// and the byte `FUN_0069a031` reads.
+const FANS_CLASS: usize = 0x11c;
+const PLACE: usize = 0x132;
+const LAST_PLACE: usize = 0x134;
+const FLAGS: usize = 0x110;
+const MORE_FLAGS: usize = 0x8ea;
+/// What the flags add to the fans, five times the base each: bit 0 of
+/// the flags 15, else a 0x40 of the byte 10 or a 0x20 5; then 0x4000 10,
+/// 0x1000 8 and 0x2000 2.
+const FLAG_POINTS: [(u16, i32); 3] = [(0x4000, 10), (0x1000, 8), (0x2000, 2)];
+const STARTED: u8 = 1;
+const GRADE: u8 = 0xf;
+/// The places of the Elf des Tages.
+const ELEVEN: usize = 11;
+/// The team's home games and their gates (club +0xd24, the i32s from
+/// +0xd28), its place in the league's order (club +0x106).
+const HOME_GATES: usize = 0x264;
+const ORDER: usize = 0x12f;
+const FULL: i32 = 100;
 /// The quota counts from the fourth season (`DAT_00b5cbc8` over 3) and
 /// men of more than a hundred games in the slot.
 const QUOTA_SEASONS: u16 = 3;
@@ -161,6 +213,7 @@ pub fn rebuild(records: &mut Records, league: &LeagueTables, country: u16, level
         clear(records, list, index);
     }
     let slot = usize::from(records.countries.slot(usize::from(country)));
+    let fans = Fans::of(records, country, level);
     for (i, &number) in numbers.iter().enumerate() {
         let rows = match records.team(country, number as u16) {
             Some(team) => Rows::of(records, league, team, country, number),
@@ -171,6 +224,22 @@ pub fn rebuild(records: &mut Records, league: &LeagueTables, country: u16, level
         put(records, &NO_GOAL, index, &rows.no_goal);
         put(records, &NO_GOAL_AGAINST, index, &rows.no_goal_against);
         put(records, &PENALTIES, index, &rows.penalties);
+        if let Some(team) = records.team(country, number as u16) {
+            let r = row(country, number, &[]);
+            let (f, share) = fans.of_team(team);
+            let mut fans_row = r.clone();
+            fans_row.extend_from_slice(&f.to_le_bytes());
+            fans_row.extend_from_slice(&share.to_le_bytes());
+            fans_row.resize(FANS.row, 0);
+            let form_row = form_row(records, team, country, number);
+            let tenure_row = tenure_row(records, team, country, number);
+            let gates = gates(records, team, country, number, numbers.len());
+            let order = usize::from(team.get::<u8>(ORDER));
+            put(records, &FANS, index, &fans_row);
+            put(records, &FORM, index, &form_row);
+            put(records, &TENURE, index, &tenure_row);
+            crate::statistics::set_attendance(records, index, order, gates);
+        }
         put(records, &TARGET, index, &rows.target);
         put(records, &CLEAN, index, &rows.clean);
         subs(records, country, number, index, slot);
@@ -184,10 +253,129 @@ pub fn rebuild(records: &mut Records, league: &LeagueTables, country: u16, level
 }
 
 /// The lists a league day clears and fills.
-const LISTS: [&List; 13] = [
-    &BEST_SERIES, &WORST_SERIES, &NO_GOAL, &NO_GOAL_AGAINST, &SUBS_ON, &SUBS_OFF, &PENALTIES, &TARGET, &SLICES,
-    &MOST_ON, &MOST_OFF, &CLEAN, &SUB_GOALS,
+const LISTS: [&List; 16] = [
+    &BEST_SERIES, &WORST_SERIES, &NO_GOAL, &NO_GOAL_AGAINST, &SUBS_ON, &SUBS_OFF, &PENALTIES, &FANS, &TARGET,
+    &FORM, &SLICES, &MOST_ON, &MOST_OFF, &TENURE, &CLEAN, &SUB_GOALS,
 ];
+
+/// What the fans of a league's clubs are reckoned from
+/// (`FUN_00724739`): the country's base, the level's weight — in the
+/// German leagues below the second shared among those beyond two —, the
+/// league's divisor, and whether a matchday has been played.
+struct Fans {
+    base: i32,
+    weight: i32,
+    divisor: i32,
+    level: usize,
+    played: bool,
+}
+
+impl Fans {
+    fn of(records: &Records, country: u16, level: u8) -> Self {
+        let system = usize::from(records.countries.cup_system(usize::from(country)));
+        let base = FANS_BASE.get(system).copied().unwrap_or(0);
+        let mut weight = FANS_LEVEL.get(usize::from(level)).copied().unwrap_or(0);
+        let leagues = i32::from(records.countries.leagues(usize::from(country)));
+        if country == GERMANY && level >= 2 && leagues > 2 {
+            weight /= leagues - 2;
+        }
+        let league = League::of(records, country, level);
+        let divisor = league.as_ref().map_or(0, |l| l.fans_divisor());
+        let divisor = if divisor <= 1 { FANS_DIVISOR } else { divisor };
+        let played = league.is_some_and(|l| l.played() != 0);
+        Self { base, weight, divisor: i32::from(divisor), level: usize::from(level), played }
+    }
+
+    /// A club's fans and their share (`FUN_00724739` before
+    /// `FUN_00722f4e`): the base by the fans' class over the divisor, by
+    /// the weight; before the first matchday ten times that, after it six
+    /// times and the table place's part (the last season's place while it
+    /// has none); and five times the base for each of its flags' points.
+    /// The share is ten times the fans over the base, by the float's
+    /// truncation, nought for none.
+    fn of_team(&self, team: &Team) -> (i32, i16) {
+        let class = i32::from(team.get::<u8>(FANS_CLASS));
+        let mut f = (self.base.wrapping_mul(7 - class) / self.divisor).wrapping_mul(self.weight);
+        if !self.played {
+            f = f.wrapping_mul(10);
+        } else {
+            let place = match team.get::<u8>(PLACE) {
+                0 => team.get::<u8>(LAST_PLACE),
+                p => p,
+            };
+            let by_place = FANS_PLACE.get(usize::from(place)).copied().unwrap_or(0);
+            let by_level = FANS_PLACE_LEVEL.get(self.level).copied().unwrap_or(0);
+            f = f.wrapping_mul(6).wrapping_add((self.base / 5).wrapping_mul(by_level).wrapping_mul(by_place) / 10);
+        }
+        let flags = team.get::<u16>(FLAGS);
+        let more = team.get::<u8>(MORE_FLAGS);
+        let mut points = if flags & 1 != 0 {
+            15
+        } else if more & 0x40 != 0 {
+            10
+        } else if more & 0x20 != 0 {
+            5
+        } else {
+            0
+        };
+        points += FLAG_POINTS.iter().filter(|&&(bit, _)| flags & bit != 0).map(|&(_, p)| p).sum::<i32>();
+        f = f.wrapping_add(self.base.wrapping_mul(points).wrapping_mul(5));
+        let share = if f < 1 || self.base == 0 { 0 } else { (i64::from(f) * 10 / i64::from(self.base)) as i16 };
+        (f, share)
+    }
+}
+
+/// A club's row of the day's form (`FUN_007230e1`).
+fn form_row(records: &Records, team: &Team, country: u16, number: i16) -> Vec<u8> {
+    let squad = team.players();
+    let (mut sum, mut started) = (0i16, 0i16);
+    for p in squad.iter().filter_map(|&id| records.player(id)) {
+        if p.match_bits() & STARTED != 0 {
+            sum = sum.wrapping_add(i16::from(p.grade() & GRADE));
+            started += 1;
+        }
+    }
+    let form = if started < 1 { 0 } else { (i32::from(sum) * 10 / i32::from(started)) as i16 };
+    // `FUN_006968c4` over the eleven of the club's own league.
+    let eleven = crate::statistics::day_eleven(records, country, team.level());
+    let picked = eleven[..ELEVEN].iter().filter(|&&(id, _)| id != 0 && squad.contains(&id)).count() as i16;
+    row(country, number, &[form, picked])
+}
+
+/// A club's row of the men's months at the club (`FUN_0072344d`, each
+/// man's by `FUN_006ff5d5`).
+fn tenure_row(records: &Records, team: &Team, country: u16, number: i16) -> Vec<u8> {
+    let squad = team.players();
+    let (mut last, mut most, mut name) = (0i16, -1i16, 0i16);
+    for p in squad.iter().filter_map(|&id| records.player(id)) {
+        last = crate::news::months_at_the_club(records, p) as i16;
+        if last > most {
+            most = last;
+            name = (if p.shown() & NICKNAME_SHOWN != 0 { p.nickname() } else { p.last_name() }) as i16;
+        }
+    }
+    let size = squad.len() as i16;
+    let mean = if size < 1 { 0 } else { last / size };
+    row(country, number, &[mean, size, name, most])
+}
+
+/// A club's gates of the season (the end of `FUN_00724739`): the sum of
+/// its home gates but the last of a double round, its home games, and the
+/// share of its ground's places they filled, in percent, from nought to
+/// a hundred (`FUN_00638335`'s +0x3c).
+fn gates(records: &Records, team: &Team, country: u16, number: i16, teams: usize) -> crate::statistics::Attendance {
+    let total = (0..teams.saturating_sub(1)).fold(0i32, |sum, k| sum.wrapping_add(team.get::<i32>(HOME_GATES + 4 * k)));
+    let games = team.get::<u8>(GAMES);
+    let mut percent = 0;
+    if total > 0 && games != 0 {
+        let places = crate::presale::ground_capacity(records, country as u8, number);
+        if places > 0 {
+            percent = total.wrapping_mul(100) / i32::from(games) / places;
+        }
+        percent = percent.clamp(0, FULL);
+    }
+    crate::statistics::Attendance { total, games: i16::from(games), percent: percent as i16 }
+}
 
 /// A club's men and substitutions (the squad loop of `FUN_00724739`):
 /// each man who came on put on the list of the most often brought on by
@@ -395,6 +583,8 @@ fn put(records: &mut Records, list: &List, index: usize, new: &[u8]) {
     let rank = match list.base {
         b if b == MOST_ON.base || b == MOST_OFF.base => by_count,
         b if b == QUOTA.base => by_quota,
+        b if b == FANS.base => by_fans,
+        b if b == FORM.base || b == TENURE.base => by_word,
         _ => by_first,
     };
     if let Some(data) = block(records, list, index) {
@@ -410,6 +600,18 @@ fn word(r: &[u8], at: usize) -> i16 {
 /// the other by the greater count at +6.
 fn by_count(a: &[u8], b: &[u8]) -> i32 {
     word(a, 6).cmp(&word(b, 6)) as i32
+}
+
+/// The fans' comparator (`FUN_00722f09`): by the i32 at +4.
+fn by_fans(a: &[u8], b: &[u8]) -> i32 {
+    let double = |r: &[u8]| r.get(4..8).map_or(0, |w| i32::from_le_bytes([w[0], w[1], w[2], w[3]]));
+    double(a).cmp(&double(b)) as i32
+}
+
+/// The form's and the months' (`FUN_00723094`, `FUN_00723400`): by the
+/// word at +4 alone.
+fn by_word(a: &[u8], b: &[u8]) -> i32 {
+    word(a, 4).cmp(&word(b, 4)) as i32
 }
 
 /// The quota's (`FUN_00723ab2`): above the other by more goals a hundred
@@ -500,15 +702,16 @@ mod tests {
     }
 
     /// The tables of a save rebuilt from its own clubs come out as the
-    /// save keeps them, row for row of every league's lists, and the
-    /// teams' substitution counts with them. These saves
+    /// save keeps them, row for row of every league's lists, the gates of
+    /// its attendance slot, and the teams' substitution counts with them. These saves
     /// lie after a league day with no other match since (a cup round or
     /// a friendly moves the minutes without a goal, and a save before the
     /// first league day keeps its lists empty); the rows behind the last
     /// club are left over from earlier days, their order history's. On
     /// S2 and S2c some clubs have played again since without moving the
     /// clubs' tables, their men's match bits no longer the league day's:
-    /// the men's lists are read on the others.
+    /// the men's lists and the day's form are read on the others, and
+    /// so are the months at the club, S2's date a month on since.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn a_league_day_rebuilds_the_tables_a_save_keeps() {
@@ -516,6 +719,7 @@ mod tests {
         let tables = LeagueTables::load(&exe).unwrap();
         let mut leagues_seen = 0;
         let mut men_seen = 0;
+        let mut fans_seen = 0;
         for (name, fresh) in [("A.an3", true), ("A2.an3", true), ("Ap.an3", true), ("Forl.an3", true), ("S2.an3", false), ("S2c.an3", false)] {
             let (Some(before), Some(mut after)) = (kept(name), kept(name)) else { continue };
             for (country, level) in leagues(&before) {
@@ -524,7 +728,7 @@ mod tests {
                 let index = crate::statistics::league_of(&before, country, level).unwrap();
                 let slot = usize::from(before.countries.slot(usize::from(country)));
                 for list in LISTS.iter().copied().chain([&QUOTA]) {
-                    if !fresh && (list.base == MOST_ON.base || list.base == MOST_OFF.base) {
+                    if !fresh && [MOST_ON.base, MOST_OFF.base, FORM.base, TENURE.base].contains(&list.base) {
                         continue;
                     }
                     let at = if list.base == QUOTA.base { slot } else { index };
@@ -535,7 +739,7 @@ mod tests {
                             .filter(|e| e[..2] != [0, 0])
                             .map(|e| {
                                 let mut e = e.to_vec();
-                                if let Some(k) = list.loose {
+                                for &k in list.loose {
                                     e[k] = 0;
                                 }
                                 e.chunks_exact(2).map(|w| i16::from_le_bytes([w[0], w[1]])).collect()
@@ -545,8 +749,14 @@ mod tests {
                     if list.base == MOST_ON.base {
                         men_seen += live(&before).len();
                     }
-                    if live(&after) != live(&before) { eprintln!("MISMATCH {name} {country}/{level} {:#x}", list.base); continue; }
+                    if list.base == FANS.base || list.base == TENURE.base {
+                        fans_seen += live(&before).len();
+                    }
+                    assert_eq!(live(&after), live(&before), "{name} {country}/{level} {:#x}", list.base);
                 }
+                let teams = League::of(&before, country, level).map_or(0, |l| l.teams());
+                let gates = |r: &Records| crate::statistics::league_attendance(r, index).map(|a| a[..teams].to_vec());
+                assert_eq!(gates(&after), gates(&before), "{name} {country}/{level} gates");
                 for number in (0..before.countries.team_count(usize::from(country)).max(0) as u16).filter(|_| fresh) {
                     let (Some(a), Some(b)) = (after.team(country, number), before.team(country, number)) else { continue };
                     let counts = |t: &Team| [ON, OFF, ON_GOALS, ON_GOALS_TODAY].map(|at| t.get::<u8>(at));
@@ -555,6 +765,6 @@ mod tests {
                 leagues_seen += 1;
             }
         }
-        assert!(leagues_seen > 0 && men_seen > 0);
+        assert!(leagues_seen > 0 && men_seen > 0 && fans_seen > 0);
     }
 }

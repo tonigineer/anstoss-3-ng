@@ -350,6 +350,12 @@ impl<'a> League<'a> {
         usize::try_from(self.i16_at(0x16)).unwrap_or(0)
     }
 
+    /// What a league day's fans list divides its clubs' fans by (G+0x1a02,
+    /// the copy's +0x114e in `FUN_00724739`).
+    pub fn fans_divisor(&self) -> i16 {
+        self.i16_at(0x1a02)
+    }
+
     /// How many watched each matchday in all, 0 for the ones not played
     /// yet (the Zuschauer Spieltag page of `CArchivTabControl`).
     pub fn matchday_crowds(&self) -> [i32; 24] {

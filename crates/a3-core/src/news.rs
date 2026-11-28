@@ -1843,7 +1843,7 @@ pub fn first_months(
 /// without one, `FUN_006758a6`'s thirtieth of the days between the
 /// first of July 1997 and today — a count of the year's day number
 /// ([`year_days`]) only, so it nears six by the year's end.
-fn months_at_the_club(records: &Records, p: &crate::records::Player) -> i32 {
+pub(crate) fn months_at_the_club(records: &Records, p: &crate::records::Player) -> i32 {
     let [day, month, year] = records.globals.date().map(|w| i32::from(w as i16));
     match p.joined() {
         Some((_, joined_month, joined_year)) => {
