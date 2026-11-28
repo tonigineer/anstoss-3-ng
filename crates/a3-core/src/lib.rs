@@ -12,6 +12,7 @@ pub mod bookings;
 pub mod calendar;
 pub mod cards;
 pub mod career;
+pub mod club_tables;
 pub mod cohesion;
 pub mod court;
 pub mod computer_training;

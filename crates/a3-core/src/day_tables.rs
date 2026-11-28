@@ -1,7 +1,7 @@
 //! What a league day leaves on its countries once the day's elevens are
 //! closed (`FUN_0072530e`, called by `FUN_007108d3` right after
 //! `FUN_005dd992`): each league played rebuilds its clubs' statistics
-//! tables (`FUN_00724739`, not here yet; it draws nothing), and each
+//! tables ([`crate::club_tables`]; it draws nothing), and each
 //! country one of whose leagues played gives twenty of its forty
 //! referees a game of their own and rebuilds its referees' list
 //! (`FUN_007251be`) — the main country once after all its leagues,
@@ -11,6 +11,7 @@
 //! save's `0x19f4ed8[id]`): +5 his competence, +9 his games, +0xa the sum
 //! of his grades in tenths, +0xc the day he last had a game.
 
+use crate::league::LeagueTables;
 use crate::random::Random;
 use crate::records::Records;
 
@@ -38,7 +39,7 @@ const ROW_GRADE: usize = 0x22;
 const NO_GRADE: i16 = 70;
 
 /// The day's end over the leagues played (`FUN_0072530e`).
-pub fn day_end(records: &mut Records, played: &[(u16, u8)], random: &mut Random) {
+pub fn day_end(records: &mut Records, league: &LeagueTables, played: &[(u16, u8)], random: &mut Random) {
     let globals = &records.globals;
     let main = u16::try_from(globals.main_country()).unwrap_or(0);
     let more = usize::try_from(globals.more_count()).unwrap_or(0).min(globals.more_countries().len());
@@ -46,11 +47,17 @@ pub fn day_end(records: &mut Records, played: &[(u16, u8)], random: &mut Random)
     let levels = records.countries.leagues(usize::from(main)).max(0) as u8;
     // The clubs' tables of each main league played (`FUN_00724739`) come
     // first; then the main country's referees once.
-    if (0..levels).any(|level| played.contains(&(main, level))) {
+    let mut any = false;
+    for level in (0..levels).filter(|&level| played.contains(&(main, level))) {
+        crate::club_tables::rebuild(records, league, main, level);
+        any = true;
+    }
+    if any {
         referees_day(records, main, random);
     }
     for country in others {
         if played.contains(&(country, 0)) {
+            crate::club_tables::rebuild(records, league, country, 0);
             referees_day(records, country, random);
         }
     }
@@ -93,7 +100,7 @@ fn rebuild_list(records: &mut Records, slot: usize) {
         r[ROW_GAMES..ROW].fill(0);
     }
     for r in &rows {
-        insert(list, r);
+        insert(list, r, rank);
     }
 }
 
@@ -132,10 +139,11 @@ fn rank(a: &[u8], b: &[u8]) -> i32 {
 /// The sorted insert (`FUN_006c5bac`): a row not ranking above the last
 /// stays out; else it goes before the first it ranks above, and a row
 /// holding its first two words (`FUN_006c5b66`) gives way to it, else the
-/// last falls out.
-fn insert(list: &mut [u8], new: &[u8; ROW]) {
-    let n = list.len() / ROW;
-    let at = |k: usize| k * ROW..(k + 1) * ROW;
+/// last falls out. The list's rows are as long as the new one.
+pub(crate) fn insert(list: &mut [u8], new: &[u8], rank: fn(&[u8], &[u8]) -> i32) {
+    let row = new.len();
+    let n = if row == 0 { 0 } else { list.len() / row };
+    let at = |k: usize| k * row..(k + 1) * row;
     if n == 0 || rank(new, &list[at(n - 1)]) <= 0 {
         return;
     }
@@ -143,7 +151,7 @@ fn insert(list: &mut [u8], new: &[u8; ROW]) {
     let same = (0..n).find(|&k| list[at(k)][..4] == new[..4]).unwrap_or(n);
     let end = if same == n { n - 1 } else { same };
     if place <= end {
-        list.copy_within(place * ROW..end * ROW, (place + 1) * ROW);
+        list.copy_within(place * row..end * row, (place + 1) * row);
         list[at(place)].copy_from_slice(new);
     } else {
         list[at(same)].copy_from_slice(new);
@@ -177,7 +185,9 @@ mod tests {
         let before: Vec<Vec<u8>> = ids.iter().map(|&id| records.referee_record(id).unwrap().to_vec()).collect();
         let today = records.globals.day() as i16;
         let mut random = Random::new(7);
-        day_end(&mut records, &[(main, 0)], &mut random);
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        let league = LeagueTables::load(&a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap();
+        day_end(&mut records, &league, &[(main, 0)], &mut random);
         let word = |r: &[u8], at: usize| i16::from_le_bytes([r[at], r[at + 1]]);
         let mut rested = 0;
         for (id, old) in ids.iter().zip(&before) {
