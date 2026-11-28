@@ -80,6 +80,45 @@ pub struct Played {
     /// of the match; none for a match it did not, whose stations are
     /// drawn as the report is written.
     pub stations: Option<[u8; 2]>,
+    /// The referee the human side's club noted for the match (club
+    /// +0xb4e, the match record's +0x44e), taken before the match's end
+    /// notes the next one; none reads the club's as it stands.
+    pub referee: Option<i16>,
+    /// What the walk counted of a match it walked, on the record's own
+    /// offsets ([`Counts`]); none for a match it did not.
+    pub counts: Option<Counts>,
+}
+
+/// A walked match's figures the marks read off its record, each side's
+/// at its offset and [`SIDE`] behind (the side's +0x39, +0x3d, +0x44,
+/// +0xd4, +0xdc, +0xde): its plain chances (+0x95), the byte at +0x99
+/// the verdict weighs, the men hurt off (+0xa0), its first cards
+/// (+0x130), sendings-off (+0x138) and straight reds (+0x13a); and the
+/// match's bookings (+0x45a).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub chances: [u8; 2],
+    pub fouls: [u8; 2],
+    pub hurt: [u8; 2],
+    pub cautions: [i16; 2],
+    pub reds: [i16; 2],
+    pub straight_reds: [i16; 2],
+    pub bookings: i16,
+}
+
+impl Counts {
+    pub fn of(m: &crate::sim::Match) -> Self {
+        let [a, b] = &m.sides;
+        Counts {
+            chances: [a.chances, b.chances],
+            fouls: [a.other_reds, b.other_reds],
+            hurt: [a.hurt, b.hurt],
+            cautions: [a.cautions[0], b.cautions[0]],
+            reds: [a.reds, b.reds],
+            straight_reds: [a.straight_reds, b.straight_reds],
+            bookings: m.bookings,
+        }
+    }
 }
 
 /// The human manager whose report a side's club keeps (`FUN_0063f525`:
@@ -167,7 +206,7 @@ pub fn write(records: &mut Records, played: &Played, random: &mut Random) -> boo
     let stations = walked.unwrap_or_else(|| stations(records, played.sides, keepers.map(|k| k.is_some()), random));
     let mut report = vec![0u8; REPORT_SIZE];
     lay_record(&mut report, played);
-    lay_referee(&mut report, records, played.sides);
+    lay_referee(&mut report, records, played.sides, played.referee);
     lay_goals(&mut report, played);
     // Before the match the walk empties the human clubs' men of the match
     // (`FUN_006faba0`), here for a match it did not walk; each goal names
@@ -224,6 +263,18 @@ fn lay_record(r: &mut [u8], p: &Played) {
     r[0x2a..0x2c].copy_from_slice(&hn.to_le_bytes());
     r[0x34..0x38].copy_from_slice(&p.attendance.to_le_bytes());
     r[0x3c..0x40].copy_from_slice(&p.gate.to_le_bytes());
+    if let Some(c) = p.counts {
+        for side in 0..2 {
+            let at = side * SIDE;
+            r[0x95 + at] = c.chances[side];
+            r[0x99 + at] = c.fouls[side];
+            r[0xa0 + at] = c.hurt[side];
+            r[0x130 + at..0x132 + at].copy_from_slice(&c.cautions[side].to_le_bytes());
+            r[0x138 + at..0x13a + at].copy_from_slice(&c.reds[side].to_le_bytes());
+            r[0x13a + at..0x13c + at].copy_from_slice(&c.straight_reds[side].to_le_bytes());
+        }
+        r[0x45a..0x45c].copy_from_slice(&c.bookings.to_le_bytes());
+    }
 }
 
 /// The referees' records (`DAT_019f4ef8` + id × 0x34, saved from
@@ -238,11 +289,11 @@ const REFEREE: usize = 0x44e;
 /// `FUN_0063161e` hands it over — his first and last name (+0x44a,
 /// +0x44c), his bytes 6 and 5 (+0x450, +0x451), his long at 0x10
 /// (+0x454) and his byte 7 widened (+0x458).
-fn lay_referee(r: &mut [u8], records: &Records, sides: [(u8, i16); 2]) {
+fn lay_referee(r: &mut [u8], records: &Records, sides: [(u8, i16); 2], referee: Option<i16>) {
     let Some(team) = human_side(records, sides).and_then(|(c, n)| records.team(c.into(), u16::try_from(n).ok()?)) else {
         return;
     };
-    let id = team.referee();
+    let id = referee.unwrap_or_else(|| team.referee());
     r[REFEREE..REFEREE + 2].copy_from_slice(&id.to_le_bytes());
     let Some(b) = (1..=REFEREES)
         .contains(&id)

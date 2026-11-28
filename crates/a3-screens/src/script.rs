@@ -11637,9 +11637,9 @@ mod tests {
     /// match, before the table: both clubs, the league's matchday, the
     /// score the league block holds with the half's, one goal row for
     /// every goal with the running score, the crowd and the gate as the
-    /// home club booked them, the sixty minutes of a match without
-    /// stoppages; no other human club, so no crest below. OK goes on to
-    /// the table.
+    /// home club booked them, the playing time the match's cards and
+    /// injuries leave of sixty minutes, as the walk counted them; no
+    /// other human club, so no crest below. OK goes on to the table.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn the_match_report_opens_after_the_match() {
@@ -11681,7 +11681,8 @@ mod tests {
         }
         assert_eq!(view.list(id(4337)).unwrap().rows, ["keine"]);
         assert!(report.attendance() > 0 && report.income() > 0);
-        assert_eq!(view.text(id(4332)), "60 Minuten");
+        assert!((45..=60).contains(&report.minutes()), "{}", report.minutes());
+        assert_eq!(view.text(id(4332)), format!("{} Minuten", report.minutes()));
         assert!(view.text(id(4330)).starts_with("SR "));
         for k in [4339, 4340, 4341, 4342, 4343, 4344] {
             assert!(view.controls[id(k)].hidden, "{k}");

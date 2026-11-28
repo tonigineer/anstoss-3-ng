@@ -60,6 +60,7 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     let mut faced = Vec::new();
     let mut controls = Vec::new();
     let mut cups = Vec::new();
+    let mut reports = Vec::new();
     for slot in 0..world::SLOTS {
         let Some(nation) = world.country(slot).map(|country| country.nation) else {
             continue;
@@ -83,7 +84,7 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
             });
             if due {
                 let walked = spans.iter().find(|(league, _)| *league == (nation, level)).map(|(_, at)| &day_row[at.clone()]);
-                faced.extend(settle(records, nation, level, (day, calendar), &data.rules, walked, &mut season.random, &mut controls));
+                faced.extend(settle(records, nation, level, (day, calendar), data, walked, &mut season.random, &mut controls, &mut reports));
                 played.push((nation, level));
             }
         }
@@ -95,6 +96,11 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     // (`FUN_0062a325`'s 0x50000000, [`crate::europe_day::play_day`]),
     // walked and played in their own row.
     posted.extend(crate::europe_day::play_day(records, data, day, &mut season.random));
+    // The leagues' reports of the humans' matches, in the day's order,
+    // once every match of the day is settled (`FUN_00550f29`).
+    for played in &reports {
+        report::write(records, played, &mut season.random);
+    }
     crate::training_day::refresh_individual(records, &mut season.clubs, world);
     let reported = faced.iter().map(|f| f.club).collect();
     MatchDay { leagues: played, reported, faced, controls, cups, posted }
@@ -605,6 +611,8 @@ fn cup_day(
             gate: takings,
             scorers: Default::default(),
             stations: None,
+            referee: None,
+            counts: None,
         });
     }
     if let Some(cup) = records.block_mut(&name) {
@@ -1434,11 +1442,13 @@ fn settle(
     nation: u16,
     level: u8,
     (day, calendar): (usize, &Calendar),
-    rules: &crate::season::Rules,
+    data: &crate::data::Data,
     walked: Option<&[sim::Match]>,
     random: &mut Random,
     controls: &mut Vec<crate::doping_control::Control>,
+    reports: &mut Vec<report::Played>,
 ) -> Vec<Faced> {
+    let rules = &data.rules;
     let individual = &rules.individual;
     let Some(league) = League::of(records, nation, level) else {
         return Vec::new();
@@ -1664,11 +1674,29 @@ fn settle(
             Some(m) => settle_men(records, nation, level, (day, calendar), (home, away), m, individual, random, controls),
             None => mark_match(records, nation, level, md, home, away, result[0], result[1], individual, random),
         };
+        // The referee of the match the report names, the one the human
+        // side's club noted for it (the match record's +0x44e), before
+        // both clubs note their next match at once (`FUN_00710893` →
+        // `FUN_0062bfc9`, home first): a human club's referee for that
+        // one is drawn and booked here, so the day's end, noting it again
+        // (`FUN_0062c74b`), finds him booked.
+        let sides = [(nat, home as i16), (nat, away as i16)];
+        let referee = report::human_side(records, sides)
+            .and_then(|(c, n)| records.team(c.into(), u16::try_from(n).ok()?))
+            .map(|t| t.referee());
+        for club in [home, away] {
+            crate::year::note_next_match(records, data, nation, club, day, random);
+        }
         // What the match leaves on the minds of both squads' men, home
         // first (`FUN_00770bae` twice, after the men's books). The
         // league's count it reads (`FUN_00692744`) is the block's, which
         // takes the matchday only as the first match writes its league
         // back (`FUN_0069238b`): that match still reads the days before.
+        // The dates the match books for both squads' men, home first
+        // (`FUN_006a78a3` twice, before their minds take it).
+        for club in [home, away] {
+            crate::match_dates::after_match(records, (nation, club), day, random);
+        }
         let counted = if k == 0 { md } else { md + 1 };
         for club in [home, away] {
             crate::league_unrest::after_match(records, &rules.discipline.mood, |k| rules.pitch.kind(k), (nation, club), counted, random);
@@ -1678,9 +1706,10 @@ fn settle(
         if let Some(t) = records.team_mut(nation, home) {
             t.put::<i16>(FREE_TICKETS, 0);
         }
-        let sides = [(nat, home as i16), (nat, away as i16)];
+        // The human sides' reports are written once the day's matches
+        // are all settled (`FUN_00550f29` after `FUN_007108d3`'s loop).
         if let Some(club) = report::human_side(records, sides) {
-            let played = report::Played {
+            reports.push(report::Played {
                 sides,
                 goals: [result[0], result[1]],
                 half: [result[2], result[3]],
@@ -1690,9 +1719,10 @@ fn settle(
                 scorers,
                 // the walk drew the reports' stations before the match
                 stations: worn.and_then(|m| m.stations),
+                referee,
+                counts: worn.map(report::Counts::of),
                 ..Default::default()
-            };
-            report::write(records, &played, random);
+            });
             reported.push(Faced { club, sides, attendance, fans: Some(fans), half: [result[2], result[3]] });
         }
     }
@@ -2128,6 +2158,7 @@ fn settle_men(
     human_matchday(records, (nation, away), at, [points[1].wrapping_add(0x80), points[0].wrapping_add(0x80)], [means[1], means[0]]);
     for (which, &team) in clubs.iter().enumerate() {
         book_men(records, nation, level, team, &m.sides[which]);
+        crate::match_dates::book_career_goals(records, (nation, level), team);
         if m.doping {
             let men: Vec<u16> = m.picked[which].iter().copied().filter(|&id| id != 0).collect();
             controls.extend(crate::doping_control::test(records, nation, team, &men, random));
@@ -2729,7 +2760,7 @@ mod crowd_tests {
         let mut random = Random::new(7);
         let day = usize::from(records.globals.day());
         let data = crate::data::Data::load(&dir).unwrap();
-        settle(&mut records, 14, 0, (day, &data.calendar), &data.rules, None, &mut random, &mut Vec::new());
+        settle(&mut records, 14, 0, (day, &data.calendar), &data, None, &mut random, &mut Vec::new(), &mut Vec::new());
         let gates: Vec<i32> = held
             .iter()
             .map(|&(t, at)| records.team(14, t).unwrap().gates()[at])
@@ -2938,7 +2969,7 @@ mod listing_tests {
                 .collect();
             sim::ready_row(&mut row, &mut records, &data, &mut random);
             let walked = picks.map(|_| &row[..]);
-            settle(&mut records, nation, level, (69, &data.calendar), &data.rules, walked, &mut random, &mut controls);
+            settle(&mut records, nation, level, (69, &data.calendar), &data, walked, &mut random, &mut controls, &mut Vec::new());
             controls.iter().map(|c| c.club).collect::<Vec<_>>()
         };
         assert_eq!(controlled(Some(&[own as u32])), [(country, number)]);
@@ -2991,7 +3022,7 @@ mod listing_tests {
         // the walk's crowd leaned every match by its fans, mostly the home side's way
         assert!(walked.iter().all(|m| m.fans[0] > 0 && m.form == sim::crowd_lean(m.fans[0], m.fans[1])));
         assert!(walked.iter().any(|m| m.form < 0), "{:?}", walked.iter().map(|m| m.fans).collect::<Vec<_>>());
-        settle(&mut records, nation, level, (day, &data.calendar), &data.rules, Some(walked), &mut random, &mut Vec::new());
+        settle(&mut records, nation, level, (day, &data.calendar), &data, Some(walked), &mut random, &mut Vec::new(), &mut Vec::new());
         let name = League::block_name(&records, nation, level).unwrap();
         let block = records.block(&name).unwrap();
         let written: Vec<u8> = games.iter().flat_map(|&(_, _, at)| block.get(at..at + 4).unwrap().to_vec()).collect();
@@ -3040,7 +3071,7 @@ mod listing_tests {
             .map(|&t| (t, [0x94c, 0x94e, 0x954, 0x956].map(|at| records.team(nation, t).unwrap().get::<i16>(at))))
             .collect();
         crate::random::record(true);
-        settle(&mut records, nation, level, (day, &data.calendar), &data.rules, Some(walked), &mut random, &mut Vec::new());
+        settle(&mut records, nation, level, (day, &data.calendar), &data, Some(walked), &mut random, &mut Vec::new(), &mut Vec::new());
         let draws = crate::random::recorded();
         crate::random::record(false);
         let own: Vec<String> = draws
