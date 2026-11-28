@@ -1423,7 +1423,6 @@ impl Cycle {
                 let walked = self.season(|s| s.day).unwrap_or(0);
                 let mut slots = None;
                 let mut posted = Vec::new();
-                let mut winter = false;
                 {
                     let mut guard = self.state();
                     let state = &mut *guard;
@@ -1481,13 +1480,6 @@ impl Cycle {
                             // before its events (`FUN_0078a0f5`); it
                             // draws nothing.
                             season.headlines.publish(records);
-                            // The half week ticks first, the winter break
-                            // developing the players at its 56th
-                            // (`FUN_006da3a9`'s state 4).
-                            if let Some(report) = crate::development::half_week(records, today, &mut season.random) {
-                                winter = !report.is_empty();
-                                season.development = report;
-                            }
                             crate::presale::day(records, today, &mut season.random, &self.data.presale);
                             // The week's first day starts with the men's
                             // extra shifts and youth rounds and the
@@ -1537,7 +1529,7 @@ impl Cycle {
                 }
                 // The winter break's development comes up first, posted
                 // at the half week's tick (`FUN_0040f99c(1)`, event 0xca).
-                if winter {
+                if self.season(|s| std::mem::take(&mut s.winter_due)).unwrap_or(false) {
                     self.ask(Request::new(DEVELOPMENT))?;
                 }
                 // The training's events come up as they happen, before
@@ -1727,6 +1719,9 @@ impl Cycle {
                         // `FUN_0062eac3`'s `FUN_0062e8fb`), before the
                         // clubs note those days as their next matches.
                         crate::promotion::set_up(records, &self.data.calendar, season.day, &mut season.random);
+                        // The countries of eight clubs not played draw
+                        // their matchday by lots (`FUN_0062ea8b`).
+                        crate::abroad_day::lots(records, &self.data.calendar, season.day, &mut season.random);
                         // The clubs note their next matches anew
                         // (`FUN_0062c74b`'s `FUN_0062bfc9`), a cup tie
                         // among them opening its sales record.
@@ -1879,6 +1874,20 @@ impl Cycle {
                             None => season.pass_day(),
                         }
                         season.day += 1;
+                        // The half week ticks as the new day begins
+                        // (`FUN_006da3a9`'s state 4, right behind the
+                        // world's day that moved the date on): before the
+                        // week's start and the day's list, the betting
+                        // shop redrawing on every second; the winter
+                        // break develops the players at its 56th, whose
+                        // report comes up in that day's morning.
+                        if let Some(records) = state.records.as_mut()
+                            && let Some(report) =
+                                crate::development::half_week(records, season.day as i32, &mut season.random)
+                        {
+                            season.winter_due = !report.is_empty();
+                            season.development = report;
+                        }
                         // The day's match clears the load's hold
                         // (`DAT_00b5cc04 = 0` in `FUN_006da3a9`'s case
                         // 3): the boundary's block below then rolls the

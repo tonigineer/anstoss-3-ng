@@ -485,6 +485,9 @@ pub struct Season {
     /// The players' development as dialog 22 shows it, from the last
     /// time they developed (`DAT_008e2cb4`, which no save keeps).
     pub development: crate::development::Report,
+    /// The winter break's development waits for its day's morning, the
+    /// half week's tick having run at the end of the day before.
+    pub winter_due: bool,
     /// Whether the season's statement — dialog 417 as the season end
     /// posts it — has come up in this game.
     pub statement: bool,

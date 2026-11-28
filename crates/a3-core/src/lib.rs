@@ -3,6 +3,7 @@
 //! offers and line-ups, the random numbers they draw, and the game cycle
 //! that asks for the screens (see [`cycle`]).
 
+pub mod abroad_day;
 pub mod accept;
 pub mod agencies;
 pub mod autolineup;

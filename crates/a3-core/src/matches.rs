@@ -107,6 +107,12 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     // The leagues' clubs' tables and their countries' referees' day
     // (`FUN_0072530e`).
     crate::day_tables::day_end(records, &data.rules.league, &played, &mut season.random);
+    // A day with a league match: the countries' best lists of their men
+    // (`FUN_005db6c0`, no draw; a seam) and the men of the countries not
+    // played their day ([`crate::abroad_day`], `FUN_0041108a`).
+    if !played.is_empty() {
+        crate::abroad_day::day_end(records, &mut season.random);
+    }
     crate::training_day::refresh_individual(records, &mut season.clubs, world);
     let reported = faced.iter().map(|f| f.club).collect();
     MatchDay { leagues: played, reported, faced, controls, cups, posted }

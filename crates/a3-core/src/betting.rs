@@ -600,6 +600,9 @@ pub fn redraw_quotas(records: &mut Records, random: &mut Random) {
 /// trainer's sacking within his fortnight his odds. Each stake charged is
 /// gone from the private fortune at once; afterwards the page's bets
 /// stand reset and its offer's count done.
+const MAIN_PAGE: usize = 0xb5cbb2;
+const MORE_PAGES: usize = 0xb5cbbc;
+
 pub fn settle_matchday(records: &mut Records, random: &mut Random) {
     let Some(offer) = records.block(OFFER_AT).map(|b| b.to_vec()) else { return };
     let counts: Vec<i16> = (0..PAGES).map(|p| short(&offer, p * MATCH_PAGE)).collect();
@@ -638,7 +641,10 @@ pub fn settle_matchday(records: &mut Records, random: &mut Random) {
             } else {
                 *records.globals.more_countries().get(usize::try_from(i).unwrap_or(0) - 1)?
             };
-            let page = usize::try_from(records.globals.get::<i16>(0xb5cbb2 + 2 * usize::try_from(i).unwrap_or(0))).ok()?;
+            // The main country's page at `DAT_00b5cbb2`, the more ones'
+            // at `DAT_00b5cbbc` beside their countries at `0xb5cbb4`.
+            let at = if i == 0 { MAIN_PAGE } else { MORE_PAGES + 2 * (usize::try_from(i).unwrap_or(0) - 1) };
+            let page = usize::try_from(records.globals.get::<i16>(at)).ok()?;
             Some((u16::try_from(country).ok()?, page))
         })
         .collect();
