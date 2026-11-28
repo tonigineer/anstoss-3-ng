@@ -49,6 +49,11 @@ use crate::season::Rules;
 /// each fact from 1, the case that decides it; 239 decides none.
 const CASES_AT: u32 = 0x666924;
 const CASES: usize = 0x1ae;
+/// The two Munich clubs (`FUN_00615063`): a country, the number it
+/// defaults to (`DAT_008909b8` and `DAT_008909bc`, a byte and a word at
+/// +2), and the names the program finds it by as it starts
+/// (`FUN_00727dea`).
+const MUNICH: [(u32, u32); 2] = [(0x8909bc, 0x8a7ef8), (0x8909b8, 0x8a7ee8)];
 /// The reporter's texts (`DAT_0089fe6c`): five turns to another topic,
 /// then the thanks, two by each of four manners.
 const TEXTS_AT: u32 = 0x89fe6c;
@@ -68,6 +73,10 @@ pub type Recent = [i32; 30];
 /// A question's facts, from -1000 to 999 (`+0x2f88`): a negative one is a
 /// question of that id not asked yet.
 const FACTS: usize = 1000;
+/// The facts a question's place sets as it comes, past the facts' +0x3370
+/// (`FUN_0065ff9e` at +0x33a8 and +0x33bb): a later question, the first.
+const LATER: usize = 0x33a8 - 0x3370;
+const FIRST: usize = 0x33bb - 0x3370;
 /// The question that every answer may lead back to; asking it does not
 /// mark it asked.
 const REPEATABLE: i32 = 1;
@@ -160,11 +169,19 @@ const CHEERFUL: u16 = 0x4;
 pub struct Tables {
     cases: Vec<u8>,
     texts: Vec<u16>,
+    munich: Vec<(u8, i16, String)>,
 }
 
 impl Tables {
     pub fn load(exe: &Exe) -> io::Result<Self> {
-        Ok(Self { cases: exe.bytes(CASES_AT, CASES)?.to_vec(), texts: exe.u16s(TEXTS_AT, TEXTS)? })
+        let munich = MUNICH
+            .iter()
+            .map(|&(club, names)| {
+                let b = exe.bytes(club, 4)?;
+                Ok((b[0], i16::from_le_bytes([b[2], b[3]]), exe.text_at(names).unwrap_or_default()))
+            })
+            .collect::<io::Result<_>>()?;
+        Ok(Self { cases: exe.bytes(CASES_AT, CASES)?.to_vec(), texts: exe.u16s(TEXTS_AT, TEXTS)?, munich })
     }
 
 }
@@ -582,6 +599,8 @@ struct Match {
     goal: i32,
     home: bool,
     rival: i8,
+    /// Whether the club is one of the two Munich ones (`FUN_00615063`).
+    munich: bool,
     /// What the club leads the tie by (`local_10a`), and the other
     /// club's level (+0x105).
     tie: i16,
@@ -800,6 +819,33 @@ fn best_facts(records: &Records, rules: &Rules, team: &Team) -> Vec<usize> {
     facts
 }
 
+/// Whether a club is one of the two Munich ones (`FUN_00615063`).
+fn munich(records: &Records, tables: &Tables, club: (u8, i16)) -> bool {
+    tables.munich.iter().any(|(country, number, names)| (*country, named(records, *country, *number, names)) == club)
+}
+
+/// A club the program finds by its names (`FUN_00728202`): the first of
+/// the country's clubs from the one it defaults to on, round to the
+/// first, whose name in capitals holds one of the names, "|" between
+/// them; the default where none does.
+fn named(records: &Records, country: u8, default: i16, names: &str) -> i16 {
+    let names: Vec<String> = names.split('|').filter(|n| !n.is_empty()).map(str::to_ascii_uppercase).collect();
+    let count = records.countries.team_count(country.into());
+    let first = usize::try_from(records.countries.first_team(country.into())).unwrap_or(0);
+    let mut number = default;
+    for _ in 0..count {
+        if number >= count {
+            number = 0;
+        }
+        let name = usize::try_from(number).ok().and_then(|n| records.teams.get(first + n)).map(Team::name);
+        if name.is_some_and(|name| names.iter().any(|n| name.to_ascii_uppercase().contains(n.as_str()))) {
+            return number;
+        }
+        number += 1;
+    }
+    default
+}
+
 /// Whether a fact holds, by its case (the cases built; the rest wait for
 /// the manager, the squad and the men the record names). The cases that
 /// read the engine's counters hold only over a record the engine wrote.
@@ -888,6 +934,7 @@ fn holds(case: u8, m: &Match) -> bool {
         0xc6 => ev.is_some_and(|r| r.states(|s| (6..=9).contains(&s)) < 3),
         0x01 => m.diff < 0,
         0x05 => true,
+        0x19 => !m.munich,
         0x07 => m.diff < 1,
         0x08 => m.opp_country == 0x1c && m.diff > 0,
         0x0a => m.diff == 1,
@@ -1173,6 +1220,7 @@ impl Interview {
             ),
             home,
             rival: own.get::<i8>(RIVAL_AT),
+            munich: munich(records, &rules.interview, club),
             tie: tie(&fixture, home),
             opp_level: other.level(),
             rec: Record::of(records, own, &fixture, home),
@@ -1341,6 +1389,8 @@ impl Interview {
     /// The question at `self.at`, if one may come (`FUN_0065ff9e` up to
     /// its wait): the reporter's turn first where the topic changes.
     fn ask(&mut self, recent: &mut Recent, random: &mut Random) -> bool {
+        self.facts[LATER] = self.at != 1;
+        self.facts[FIRST] = self.at == 1;
         let (list, count) = self.candidates(recent);
         let followed = count.is_none();
         let count = count.unwrap_or(1);
@@ -1807,6 +1857,31 @@ mod tests {
         let slot = records.countries.slot(14);
         let block = records.block(&format!("0x19f7fd0[{slot}]")).unwrap();
         assert_eq!(block[interview.station + MOODS + usize::from(interview.manager) - 1], 4);
+    }
+
+    /// Union is neither of the Munich clubs the program finds by their
+    /// names, so fact 29 (case 0x19) holds for it; the first question
+    /// comes with fact 75, the later ones with fact 56 instead.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_club_and_the_question_s_place_decide_their_facts() {
+        let Some((dir, mut records, rules)) = setup() else { return };
+        let tables = MoodTables::load(&Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap();
+        let found: Vec<(u8, i16)> = rules.interview.munich.iter().map(|(c, n, names)| (*c, named(&records, *c, *n, names))).collect();
+        let names: Vec<String> = found.iter().map(|&(c, n)| records.team(c.into(), n as u16).unwrap().name()).collect();
+        assert!(names[0].contains("1860") && names[1].contains("Bayern"), "{names:?}");
+        assert!(found.iter().all(|&club| munich(&records, &rules.interview, club)) && !munich(&records, &rules.interview, (14, 84)));
+        let fixture = Fixture { sides: [(14, 22), (14, 84)], goals: [3, 0], kind: 3, ..Fixture::default() };
+        let (mut recent, mut random) = (Recent::default(), Random::new(11));
+        let questions = a3_files::interview::load(&dir);
+        let mut interview =
+            Interview::begin(&records, &rules, questions, (fixture, false), &mut recent, &mut random).unwrap();
+        assert!(interview.fact(29) && interview.fact(FIRST as i16) && !interview.fact(LATER as i16));
+        interview.go_on();
+        interview.answer(0, &mut records, &tables, &mut recent, &mut random);
+        if !matches!(interview.page, Page::Closing(_)) {
+            assert!(interview.fact(LATER as i16) && !interview.fact(FIRST as i16));
+        }
     }
 
     /// The club's run, money and men decide their facts: four matches
