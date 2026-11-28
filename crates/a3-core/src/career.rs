@@ -312,6 +312,99 @@ pub fn leaving_costs(records: &mut Records, slot: usize, club: (u8, u16)) {
     m.set_nerves((m.nerves() - 8).clamp(0, 100));
 }
 
+/// The human managers' nerves after the walk (`FUN_006bdf80`, which
+/// `FUN_00710839` runs between the walk `FUN_006f38b0` and the matchday's
+/// end `FUN_007108d3`): each side of the row standing in the humans'
+/// lists (+0x474 bits 1 and 2, `FUN_00677428`) whose club a human
+/// manages (club +0x8a) moves his nerves (the manager object's +0x32),
+/// the home side's by `FUN_006be123`, the away side's by its mirror
+/// `FUN_006be451` ([`match_nerves`]).
+pub(crate) fn nerves_after_walk(records: &mut Records, row: &[crate::sim::Match], random: &mut crate::random::Random) {
+    for m in row {
+        for which in 0..2 {
+            if m.nat_bits & (1 << which) == 0 {
+                continue;
+            }
+            let Some(slot) = records.team(m.ids[which * 2], m.ids[which * 2 + 1]).and_then(|t| usize::from(t.human()).checked_sub(1)) else {
+                continue;
+            };
+            if slot < records.managers.len() {
+                match_nerves(records, slot, m, which, random);
+            }
+        }
+    }
+}
+
+/// The match kind (+0x20 & 0x7f000000) of the national cup, and its
+/// final's tie index (+0x20 & 0x3f) — the one late branch of
+/// [`match_nerves`]' that can hold; the others (`0x400`, `0x100`,
+/// `0x200` against the kind's top bits) never do.
+const NATIONAL_CUP: u32 = 0x4000_0000;
+const NATIONAL_CUP_FINAL: u32 = 0x3e;
+
+/// One human's nerves after his side's match (`FUN_006be123` for the home
+/// side, `FUN_006be451` for the away side): a point down when his side
+/// made no chance (+0x39); a defeat a point down when the board's
+/// confidence (`FUN_007701b2`, [`crate::stock::confidence`]) stands under
+/// 70, under 90 on one throw of two, and two more each for extra time and
+/// penalties (+0x1d bits 0x80, 0x40); a win a point up, two by more than
+/// three goals; a national cup's defeat by a club of a lower league
+/// (`FUN_0063e2df`, two at most) six down; a tie decided against him in a
+/// cup (kind and bit 0x80000) three down, the national cup's final three
+/// more. Within 0 and 100.
+fn match_nerves(records: &mut Records, slot: usize, m: &crate::sim::Match, which: usize, random: &mut crate::random::Random) {
+    use std::cmp::Ordering;
+    let mut nerves = i32::from(records.managers[slot].nerves());
+    if m.sides[which].chances == 0 {
+        nerves -= 1;
+    }
+    let (own, other) = (m.goals[which], m.goals[1 - which]);
+    let lead = crate::sim::lead(m) * if which == 0 { 1 } else { -1 };
+    let level = |records: &Records, at: usize| {
+        let (country, number) = (m.ids[at], m.ids[at + 1]);
+        let count = records.countries.team_count(usize::from(country));
+        match records.countries.kind(usize::from(country)) {
+            1 | 2 if (number as i16) < count => records.team(country, number).map_or(0, |t| i32::from(t.level())),
+            1 | 2 => 10,
+            _ => 0,
+        }
+        .min(2)
+    };
+    let (mine, theirs) = (level(records, which * 2), level(records, (1 - which) * 2));
+    match own.cmp(&other) {
+        Ordering::Less => {
+            let confidence = crate::stock::confidence(records, slot);
+            if confidence < 70 || confidence < 90 && random.below(2) != 0 {
+                nerves -= 1;
+            }
+            if m.flags & crate::sim::EXTRA != 0 {
+                nerves -= 2;
+            }
+            if m.flags & crate::sim::PENS != 0 {
+                nerves -= 2;
+            }
+            if m.kind & 0x7f00_0000 == NATIONAL_CUP && mine < theirs {
+                nerves -= 6;
+            }
+        }
+        Ordering::Greater => {
+            nerves += 1;
+            if other + 3 < own {
+                nerves += 1;
+            }
+        }
+        Ordering::Equal => {}
+    }
+    let kind = m.kind & 0x7f00_0000;
+    if kind != 0 && m.kind & crate::sim::MAY_EXTRA != 0 && lead < 0 {
+        nerves -= 3;
+        if kind == NATIONAL_CUP && m.kind & 0x3f == NATIONAL_CUP_FINAL {
+            nerves -= 3;
+        }
+    }
+    records.managers[slot].set_nerves(nerves.clamp(0, 100) as i16);
+}
+
 /// The club and its players let go when the human in `slot` ends his
 /// career (`FUN_006d9fa1`, from `FUN_006da0fe` after [`leaving_costs`]):
 /// the club's trainer and manager numbers (club +0x8a, +0x8b; team +0xa8)
@@ -1206,5 +1299,36 @@ mod tests {
         );
         assert_eq!((x.contract_years(), x.unrest_count(), x.standing_marks()), (1, 2, 5));
         assert_eq!(x.standing_marks(), y.standing_marks(), "five marks for the year stayed");
+    }
+
+    /// Save A's human (Union, 14/84) loses away without a chance: his
+    /// nerves lose the point for no chance and, as the board's confidence
+    /// stands, one for the defeat — on a throw of two between 70 and 90,
+    /// the throw drawn only there; a 5:0 win at home lifts them two.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_defeat_without_a_chance_costs_the_human_his_nerves() {
+        use a3_files::an3::Save;
+        let keeps = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"))
+            .parent()
+            .unwrap()
+            .join("saves-kept");
+        let mut records = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let slot = usize::from(records.team(14, 84).unwrap().human()) - 1;
+        records.managers[slot].set_nerves(50);
+        let confidence = crate::stock::confidence(&records, slot);
+        let mut m = crate::sim::Match { ids: [14, 8, 14, 84], goals: [1, 0], nat_bits: 2, ..Default::default() };
+        m.sides[0].chances = 3;
+        let (mut random, mut twin) = (crate::random::Random::new(7), crate::random::Random::new(7));
+        nerves_after_walk(&mut records, &[m], &mut random);
+        let lost = confidence < 70 || confidence < 90 && twin.below(2) != 0;
+        assert_eq!(records.managers[slot].nerves(), 50 - 1 - i16::from(lost), "confidence {confidence}");
+        assert_eq!(random, twin, "a throw only between 70 and 90");
+        let m = crate::sim::Match { ids: [14, 84, 14, 8], goals: [5, 0], nat_bits: 1, ..Default::default() };
+        records.managers[slot].set_nerves(50);
+        let mut m = m;
+        m.sides[0].chances = 4;
+        nerves_after_walk(&mut records, &[m], &mut random);
+        assert_eq!(records.managers[slot].nerves(), 52);
     }
 }

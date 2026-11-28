@@ -286,6 +286,7 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, random: &mut Ran
                 sim::sat_out_rest(records, (m.ids[which * 2] as u8, m.ids[which * 2 + 1]), &stood);
             }
         }
+        crate::career::nerves_after_walk(records, &row, random);
     }
     // The matchday's end (`FUN_007108d3`) over the row in its order.
     for ((r, k, at, mut tie), m) in listed.into_iter().zip(&row) {

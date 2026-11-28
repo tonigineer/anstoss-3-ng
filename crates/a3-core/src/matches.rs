@@ -127,7 +127,8 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
 /// The day's listed league matches in one row ([`walk_row`]), walked
 /// and played: the watched day (`FUN_006f38b0`'s `FUN_006f352e(count,
 /// row, 1)`, unless dialog 0x74 picks its modes 0x1a or 0x21, which
-/// wait), so the human's marked match plays its minutes with the rest.
+/// wait), so the human's marked match plays its minutes with the rest;
+/// then the humans' nerves ([`crate::career::nerves_after_walk`]).
 /// The row, the leagues' spans in it and what the walk told the human
 /// clubs. The walk's lessons wait: the settlement's scorers teach theirs.
 pub(crate) fn walk_day(
@@ -142,6 +143,7 @@ pub(crate) fn walk_day(
     if !row.is_empty() {
         posted = sim::pre_match_walk(&mut row, records, data, random);
         sim::play_matches(&mut row, true, Some(records), None, Some(data), random);
+        crate::career::nerves_after_walk(records, &row, random);
     }
     (row, spans, cups, posted)
 }
@@ -637,7 +639,7 @@ pub(crate) fn score_tie(
 /// ([`settle_walked_tie`]); the walk booked the gates on the cup takings
 /// ([`crate::crowd::cup_gate`]).
 /// The rest of the round's settlement (`FUN_006ce00e`) but the premiums
-/// below waits. Once the round's last game is played its winners are shuffled
+/// and the clubs' moves below waits. Once the round's last game is played its winners are shuffled
 /// and paired anew — the home side drawn too — where the next round's row
 /// says, and the block's last drawn round (the byte at +0x28) follows.
 /// The human's year calendar keeps
@@ -734,8 +736,18 @@ fn cup_day(
     // replica reads off the block instead). The final won adds the
     // manager's premium for a title and the sponsor's second extra
     // (`FUN_006cec7f`, the round `FUN_006d12a8` names the cup's last).
+    // The tie decided then moves both clubs (`FUN_006ce00e`): before the
+    // final the winner up and the loser down, the final's winner alone
+    // ([`crate::club_moves::tie`]).
+    let mood = Some(&data.rules.discipline.mood);
     for ((country, number), (bc, bn)) in through.into_iter().zip(beaten) {
         settlement::cup_premium(records, u16::from(country), number, round >= FINAL_ROUND);
+        if round >= FINAL_ROUND {
+            crate::club_moves::tie(records, mood, (u16::from(country), number), crate::club_moves::FINAL_WON);
+        } else {
+            crate::club_moves::tie(records, mood, (u16::from(country), number), crate::club_moves::TIE_WON);
+            crate::club_moves::tie(records, mood, (u16::from(bc), bn), crate::club_moves::TIE_LOST);
+        }
         // The final counts both ways in the men who played it: its winner
         // the cup (kind 4), its loser the finalist's part (kind 0xd,
         // `FUN_006b50a4` at `FUN_006ce00e`'s last round, which

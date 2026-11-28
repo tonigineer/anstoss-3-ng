@@ -645,9 +645,10 @@ struct Clock {
 /// minute, so the events' books find their places.
 /// The records stand mutable for the wear pass the day loop runs over
 /// each match of the row once the minutes have walked
-/// (`FUN_006f8f44` with the fifth parameter nought); the graded pass and
-/// the clubs' ledgers in that loop (`FUN_00714236`, `FUN_00744d02`) wait
-/// with the club objects. `lessons`, the individual training's tables,
+/// (`FUN_006f8f44` with the fifth parameter nought), the competitive
+/// ones each its result on both clubs first ([`crate::club_moves::result`],
+/// `FUN_00714236`) and its graded pass; the clubs' ledgers in that loop
+/// (`FUN_00744d02`) wait with the club objects. `lessons`, the individual training's tables,
 /// lets the goals, assists and saved penalties teach the human clubs'
 /// men their abilities as well ([`post_match_lessons`]).
 pub fn play_matches(
@@ -739,9 +740,11 @@ pub fn play_matches(
                         squad.into_iter().filter_map(|id| records.player(id).map(|p| (id, statistics::form_today(p)))).collect()
                     })
                     .collect();
+                // the result on both clubs first (`FUN_00714236`), then
                 // each man's grade before his wear (`FUN_006f86e1`
                 // grades him, then `FUN_006f8b3f` wears him), so the form
                 // it reads is the kick-off's
+                crate::club_moves::result(records, data.map(|d| &d.rules.discipline.mood), m);
                 let graded: Vec<(u8, Vec<u16>)> = kickoff
                     .iter()
                     .enumerate()
@@ -2829,8 +2832,9 @@ fn injury_kind(records: &Records, p: &Player, flags: u8, random: &mut Random) ->
 /// kinds 0x1b and 0x1e may leave the knee knock (`FUN_007675c6`), and
 /// the live object goes back to the record (`FUN_006364cf`). The
 /// place's spot on the pitch (`FUN_00696cc5`, +0xae8/+0xae6) and the
-/// match's news are seams. Only a side with more than nine men on the
-/// pitch (`FUN_006f6bd0`) is hurt; the hurt man goes off as a duel's
+/// match's news are seams. The second side is hurt only with more than
+/// nine men on the pitch (`FUN_0065ce98` asks `FUN_006f6bd0`; the first
+/// side's `FUN_0065cd8a` asks nothing); the hurt man goes off as a duel's
 /// does ([`hurt_off`], `FUN_0065c8b1`, side two's `FUN_0065cb2c`),
 /// booked on his own side. Returns the man and his kind.
 fn injury(m: &mut Match, which: usize, minute: i16, records: &mut Records, random: &mut Random) -> Option<(u16, u8)> {
@@ -2838,7 +2842,7 @@ fn injury(m: &mut Match, which: usize, minute: i16, records: &mut Records, rando
     let team = records.team(m.ids[at], m.ids[at + 1])?;
     let (flags, spent) = (team.get::<u8>(training_day::CLUB_FLAGS), team.get::<i32>(MEDICAL_SPENT));
     let eleven = pitch_eleven(m, which, records);
-    if eleven.iter().filter(|&&id| id != 0).count() <= 9 {
+    if which == 1 && eleven.iter().filter(|&&id| id != 0).count() <= 9 {
         return None;
     }
     let list = injury_candidates(&eleven, records);
@@ -5652,9 +5656,10 @@ pub fn match_grade(kickoff_form: i32, form_now: i32, own: i16, against: i16, ran
 /// men of more than forty-four minutes names the match's best men, all
 /// its ties. A marked match (+0x474), whose minutes ran the duel
 /// ([`national_minute`]), takes the grades its minutes left
-/// ([`marked_grade`]) and throws nothing. The best man's talks (`FUN_0069e008` and its kin) and the
-/// clubs' ledgers (`FUN_00714236`, `FUN_00744d02`) wait with the club
-/// objects. Then the club's marking goes, every pair (`FUN_006982d9` on
+/// ([`marked_grade`]) and throws nothing. First the club's will steps a
+/// point nearer a hundred ([`crate::club_moves::will_step`]). The best
+/// man's talks (`FUN_0069e008` and its kin) and the clubs' ledgers
+/// (`FUN_00744d02`) wait with the club objects. Then the club's marking goes, every pair (`FUN_006982d9` on
 /// the club object's +0xabe at 0x6f89c2, the record's +0x16c/+0x180), so
 /// the next turn lays the tactics' marking against the next opponent
 /// ([`crate::marking::lay_by_tactics`]). Returns the mean, the best grade
@@ -5667,6 +5672,8 @@ pub fn post_match_grades(
     random: &mut Random,
 ) -> (u8, u8, Vec<u16>) {
     let at = which * 2;
+    // its club's will a point nearer a hundred (the head of FUN_006f86e1)
+    crate::club_moves::will_step(records, (m.ids[at], m.ids[at + 1]));
     let started = kick_off_eleven(m, which, records);
     let Some(team) = records.team(m.ids[at], m.ids[at + 1]) else { return (0, 0xff, Vec::new()) };
     let full = if m.flags & EXTRA != 0 { 120 } else { 90 };
@@ -9296,18 +9303,33 @@ mod tests {
         assert_eq!(late.sides[0].foul_marks, 0, "from the 31st minute no mark");
         assert_eq!(late.sides[0].sent_off, early.sides[0].sent_off);
         // the frame's no-chance roll 699 sends off until nine are left,
-        // and without the save nothing happens
-        let mut m = side(11);
-        let mut bare = side(11);
+        // and without the save nothing happens; the second side's
+        // injuries (900..903) stop at nine men on the pitch
+        let second = || {
+            let mut m = side(11);
+            m.sides[1].men = 11;
+            m.sides[1].morale = 100;
+            m
+        };
+        let (mut m, mut bare) = (second(), second());
         let mut random = Random::new(7);
         let mut other = Random::new(7);
         for _ in 0..20_000 {
-            chance_for(&mut m, 0, 0.0, 60, Some(&mut records), None, &mut random);
-            chance_for(&mut bare, 0, 0.0, 60, None, None, &mut other);
+            chance_for(&mut m, 1, 0.0, 60, Some(&mut records), None, &mut random);
+            chance_for(&mut bare, 1, 0.0, 60, None, None, &mut other);
         }
-        assert_eq!((m.sides[0].men, m.sides[0].straight_reds, m.bookings), (9, 2, 2));
-        assert_eq!((bare.sides[0].men, bare.bookings), (11, 0));
-        assert_eq!(m.sides[1], side(11).sides[1], "the other side stands untouched");
+        assert_eq!((m.sides[1].men, m.sides[1].straight_reds, m.bookings), (9, 2, 2));
+        assert_eq!((bare.sides[1].men, bare.bookings), (11, 0));
+        assert_eq!(m.sides[0], second().sides[0], "the other side stands untouched");
+        let on_pitch = |m: &Match, which: usize, records: &Records| pitch_eleven(m, which, records).iter().filter(|&&id| id != 0).count();
+        assert!(on_pitch(&m, 1, &records) >= 7, "nine hurt at the least, two sent off");
+        // the first side's injuries (FUN_0065cd8a) ask no count: its
+        // men go on getting hurt below ten
+        let mut first = side(11);
+        for _ in 0..20_000 {
+            chance_for(&mut first, 0, 0.0, 60, Some(&mut records), None, &mut random);
+        }
+        assert!(on_pitch(&first, 0, &records) < 7, "{} left", on_pitch(&first, 0, &records));
     }
 
     /// A man sent off leaves his place in the formation empty, and the
