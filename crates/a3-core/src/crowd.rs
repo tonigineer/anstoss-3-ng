@@ -85,6 +85,12 @@ struct Ground<'a> {
     sub: &'a Sub,
     m: [[i32; 4]; 8],
     prices: [i16; 4],
+    /// Whether the places filled count among the paying rows too (the
+    /// fillers' last argument; the season tickets' do not).
+    paying: bool,
+    /// What the matchday's mark makes of every price at the gate (the
+    /// reckoning's +0x28 into `0x8a7b30`); a game without one 1.
+    mark: f32,
 }
 
 impl Ground<'_> {
@@ -110,10 +116,14 @@ impl Ground<'_> {
         let cell = self.m[s][col];
         if cell + *p < cap {
             self.m[s][col] = cell + *p;
-            self.m[s + 4][col] += *p;
+            if self.paying {
+                self.m[s + 4][col] += *p;
+            }
             *p = 0;
         } else {
-            self.m[s + 4][col] += cap - cell;
+            if self.paying {
+                self.m[s + 4][col] += cap - cell;
+            }
             *p -= cap - cell;
             self.m[s][col] = cap;
         }
@@ -169,14 +179,15 @@ impl Ground<'_> {
         }
     }
 
-    /// The gate of four rows (`FUN_00719c4c`): each cell by its price, a
-    /// roofed place not in a box a third more, summed in f32, 0.86 of it.
+    /// The gate of four rows (`FUN_00719c4c`): each cell by the mark's
+    /// multiplier and its price, a roofed place not in a box a third
+    /// more, summed in f32, 0.86 of it.
     fn gate(&self, rows: &[[i32; 4]]) -> i32 {
         let mut acc = 0f32;
         for (s, row) in rows.iter().enumerate() {
             for (c, &n) in row.iter().enumerate() {
                 let roof = if self.roofed(s) && c < 3 { 4.0 } else { 3.0 };
-                let x = f64::from(n) * 1.0 * f64::from(self.prices[c]) / 3.0 * f64::from(roof as f32);
+                let x = f64::from(n) * f64::from(self.mark) * f64::from(self.prices[c]) / 3.0 * f64::from(roof as f32);
                 acc = (x + f64::from(acc)) as f32;
             }
         }
@@ -199,7 +210,28 @@ pub(crate) fn fill(sub: &Sub, h: i32, a: i32) -> Gate {
 /// standing, side seats, main seats, boxes), the class its shares weigh
 /// (+0x2c) and the percent kept off what pays (+0x2a).
 pub(crate) fn fill_at(sub: &Sub, h: i32, a: i32, prices: [i16; 4], class: i32, deduction: f64) -> Gate {
-    let mut g = Ground { sub, m: [[0; 4]; 8], prices };
+    fill_with(sub, h, a, prices, class, deduction, 0, 0, 1.0)
+}
+
+/// The season tickets' stands in their order of trying (`FUN_0078d3e0`'s
+/// tables `0x8ad3f8`, `0x8ad3f4`, `0x8ad3a8`, `0x8ad3ac`): the boxes of
+/// all four, the main stands' seats, the sides' seats, the standing of
+/// all four.
+const ALL: [usize; 4] = [0, 1, 2, 3];
+
+/// The whole fill (`FUN_0078d3e0`): the visitors first, then — with
+/// `season` tickets sold (the reckoning's +0x18) — their holders, who do
+/// not pay at the gate: a twentieth to the boxes, two to the main
+/// stands' seats, ten to the sides' seats and the rest standing, each
+/// share then trying the others' places; then the places left by the
+/// home share (the home fans less the holders) as above, the gate
+/// reckoned, and last the `free` tickets the club gave away (+0x1c, club
+/// +0x9e8) standing from the home stand on, after the gate. The home
+/// fans taken count the holders and the free tickets placed. The gate
+/// takes every price by the matchday's `mark` multiplier.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fill_with(sub: &Sub, h: i32, a: i32, prices: [i16; 4], class: i32, deduction: f64, season: i32, free: i32, mark: f32) -> Gate {
+    let mut g = Ground { sub, m: [[0; 4]; 8], prices, paying: true, mark };
     let home_stand = usize::from(sub.0[HOME_STAND]).min(3);
     let mut away_stand = usize::from(sub.0[AWAY_STAND]).min(3);
     if home_stand == away_stand {
@@ -257,14 +289,72 @@ pub(crate) fn fill_at(sub: &Sub, h: i32, a: i32, prices: [i16; 4], class: i32, d
         g.boxes(s, &mut standers);
     }
     away -= standers + seekers;
+    // The season tickets' holders, unpaid places (`param_2[2..6]`).
+    let mut taken = 0;
+    let mut holders = 0;
+    if season > 0 {
+        let side = season.wrapping_mul(10) / 20;
+        let main = season.wrapping_shl(1) / 20;
+        let boxes = season / 20;
+        let standing = season - side - main - boxes;
+        let (mut boxes, mut main, mut side, mut standing) = (boxes, main, side, standing);
+        holders = boxes + main + side + standing;
+        taken += holders;
+        g.paying = false;
+        for s in ALL {
+            g.boxes(s, &mut boxes);
+        }
+        for s in MAIN {
+            g.seats(s, &mut main);
+        }
+        for s in SIDES {
+            g.seats(s, &mut side);
+        }
+        for s in ALL {
+            g.standing(s, &mut standing);
+        }
+        // What found no place of its own tries the others'.
+        for s in MAIN.into_iter().chain(SIDES) {
+            g.seats(s, &mut boxes);
+        }
+        for s in ALL {
+            g.standing(s, &mut boxes);
+        }
+        for s in ALL {
+            g.boxes(s, &mut main);
+        }
+        for s in SIDES {
+            g.seats(s, &mut main);
+        }
+        for s in ALL {
+            g.standing(s, &mut main);
+        }
+        for s in ALL {
+            g.boxes(s, &mut side);
+        }
+        for s in MAIN {
+            g.seats(s, &mut side);
+        }
+        for s in ALL {
+            g.standing(s, &mut side);
+        }
+        for s in ALL {
+            g.boxes(s, &mut standing);
+        }
+        for s in MAIN.into_iter().chain(SIDES) {
+            g.seats(s, &mut standing);
+        }
+        g.paying = true;
+        taken -= boxes + main + side + standing;
+    }
     // The places left, shared between the two sides.
-    let free: i32 = (0..4)
+    let left: i32 = (0..4)
         .filter(|&s| g.open(s))
         .map(|s| g.usable(VIP, s) + g.usable(SEATS, s) + g.usable(STANDING, s) - g.m[s].iter().sum::<i32>())
         .sum();
-    let (rh, ra) = (h.max(0), (a - away).max(0));
-    let mut ec = (f64::from(free) * f64::from(pct) / 100.0) as i32;
-    let mut aw = free - ec;
+    let (rh, ra) = ((h - holders).max(0), (a - away).max(0));
+    let mut ec = (f64::from(left) * f64::from(pct) / 100.0) as i32;
+    let mut aw = left - ec;
     if ec > rh {
         aw += ec - rh;
         ec = rh;
@@ -276,7 +366,7 @@ pub(crate) fn fill_at(sub: &Sub, h: i32, a: i32, prices: [i16; 4], class: i32, d
     if ec > rh {
         ec = rh;
     }
-    let home = ec;
+    taken += ec;
     away += aw;
     let sum = (((f64::from(wv) + f64::from(wm)) + f64::from(ws)) + f64::from(wt)) as f32;
     let split = |n: i32| {
@@ -289,12 +379,20 @@ pub(crate) fn fill_at(sub: &Sub, h: i32, a: i32, prices: [i16; 4], class: i32, d
     g.place(&mut ap, away_stand);
     let gross = g.gate(&g.m[0..4]);
     let paying = g.gate(&g.m[4..8]);
+    // The free tickets, after the gate: what they found of the places
+    // counts among the home fans taken.
+    let held = |g: &Ground| g.m[0..4].iter().flatten().sum::<i32>();
+    if free > 0 {
+        let before = held(&g);
+        g.place(&mut [free, 0, 0, 0], 0);
+        taken += held(&g) - before;
+    }
     let stands: [i32; 4] = std::array::from_fn(|s| g.m[s].iter().sum());
     Gate {
         crowd: stands.iter().sum(),
         gate: (f64::from(paying) * (100.0 - deduction) / 100.0) as i32,
         gross,
-        home,
+        home: taken,
         away,
         stands,
     }
@@ -315,6 +413,77 @@ pub(crate) fn european_gate(records: &Records, home: (u8, i16), ground: (u8, i16
     let Ok(number) = u16::try_from(ground.1) else { return 0 };
     let Some(subs) = crate::stadium::subs(records, ground.0, number) else { return 0 };
     fill_at(&subs[0], h, a, prices, class, EUROPEAN_DEDUCTION).gate
+}
+
+/// A league fixture's reckoning (`FUN_0078b26c`'s branch for kind 0):
+/// the season tickets sold (club +0x22c), the free tickets given away
+/// (club +0x9e8, team +0x25c, `FUN_0063b75a`), the percent kept off what
+/// pays (club +0x494); the away club's tickets of its away support
+/// (club +0x9ea, team +0x25e) and their price a started hundred
+/// (`DAT_00a3b3d0`); the other costs they go to (club +0x2c0); the
+/// league's takings (club +0x230).
+const SEASON_TICKETS: usize = 0x22c + crate::finances::CLUB_TO_TEAM;
+const FREE_TICKETS: usize = 0x25c;
+const LEAGUE_DEDUCTION: usize = 0x494 + crate::finances::CLUB_TO_TEAM;
+const AWAY_SUPPORT: usize = 0x25e;
+const AWAY_SUPPORT_PRICE: i32 = 4000;
+const OTHER_COSTS: usize = 0x2c0 + crate::finances::CLUB_TO_TEAM;
+const BOOKED_LEAGUE: usize = 0x230 + crate::finances::CLUB_TO_TEAM;
+
+/// A league fixture's gate as the walk's third loop books it
+/// (`FUN_0078b26c`'s branch for kind 0, after the crowd
+/// [`crate::presale::league_crowd`] asked for): the home club's first
+/// stadium takes the home fans `h` and the visitors `a` at the day's
+/// prices with the season tickets' holders and the free tickets
+/// (`FUN_0078d3e0`, [`fill_with`]), its shares weighed by the home
+/// club's class (club +0x11e0) and its percent off what pays, the gate
+/// by the multiplier of the home club's mark for the `matchday`
+/// (`FUN_00671b5a` at club +0x210) — on top of the marked prices a
+/// computer club's day sells at, as the original reckons it. A human's
+/// home club against a computer's keeps its manager's share of the gate
+/// back for his black cash box, at most all of it and never below
+/// nought (`FUN_0069c90c`, `FUN_0069c869`: ftol of the gate as a float
+/// times the share); the rest goes to the league's takings. The away
+/// club pays its away support's tickets — as many as the visitors asked
+/// for at most — in hundreds at 4 000 each, and the count is cleared.
+/// Nothing is drawn.
+pub(crate) fn league_gate(records: &mut Records, home: (u8, i16), away: (u8, i16), [h, a]: [i32; 2], prices: [i16; 4], matchday: i32) -> Gate {
+    let number = |c: (u8, i16)| u16::try_from(c.1).ok();
+    let Some(team) = number(home).and_then(|n| records.team(home.0.into(), n)) else { return Gate::default() };
+    let class = i32::from(team.get::<u8>(EUROPEAN_CLASS));
+    let deduction = f64::from(team.get::<i16>(LEAGUE_DEDUCTION));
+    let season = team.get::<i32>(SEASON_TICKETS);
+    let free = i32::from(team.get::<i16>(FREE_TICKETS));
+    let mark = crate::tickets::MARK_MULTIPLIERS[crate::tickets::matchday_mark(team, matchday)];
+    let humans = |c: (u8, i16)| number(c).and_then(|n| records.team(c.0.into(), n)).map_or(0, |t| t.humans()[0]);
+    let (host, guest) = (humans(home), humans(away));
+    let taken = number(home)
+        .and_then(|n| crate::stadium::subs(records, home.0, n))
+        .map(|subs| fill_with(&subs[0], h, a, prices, class, deduction, season, free, mark))
+        .unwrap_or_default();
+    let kept = match (host, guest) {
+        (h, 0) if h > 0 => records.managers.get(usize::from(h) - 1).map_or(0, |m| {
+            ((taken.gate as f32 as f64 * f64::from(m.gate_kept())) as i32).max(0)
+        }),
+        _ => 0,
+    };
+    if kept > 0
+        && let Some(m) = usize::from(host).checked_sub(1).and_then(|i| records.managers.get_mut(i))
+    {
+        m.set_black_cash(m.black_cash().wrapping_add(kept));
+    }
+    if let Some(t) = number(home).and_then(|n| records.team_mut(home.0.into(), n)) {
+        let old = t.get::<i32>(BOOKED_LEAGUE);
+        t.put::<i32>(BOOKED_LEAGUE, taken.gate.wrapping_sub(kept).wrapping_add(old));
+    }
+    if let Some(t) = number(away).and_then(|n| records.team_mut(away.0.into(), n)) {
+        let support = i32::from(t.get::<i16>(AWAY_SUPPORT));
+        let paid = if a < support { a / 100 } else { support / 100 };
+        let old = t.get::<i32>(OTHER_COSTS);
+        t.put::<i32>(OTHER_COSTS, paid.wrapping_mul(AWAY_SUPPORT_PRICE).wrapping_add(old));
+        t.put::<i16>(AWAY_SUPPORT, 0);
+    }
+    taken
 }
 
 /// A club's class for the demand's cut (`FUN_006755b8` with
@@ -499,5 +668,23 @@ mod tests {
         ground.0[WEEKS + 3] = 5;
         let g = fill(&ground, 20000, 5000);
         assert_eq!((g.home, g.away, g.gross, g.gate), (17800, 5000, 448920, 435452));
+    }
+
+    /// A league day's ground (`FUN_0078d3e0` with its reckoning's season
+    /// and free tickets): four terraces of 5 000. The 1 000 visitors stand
+    /// 600 in their stand and 400 in the home one; the 2 000 holders of
+    /// the 6 000 home fans find standing beside them unpaid, the other
+    /// 4 000 pay; the gate takes the 5 000 who paid, the gross all 7 000,
+    /// both at the marked matchday's 1.25 and 0.86 of it; the 500 free
+    /// tickets stand after the gate, in the away stand once the home one
+    /// is full.
+    #[test]
+    fn season_and_free_tickets_stand_unpaid() {
+        let ground = sub(10000, [0; 4], [5000; 4], [0; 4], [0; 4], 0, (0, 1));
+        let g = fill_with(&ground, 6000, 1000, [10, 15, 20, 150], 0, 0.0, 2000, 500, 1.25);
+        assert_eq!(g, Gate { crowd: 7500, gate: 53750, gross: 75250, home: 6500, away: 1000, stands: [5000, 2500, 0, 0] });
+        // without them every home fan pays
+        let g = fill_with(&ground, 6000, 1000, [10, 15, 20, 150], 0, 0.0, 0, 0, 1.0);
+        assert_eq!((g.crowd, g.home, g.gate, g.gross), (7000, 6000, 60200, 60200));
     }
 }

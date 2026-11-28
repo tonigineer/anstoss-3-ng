@@ -1490,15 +1490,19 @@ fn settle(
     // clubs are written.
     let homes: Vec<u16> = games.iter().map(|&(home, _, _)| league.team(home) as u16).collect();
     let aways: Vec<u16> = games.iter().map(|&(_, away, _)| league.team(away) as u16).collect();
+    // A walked match's ground took its crowd in the walk, which booked
+    // its gate too (`FUN_0078b26c`, [`crate::crowd::league_gate`]).
     let booked: Vec<(i32, i32, i32)> = homes
         .iter()
-        .map(|&team| match records.team(nation, team) {
-            Some(t) => {
+        .enumerate()
+        .map(|(k, &team)| match (records.team(nation, team), walked.and_then(|row| row.get(k))) {
+            (Some(_), Some(m)) => (m.crowd, m.gate, capacity(records, nation, team)),
+            (Some(t), None) => {
                 let cap = capacity(records, nation, team);
                 let att = attendance(t, cap, random);
                 (att, tickets::booked_gate(records, t, att, matchday), cap)
             }
-            None => (0, 0, 0),
+            (None, _) => (0, 0, 0),
         })
         .collect();
     let crowd: i32 = booked.iter().map(|&(att, _, _)| att).sum();
@@ -1526,21 +1530,25 @@ fn settle(
     let nat = u8::try_from(nation).unwrap_or(0);
     let takings: Vec<(i32, i32)> = booked.iter().map(|&(att, money, _)| (att, money)).collect();
     let mut visiting = Vec::with_capacity(games.len());
-    for ((((home, _, _), (&team, (att, money, cap))), &away), &result) in
-        games.iter().zip(homes.iter().zip(booked)).zip(&aways).zip(&scored)
+    for (k, ((((home, _, _), (&team, (att, money, cap))), &away), &result)) in
+        games.iter().zip(homes.iter().zip(booked)).zip(&aways).zip(&scored).enumerate()
     {
-        // The visiting fans: a part of the away club's own plan (save A
-        // reads 3926 with the away club planning 34000), never more than
-        // came to the ground. The original reckons them in the walk's
-        // third loop (`FUN_0078b26c`, `sim::crowd_row`, the match
-        // record's +0x54 once the stadium has taken them); the replica
-        // draws them over the plan.
-        let plan = records
-            .team(nation, away)
-            .map_or(0, |a| a.get::<i32>(PLAN_ATTENDANCE + CLUB_TO_TEAM));
-        let luck = 8 + i32::try_from(random.below(7)).unwrap_or(8);
-        let fans = plan.max(0).wrapping_mul(luck) / 100;
-        let fans = fans.clamp(0, att.max(0));
+        // The visiting fans: the walk's ground took them (the match
+        // record's +0x54, `FUN_0078d3e0`). Unwalked, a part of the away
+        // club's own plan (save A reads 3926 with the away club planning
+        // 34000), never more than came to the ground, drawn over the plan.
+        let walk = walked.and_then(|row| row.get(k));
+        let fans = match walk {
+            Some(m) => m.visitors,
+            None => {
+                let plan = records
+                    .team(nation, away)
+                    .map_or(0, |a| a.get::<i32>(PLAN_ATTENDANCE + CLUB_TO_TEAM));
+                let luck = 8 + i32::try_from(random.below(7)).unwrap_or(8);
+                let fans = plan.max(0).wrapping_mul(luck) / 100;
+                fans.clamp(0, att.max(0))
+            }
+        };
         visiting.push(fans);
         // The home club: its gate held among its gates, the money booked,
         // and — where it has a human's extra block — the visiting fans and
@@ -1551,9 +1559,10 @@ fn settle(
         // share of the gate back for his black cash box, at most all of it
         // and never below nought (`FUN_0078b26c` with `FUN_0069c90c`,
         // `FUN_0069c869`): ftol of the gate as a float times the share.
+        // The walk booked a walked match's gate and kept share itself.
         let human = |n: u16| records.team(nation, n).map_or(0, |t| t.humans()[0]);
-        let kept = match (human(team), human(away)) {
-            (h, 0) if h > 0 => records.managers.get(usize::from(h) - 1).map_or(0, |m| {
+        let kept = match (human(team), human(away), walk) {
+            (h, 0, None) if h > 0 => records.managers.get(usize::from(h) - 1).map_or(0, |m| {
                 ((money as f32 as f64 * f64::from(m.gate_kept())) as i32).max(0)
             }),
             _ => 0,
@@ -1565,8 +1574,10 @@ fn settle(
         }
         let mut host = (0usize, 0u8);
         if let Some(t) = records.team_mut(nation, team) {
-            let old = t.get::<i32>(BOOKED_LEAGUE + CLUB_TO_TEAM);
-            t.put::<i32>(BOOKED_LEAGUE + CLUB_TO_TEAM, old.wrapping_add(money - kept));
+            if walk.is_none() {
+                let old = t.get::<i32>(BOOKED_LEAGUE + CLUB_TO_TEAM);
+                t.put::<i32>(BOOKED_LEAGUE + CLUB_TO_TEAM, old.wrapping_add(money - kept));
+            }
             let held = usize::from(t.home_games());
             let mut gates = t.gates();
             if let Some(entry) = gates.get_mut(held) {
@@ -1581,9 +1592,11 @@ fn settle(
         {
             let mut fan_gates = x.fan_gates();
             let mut incomes = x.home_incomes();
+            // The income of the game: the gate as if every place paid
+            // (+0x3c, written over the paid +0x38 in `FUN_007108d3`).
             if let (Some(f), Some(m)) = (fan_gates.get_mut(host.0), incomes.get_mut(host.0)) {
                 *f = fans;
-                *m = money;
+                *m = walk.map_or(money, |w| w.gross);
                 x.set_fan_gates(fan_gates);
                 x.set_home_incomes(incomes);
             }
@@ -1638,8 +1651,14 @@ fn settle(
         homes.iter().zip(&aways).zip(&scored).zip(&takings).zip(&visiting).enumerate()
     {
         let worn = walked.and_then(|row| row.get(k));
+        fans_after(records, (nat, home), (nat, away), i16::from(result[0]) - i16::from(result[1]), attendance, random);
         let scorers =
             mark_match(records, nation, level, md, home, away, result[0], result[1], worn, individual, random);
+        // The home club's free tickets served their game (club +0x9e8,
+        // `FUN_007108d3` after `FUN_00770bae`).
+        if let Some(t) = records.team_mut(nation, home) {
+            t.put::<i16>(FREE_TICKETS, 0);
+        }
         let sides = [(nat, home as i16), (nat, away as i16)];
         if let Some(club) = report::human_side(records, sides) {
             let played = report::Played {
@@ -1755,6 +1774,40 @@ fn settle(
         }
     }
     reported
+}
+
+/// The free tickets a club gave away for its next home game (club
+/// +0x9e8, team +0x25c), and the fans its merchandise sells to (club
+/// +0x9e4, a human club's extra block +0x89c; a computer club's the
+/// team record does not keep).
+const FREE_TICKETS: usize = 0x25c;
+const MERCHANDISE_FANS: usize = 0x89c;
+
+/// What a league match leaves the clubs' fans (`FUN_00717388` with the
+/// match's crowd, +0x34): the home club's become ninety and a draw below
+/// 21 hundredths of the crowd, the winner's then a fifth more and the
+/// loser's three tenths fewer — the away club's as they stood. Drawn
+/// for every match, whether or not a club keeps its figure.
+fn fans_after(records: &mut Records, home: (u8, u16), away: (u8, u16), lead: i16, crowd: i32, random: &mut Random) {
+    let r = random.below(21) as i32;
+    let extra = |records: &Records, (country, number): (u8, u16)| {
+        records.team(country.into(), number).and_then(|t| usize::from(t.human()).checked_sub(1))
+    };
+    let fans = |records: &mut Records, slot: Option<usize>, f: &dyn Fn(i32) -> i32| {
+        if let Some(e) = slot.and_then(|s| records.extras.get_mut(s)) {
+            let v = f(e.get::<i32>(MERCHANDISE_FANS));
+            e.put::<i32>(MERCHANDISE_FANS, v);
+        }
+    };
+    let (h, a) = (extra(records, home), extra(records, away));
+    fans(records, h, &|_| ((r + 90).wrapping_mul(crowd) as u32 / 100) as i32);
+    let (more, fewer) = match lead {
+        1.. => (h, a),
+        ..0 => (a, h),
+        0 => return,
+    };
+    fans(records, more, &|v| v.wrapping_mul(12) / 10);
+    fans(records, fewer, &|v| v.wrapping_mul(7) / 10);
 }
 
 /// Weights a goal is drawn by, over the position: nought for the keeper,

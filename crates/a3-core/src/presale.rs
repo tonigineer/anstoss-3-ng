@@ -521,6 +521,7 @@ fn demand_halves(home: &Side, away: &Side, prices: [i16; 4], t: &PresaleTables) 
 /// country's index (`0x8ad324`); falling short of the sold tickets and
 /// the season tickets (club +0x22c), the sold are shared by the halves'
 /// weights and the season tickets join the home fans. Nothing is drawn.
+/// Beside them the prices the day sells at, standing first.
 pub(crate) fn league_crowd(
     records: &Records,
     home: (u8, i16),
@@ -528,7 +529,7 @@ pub(crate) fn league_crowd(
     matchday: i32,
     today: i16,
     t: &PresaleTables,
-) -> Option<(i32, i32)> {
+) -> Option<((i32, i32), [i16; 4])> {
     let (h, a) = (Side::of(records, home.0, home.1)?, Side::of(records, away.0, away.1)?);
     let sale = sale_today(records, home, away, today);
     let (prices, sold) = match &sale {
@@ -558,7 +559,7 @@ pub(crate) fn league_crowd(
             fans = fans.wrapping_add(season);
         }
     }
-    Some((fans, guests))
+    Some(((fans, guests), prices))
 }
 
 /// The record the pair sells on today (`FUN_0077c9c2`/`FUN_0077bd10`):

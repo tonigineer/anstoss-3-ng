@@ -572,8 +572,15 @@ pub struct Match {
     pub stage: i16,
     /// +0x38: the gate the walk's crowd books for a European tie
     /// (`FUN_0078d3e0`), which the matchday's end adds to the home club's
-    /// European gates (`FUN_00421d45`).
+    /// European gates (`FUN_00421d45`), or for a league fixture, which
+    /// the walk books to the home club's league takings itself.
     pub gate: i32,
+    /// +0x34, +0x3c and +0x54: a league fixture's crowd in the ground, its
+    /// gate as if every place paid, and the visitors the ground took
+    /// (`FUN_0078d3e0`), which the matchday's end books (`FUN_007108d3`).
+    pub crowd: i32,
+    pub gross: i32,
+    pub visitors: i32,
     /// +0x24: a game of the day's own list — a friendly (`FUN_00625310`
     /// lays 1) or a tournament's (`FUN_00625974` lays 2). The plain pass then wears its men by
     /// the friendly rows ([`FRIENDLY_WEAR_ROWS`]), no graded pass follows
@@ -897,7 +904,8 @@ fn marked_referee(m: &mut Match, records: &mut Records, random: &mut Random) {
 /// The walk's third loop's crowd for each league fixture of the row
 /// (`FUN_0078b26c` with the match, its home and its away club: a kind
 /// whose top bits are nought), [`crate::presale::league_crowd`] on the
-/// day, the pitch it wears (the tail's throw at 0x78c97a, the league
+/// day, the gate the ground takes and books ([`crate::crowd::league_gate`]),
+/// the pitch it wears (the tail's throw at 0x78c97a, the league
 /// ground being the home club's own: [`crate::crowd::wear`]) and the
 /// lean it leaves at +0x446 ([`crowd_lean`]). A European tie's or an
 /// Intertoto game's (the branch for the kinds the others leave,
@@ -930,10 +938,12 @@ pub fn crowd_row(row: &mut [Match], records: &mut Records, data: &crate::data::D
             continue;
         }
         let matchday = (m.kind & 0x3f) as i32 + 1;
-        if let Some((home, away)) =
+        if let Some(((home, away), prices)) =
             crate::presale::league_crowd(records, side(0), side(1), matchday, today, &data.presale)
         {
             m.fans = [home, away];
+            let taken = crate::crowd::league_gate(records, side(0), side(1), m.fans, prices, matchday);
+            (m.crowd, m.gate, m.gross, m.visitors) = (taken.crowd, taken.gate, taken.gross, taken.away);
             m.form = crowd_lean(home, away);
         }
         crate::crowd::wear(records, side(0), side(0), random);
