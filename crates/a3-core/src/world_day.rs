@@ -92,7 +92,8 @@ pub fn day(records: &mut Records, weekday: i32, mood: &MoodTables, random: &mut 
 /// the bank's rates move ([`quarter_rates`], `FUN_006489c8`). Then the
 /// human managers live their month ([`managers_month`]) and every
 /// referee's +8 halves ([`referees_month`]). Not here yet: the rest of
-/// `FUN_00784f66` (the quarter's `FUN_00648040`, the halvings). Behind
+/// `FUN_00784f66` (the quarter's `FUN_00648040` and its +0x4f4 into the
+/// losses, the halvings; its men's quarter is [`quarter_men`]). Behind
 /// the bank's rates the quarter's call money earns ([`quarter_interest`]).
 pub(crate) fn month(records: &mut Records, random: &mut Random) {
     let month = records.globals.date()[1];
@@ -206,8 +207,39 @@ fn club_month(records: &mut Records, (country, number): (u16, u16), month: u16, 
         Some(roll) => sum.wrapping_add(stadium / 20).wrapping_add((roll.wrapping_mul(stadium) as u32 / 20) as i32),
     };
     team.put::<i32>(0x2b8 + CLUB_TO_TEAM, sum);
-    let Some(index) = records.team_index(country, number) else { return };
-    fans_month(records, index);
+    if let Some(index) = records.team_index(country, number) {
+        fans_month(records, index);
+    }
+    if month % 3 == 1 {
+        quarter_men(records, (country, number));
+    }
+}
+
+/// The word of marks on a man (R+0x1e2, the handle's +0xba) whose two
+/// bits 0x300 count down by the quarter, and the reason their running
+/// out takes from him.
+const MARKS: usize = 0x1e2;
+const QUARTER_COUNT: u16 = 0x300;
+const QUARTER_REASON: u32 = 0x2000;
+
+/// The quarter's turn on a club's men (`FUN_00784f66` with its third
+/// argument set, the month's number by three leaving one, 0x7850c8): each
+/// man's count at 0x300 of his marks halves, the word's other bits kept,
+/// and a count that stands at nought takes the reason 0x2000 from him and
+/// reckons his morale anew from his contentment (`FUN_00770942`) — so
+/// every man of a club the month walks has his morale caught up with what
+/// the days before moved without it.
+fn quarter_men(records: &mut Records, (country, number): (u16, u16)) {
+    let Some(team) = records.team(country, number) else { return };
+    for id in team.players() {
+        let Some(p) = records.player_mut(id) else { continue };
+        let marks = p.get::<u16>(MARKS);
+        let count = ((marks as i16 >> 1) as u16) & QUARTER_COUNT;
+        if count == 0 {
+            mood::clear_reasons(p, QUARTER_REASON);
+        }
+        p.put::<u16>(MARKS, (marks & !QUARTER_COUNT) | count);
+    }
 }
 
 /// The salary's unit (`DAT_00a3b3e4`), the unit of the January remainder
@@ -1493,6 +1525,43 @@ mod tests {
     fn mood_tables() -> MoodTables {
         let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
         crate::data::Data::load(&dir).unwrap().rules.discipline.mood
+    }
+
+    /// The quarter's turn on a club's men (`FUN_00784f66`'s loop at
+    /// 0x7850c8, October's month on save A's clubs): a man whose count at
+    /// 0x300 of his marks halves to nought loses the reason 0x2000 and has
+    /// his morale reckoned anew from the contentment the days moved
+    /// without it; one whose count stays (0x400 halving to 0x200) keeps
+    /// both; November's month touches neither.
+    #[test]
+    fn the_quarter_reckons_the_mens_morale_anew() {
+        let Some(mut records) = save_a() else { return };
+        let club = (1..0x75u16)
+            .flat_map(|c| (0..records.countries.team_count(usize::from(c)).max(0) as u16).map(move |n| (c, n)))
+            .find(|&(c, n)| records.team(c, n).is_some_and(|t| t.players().len() > 3))
+            .unwrap();
+        let squad = records.team(club.0, club.1).unwrap().players();
+        let men = [(squad[0], 0x0108u16), (squad[1], 0x0400), (squad[2], 0)];
+        for &(id, marks) in &men {
+            let p = records.player_mut(id).unwrap();
+            p.put::<u16>(MARKS, marks);
+            p.set_flags(p.flags() | QUARTER_REASON);
+            p.set_morale(3);
+        }
+        let mut random = Random::from_state(20261128, 1);
+        club_month(&mut records, club, 11, &mut random);
+        for &(id, marks) in &men {
+            let p = records.player(id).unwrap();
+            assert_eq!((p.morale(), p.get::<u16>(MARKS), p.flags() & QUARTER_REASON), (3, marks, QUARTER_REASON), "{id}");
+        }
+        club_month(&mut records, club, 10, &mut random);
+        for (&(id, _), (marks, renewed)) in men.iter().zip([(0x0008u16, true), (0x0600, false), (0, true)]) {
+            let p = records.player(id).unwrap();
+            assert_eq!(p.get::<u16>(MARKS), marks, "{id}");
+            assert_eq!(p.flags() & QUARTER_REASON == 0, renewed, "{id}");
+            assert_eq!(p.morale(), if renewed { mood::morale(p) } else { 3 }, "{id}");
+        }
+        assert_ne!(mood::morale(records.player(men[0].0).unwrap()), 3);
     }
 
     /// Save A from the installation, when there is one.
