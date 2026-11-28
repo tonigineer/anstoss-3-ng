@@ -147,8 +147,7 @@ struct Side<'a> {
 
 impl<'a> Side<'a> {
     fn of(records: &'a Records, country: u8, number: i16) -> Option<Self> {
-        let index = records.team_index(country.into(), u16::try_from(number).ok()?)?;
-        let team = records.teams.get(index)?;
+        let team = records.team(country.into(), u16::try_from(number).ok()?)?;
         Some(Self { records, team, country, number: number as u8 })
     }
 
@@ -297,11 +296,16 @@ impl<'a> Side<'a> {
         if (above as i16) < 1 { -self.below(t) } else { above }
     }
 
-    /// Its cup tie as the team record keeps it (team +0x312..+0x320):
-    /// out of it (-1), through (1), or neither — not in one, or level
-    /// (`FUN_0063fab8`, `FUN_0063fcb8`, `FUN_0063fb9c`).
+    /// Its last match as the team record keeps it (team +0x312..+0x320,
+    /// [`crate::league_clubs::last_match`]): lost (-1), won (1), or
+    /// neither — none kept, or level (`FUN_0063fab8`, `FUN_0063fcb8`,
+    /// `FUN_0063fb9c`, which read the team array by the club's country
+    /// and number whatever the club).
     fn cup(&self) -> i8 {
-        let t = self.team;
+        // The team array by the club's country and number, an amateur
+        // club's the team its number points to past the country's.
+        let index = self.records.team_index(self.country.into(), self.number.into());
+        let Some(t) = index.and_then(|i| self.records.teams.get(i)) else { return 0 };
         if t.get::<u8>(0x312) == 0xff {
             return 0;
         }

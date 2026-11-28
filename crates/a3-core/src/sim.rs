@@ -523,6 +523,9 @@ pub struct Match {
     pub chance_slot: u8,
     /// +0x451: byte 6 down by two places selects the added time's draw.
     pub added_draw: u8,
+    /// +0x44e: the referee the pre-match walk found a marked match
+    /// (`FUN_006cdbb9`, `FUN_004244da`), nought for a plain fixture.
+    pub referee_id: i16,
     /// +0x458: the referee record's byte +7, widened; the pre-match walk
     /// finds a referee only for a marked match and leaves a plain fixture
     /// at 0xffff.
@@ -901,6 +904,7 @@ fn marked_referee(m: &mut Match, records: &mut Records, random: &mut Random) {
     } else {
         crate::referee_booking::international(records, home, away, day, i32::from(today), false, random)
     };
+    m.referee_id = referee as i16;
     let record = records.referee_record(referee).filter(|r| r.len() > 7);
     let at = |k: usize| record.map_or(0, |r| r[k]);
     m.added_draw = at(5);
@@ -4032,7 +4036,8 @@ fn book_shot(m: &mut Match, which: usize, id: u16, penalty: bool) {
 /// a headed goal, under 50 a struck one, else wide or saved — the books'
 /// concern alone) and the goal write (`FUN_007410ca`/`FUN_007411ea`) lands
 /// unconditionally: a quality-one shot not turned into an own goal is a
-/// goal, and only a scorer-less eleven keeps the net clean. The event's own
+/// goal, a scorer-less eleven's as well (the scorer's books then wait
+/// for a man the pick did not name). The event's own
 /// chance count closes it. A found own man is marked in the record's
 /// ledger (`FUN_00740d68` before the goal write) — the first event to book
 /// one; this event marks no shot: the shot's ledger bit comes from the big
@@ -4089,8 +4094,11 @@ fn shot_event(
                 if assist != 0 {
                     book_in(&mut m.sides[which].assist_book, assist);
                 }
-                score(m, which);
             }
+            // the goal write behind the scorer's books lands whether the
+            // pick named a scorer or not: an amateur club's empty eleven
+            // scores too
+            score(m, which);
         }
     }
     m.sides[which].chances += 1;
@@ -8560,14 +8568,17 @@ mod tests {
         assert!(named == 7 || named == 8, "the pick named {named}");
         assert_eq!(&m.sides[0].assist_book[1..], &[0u16; LEDGER_SLOTS - 1]);
         assert_eq!(m.sides[1].own_book, [0; LEDGER_SLOTS]);
-        // an eleven none of the weighing lists — one keeper — books no
-        // name, and the net stays clean
+        // an eleven none of the weighing lists — one keeper, or an
+        // amateur club's none — books no name, and the goal stands all
+        // the same (`FUN_007410ca` behind the scorer's books)
         let keeper = shooter_of(&squad_player(1, 10, world::GOALKEEPER, 0, 0, 10));
-        let mut m = fixture();
-        let att = [keeper];
-        shot_event(&mut m, 0, Some((att.as_slice(), def.as_slice())), &mut Random::new(struck));
-        assert_eq!(m.goals[0], 0);
-        assert_eq!(m.sides[0].assist_book, [0; LEDGER_SLOTS]);
+        for att in [vec![keeper], Vec::new()] {
+            let mut m = fixture();
+            shot_event(&mut m, 0, Some((att.as_slice(), def.as_slice())), &mut Random::new(struck));
+            assert_eq!(m.goals[0], 1);
+            assert_eq!(m.sides[0].assist_book, [0; LEDGER_SLOTS]);
+            assert_eq!(m.sides[0].goal_book, [(0, 0); LEDGER_SLOTS]);
+        }
     }
 
     #[test]

@@ -203,6 +203,27 @@ pub(crate) fn book(
     }
 }
 
+/// A club's last match as its team record keeps it (team +0x312 to
+/// +0x321, `FUN_0063fa32`; the demand's [`crate::presale`] and the
+/// private news read it): its side plus twice `league` (+0x312: a league
+/// match's home side 2 and visitor 3, a European game's 1 and 0), the
+/// match's referee (+0x313) and the record's first 0xe bytes — both
+/// sides, the goals at +0x08/+0x09 and +0x0a/+0x0b, the flags and the
+/// winner. Only a team of a played country keeps one, no amateur club.
+const LAST_MATCH: usize = 0x312;
+pub(crate) fn last_match(records: &mut Records, (country, number): Club, side: u8, game: &[u8; 0xe], league: bool, referee: u8) {
+    let c = usize::from(country);
+    if !records.globals.played(country as i16) || i32::from(number) >= i32::from(records.countries.team_count(c)) {
+        return;
+    }
+    let Some(team) = records.team_mut(country, number) else { return };
+    team.put::<u8>(LAST_MATCH, side + 2 * u8::from(league));
+    team.put::<u8>(LAST_MATCH + 1, referee);
+    for (i, &b) in game.iter().enumerate() {
+        team.put::<u8>(LAST_MATCH + 2 + i, b);
+    }
+}
+
 /// The sides' chances of the match on their clubs (`FUN_007108d3` after
 /// `FUN_00717388`): each club's season's count up by its own, and a human
 /// club's matchday rows (`at`, the matchday from nought) its own and the

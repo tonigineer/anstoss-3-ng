@@ -4,6 +4,7 @@
 //! that asks for the screens (see [`cycle`]).
 
 pub mod abroad_day;
+pub mod amateur_club;
 pub mod accept;
 pub mod agencies;
 pub mod autolineup;

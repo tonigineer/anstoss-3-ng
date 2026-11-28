@@ -291,6 +291,10 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, random: &mut Ran
     for ((r, k, at, mut tie), m) in listed.into_iter().zip(&row) {
         let run = &runs[r];
         settle(&mut tie, m);
+        // `FUN_0063f9e8`: the pairing as both clubs' last match, the
+        // match's home side 1 and its visitor 0.
+        crate::league_clubs::last_match(records, (m.ids[0], m.ids[1]), 1, &tie, false, 0);
+        crate::league_clubs::last_match(records, (m.ids[2], m.ids[3]), 0, &tie, false, 0);
         let (sides, goals) = game(&tie, run.code);
         // The walk marks both clubs' week with a competitive match
         // (`FUN_006f94a2`).

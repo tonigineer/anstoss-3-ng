@@ -1899,6 +1899,11 @@ pub struct Records {
     /// By team index, and the foreign teams' from the first.
     pub stadiums: Vec<Stadium>,
     pub foreign_stadiums: Vec<Stadium>,
+    /// The amateur clubs as the club cache loads them, as teams
+    /// ([`crate::amateur_club`]), by their country's slot and their number
+    /// past its teams: each built when [`Records::team`] first asks for
+    /// it. Runtime only: the match day gives them back to their records.
+    pub(crate) amateurs: Vec<std::cell::OnceCell<Option<Team>>>,
     save: Save,
 }
 
@@ -1978,6 +1983,7 @@ impl Records {
             persons,
             stadiums,
             foreign_stadiums,
+            amateurs: (0..crate::amateur_club::VIEWS).map(|_| std::cell::OnceCell::new()).collect(),
             save,
         })
     }
@@ -2258,6 +2264,9 @@ impl Records {
 
     /// The team of a country's club, by its number there.
     pub fn team(&self, country: u16, number: u16) -> Option<&Team> {
+        if let Some(at) = crate::amateur_club::view_at(self, country, number) {
+            return self.amateurs[at].get_or_init(|| crate::amateur_club::view(self, country, number)).as_ref();
+        }
         self.teams.get(self.team_index(country, number)?)
     }
 
@@ -2268,6 +2277,13 @@ impl Records {
     }
 
     pub fn team_mut(&mut self, country: u16, number: u16) -> Option<&mut Team> {
+        if let Some(at) = crate::amateur_club::view_at(self, country, number) {
+            if self.amateurs[at].get().is_none() {
+                let view = crate::amateur_club::view(self, country, number);
+                let _ = self.amateurs[at].set(view);
+            }
+            return self.amateurs[at].get_mut().and_then(Option::as_mut);
+        }
         let first = usize::try_from(self.countries.first_team(country.into())).ok()?;
         self.teams.get_mut(first + usize::from(number))
     }

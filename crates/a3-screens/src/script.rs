@@ -4072,6 +4072,11 @@ mod tests {
             })
             .expect("the human club's home tie");
         let (hg, ag) = (pairing(q)[8], pairing(q)[9]);
+        // A tie the shootout decided holds its penalties in the score
+        // (flag 0x40), which no man's books take: both sides' scorers
+        // then stand level, below the score.
+        let shootout = pairing(q)[0xc] & 0x40 != 0;
+        let mut level: Vec<(i64, i64)> = Vec::new();
         for (num, before) in cup_marks {
             let mut after = (0i64, 0i64, 0i64);
             for id in records.team(nation, num).unwrap().players() {
@@ -4086,26 +4091,34 @@ mod tests {
                 }
             }
             let score = i64::from(if num == cup_gate.0 { hg } else { ag });
-            assert_eq!(
-                after.0 - before.0,
-                score,
-                "club {num}'s season cup goals: {} -> {}, tie {hg}:{ag}",
-                before.0,
-                after.0
-            );
-            assert_eq!(
-                after.1 - before.1,
-                score,
-                "club {num}'s career cup goals: {} -> {}, tie {hg}:{ag}",
-                before.1,
-                after.1
-            );
+            if shootout {
+                assert!(after.0 - before.0 < score, "club {num}'s season cup goals past the shootout's {hg}:{ag}");
+                level.push((after.0 - before.0, after.1 - before.1));
+            } else {
+                assert_eq!(
+                    after.0 - before.0,
+                    score,
+                    "club {num}'s season cup goals: {} -> {}, tie {hg}:{ag}",
+                    before.0,
+                    after.0
+                );
+                assert_eq!(
+                    after.1 - before.1,
+                    score,
+                    "club {num}'s career cup goals: {} -> {}, tie {hg}:{ag}",
+                    before.1,
+                    after.1
+                );
+            }
             assert!(
                 after.2 - before.2 >= 11,
                 "club {num}'s cup appearances: {} -> {}",
                 before.2,
                 after.2
             );
+        }
+        if shootout {
+            assert!(level.len() == 2 && level[0] == level[1], "the shootout's sides level in their books: {level:?}");
         }
         // The human's year calendar kept the cup's days booked from the
         // season's start; the played round fills its day (59) with the
@@ -12006,7 +12019,7 @@ mod tests {
         // OK: the draw of the two second rounds.
         let Some((caption, cup, rows, range)) = shown("now press 2762") else { return };
         assert_eq!((caption, cup, range), (title(0xb43, 0xb46, 14), label("DEU"), (0, 1)));
-        let drawn = "Borussia M'gladbach (1. Liga)\t- Hamburger SV (1. Liga)\t\t\t\t\t";
+        let drawn = "Hamburger SV (1. Liga)\t- VfL Wolfsburg (1. Liga)\t\t\t\t\t";
         assert!(rows.contains(&(drawn.into(), None, false)));
         let Some((caption, ..)) = shown("now press 2762\nnow slide 4778 1") else { return };
         assert_eq!(caption, title(0xb43, 0xb46, 20));

@@ -118,6 +118,8 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
         crate::abroad_day::day_end(records, &mut season.random);
     }
     crate::training_day::refresh_individual(records, &mut season.clubs, world);
+    // The amateur clubs the day loaded go back to their records.
+    crate::amateur_club::release(records);
     let reported = faced.iter().map(|f| f.club).collect();
     MatchDay { leagues: played, reported, faced, controls, cups, posted }
 }
@@ -797,30 +799,8 @@ fn cup_day(
     if winners.len() != 2 * pairs {
         return reported;
     }
-    for i in (1..winners.len()).rev() {
-        let j = usize::try_from(random.below(i as u32 + 1)).unwrap_or(i);
-        winners.swap(i, j);
-    }
-    if let Some(cup) = records.block_mut(&name) {
-        for (j, pair) in winners.chunks_exact(2).enumerate() {
-            let (a, b) = if random.below(2) == 1 {
-                (pair[1], pair[0])
-            } else {
-                (pair[0], pair[1])
-            };
-            let [alo, ahi] = a.1.to_le_bytes();
-            let [blo, bhi] = b.1.to_le_bytes();
-            let row = [a.0, 0, alo, ahi, b.0, 0, blo, bhi, 0, 0, 0, 0, 0, 0];
-            if let Some(p) = cup.get_mut(
-                PAIRINGS + (next + j) * PAIRING..PAIRINGS + (next + j + 1) * PAIRING,
-            ) {
-                p.copy_from_slice(&row);
-            }
-        }
-        if let Some(p) = cup.get_mut(0x28 - 0x20) {
-            *p = u8::try_from(round + 1).unwrap_or(u8::MAX);
-        }
-    }
+    // The next round drawn as the original draws it (`FUN_006d0ed0`).
+    crate::cup_draw::draw_next(records, &name, round, random);
     // The next round's day on the country's first row carries the human's
     // new tie — both clubs, the home one as venue again — while the club
     // gone from the cup sees its entry fall away to nothing.
@@ -1709,6 +1689,18 @@ fn settle(
         homes.iter().zip(&aways).zip(&scored).zip(&takings).zip(&visiting).enumerate()
     {
         let worn = walked.and_then(|row| row.get(k));
+        // Both clubs' last match into their team records (`FUN_0063fa32`
+        // at 0x710a40): the sides, the goals at +0x08/+0x09, the referee
+        // the walk gave a marked match.
+        let mut game = [0u8; 0xe];
+        game[0] = nat;
+        game[2..4].copy_from_slice(&home.to_le_bytes());
+        game[4] = nat;
+        game[6..8].copy_from_slice(&away.to_le_bytes());
+        (game[8], game[9]) = (result[0], result[1]);
+        let referee = worn.map_or(0, |m| m.referee_id as u8);
+        crate::league_clubs::last_match(records, (nation, home), 0, &game, true, referee);
+        crate::league_clubs::last_match(records, (nation, away), 1, &game, true, referee);
         // The walk marks both clubs' week with a league match
         // (`FUN_006f94a2`).
         for club in [home, away] {
