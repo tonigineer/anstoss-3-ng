@@ -1186,12 +1186,14 @@ impl Cycle {
                     let today = records.globals.day();
                     records.globals.set_week_start(today as i16);
                     // Past the season's first half week the co-trainers'
-                    // markets take the free men (`DAT_00b5cbd2 != 0` →
-                    // `FUN_00751194`), then the shareholders vote
-                    // (`FUN_00751d76` → `FUN_00406baf`).
+                    // markets take the free men and the clubs look at
+                    // their staff (`DAT_00b5cbd2 != 0` → `FUN_00751194`),
+                    // then the shareholders vote (`FUN_00751d76` →
+                    // `FUN_00406baf`).
                     if records.globals.half_weeks() != 0 {
                         if let Some(season) = guard.season.as_mut() {
                             crate::staff_hires::week_start(records, &mut season.random);
+                            crate::staff_look::week_start(records, &self.data, &mut season.random);
                         }
                         crate::stock::vote(records);
                         // The block closes with the ticker's told jobs

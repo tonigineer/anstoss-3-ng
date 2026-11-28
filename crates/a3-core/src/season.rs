@@ -346,24 +346,32 @@ impl Rules {
 /// against the goal its board asked (+0x136) in a league of its size — a
 /// club below the sixth level counted as of 18.
 pub fn close_goals(records: &mut crate::records::Records, rules: &Rules) {
-    const PLACE_AT: usize = 0x132;
-    const GOAL_AT: usize = 0x136;
     const VERDICT_AT: usize = 0x137;
     for country in crate::opponent::played_nations(records) {
         for number in 0..records.countries.team_count(usize::from(country)).max(0) as u16 {
             let Some(team) = records.team(country, number) else { continue };
-            let level = team.level();
-            let size = if level < 6 {
-                crate::opponent::League::of(records, country, level).map_or(0, |l| l.teams() as i32)
-            } else {
-                18
-            };
-            let verdict = rules.goal_verdict(size, i32::from(team.get::<u8>(PLACE_AT)), i32::from(team.get::<i8>(GOAL_AT)));
+            let verdict = club_verdict(records, rules, team);
             if let Some(team) = records.team_mut(country, number) {
                 team.put::<i8>(VERDICT_AT, verdict as i8);
             }
         }
     }
+}
+
+/// How far a club stands past its season's goal, in places
+/// (`FUN_00775fd7` over `FUN_00692a88`): its place (+0x132) against the
+/// goal its board asked (+0x136) in a league of its size, a club below
+/// the sixth level counted as of 18 ([`Rules::goal_verdict`]).
+pub(crate) fn club_verdict(records: &crate::records::Records, rules: &Rules, team: &crate::records::Team) -> i32 {
+    const PLACE_AT: usize = 0x132;
+    const GOAL_AT: usize = 0x136;
+    let level = team.level();
+    let size = if level < 6 {
+        crate::opponent::League::of(records, u16::from(team.country()), level).map_or(0, |l| l.teams() as i32)
+    } else {
+        18
+    };
+    rules.goal_verdict(size, i32::from(team.get::<u8>(PLACE_AT)), i32::from(team.get::<i8>(GOAL_AT)))
 }
 
 /// The board's goals of every played club for the new season, by its

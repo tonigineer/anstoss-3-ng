@@ -118,7 +118,7 @@ pub fn open_season(records: &mut Records, random: &mut Random) {
 /// free men for the co-trainers' market asking terms and entered in it as
 /// it stands, the managers' list made anew. The clubs' weekly look at
 /// their staff behind it (`FUN_007511fa`, `FUN_00751270` →
-/// `FUN_0075133e`) is not built.
+/// `FUN_0075133e`) is [`crate::staff_look::week_start`].
 pub fn week_start(records: &mut Records, random: &mut Random) {
     for country in crate::opponent::played_nations(records) {
         walk_band(records, country, random);

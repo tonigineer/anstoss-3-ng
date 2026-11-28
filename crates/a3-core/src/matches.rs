@@ -1241,6 +1241,11 @@ fn league_cup_day(records: &mut Records, nation: u16, calendar: &Calendar, day: 
 /// that only the league's family nought reaches the league's list. The
 /// row's ground is the home club's and its second result stays nought.
 fn book_tie_crowd(records: &mut Records, home: (u8, u16), away: (u8, u16), score: [u8; 2], att: i32) {
+    // The walk marks both clubs' week with a competitive match
+    // (`FUN_006f94a2`).
+    for (country, number) in [home, away] {
+        crate::staff_look::mark_played(records, (u16::from(country), number), false);
+    }
     statistics::book_crowd(
         records,
         false,
@@ -1677,6 +1682,11 @@ fn settle(
         homes.iter().zip(&aways).zip(&scored).zip(&takings).zip(&visiting).enumerate()
     {
         let worn = walked.and_then(|row| row.get(k));
+        // The walk marks both clubs' week with a league match
+        // (`FUN_006f94a2`).
+        for club in [home, away] {
+            crate::staff_look::mark_played(records, (nation, club), true);
+        }
         // Both clubs' runs, moods, premiums and bonuses by the result,
         // before its fans (`FUN_007108d3` up to `FUN_00717388`).
         crate::league_clubs::book(records, (nation, level), (home, away), [result[0], result[1]], worn, random);

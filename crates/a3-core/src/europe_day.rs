@@ -292,6 +292,13 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, random: &mut Ran
         let run = &runs[r];
         settle(&mut tie, m);
         let (sides, goals) = game(&tie, run.code);
+        // The walk marks both clubs' week with a competitive match
+        // (`FUN_006f94a2`).
+        for &(country, number) in &sides {
+            if let Some(number) = number {
+                crate::staff_look::mark_played(records, (u16::from(country), number), false);
+            }
+        }
         // `FUN_00422775`: the Intertoto's games book nothing.
         if run.block == ENTRANTS {
             intertoto_records(records, sides, goals);
