@@ -471,8 +471,18 @@ pub fn release_club(
 /// nought, the record's +0x26 and the object's +0x17dc bits 6 to 8
 /// (rec+0x1f1c, `FUN_006a6370(0)`), and +0xa4 (rec+0x19a).
 pub fn end_contract(records: &mut Records, slot: usize, counted: bool) {
-    const ABROAD_AT: usize = 0x19ac + 0xd;
-    const ENDS_AT: usize = 0x19ac + 0x12;
+    end_contract_counting(records, slot, counted.then_some(ENDS_AT));
+}
+
+/// The object's +0x17c9 (the record's +0x19b9), the clubs he had abroad;
+/// +0x17ce, the contracts he ended; +0x17cc, his dismissals.
+const ABROAD_AT: usize = 0x19ac + 0xd;
+const ENDS_AT: usize = 0x19ac + 0x12;
+pub(crate) const DISMISSALS_AT: usize = 0x19ac + 0x10;
+
+/// [`end_contract`], counting at `count` (the dismissal's
+/// `FUN_005dffe7` counts +0x17cc where the goodbye counts +0x17ce).
+pub(crate) fn end_contract_counting(records: &mut Records, slot: usize, count: Option<usize>) {
     const FLAT_AT: usize = 0x1c4 + 0xc;
     const FLAT_PRICES: [i32; 8] = [4531, 200_000, 400_000, 600_000, 1_000_000, 1_500_000, 3_000_000, 10_000_000];
     const SOLD_FOR: f32 = 0.7;
@@ -487,11 +497,11 @@ pub fn end_contract(records: &mut Records, slot: usize, counted: bool) {
         g.more_countries().iter().take(n).copied().collect()
     };
     let Some(m) = records.managers.get_mut(slot) else { return };
-    if counted {
+    if let Some(at) = count {
         if more.contains(&(m.country() as i16)) && m.get::<u8>(ABROAD_AT) != 0 {
             m.put(ABROAD_AT, m.get::<u8>(ABROAD_AT) - 1);
         }
-        m.put(ENDS_AT, m.get::<u8>(ENDS_AT).wrapping_add(1));
+        m.put(at, m.get::<u8>(at).wrapping_add(1));
     }
     let flat = m.get::<u8>(FLAT_AT);
     if (1..8).contains(&flat) {
@@ -545,6 +555,36 @@ pub fn rebuild_human_clubs(records: &mut Records) {
     }
     records.globals.put(LIST, list);
     records.globals.put::<i16>(COUNT, count as i16);
+}
+
+/// What a human's leaving his club writes beside the records: the
+/// season's followed clubs, whose trials go back ([`release_club`]), the
+/// world they are drawn from, the list of departures waiting to be shown
+/// ([`crate::goodbye`]) and the ticker of jobs.
+pub struct Farewell<'a> {
+    pub clubs: &'a mut std::collections::BTreeMap<(usize, usize), crate::season::ClubState>,
+    pub world: &'a crate::world::World,
+    pub notices: &'a mut crate::goodbye::Notices,
+    pub notes: &'a mut Vec<JobNote>,
+}
+
+/// The human in `slot` says goodbye to `club` (`FUN_006da1ac(manager,
+/// club, 1, 4, shown)` → `FUN_006da0fe`, at a career's end and when his
+/// word to leave stands at the week's start): the club notes his
+/// departure for reason 4 (`FUN_005dfec7`), his last station closes
+/// ([`left_club`]), leaving costs him ([`leaving_costs`]), the club and
+/// its players are let go ([`release_club`]), his contract ends counted
+/// ([`end_contract`]), the club's deposits are dissolved, the table of
+/// the human clubs is rebuilt and the club goes on the ticker of jobs.
+pub fn goodbye(records: &mut Records, f: &mut Farewell, slot: usize, club: (u8, u16), shown: u16) {
+    f.notices.post(crate::goodbye::notice(records, slot, club, 4, 3, shown, 0));
+    left_club(records, slot, 4);
+    leaving_costs(records, slot, club);
+    release_club(records, f.clubs, f.world, club);
+    end_contract(records, slot, true);
+    dissolve_deposits(records, club);
+    rebuild_human_clubs(records);
+    post_vacancy(f.notes, slot, club, 3);
 }
 
 /// One entry of the ticker of jobs (`DAT_00a2e55c`, 0x14 bytes each from

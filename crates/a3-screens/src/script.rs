@@ -9476,7 +9476,13 @@ mod tests {
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn the_game_plays_on_season_after_season() {
         let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
-        let root = patched(&dir, "A", "seasons-on", |records| records.globals.set_day(320));
+        // Played with dismissals off (the game option `DAT_00b5d158`), so the
+        // human, pressing only the whistle, keeps his job and his season
+        // end's statement.
+        let root = patched(&dir, "A", "seasons-on", |records| {
+            records.globals.set_day(320);
+            records.globals.put::<u8>(0xb5d158, 0);
+        });
         let mut game = Game::load(&root).unwrap();
         compose(&mut game);
         // The staff's standing runs down at each season's end, so from one
@@ -11268,7 +11274,9 @@ mod tests {
             eprintln!("no A among the saves");
             return;
         }
+        // With dismissals off (`DAT_00b5d158`) neither loses his job.
         let root = patched(&dir, "A", "hot-seat", |records| {
+            records.globals.put::<u8>(0xb5d158, 0);
             records.globals.set_slots([1, 1, 0, 0]);
             let team = records.managers[0].team();
             records.managers[1].set_team(team + 1);

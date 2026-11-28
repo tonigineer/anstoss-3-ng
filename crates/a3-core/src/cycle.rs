@@ -1208,9 +1208,22 @@ impl Cycle {
                         }
                         crate::stock::vote(records);
                         // and the clubs let their endangered staff go
-                        // (`FUN_00751d76`'s walk of the clubs).
+                        // (`FUN_00751d76`'s walk of the clubs); a human let
+                        // go, or gone at his word, stands without a club.
                         if let Some(season) = guard.season.as_mut() {
-                            crate::staff_sackings::week_start(records, &mut season.job_notes, &mut stood_by, &mut season.random);
+                            let mut f = crate::career::Farewell {
+                                clubs: &mut season.clubs,
+                                world: &self.data.world,
+                                notices: &mut season.notices,
+                                notes: &mut season.job_notes,
+                            };
+                            let left = crate::staff_sackings::week_start(records, &mut f, &mut stood_by, &mut season.random);
+                            for slot in left {
+                                let Some(n) = (0..season.managers.len()).find(|&n| records.human_slot(n) == Some(slot)) else { continue };
+                                if let Some(club) = season.managers[n].club.take() {
+                                    season.clubs.remove(&club);
+                                }
+                            }
                         }
                         // The block closes with the ticker's told jobs
                         // dropped and the humans weighed for posts
@@ -2385,9 +2398,8 @@ impl Cycle {
     /// engaged him for next season and the other humans' +0x1b0 naming him
     /// let go of him (`FUN_006a40ce`), his club no longer followed as a
     /// human's. The national team lets him go first (`FUN_006b9872`,
-    /// reason 0); of his club's own goodbye (`FUN_006da1ac`, reason 4)
-    /// only its notice is built (`FUN_005dfec7`). Whether a career
-    /// ended, and whether a human is left.
+    /// reason 0), then his club ([`crate::career::goodbye`]). Whether a
+    /// career ended, and whether a human is left.
     fn careers_end(&self) -> (bool, bool) {
         let mut guard = self.state();
         let state = &mut *guard;
@@ -2435,27 +2447,17 @@ impl Cycle {
                 let Some(slot) = slot else { continue };
                 crate::national::leave(records, slot, 0);
                 // His club's goodbye (`FUN_006da1ac(manager, club, 1, 4,
-                // 0x80)`, only with a club, manager +0x1e): so far the
-                // notice of it (`FUN_005dfec7`) and the end of his last
-                // club station in his career (`FUN_006fddfe`, reason 4)
-                // and what leaving costs him (`FUN_006d9f70`), and the
-                // club and its players let go (`FUN_006d9fa1`), and his
-                // contract's end with his flat sold (`FUN_006da008`),
-                // and the club's deposits dissolved (`FUN_005e0147`), and
-                // the table of the human clubs rebuilt (`FUN_00635503`),
-                // and the club put on the ticker of jobs (`FUN_005df799`).
+                // 0x80)`, only with a club, manager +0x1e).
                 let manager = &records.managers[slot];
                 if manager.country() != 0 {
                     let club = (manager.country() as u8, manager.team());
-                    let notice = crate::goodbye::notice(records, slot, club, 4, 3, 0x80, 0);
-                    season.notices.post(notice);
-                    crate::career::left_club(records, slot, 4);
-                    crate::career::leaving_costs(records, slot, (club.0, club.1 as u16));
-                    crate::career::release_club(records, &mut season.clubs, &self.data.world, (club.0, club.1 as u16));
-                    crate::career::end_contract(records, slot, true);
-                    crate::career::dissolve_deposits(records, (club.0, club.1 as u16));
-                    crate::career::rebuild_human_clubs(records);
-                    crate::career::post_vacancy(&mut season.job_notes, slot, (club.0, club.1 as u16), 3);
+                    let mut f = crate::career::Farewell {
+                        clubs: &mut season.clubs,
+                        world: &self.data.world,
+                        notices: &mut season.notices,
+                        notes: &mut season.job_notes,
+                    };
+                    crate::career::goodbye(records, &mut f, slot, club, 0x80);
                 }
                 leave(records, slot);
             }
