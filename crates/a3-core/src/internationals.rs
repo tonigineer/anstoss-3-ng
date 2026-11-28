@@ -93,6 +93,95 @@ pub fn play_day(records: &mut Records, today: i32, random: &mut Random) {
     }
 }
 
+/// The international calendar's kinds on the week's Wednesday
+/// (`FUN_00629d80` on `DAT_00b5cbd6 + 3`): the World Cup's qualifiers and
+/// the nations' friendlies.
+const QUALIFIERS: u32 = 0x0800_0000;
+const FRIENDLIES: u32 = 0x0400_0000;
+/// The human coaches of nations (`DAT_00b5d17a`, `FUN_006b990d`): four
+/// entries of eight bytes, the nation's byte and the team, 200 a
+/// national side.
+const HUMAN_NATIONS: usize = 0xb5d17a;
+const HUMAN_NATION_ENTRY: usize = 8;
+const NATIONAL_SIDE: i16 = 200;
+/// The country kind whose nations call in one of two friendly weeks
+/// (`DAT_00ae61ae` 2).
+const KIND_FOREIGN: u8 = 2;
+/// A nation's call: by the qualifiers or a human (`& 3` 1), or of its
+/// own (9, or 10 for the long one).
+const CALLED: u16 = 9;
+
+/// The nations' calls of the week (`FUN_006bd31f`, the week's turn of
+/// `FUN_006da3a9` state 1 on a day that is a multiple of seven, last in
+/// its block): with friendlies on Wednesday each human's nation and his
+/// booked opponent for the date are called, every other nation of the
+/// eight-club countries one in two times, the rest by their odds
+/// (`0x8a5770`); in a week without qualifiers or friendlies one in three
+/// times, on an even day of February to April or August to November,
+/// each nation outside the table at `0x89e0b8` by twice its odds, its
+/// call nine or ten. The qualifiers' week calls without a draw (the
+/// groups' pairings, `FUN_006b8149`), which is not built. The squads the
+/// calls name and their dates (`FUN_006bc85c`, `FUN_006bcc34`) and the
+/// humans' event 0xab (`FUN_006b91af`) are not built either; the calls are
+/// returned, by nation.
+pub fn week_calls(records: &Records, data: &crate::data::Data, random: &mut Random) -> Vec<(u8, u16)> {
+    let globals = &records.globals;
+    let day = i32::from(globals.day());
+    if day % 7 != 0 {
+        return Vec::new();
+    }
+    let mut calls = [0u16; NATIONS];
+    let wednesday = (i32::from(globals.week_start()) + 3).max(0) as usize;
+    let entry = data.calendar.entry(0, wednesday);
+    let odds = |n: usize| u32::from(data.rules.national_odds.get(n).copied().unwrap_or(0));
+    match entry & 0x7f00_0000 {
+        QUALIFIERS => {}
+        FRIENDLIES => {
+            let slot = (entry & 0x3f) as usize;
+            for k in 0..4 {
+                let at = HUMAN_NATIONS + k * HUMAN_NATION_ENTRY;
+                let nation = usize::from(globals.get::<u8>(at));
+                if nation == 0 || globals.get::<i16>(at + 2) != NATIONAL_SIDE {
+                    continue;
+                }
+                calls[nation] = 1;
+                let booked = crate::national::friendly_booked(records, nation as i16);
+                if let Some(pick) = booked.get(slot).filter(|p| p.land() != 0) {
+                    calls[usize::from(pick.land()).min(NATIONS - 1)] = 1;
+                }
+            }
+            for nation in 1..0x75 {
+                if calls[nation] != 0 {
+                    continue;
+                }
+                let called = if records.countries.kind(nation) == KIND_FOREIGN {
+                    random.below(2) != 0
+                } else {
+                    random.below(odds(nation)) == 0
+                };
+                if called {
+                    calls[nation] = CALLED;
+                }
+            }
+        }
+        _ => {
+            let month = globals.date()[1];
+            if random.below(3) == 0 && day % 2 == 0 && ((2..=4).contains(&month) || (8..=11).contains(&month)) {
+                for nation in 1..0x75 {
+                    let european = data.rules.pitch.european.get(nation).copied().unwrap_or(false);
+                    if !european && random.below(odds(nation) << 1) == 0 {
+                        calls[nation] = random.below(2) as u16 + CALLED;
+                    }
+                }
+            }
+        }
+    }
+    (1..0x75)
+        .filter(|&n| calls[n] != 0 && !crate::statistics::is_human(records, n as u8, NATIONAL_SIDE))
+        .map(|n| (n as u8, calls[n]))
+        .collect()
+}
+
 /// One international's turn for one selected player (`FUN_006bd980`'s
 /// body over a handle): under his nation's standard a three skips him
 /// whole; else he earns the cap, and his main position rolls the ten
@@ -126,6 +215,34 @@ fn turn(standard: u8, strength: u8, position: u8, random: &mut Random) -> (u16, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Save A's week starting on day 70, a Wednesday of no international
+    /// kind: the nations' calls cost one third's roll, which here calls
+    /// nobody; on day 71, no multiple of seven, nothing is drawn.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn an_ordinary_week_calls_on_a_third() {
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        if !keeps.join("A.an3").exists() {
+            eprintln!("no A among the saves");
+            return;
+        }
+        let mut records = Records::from_save(a3_files::an3::Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let data = crate::data::Data::load(&dir).unwrap();
+        assert_eq!(data.calendar.entry(0, 73) & 0x7f00_0000 & (QUALIFIERS | FRIENDLIES), 0);
+        records.globals.set_day(70);
+        records.globals.set_week_start(70);
+        let seed = (1..).map(|s| Random::from_state(s, 7)).find(|r| r.clone().below(3) != 0).unwrap();
+        let (mut random, mut copy) = (seed.clone(), seed);
+        assert!(week_calls(&records, &data, &mut random).is_empty());
+        copy.below(3);
+        assert_eq!(random.below(1000), copy.below(1000));
+        records.globals.set_day(71);
+        let mut copy = random.clone();
+        assert!(week_calls(&records, &data, &mut random).is_empty());
+        assert_eq!(random.below(1000), copy.below(1000));
+    }
 
     /// Under his nation's standard a player is skipped a third of the
     /// times, and a skip costs the ten he would have rolled; the ones

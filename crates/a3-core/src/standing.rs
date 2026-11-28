@@ -61,7 +61,7 @@ pub fn champions_day(records: &mut Records) {
 /// The league's size the season end's marks count against
 /// (`FUN_00635a8a` → `FUN_00635a35`): eighteen for an unplayed country or
 /// the sixth level and below, else the league block's word +0x50.
-fn league_size(records: &Records, country: u8, level: u8) -> i32 {
+pub(crate) fn league_size(records: &Records, country: u8, level: u8) -> i32 {
     if !records.globals.played(i16::from(country)) || level >= 6 {
         return 18;
     }

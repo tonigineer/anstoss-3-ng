@@ -440,12 +440,133 @@ pub fn post_vacancy(notes: &mut Vec<JobNote>, slot: usize, club: (u8, u16), kind
 /// original runs it at the new season (`FUN_006da3a9` case 0) and at each
 /// week's turn past the season's first half week (case 1, `DAT_00b5cbd2 !=
 /// 0`). Beside it the object's two blocks of 0x11a bytes at +0x20 and
-/// +0x528 are zeroed, which nothing here keeps; and `FUN_0074f3da`, the
-/// humans past 21 years at their clubs weighed (`FUN_006fe28c`,
-/// `FUN_0074fb09`), posts only between days 0x78 and 0x140, never at the
-/// season's turn (its week posts are not built).
+/// +0x528 are zeroed, which nothing here keeps; then `FUN_0074f3da`
+/// ([`weigh_humans`]).
 pub fn drop_told(notes: &mut Vec<JobNote>) {
     notes.retain(|n| !n.told);
+}
+
+/// A human the other clubs weigh for a post (`FUN_0074f3da`'s list, four
+/// entries of ten bytes): his number, and the two weights by which a
+/// club may want him (+6 and +8; nought none).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sought {
+    pub human: u16,
+    pub weights: [i16; 2],
+}
+
+/// His contract's years left (manager +0x172, the object's +0x66), his
+/// two bytes behind them (+0x178, +0x179; the object's +0x6c, and bit 0
+/// of +0x6d, `FUN_007564bd`), his state (+0x22: bits 1 and 2, what the
+/// weights look at) and the byte that keeps him out of it all (+0x130,
+/// the object's +0x46).
+const SOUGHT_YEARS: usize = 0x172;
+const SOUGHT_OPEN: usize = 0x178;
+const SOUGHT_OPEN_BIT: usize = 0x179;
+const SOUGHT_STATE: usize = 0x22;
+const SOUGHT_OFF: usize = 0x130;
+/// More than this many days at his club before he is weighed.
+const SOUGHT_DAYS: i32 = 0x15;
+/// The season's result below which his weight trebles rather than
+/// doubles (`DAT_00a3b2e8`).
+const SOUGHT_POOR: i32 = 5_000_000;
+
+/// The humans weighed at the week's turn (`FUN_0074f3da`, behind the
+/// ticker's told jobs in `FUN_00751180`): each in his order (`FUN_006a421a`)
+/// who stands at a club more than 21 days (`FUN_006fe28c`) is weighed by
+/// his club's standing against its target (`FUN_00775fa0`), its season's
+/// result (`FUN_00621f50`) and its league's size (`FUN_00635a8a`)
+/// (`FUN_0074fb09`), each part a fourth's roll at 3 or more to pass him
+/// by. The clubs' offers on the list from day 0x78 to 0xf5 and from 0xf5
+/// to 0x140 (`FUN_0074f7bc` → `FUN_0074f5b8`, `FUN_0074faa9` →
+/// `FUN_0074f8eb`) are not built; the list is returned.
+pub fn weigh_humans(records: &Records, data: &crate::data::Data, random: &mut crate::random::Random) -> Vec<Sought> {
+    let mut list = [Sought::default(); 4];
+    let mut count = 0usize;
+    let order = records.globals.order();
+    let humans = usize::from(records.globals.humans()).min(order.len());
+    for &human in &order[..humans] {
+        let Some(slot) = usize::try_from(human - 1).ok() else { continue };
+        let Some(m) = records.managers.get(slot) else { continue };
+        if m.country() == 0 || crate::goodbye::days_at_club(records, slot) <= SOUGHT_DAYS {
+            continue;
+        }
+        let Some(team) = records.team(m.country(), m.team()) else { continue };
+        if m.get::<u8>(SOUGHT_OFF) != 0 {
+            continue;
+        }
+        let above = crate::league::above_target(records, &data.rules.league, team);
+        let result = crate::finances::booked_result(team) as i32;
+        let size = crate::standing::league_size(records, team.country(), team.level()).max(1);
+        let place = i32::from(team.table_place());
+        let state = m.get::<u8>(SOUGHT_STATE);
+        let open = m.get::<u8>(SOUGHT_OPEN) != 0 || m.get::<u8>(SOUGHT_OPEN_BIT) & 1 != 0;
+        let years = m.get::<i16>(SOUGHT_YEARS);
+        let by_money = |w: u16| -> u16 {
+            if state & 2 == 0 {
+                w
+            } else if result < 1 {
+                if result < -SOUGHT_POOR { w.wrapping_mul(3) } else { w << 1 }
+            } else if w == 0 {
+                4
+            } else {
+                w / 2
+            }
+        };
+        let start = count;
+        let mut next = count;
+        if years == 1 || open {
+            let w = if state & 1 == 0 {
+                0
+            } else if above >= 4 {
+                3
+            } else if above >= 1 {
+                4
+            } else if above == 0 {
+                5
+            } else if size - 3 < place {
+                0xf
+            } else {
+                6
+            };
+            let w = by_money(w) as i16;
+            if w > 0 && random.below(4) < 3 {
+                let weight = (0x708 / size / i32::from(w)) as i16;
+                if let Some(e) = list.get_mut(count) {
+                    e.weights[1] = weight;
+                }
+                if weight > 0 && count < list.len() {
+                    list[count].human = human as u16;
+                    count += 1;
+                }
+            }
+        }
+        if years > 1 || open {
+            let w = if state & 1 == 0 {
+                0
+            } else if above >= 5 {
+                0x2d
+            } else if above < 3 && place != 1 {
+                0
+            } else {
+                100
+            };
+            let w = by_money(w) as i16;
+            if w > 0 && random.below(4) < 3 {
+                let base = if m.get::<u8>(SOUGHT_OPEN) & 0x80 == 0 { 24_000 } else { 0x960 };
+                let weight = (base / size / i32::from(w)) as i16;
+                if let Some(e) = list.get_mut(start) {
+                    e.weights[0] = weight;
+                }
+                if weight > 0 && start < list.len() {
+                    list[start].human = human as u16;
+                    next = start + 1;
+                }
+            }
+        }
+        count = count.max(next);
+    }
+    list[..count.min(list.len())].to_vec()
 }
 
 /// The humans' promotions at the season's turn (`FUN_006b4e2f` walking

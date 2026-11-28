@@ -165,7 +165,13 @@ pub struct Rules {
     pub merchandise: crate::merchandise::MerchandiseTables,
     /// The interview after the match: its facts' cases and its texts.
     pub interview: crate::interview::Tables,
+    /// The nations' odds of calling a squad of their own, a byte per
+    /// nation (`0x8a5770`, [`crate::internationals::week_calls`]).
+    pub national_odds: Vec<u8>,
 }
+
+/// The nations' odds of a squad's call (`FUN_006bd31f`).
+const NATIONAL_ODDS_AT: u32 = 0x8a5770;
 
 impl Rules {
     pub fn load(exe: &Exe) -> io::Result<Self> {
@@ -226,6 +232,7 @@ impl Rules {
             stadium: crate::stadium::StadiumTables::load(exe)?,
             merchandise: crate::merchandise::MerchandiseTables::load(exe)?,
             interview: crate::interview::Tables::load(exe)?,
+            national_odds: exe.bytes(NATIONAL_ODDS_AT, 0x80)?.to_vec(),
             messages: crate::youth::MESSAGES
                 .into_iter()
                 .map(|at| (at, exe.text_at(at).unwrap_or_default()))

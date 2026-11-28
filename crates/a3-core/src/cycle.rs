@@ -1197,10 +1197,17 @@ impl Cycle {
                         }
                         crate::stock::vote(records);
                         // The block closes with the ticker's told jobs
-                        // dropped (`FUN_00751180`).
+                        // dropped and the humans weighed for posts
+                        // (`FUN_00751180`).
                         if let Some(season) = guard.season.as_mut() {
                             crate::career::drop_told(&mut season.job_notes);
+                            let _ = crate::career::weigh_humans(records, &self.data, &mut season.random);
                         }
+                    }
+                    // Last in the block the nations call their squads
+                    // (`FUN_006bd31f`).
+                    if let Some(season) = guard.season.as_mut() {
+                        let _ = crate::internationals::week_calls(records, &self.data, &mut season.random);
                     }
                 }
             }
@@ -2173,12 +2180,14 @@ impl Cycle {
                         season.clubs.insert(key, club);
                     }
                 }
+                // The ticker of jobs drops its told entries and the humans
+                // are weighed for posts (`FUN_00751180`, after
+                // `FUN_0062def0`).
+                crate::career::drop_told(&mut season.job_notes);
+                let _ = crate::career::weigh_humans(records, &self.data, &mut season.random);
                 // The humans' players' appointments of the year
                 // (`FUN_006a8371`, last in the block).
                 crate::rollover::appointments(records, &mut season.random);
-                // The ticker of jobs drops its told entries
-                // (`FUN_00751180`, after `FUN_0062def0`).
-                crate::career::drop_told(&mut season.job_notes);
                 season.year = i32::from(records.globals.start_year());
                 season.day = 0;
                 season.statement = false;
