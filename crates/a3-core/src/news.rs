@@ -659,7 +659,7 @@ pub fn about_a_player(
     today: i32,
     planned: bool,
     league: &crate::league::LeagueTables,
-    (posted, questions): (&mut Vec<Posted>, &mut Vec<crate::fine_question::Question>),
+    (posted, questions): (&mut Vec<Posted>, &mut Vec<crate::fine_question::Asked>),
     random: &mut Random,
 ) -> bool {
     let Some(id) = drawn_man(records, club, random) else { return false };
@@ -738,7 +738,7 @@ fn hobby_day(
     today: i32,
     planned: bool,
     league: &crate::league::LeagueTables,
-    (posted, questions): (&mut Vec<Posted>, &mut Vec<crate::fine_question::Question>),
+    (posted, questions): (&mut Vec<Posted>, &mut Vec<crate::fine_question::Asked>),
     random: &mut Random,
 ) {
     let Some(p) = records.player(id) else { return };
@@ -991,7 +991,7 @@ fn hobby_day(
                         // The manager of the club is asked what to do with
                         // him (`FUN_005f29bc` kind 1, event 0xfd posted
                         // and waited for); the window waits for a row.
-                        questions.push(crate::fine_question::Question { club, player: id });
+                        questions.push(crate::fine_question::Asked::Fine(crate::fine_question::Question { club, player: id }));
                         return;
                     }
                     _ => {

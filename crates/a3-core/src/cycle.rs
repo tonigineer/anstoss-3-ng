@@ -499,6 +499,10 @@ pub enum Args {
     /// seen at it and his club (`FUN_005f29bc` kind 1, `CEreignisFrage`);
     /// the reply names the row chosen, the dialog's OK the first.
     EventQuestion(crate::fine_question::Question),
+    /// A man's salary dispute put to his club's manager in the same
+    /// window (`FUN_0060aa05`'s `FUN_005f2813`, question 0x11); the reply
+    /// is [`crate::salary_dispute::Answer::reply`].
+    SalaryQuestion(crate::salary_dispute::Dispute),
     /// The new contract terms of the season's turn
     /// (`CVertragskonditionenNeu`): its flag, set on a promotion and
     /// clear on a relegation.
@@ -1790,13 +1794,42 @@ impl Cycle {
                 // `FUN_005f29bc` kind 1): the window of `CEreignisFrage`
                 // waits for the club's manager and his row; its OK leaves
                 // the answer at nought, the first row.
-                for q in fine_questions {
-                    let row = match self.ask(Request::with(EVENT_QUESTION, Args::EventQuestion(q)))? {
-                        Reply::Choice(row) => row,
-                        _ => 0,
-                    };
-                    if let Some(records) = self.state().records.as_mut() {
-                        crate::fine_question::answer(records, &q, row);
+                // A man's salary dispute (`FUN_0060aa05`) comes up in the
+                // same window, "Ereignis" and his manager's name put in the
+                // week's message; the window sends back the answer and the
+                // reaction it drew.
+                for asked in fine_questions {
+                    match asked {
+                        crate::fine_question::Asked::Fine(q) => {
+                            let row = match self.ask(Request::with(EVENT_QUESTION, Args::EventQuestion(q)))? {
+                                Reply::Choice(row) => row,
+                                _ => 0,
+                            };
+                            if let Some(records) = self.state().records.as_mut() {
+                                crate::fine_question::answer(records, &q, row);
+                            }
+                        }
+                        crate::fine_question::Asked::Salary(d) => {
+                            {
+                                let mut guard = self.state();
+                                let state = &mut *guard;
+                                if let (Some(season), Some(records)) = (state.season.as_mut(), state.records.as_ref())
+                                    && let Some(n) = (0..season.managers.len()).find(|&n| records.human_slot(n) == Some(d.manager))
+                                {
+                                    season.current = n;
+                                    season.planner_message =
+                                        Some((crate::salary_dispute::MESSAGE, season.managers[n].last_name.clone()));
+                                }
+                            }
+                            let reply = match self.ask(Request::with(EVENT_QUESTION, Args::SalaryQuestion(d)))? {
+                                Reply::Choice(reply) => reply,
+                                _ => 0,
+                            };
+                            let answer = crate::salary_dispute::Answer::from_reply(reply);
+                            if let Some(records) = self.state().records.as_mut() {
+                                d.answer(records, &self.data.rules.discipline.mood, answer);
+                            }
+                        }
                     }
                 }
                 // The matches' dialogs come up as `FUN_00710839` posts

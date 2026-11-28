@@ -95,6 +95,7 @@ pub mod referee_booking;
 pub mod refit;
 pub mod render;
 pub mod rollover;
+pub mod salary_dispute;
 pub mod rooms;
 pub mod presale;
 pub mod private_news;

@@ -652,8 +652,9 @@ pub fn refresh_individual(records: &Records, clubs: &mut BTreeMap<(usize, usize)
 /// a far-from-home tale is weighed by
 /// ([`crate::world::World::nation_kinds`]), `reported` the humans' doping
 /// reports, `controls` where a reported club's positive control goes
-/// (event 0xcb) and `questions` where the question over a fine goes
-/// ([`crate::fine_question`], food's case 4). (The town's share in the
+/// (event 0xcb) and `questions` where the question over a fine
+/// ([`crate::fine_question`], food's case 4) and the salary dispute
+/// ([`crate::salary_dispute`]) go. (The town's share in the
 /// stadium's building after a youth's quiet week is not built.) `each`
 /// runs for every human club after its news, told, gated out or quiet
 /// alike: the rest of its turn in the same loop.
@@ -667,7 +668,7 @@ pub fn news(
     mood: &MoodTables,
     nation_kinds: &[u8],
     plan: &dyn Fn((u16, u16)) -> [u8; training::SESSIONS],
-    (reported, controls, questions): (&mut Reports, &mut Vec<crate::doping_control::Control>, &mut Vec<crate::fine_question::Question>),
+    (reported, controls, questions): (&mut Reports, &mut Vec<crate::doping_control::Control>, &mut Vec<crate::fine_question::Asked>),
     random: &mut Random,
     each: &mut dyn FnMut(&mut Records, (u16, u16), &mut Random),
 ) -> Vec<Posted> {
@@ -742,7 +743,7 @@ pub fn news(
             };
             // (Else the town's share in the stadium's building is not built.)
             if !told && records.team(club.0, club.1).is_some_and(|t| t.humans()[1] != 0) {
-                crate::private_news::day(records, club, today, (league, mood, planned), recent, &mut posted, random);
+                crate::private_news::day(records, club, today, (league, mood, planned), recent, (&mut posted, questions), random);
             }
         }
         // The rest of the club's turn in `FUN_0064f981`'s second loop

@@ -9491,7 +9491,7 @@ mod tests {
                         on 65 click at 165 330\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 384 press 4741\non 2 wait\n\
                         on 381 wait\non 356 press 4542\non 22 press 1306\non 152 press 2594\n\
-                        on 379 ok\non 314 ok\n";
+                        on 379 ok\non 314 ok\non 50 click at 300 303; ok\n";
         let turns = "until dialog 417\nnow press 1\n".repeat(5);
         let then = format!(
             "{handlers}now click bar 9\nuntil dialog 417\nnow click bar 18\nuntil dialog 417\n\
@@ -14977,5 +14977,68 @@ mod tests {
         let records = state.records.as_ref().unwrap();
         let fresh = records.player(9853).unwrap().freshness()[0];
         assert!(fresh < 6000, "{fresh}");
+    }
+
+    /// Save A's season walked on the original's generator (the state
+    /// `tools/oracle/season.sh`'s trace holds at the first line-up): on
+    /// day 75 a man paid less than a team-mate of his strength asks for
+    /// more in the question window (`FUN_0060aa05`), OK hidden and the
+    /// week's message naming the manager. "Ja, klar" puts the man's
+    /// thanks in the question's place on the window's picture without
+    /// the rows and shows OK, which closes with his salary raised.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_man_paid_less_than_his_team_mate_asks_for_a_raise() {
+        let game = game();
+        let walk: String = include_str!("../../../tools/oracle/scripts/season.txt")
+            .lines()
+            .filter(|line| !line.starts_with("until") && !line.starts_with("once 9") && !line.starts_with("on 424"))
+            .filter(|line| !line.starts_with("on 50 "))
+            .map(|line| line.to_owned() + "\n")
+            .collect();
+        let then = format!("now random 1081498475 2031748658\n{walk}until dialog 50");
+        let Some(mut runner) = on_save(&game, "A", &then) else { return };
+        let dialog = &game.dialogs[&50];
+        let id = |c: u16| crate::screens::control(dialog, c).unwrap();
+        let texts = a3_files::saq::EventTexts::load(&game.dir).unwrap();
+        let (asker, salary, bonus) = {
+            let state = runner.host.state();
+            let season = state.season.as_ref().unwrap();
+            assert_eq!(season.day, 75);
+            let records = state.records.as_ref().unwrap();
+            let manager = records.humans().next().unwrap();
+            assert_eq!(season.planner_message, Some((a3_core::salary_dispute::MESSAGE, manager.last_name())));
+            let view = runner.host.view();
+            let asked = view.text(id(1445)).to_owned();
+            assert!(asked.ends_with(texts.get(0x2c5).unwrap()), "{asked}");
+            assert!(view.controls[id(1)].hidden, "OK waits for an answer");
+            let team = records.team(manager.country(), manager.team()).unwrap();
+            let asker = team
+                .players()
+                .into_iter()
+                .find(|&p| asked.starts_with(&format!("Ihr Spieler {} ", records.known_as(p).unwrap())))
+                .unwrap_or_else(|| panic!("{asked}"));
+            let p = records.player(asker).unwrap();
+            (asker, p.salary(), p.appearance_bonus())
+        };
+        runner.run(&Script::parse("now click at 300 303").unwrap()).unwrap();
+        {
+            let view = runner.host.view();
+            assert_eq!(view.text(id(1445)), texts.get(710).unwrap());
+            assert!(!view.controls[id(1)].hidden && view.controls[id(1447)].hidden);
+            // The window's picture without the rows' frames (0xb9d).
+            let backdrop = &view.controls[id(9948)];
+            assert!(!backdrop.hidden);
+            assert_eq!(backdrop.state.as_bitmap().unwrap().picture, Some(crate::controls::bitmap::Picture::graphic(0xb9d)));
+        }
+        runner.run(&Script::parse("now ok").unwrap()).unwrap();
+        // The reply goes to the cycle; the window stays until its next
+        // request.
+        runner.settle().unwrap();
+        let state = runner.host.state();
+        let p = state.records.as_ref().unwrap().player(asker).unwrap();
+        let raised = |word: u16| a3_core::salary_dispute::RAISES.iter().map(|r| (i32::from(word) * (r + 100) / 100).min(60_000) as u16).collect::<Vec<_>>();
+        assert!(raised(salary).contains(&p.salary()) && p.salary() > salary, "{salary} to {}", p.salary());
+        assert!(raised(bonus).contains(&p.appearance_bonus()), "{bonus} to {}", p.appearance_bonus());
     }
 }

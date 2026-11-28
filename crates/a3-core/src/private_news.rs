@@ -381,8 +381,9 @@ const PROTEST_TEXT: u16 = 0x71f;
 /// for a day ended before the draw. Of the families' happenings the
 /// training's ([`training`]), the trainer's ([`trainer`]), the fans' ([`fans`]), the ground's
 /// ([`ground`]) and the board's ([`boardroom`]) are built, and of the
-/// team-mates' ([`teammates`]) a player-manager's friendships; the others
-/// take their draw of the day all the same. `mood` gives a man his
+/// team-mates' ([`teammates`]) a player-manager's friendships; the
+/// salary dispute ([`crate::salary_dispute`]) leaves its question in
+/// `asked`; the others take their draw of the day all the same. `mood` gives a man his
 /// reasons.
 pub fn day(
     records: &mut Records,
@@ -390,7 +391,7 @@ pub fn day(
     today: i32,
     (league, mood, planned): (&LeagueTables, &MoodTables, bool),
     recent: &mut Vec<i32>,
-    posted: &mut Vec<Posted>,
+    (posted, asked): (&mut Vec<Posted>, &mut Vec<crate::fine_question::Asked>),
     random: &mut Random,
 ) -> u16 {
     let Some(team) = records.team(club.0, club.1) else { return 0 };
@@ -423,6 +424,10 @@ pub fn day(
         ground(records, club, posted, random);
     } else if family == BOARDROOM_FAMILY {
         boardroom(records, (slot, club), league, recent, posted, random);
+    } else if family == crate::salary_dispute::FAMILY {
+        if let Some(dispute) = crate::salary_dispute::draw(records, (slot, club), random) {
+            asked.push(crate::fine_question::Asked::Salary(dispute));
+        }
     }
     family
 }
@@ -1532,7 +1537,7 @@ mod tests {
         m.put::<u32>(STATE_AT, m.get::<u32>(STATE_AT) | STADIUM_DONE);
         let mut random = Random::new(1);
         let mut posted = Vec::new();
-        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), &mut posted, &mut random), 0);
+        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut random), 0);
         assert_eq!(posted, [Posted::plain(club, OWN_EVENT, STADIUM_DONE_TEXT)]);
         assert!(random == Random::new(1), "no draw");
         assert_eq!(r.managers[slot].get::<u32>(STATE_AT) & STADIUM_DONE, 0);
@@ -1549,7 +1554,7 @@ mod tests {
         let s = seed(&|random| random.below(100) < 50);
         let mut random = Random::new(s);
         let mut posted = Vec::new();
-        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), &mut posted, &mut random), 0);
+        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut random), 0);
         let mut expected = Random::new(s);
         expected.below(100);
         assert!(random == expected, "the deeds' roll alone");
@@ -1561,10 +1566,10 @@ mod tests {
         let s = seed(&|random| random.below(100) >= 50 && random.below(FAMILIES_CAP) < 300);
         let mut random = Random::new(s);
         let mut posted = Vec::new();
-        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), &mut posted, &mut random), 1, "the training's family");
+        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut random), 1, "the training's family");
         assert!(posted.len() <= 1);
         let s = seed(&|random| random.below(100) >= 50 && random.below(FAMILIES_CAP) >= 1761);
-        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), &mut Vec::new(), &mut Random::new(s)), 0, "most days none");
+        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut Vec::new(), &mut Vec::new()), &mut Random::new(s)), 0, "most days none");
 
         // The player attacked: one of the victim's club — here his own —
         // fit, hurt by the second roll and told by name.
@@ -1581,7 +1586,7 @@ mod tests {
         m.set_attacked_player(id);
         let s = seed(&|random| random.below(100) < 50 && random.below(5) != 0 && random.below(2) == 1);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), &mut posted, &mut Random::new(s));
+        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
         assert_eq!(posted, [Posted { club, code: ATTACK_EVENT, text: 0x2de, fill: Fill::Named(id) }]);
         assert_eq!(r.player(id).unwrap().injury_kind(), 0x14);
         assert_eq!(crate::load::days_to(&r.globals, r.player(id).unwrap().injured_to()), 28);
@@ -1594,7 +1599,7 @@ mod tests {
         m.set_illegal_closed(m.illegal_closed() | FIRE);
         let s = seed(&|random| random.below(100) < 50);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), &mut posted, &mut Random::new(s));
+        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
         let team = r.team(club.0, club.1).unwrap();
         assert!(Range::of(&r, team).unwrap().articles().iter().all(|a| a.stock == 0));
         assert_eq!(posted.len(), usize::from(before > 0));
@@ -1628,14 +1633,14 @@ mod tests {
 
         let mut random = Random::new(s);
         let mut posted = Vec::new();
-        assert_eq!(day(&mut r, club, 7 * 40 + 6, (&league, &mood(), false), &mut Vec::new(), &mut posted, &mut random), 1);
+        assert_eq!(day(&mut r, club, 7 * 40 + 6, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut random), 1);
         let mut expected = Random::new(s);
         (expected.below(100), expected.below(FAMILIES_CAP));
         assert!(posted.is_empty() && random == expected, "the weekend draws no happening");
         assert_eq!(r.persons[usize::from(co)].get::<i8>(PERSON_KIND), 3);
 
         let mut posted = Vec::new();
-        assert_eq!(day(&mut r, club, 7 * 40 + 2, (&league, &mood(), false), &mut Vec::new(), &mut posted, &mut Random::new(s)), 1);
+        assert_eq!(day(&mut r, club, 7 * 40 + 2, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s)), 1);
         assert_eq!(posted, [Posted { club, code: TRAINING_EVENT, text: FORGOT_TEXT, fill: Fill::Staff(co) }]);
         assert_eq!(r.persons[usize::from(co)].get::<i8>(PERSON_KIND), 2);
     }
@@ -1674,18 +1679,18 @@ mod tests {
         (p.set_good(0), p.set_bad(0));
         let learns = seed(960..990, &|_| true);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood, false), &mut Vec::new(), &mut posted, &mut Random::new(learns));
+        day(&mut r, club, today, (&league, &mood, false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(learns));
         assert_eq!(posted, [Posted { club, code: TRAINING_EVENT, text: KEEPER_TEXT, fill: Fill::Named(keeper) }]);
         assert_eq!(r.player(keeper).unwrap().good(), LEARNT_ABILITY);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood, false), &mut Vec::new(), &mut posted, &mut Random::new(learns));
+        day(&mut r, club, today, (&league, &mood, false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(learns));
         assert!(posted.is_empty(), "the bit learnt once");
 
         let sinks = seed(1080..1110, &|random| random.below(MOOD_ODDS) == 0);
         let before = r.team(club.0, club.1).unwrap().mood();
-        day(&mut r, club, today, (&league, &mood, false), &mut Vec::new(), &mut posted, &mut Random::new(sinks));
+        day(&mut r, club, today, (&league, &mood, false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(sinks));
         assert!(posted.is_empty() && r.team(club.0, club.1).unwrap().mood() == before, "no training planned");
-        day(&mut r, club, today, (&league, &mood, true), &mut Vec::new(), &mut posted, &mut Random::new(sinks));
+        day(&mut r, club, today, (&league, &mood, true), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(sinks));
         assert_eq!(posted, [Posted { club, code: TRAINING_EVENT, text: MOOD_TEXT, fill: Fill::Plain }]);
         assert_eq!(i32::from(r.team(club.0, club.1).unwrap().mood()), (i32::from(before) - 10).max(0));
     }
@@ -1724,16 +1729,16 @@ mod tests {
         r.globals.put::<i16>(MONTH_AT, 12);
         r.team_mut(club.0, club.1).unwrap().set_next_day(today as i16 + 3);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), &mut posted, &mut Random::new(winter));
+        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(winter));
         assert_eq!(posted, [Posted { club, code: TRAINING_EVENT, text: WINTER_TEXT, fill: Fill::Plain }]);
         assert_eq!((row(&r, 2), row(&r, 3)), (vec![1; 3], vec![crate::training::FREE; 3]));
 
         set_plan(&mut r);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), &mut posted, &mut Random::new(matchday));
+        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(matchday));
         assert!(posted.is_empty() && row(&r, 2) == [1; 3], "no match tomorrow, nothing freed");
         r.team_mut(club.0, club.1).unwrap().set_next_day(today as i16 + 1);
-        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), &mut posted, &mut Random::new(matchday));
+        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(matchday));
         assert_eq!(posted, [Posted { club, code: TRAINING_EVENT, text: MATCH_TEXT, fill: Fill::Plain }]);
         assert_eq!((row(&r, 2), row(&r, 3)), (vec![crate::training::FREE; 3], vec![1; 3]));
     }
@@ -1769,7 +1774,7 @@ mod tests {
         let s = seed(&ground_day);
         let mut random = Random::new(s);
         let mut posted = Vec::new();
-        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), &mut posted, &mut random), GROUND_FAMILY);
+        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut random), GROUND_FAMILY);
         assert!(posted.is_empty());
         let mut expected = Random::new(s);
         ground_day(&mut expected);
@@ -1782,7 +1787,7 @@ mod tests {
             crate::stadium::store(&mut r, hc, club.1, &subs);
             let s = seed(&|random| ground_day(random) && random.below(2) == pick && random.below(10) == reason && random.below(2) == coin);
             let mut posted = Vec::new();
-            day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), &mut posted, &mut Random::new(s));
+            day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
             let (stand, weeks) = if pick == 0 { (1, 4) } else { (3, 7) };
             let (text, by) = if coin == 0 { (0x36d, 2) } else { (0x36c, 1) };
             assert_eq!(posted, [Posted { club, code: OWN_EVENT, text, fill: Fill::Delay(stand as u8, 0x36e + reason as u16) }]);
@@ -1830,7 +1835,7 @@ mod tests {
 
         let s = seed(&|random| fan_day(random) && random.below(6) == 0);
         let mut posted = Vec::new();
-        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut recent, &mut posted, &mut Random::new(s)), FAN_FAMILY);
+        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s)), FAN_FAMILY);
         assert_eq!(posted, [Posted::plain(club, MERCHANDISE_EVENT, 0x232)]);
         assert_eq!(range(&r).stock(scarves), 200);
         assert_eq!(recent, [20_001]);
@@ -1838,7 +1843,7 @@ mod tests {
         let s = seed(&|random| fan_day(random) && random.below(6) == 0 && random.below(6) == 4);
         let mut random = Random::new(s);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut recent, &mut posted, &mut random);
+        day(&mut r, club, today, (&league, &mood(), false), &mut recent, (&mut posted, &mut Vec::new()), &mut random);
         let mut expected = Random::new(s);
         assert!(fan_day(&mut expected) && expected.below(6) == 0 && expected.below(6) == 4);
         assert!(random == expected, "two draws, nothing past them");
@@ -1850,7 +1855,7 @@ mod tests {
 
         let s = seed(&|random| fan_day(random) && random.below(6) == 2);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut recent, &mut posted, &mut Random::new(s));
+        day(&mut r, club, today, (&league, &mood(), false), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s));
         assert!(posted.is_empty());
         assert_eq!(range(&r).stock(flags), 99);
         assert_eq!(recent, [20_001, 20_005, 20_003], "short of stock, told all the same");
@@ -1861,7 +1866,7 @@ mod tests {
             let money = r.team(club.0, club.1).unwrap().get::<i32>(0x30c + crate::finances::CLUB_TO_TEAM);
             let mut recent = Vec::new();
             let mut posted = Vec::new();
-            day(&mut r, club, today, (&league, &mood(), false), &mut recent, &mut posted, &mut Random::new(s));
+            day(&mut r, club, today, (&league, &mood(), false), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s));
             assert!(posted.is_empty());
             assert_eq!(recent.contains(&20_006), told);
             assert_eq!(r.team(club.0, club.1).unwrap().get::<i32>(0x30c + crate::finances::CLUB_TO_TEAM), money);
@@ -1901,7 +1906,7 @@ mod tests {
         let raw = r.managers[slot].confidence();
         let s = seed(&|random| trainer_day(random) && random.below(16) == 3);
         let mut posted = Vec::new();
-        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut recent, &mut posted, &mut Random::new(s)), TRAINER_FAMILY);
+        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s)), TRAINER_FAMILY);
         assert_eq!(posted, [Posted::plain(club, BOARD_EVENT, 0x1e1)]);
         assert_eq!(r.managers[slot].popularity()[0], liked.saturating_sub(20));
         assert_eq!(r.managers[slot].confidence(), (raw - 10).max(0));
@@ -1911,7 +1916,7 @@ mod tests {
         let s = seed(&|random| trainer_day(random) && random.below(16) == 3 && random.below(16) == 12);
         let mut random = Random::new(s);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut recent, &mut posted, &mut random);
+        day(&mut r, club, today, (&league, &mood(), false), &mut recent, (&mut posted, &mut Vec::new()), &mut random);
         let mut expected = Random::new(s);
         assert!(trainer_day(&mut expected) && expected.below(16) == 3 && expected.below(16) == 12);
         assert!(random == expected, "two draws, nothing past them");
@@ -1924,7 +1929,7 @@ mod tests {
         for dismissals in [0, 1] {
             r.globals.put::<u8>(DISMISSALS, dismissals);
             let mut posted = Vec::new();
-            day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), &mut posted, &mut Random::new(s));
+            day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
             assert_eq!(posted.len(), usize::from(dismissals));
             assert_eq!(r.team(club.0, club.1).unwrap().board(), board + dismissals);
         }
@@ -1953,7 +1958,7 @@ mod tests {
             .1;
         let s = seed(&|random| trainer_day(random) && random.below(16) == 9);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), &mut posted, &mut Random::new(s));
+        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
         assert_eq!(posted, [Posted { club, code: BOARD_EVENT, text: 0x1e7, fill: Fill::Named(best) }]);
         assert_eq!(r.player(best).unwrap().get::<u16>(ORDER_AT) & ORDER_BIT, ORDER_BIT);
 
@@ -1962,7 +1967,7 @@ mod tests {
         assert!(crate::stock::confidence(&r, slot) < 100);
         let s = seed(&|random| trainer_day(random) && random.below(16) == 15);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), &mut posted, &mut Random::new(s));
+        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
         assert!(posted.is_empty(), "not his day");
         let [d, m, y] = r.globals.date();
         let team = r.team_mut(club.0, club.1).unwrap();
@@ -1970,7 +1975,7 @@ mod tests {
         team.put::<u8>(BIRTHDAY_AT + 1, m as u8);
         team.put::<u16>(BIRTHDAY_AT + 2, y);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), &mut posted, &mut Random::new(s));
+        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
         assert_eq!(posted, [Posted { club, code: PRESIDENT_EVENT, text: BIRTHDAY_TEXT, fill: Fill::President }]);
         let president = crate::event_text::president(&r, club);
         let shown = crate::event_text::make(&r, &texts, &|id| format!("<{id}>"), &[], &posted[0]).text;
@@ -2006,7 +2011,7 @@ mod tests {
         r.team_mut(club.0, club.1).unwrap().put::<u8>(OPPOSITION_AT, 5);
         let s = seed(&|random| board_day(random) && random.below(11) == 4);
         let mut posted = Vec::new();
-        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut recent, &mut posted, &mut Random::new(s)), BOARDROOM_FAMILY);
+        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s)), BOARDROOM_FAMILY);
         assert_eq!(posted, [Posted { club, code: BOARD_EVENT, text: DUEL_TEXT, fill: Fill::PresidentAndOpposition }]);
         assert_eq!(strength(&r), 6);
         assert_eq!(recent, [21_005]);
@@ -2017,7 +2022,7 @@ mod tests {
 
         let mut random = Random::new(s);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut recent, &mut posted, &mut random);
+        day(&mut r, club, today, (&league, &mood(), false), &mut recent, (&mut posted, &mut Vec::new()), &mut random);
         let mut expected = Random::new(s);
         assert!(board_day(&mut expected) && expected.below(11) == 4);
         assert!(random == expected, "one draw, met lately: nothing past it");
@@ -2028,11 +2033,11 @@ mod tests {
         let s = seed(&|random| board_day(random) && random.below(11) == 6);
         r.managers[slot].put::<i16>(OPPOSITION_LIKING_AT, 50);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), &mut posted, &mut Random::new(s));
+        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
         assert!(posted.is_empty());
         r.team_mut(club.0, club.1).unwrap().put::<u8>(OPPOSITION_AT, 2);
         let mut recent = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut recent, &mut posted, &mut Random::new(s));
+        day(&mut r, club, today, (&league, &mood(), false), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s));
         assert_eq!(posted, [Posted::plain(club, BOARD_EVENT, KEYS_TEXT)]);
         assert_eq!(r.managers[slot].get::<i16>(OPPOSITION_LIKING_AT), 45);
         assert_eq!(recent, [21_007]);
@@ -2041,7 +2046,7 @@ mod tests {
         let s = seed(&|random| board_day(random) && random.below(11) == 9);
         let mut posted = Vec::new();
         let mut recent = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut recent, &mut posted, &mut Random::new(s));
+        day(&mut r, club, today, (&league, &mood(), false), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s));
         assert!(posted.is_empty());
         assert_eq!(recent, [21_010]);
 
@@ -2049,7 +2054,7 @@ mod tests {
         r.team_mut(club.0, club.1).unwrap().put::<u8>(OPPOSITION_AT, 5);
         let s = seed(&|random| board_day(random) && random.below(11) == 7);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), &mut posted, &mut Random::new(s));
+        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
         if crate::career::going_down(&r, (hc, club.1)) {
             assert_eq!(posted, [Posted { club, code: BOARD_EVENT, text: PROTEST_TEXT, fill: Fill::Opposition }]);
             let shown = crate::event_text::make(&r, &texts, &|id| format!("<{id}>"), &[], &posted[0]).text;
@@ -2102,14 +2107,14 @@ mod tests {
         content(&mut r, friend, 80);
         let mut recent = Vec::new();
         let mut posted = Vec::new();
-        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut recent, &mut posted, &mut Random::new(s)), TEAMMATES_FAMILY);
+        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s)), TEAMMATES_FAMILY);
         assert_eq!(r.managers[slot].friend(), friend as i16, "the wish waits");
         assert_eq!(r.player(friend).unwrap().best_friend(), 0);
         assert_eq!(recent, [19_044]);
 
         content(&mut r, friend, 90);
         let mut recent = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut recent, &mut posted, &mut Random::new(s));
+        day(&mut r, club, today, (&league, &mood(), false), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s));
         assert_eq!((r.player(friend).unwrap().best_friend(), r.player(own).unwrap().best_friend()), (own, friend));
         assert_eq!(r.managers[slot].friend(), 0);
         assert!(posted.is_empty());

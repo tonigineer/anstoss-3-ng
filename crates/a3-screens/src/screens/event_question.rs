@@ -11,22 +11,29 @@
 //! FRAGE_ANTW1..3`), OK closes with the answer still at nought
 //! (`OnClicked_IDOK`).
 //!
-//! Two windows wear it: the camp group's choice among places sharing one
-//! point on the year calendar's world map (`CTrainingslagerSubAuswahl`,
-//! asked by [`super::camp`], which hides OK), and the question over a
-//! fine the day's news asks the club's manager ([`a3_core::fine_question`]
+//! Three windows wear it: the camp group's choice among places sharing
+//! one point on the year calendar's world map (`CTrainingslagerSubAuswahl`,
+//! asked by [`super::camp`], which hides OK), the question over a fine
+//! the day's news asks the club's manager ([`a3_core::fine_question`]
 //! kind 1, food's case 4) — there the picture 1450 stands hidden, OK
-//! stays and answers the first row.
+//! stays and answers the first row — and a man's salary dispute
+//! ([`a3_core::salary_dispute`], question 0x11). That one starts with OK
+//! hidden (`FUN_00496b94`); a row hides the rows (`FUN_004977c6`), turns
+//! the window's picture to one without their frames, puts the man's
+//! reply in the question's place (`FUN_0060bbb4`: the second row draws
+//! it, roll(5)) and shows OK, which then closes.
 
 use std::collections::HashMap;
 
 use a3_core::event_text;
 use a3_core::fine_question;
+use a3_core::salary_dispute::{self, Answer, Dispute};
 use a3_files::rch::Dialog;
 use a3_files::saq::EventTexts;
 
 use super::discipline::CAPTION_ID;
 use super::{Args, Cx, Outcome, Reply, Screen, control, mark_inert, set};
+use crate::controls::bitmap::Picture;
 use crate::pointer::Target;
 use crate::view::View;
 
@@ -39,6 +46,11 @@ const BALL: u16 = 1336;
 const PICTURE: u16 = 1450;
 const ROWS: u16 = 1447;
 const OK: u16 = 1;
+/// The window's picture once a row has answered (`FUN_007a12fc(0xb9d)`),
+/// without the rows' frames its own (2597) has: a bitmap over the whole
+/// window, hidden until then.
+const ANSWERED_PICTURE: u16 = 0xb9d;
+const BACKDROP: u16 = 9948;
 
 /// The captions: the window keeps its title to itself, the caption bar
 /// takes it.
@@ -46,10 +58,26 @@ pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
     let Some(dialog) = dialogs.get_mut(&DIALOG) else { return };
     let caption = super::caption(dialog.frame, CAPTION_ID, dialog.title.clone());
     dialog.controls.insert(0, caption);
+    if let Some(frame) = dialog.frame {
+        let whole = a3_files::rch::Control {
+            kind: a3_files::rch::Kind::Bitmap,
+            rect: frame,
+            align: a3_files::rch::Align::Left,
+            text: String::new(),
+            id: Some(BACKDROP),
+            font: a3_files::rch::PLAIN_FONT,
+            ink: [0; 3],
+        };
+        dialog.controls.insert(0, whole);
+    }
 }
 
 #[derive(Default)]
-pub struct EventQuestion;
+pub struct EventQuestion {
+    /// The salary dispute asked, and its answer once a row is chosen.
+    dispute: Option<Dispute>,
+    answer: Option<Answer>,
+}
 
 impl Screen for EventQuestion {
     fn ids(&self) -> &[u16] {
@@ -57,14 +85,22 @@ impl Screen for EventQuestion {
     }
 
     fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
+        (self.dispute, self.answer) = (None, None);
+        if let Some(c) = control(cx.dialog, BACKDROP) {
+            view.controls[c].hidden = true;
+        }
         match args {
             Args::CampGroup { places, count } => self.camp_group(cx, view, places, count),
             Args::EventQuestion(q) => self.fine_question(cx, view, q),
+            Args::SalaryQuestion(d) => self.salary_question(cx, view, d),
             _ => {}
         }
     }
 
-    fn input(&mut self, cx: &mut Cx, _: &mut View, target: Target, _: bool) -> Outcome {
+    fn input(&mut self, cx: &mut Cx, view: &mut View, target: Target, _: bool) -> Outcome {
+        if self.dispute.is_some() {
+            return self.salary_input(cx, view, target);
+        }
         match target {
             Target::Option { control: c, item } if cx.dialog.controls[c].id == Some(ROWS) => {
                 // A row answers its place or its punishment and ends it.
@@ -161,6 +197,79 @@ impl EventQuestion {
             Target::Option { .. } => true,
             _ => false,
         });
+    }
+
+    /// `FUN_0060ba04`: the question over the two men, their pay and the
+    /// raise asked, the rows "Ja, klar" and "Natürlich nicht", the third
+    /// hidden, OK hidden until a row is chosen.
+    fn salary_question(&mut self, cx: &mut Cx, view: &mut View, d: Dispute) {
+        let (game, dialog) = (cx.game, cx.dialog);
+        self.dispute = Some(d);
+        let name = cx.state.season.as_ref().and_then(|s| s.manager()).map_or_else(String::new, |m| {
+            format!("{} {}", m.first_name, m.last_name)
+        });
+        set(view, dialog, CAPTION_ID, format!("{} {name}", dialog.title));
+        let texts = EventTexts::load(&game.dir);
+        if let (Some(records), Some(texts)) = (cx.state.records.as_ref(), texts.as_ref()) {
+            let saq = |id: u16| texts.get(usize::from(id)).unwrap_or_default().to_owned();
+            let money = |amount: i64| super::playerinfo::money(game, amount);
+            set(view, dialog, QUESTION, d.question(records, &saq, &money));
+            if let Some(rows) = control(dialog, ROWS).and_then(|c| view.options_mut(c)) {
+                rows.actions = true;
+                rows.chosen = crate::controls::options::NONE;
+                for row in 0..rows.labels.len() {
+                    let word = salary_dispute::ANSWERS.get(row);
+                    rows.labels[row] = word.map_or_else(String::new, |&w| saq(w));
+                    if let Some(off) = rows.off.get_mut(row) {
+                        *off = word.is_none();
+                    }
+                }
+            }
+        }
+        self.ball(dialog, view);
+        if let Some(c) = control(dialog, OK) {
+            view.controls[c].hidden = true;
+        }
+        mark_inert(view, dialog, |t| match t {
+            Target::Button(c) => dialog.controls[c].id == Some(OK),
+            Target::Option { .. } => true,
+            _ => false,
+        });
+    }
+
+    /// A row answers (`FUN_004971d5`, `FUN_004973d0`): the rows go, the
+    /// man's reply stands in the question's place and OK shows; OK then
+    /// closes with the answer.
+    fn salary_input(&mut self, cx: &mut Cx, view: &mut View, target: Target) -> Outcome {
+        let dialog = cx.dialog;
+        match target {
+            Target::Option { control: c, item } if dialog.controls[c].id == Some(ROWS) && self.answer.is_none() => {
+                let answer = if item == 0 {
+                    Answer::Accepted
+                } else {
+                    let reaction = cx.state.season.as_mut().map_or(0, |s| s.random.below(5));
+                    Answer::Refused(reaction as u8)
+                };
+                self.answer = Some(answer);
+                view.controls[c].hidden = true;
+                if let Some(backdrop) = control(dialog, BACKDROP) {
+                    view.controls[backdrop].hidden = false;
+                    view.set_picture(backdrop, Some(Picture::graphic(ANSWERED_PICTURE)));
+                }
+                if let Some(ok) = control(dialog, OK) {
+                    view.controls[ok].hidden = false;
+                }
+                let text = EventTexts::load(&cx.game.dir)
+                    .and_then(|t| t.get(usize::from(answer.text())).map(str::to_owned))
+                    .unwrap_or_default();
+                set(view, dialog, QUESTION, text);
+                Outcome::Stay
+            }
+            Target::Button(c) if dialog.controls[c].id == Some(OK) => {
+                Outcome::Close(Reply::Choice(self.answer.unwrap_or(Answer::Accepted).reply()))
+            }
+            _ => Outcome::Stay,
+        }
     }
 
     /// The bouncing ball, its frames as the camp's window plays them.

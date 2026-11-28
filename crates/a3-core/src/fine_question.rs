@@ -33,6 +33,14 @@ pub struct Question {
     pub player: u16,
 }
 
+/// A question the day's news leaves for a club's manager, asked once
+/// the day's matches are played, in the order the news asked them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Asked {
+    Fine(Question),
+    Salary(crate::salary_dispute::Dispute),
+}
+
 /// The question shown, built with the man's name (`FUN_005f29bc`'s
 /// `FUN_005ef430`; `CEreignisFrage` puts it into its text control 1445).
 pub const QUESTION_TEXT: u16 = 0x4b8;

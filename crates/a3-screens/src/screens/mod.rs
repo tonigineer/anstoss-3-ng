@@ -345,7 +345,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(training::career::PlayerCareer::default()),
         Box::new(camp::WorldMap::default()),
         Box::new(camp::CampConfirm),
-        Box::new(event_question::EventQuestion),
+        Box::new(event_question::EventQuestion::default()),
         Box::new(friendly::FriendlyChoice::default()),
         Box::new(friendly::FriendlyRequest),
         Box::new(tournament::TournamentChoice::default()),
