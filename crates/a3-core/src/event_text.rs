@@ -48,7 +48,9 @@
 //! club's contract news (`FUN_00716522`), the appointment kinds nothing
 //! books (`FUN_006a7cfe`, `FUN_006a7f52`) and the start dialog's menu
 //! news. The captain's complaint over the week's load
-//! ([`crate::training_day::week_review`]) is posted here.
+//! ([`crate::training_day::week_review`]) is posted here, and so is the
+//! year calendar's club party ([`crate::party`], codes 0x54 and 0x53 in
+//! the picture window).
 
 use a3_files::saq::EventTexts;
 
@@ -62,6 +64,18 @@ pub const EVENT_TEXT_LARGE: u16 = 435;
 /// (`FUN_005ef4dd(1, …)`, `IDD_EREIGNIS_1WERT`); its text length never
 /// matters (`FUN_005f2234`).
 pub const EVENT_VALUE: u16 = 392;
+/// The window of an event with a picture (`IDD_EREIGNIS_BILD`,
+/// `CEreignisBild`), whatever its text's length: the codes 0x50, 0x53 to
+/// 0x56 and 0x58 (`FUN_005f2234`).
+pub const EVENT_PICTURE: u16 = 360;
+/// The picture by the event's code (`CEreignisBild`'s `FUN_00496561`).
+const PICTURES: [(u16, u16); 6] = [(0x56, 0x906), (0x55, 0x905), (0x54, 0x982), (0x53, 0x983), (0x58, 0x54a), (0x50, 0xcbe)];
+
+/// The picture an event of `code` shows in its window, if it has one.
+pub fn picture(code: u16) -> Option<u16> {
+    PICTURES.iter().find(|&&(c, _)| c == code).map(|&(_, picture)| picture)
+}
+
 /// The longest text the small window takes (`strlen < 0xc9`).
 const SMALL_MOST: usize = 0xc8;
 
@@ -279,12 +293,14 @@ pub struct Event {
 
 impl Event {
     /// The window the text fits (`FUN_005f2234`): a kind 1 block's text
-    /// always stands in the value window, whatever its length; of the
-    /// rest the first part alone sizes it, the second may run the window
-    /// over.
+    /// always stands in the value window, whatever its length, and a
+    /// picture code's in the picture window; of the rest the first part
+    /// alone sizes it, the second may run the window over.
     pub fn dialog(&self) -> u16 {
         if self.value.is_some() {
             EVENT_VALUE
+        } else if picture(self.code).is_some() {
+            EVENT_PICTURE
         } else if self.text.chars().count() <= SMALL_MOST {
             EVENT_TEXT
         } else {

@@ -85,6 +85,7 @@ pub mod land_start;
 pub mod news;
 pub mod noracsa;
 pub mod opponent;
+pub mod party;
 pub mod playtime;
 pub mod prematch;
 pub mod preparation;

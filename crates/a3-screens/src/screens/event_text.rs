@@ -8,6 +8,11 @@
 //! OK closes (`OnClicked_IDOK`). What posts the events is
 //! [`a3_core::event_text`].
 //!
+//! An event of a picture code comes up in dialog 360 (`CEreignisBild`,
+//! `FUN_00496561`): the same caption, the text in control 4576 and the
+//! code's picture in the bitmap 4578, at its own size from the control's
+//! corner ([`event_text::picture`]); no ball.
+//!
 //! A two-part event stands its second part (`DAT_00a2f8f4`) behind a
 //! pause: the window's thread (`FUN_00498139`) waits the 2000 ms of
 //! `DAT_00a2f6ea` and then puts "%s\n%s" of both halves into the text
@@ -16,18 +21,22 @@
 
 use std::collections::HashMap;
 
-use a3_core::event_text::{self, EVENT_TEXT, EVENT_TEXT_LARGE};
+use a3_core::event_text::{self, EVENT_PICTURE, EVENT_TEXT, EVENT_TEXT_LARGE};
 use a3_files::rch::Dialog;
 use a3_files::saq::EventTexts;
 
 use super::discipline::CAPTION_ID;
 use super::{Args, Cx, Outcome, Reply, Screen, control, mark_inert, set};
 use crate::pointer::Target;
+use crate::controls::bitmap::Picture;
 use crate::view::View;
 
 const OK: u16 = 1;
 const TEXT: u16 = 1451;
 const BALL: u16 = 1453;
+/// The picture window's text and picture.
+const PICTURE_TEXT: u16 = 4576;
+const PICTURE: u16 = 4578;
 /// The ball's frames (`0x89f2f4`, up to its 0).
 const BALL_FRAMES: std::ops::RangeInclusive<u16> = 1762..=1773;
 /// The pause before the second part, in seconds (`FUN_005f2114` writes
@@ -36,7 +45,7 @@ const PAUSE: f32 = 2.0;
 
 /// The windows keep their title to themselves; the caption bar takes it.
 pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
-    for id in [EVENT_TEXT, EVENT_TEXT_LARGE] {
+    for id in [EVENT_TEXT, EVENT_TEXT_LARGE, EVENT_PICTURE] {
         let Some(dialog) = dialogs.get_mut(&id) else { continue };
         let caption = super::caption(dialog.frame, CAPTION_ID, dialog.title.clone());
         dialog.controls.insert(0, caption);
@@ -52,7 +61,7 @@ pub struct EventText {
 
 impl Screen for EventText {
     fn ids(&self) -> &[u16] {
-        &[EVENT_TEXT, EVENT_TEXT_LARGE]
+        &[EVENT_TEXT, EVENT_TEXT_LARGE, EVENT_PICTURE]
     }
 
     fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
@@ -76,7 +85,11 @@ impl Screen for EventText {
         self.pending = event.second.take().map(|second| (event.text.clone(), second));
         self.waited = 0.0;
         set(view, dialog, CAPTION_ID, format!("{} {who}", dialog.title));
-        set(view, dialog, TEXT, event.text);
+        let text = if control(dialog, PICTURE_TEXT).is_some() { PICTURE_TEXT } else { TEXT };
+        set(view, dialog, text, event.text);
+        if let (Some(c), Some(picture)) = (control(dialog, PICTURE), event_text::picture(event.code)) {
+            view.set_picture(c, Some(Picture::graphic(picture)));
+        }
         if let Some(ball) = control(dialog, BALL).and_then(|b| view.anim_mut(b)) {
             ball.frames = BALL_FRAMES.collect();
             ball.playing = true;

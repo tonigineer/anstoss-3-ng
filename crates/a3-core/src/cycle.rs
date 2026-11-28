@@ -2655,6 +2655,31 @@ impl Cycle {
         let managers = self.season(|s| s.managers.len()).unwrap_or(0);
         self.poaching_talks()?;
         for n in 0..managers {
+            // His year calendar's party of the day first, for a manager
+            // with a club (`FUN_005f1208`), its event in its window at
+            // once.
+            let party = {
+                let mut state = self.state();
+                let state = &mut *state;
+                let (Some(season), Some(records)) = (state.season.as_mut(), state.records.as_mut())
+                else {
+                    return Ok(());
+                };
+                season.current = n;
+                let booked = records.human_slot(n).and_then(|slot| {
+                    let entry = records.calendars.get(slot)?.day(season.day);
+                    let manager = records.managers.get(slot)?;
+                    (entry.kind == crate::party::CALENDAR_PARTY && manager.country() != 0)
+                        .then(|| ((manager.country() as u8, manager.team() as i16), entry.player))
+                });
+                booked.and_then(|(club, party)| {
+                    season.planner_message = Some((crate::party::MESSAGE, season.managers[n].last_name.clone()));
+                    crate::party::hold(records, &self.data.rules.discipline.mood, club, party)
+                })
+            };
+            if let Some(posted) = party {
+                self.day_events(vec![posted])?;
+            }
             // The association's court sits for the manager's club
             // (`FUN_00628309`, its planner's +4 the bans it hears).
             let court = {
