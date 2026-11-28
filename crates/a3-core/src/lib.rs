@@ -24,6 +24,7 @@ pub mod doping;
 pub mod doping_control;
 pub mod data;
 pub mod day_eleven;
+pub mod day_tables;
 pub mod deals;
 pub mod development;
 pub mod europe_day;
