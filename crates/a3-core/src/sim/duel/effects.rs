@@ -192,11 +192,11 @@ pub(super) fn effects(d: &mut Duel, a: &mut Attack, b: &Block) {
         if id != 0 && COUNTED_FOULS.get(usize::from(b.byte(0x27))).copied().unwrap_or(false) {
             tally(a.m, id, FOULS_MADE);
         }
-        d.fouler = player(d, a, scene, fouler);
+        d.fouler = player(d, a, scene, fouler, false);
     }
     let fouled = b.byte(0x2a) & 0xf;
     if fouled != 0 {
-        d.fouled = player(d, a, scene, fouled);
+        d.fouled = player(d, a, scene, fouled, true);
     }
     // FUN_007401f0: +0x22's top nibble the man hurt, +0x21 less one his
     // hurt's kind
@@ -215,11 +215,16 @@ pub(super) fn in_squad(team: Option<&crate::records::Team>, id: u16) -> bool {
     id != 0 && team.is_some_and(|t| t.players().contains(&id))
 }
 
-/// The player object of a block's slot (`FUN_0073ab1b`): the scene's
-/// attacker or defender — the keepers' slots leave the man unread, here
-/// none —, looked for in the attacker's squad, then the defender's.
-fn player(d: &Duel, a: &Attack, scene: usize, slot: u8) -> u16 {
-    let id = if (1..=10).contains(&slot) { weights::man(&d.cells[scene], a, slot) as u16 } else { 0 };
+/// The player object of a block's slot, looked for in the attacker's
+/// squad, then the defender's: the scene's attacker or defender, and for
+/// the man fouled (`FUN_0073abe6`, +0x42c) the keepers' slots too — the
+/// attacker's or the defender's formation's first place, as
+/// [`weights::man`] reads them —, so a keeper fouled stands in the
+/// scene's first place after the decision. The man who fouls
+/// (`FUN_0073ab1b`, +0x428) leaves the keepers' slots unread, here none.
+fn player(d: &Duel, a: &Attack, scene: usize, slot: u8, keepers: bool) -> u16 {
+    let read = (1..=10).contains(&slot) || keepers;
+    let id = if read { weights::man(&d.cells[scene], a, slot) as u16 } else { 0 };
     if in_squad(a.team, id) || in_squad(a.foe, id) { id } else { 0 }
 }
 
@@ -352,6 +357,34 @@ mod tests {
         m.sides[1].grades[0] |= GRADE_STOOD;
         assert_eq!((marked_grade(&m.sides[0], 7), marked_grade(&m.sides[1], 9)), (12, 6));
         assert_eq!(marked_grade(&m.sides[1], 3), 0, "not entered");
+    }
+
+    /// The man fouled may be a keeper: the block's slots 11 and 12 read
+    /// the attacker's and the defender's formation's first place
+    /// (`FUN_0073abe6`), the man who fouls's never (`FUN_0073ab1b`).
+    #[test]
+    fn a_keeper_may_be_the_man_fouled() {
+        use crate::records::Team;
+        let side = |keeper: u16| {
+            let mut t = Team::new(&vec![0u8; Team::SIZE]).unwrap();
+            let eleven: [u16; 11] = std::array::from_fn(|k| keeper + k as u16);
+            t.set_lineup(eleven);
+            t.set_players(&eleven);
+            t
+        };
+        let (ours, theirs) = (side(20), side(40));
+        let mut m = Match::default();
+        let mut d = Duel { first: true, scene: 9, ..Duel::default() };
+        d.cells[9].men[0] = 21;
+        d.cells[9].foes[0] = 41;
+        let mut a = attack(&mut m);
+        (a.team, a.foe) = (Some(&ours), Some(&theirs));
+        // the defender's keeper fouls the attacker's
+        effects(&mut d, &mut a, &Block::with("x", &[(0x2a, &[0xcb])]));
+        assert_eq!((d.fouler, d.fouled), (0, 20));
+        // the first defender fouls the defender's keeper
+        effects(&mut d, &mut a, &Block::with("x", &[(0x2a, &[0x6c])]));
+        assert_eq!((d.fouler, d.fouled), (41, 40));
     }
 
     /// The red card sends the man in the eleven off and lifts his

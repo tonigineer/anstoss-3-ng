@@ -326,6 +326,10 @@ pub struct Side {
     /// while the side's talks (+0x34) stood at its most (+0xb2), and in a
     /// marked match the places of the men sent off ([`mark_place_off`]).
     pub hurt_places: u16,
+    /// The place whose man a marked match's keeper sent off put in goal
+    /// ([`mark_place_off`]), his move into the club's formation waiting
+    /// for the record to be written ([`stand_in`]); nought for none.
+    pub stand_in: u8,
     /// +0xb2 (+0x10e/+0x302): how many talks the side has left.
     pub talk_max: i16,
     /// +0xb4 (+0x110/+0x304): the side's shooting strength, `shot_quality`.
@@ -3000,14 +3004,41 @@ fn mark_off(side: &mut Side, id: u16, minute: i16) {
 /// `FUN_0065b894`, `FUN_0065b2bf` and side two's) marks the place the man
 /// leaves in the side's +0xb6, so the formation stood anew after
 /// ([`restand_side`]) keeps it out. A keeper sent off there hands his
-/// place to the eleven's last field man, whose own place is marked: a
-/// seam, the keeper's place stays unmarked.
+/// place to the eleven's last man standing, from the tenth place down,
+/// whose own place empties and is marked instead, the keeper's staying
+/// unmarked ([`stand_in`]): no bench keeper comes on for him, as the
+/// keeper's place stands filled when the computer's replacement looks
+/// (`FUN_004145c7`).
 pub(super) fn mark_place_off(m: &mut Match, which: usize, eleven: &[u16], id: u16) {
     if m.nat_bits == 0 {
         return;
     }
-    if let Some(place) = eleven.iter().take(11).position(|&x| x == id).filter(|&p| p != 0) {
-        m.sides[which].hurt_places |= 1 << place;
+    match eleven.iter().take(11).position(|&x| x == id) {
+        Some(0) => {
+            if let Some(place) = (1..eleven.len().min(11)).rev().find(|&k| eleven[k] != 0) {
+                let side = &mut m.sides[which];
+                side.hurt_places |= 1 << place;
+                side.stand_in = place as u8;
+            }
+        }
+        Some(place) => m.sides[which].hurt_places |= 1 << place,
+        None => {}
+    }
+}
+
+/// The keeper's stand-in a marked match's sending-off named
+/// ([`mark_place_off`]) goes into the club's formation: he takes the
+/// keeper's first place, the record keeping the gone keeper's name in
+/// the place he left, which reads empty.
+fn stand_in(m: &mut Match, which: usize, records: &mut Records) {
+    let place = usize::from(std::mem::take(&mut m.sides[which].stand_in));
+    if place == 0 {
+        return;
+    }
+    if let Some(team) = records.team_mut(m.ids[which * 2], m.ids[which * 2 + 1]) {
+        let mut lineup = team.lineup();
+        lineup.swap(0, place);
+        team.set_lineup(lineup);
     }
 }
 
@@ -3154,6 +3185,7 @@ fn pass_on_marks(m: &mut Match, clock: &Clock, mut records: Option<&mut Records>
     for which in 0..2 {
         let mark = m.cards[which];
         let (Some(records), Some(data)) = (records.as_deref_mut(), data) else { break };
+        stand_in(m, which, records);
         if mark == 0 {
             continue;
         }
@@ -7095,6 +7127,28 @@ mod tests {
         let mut plain = Match::default();
         mark_place_off(&mut plain, 1, &eleven, 6);
         assert_eq!(plain.sides[1].hurt_places, 0);
+    }
+
+    /// A marked match's keeper sent off (`FUN_0065b2bf` with +0x474 set)
+    /// hands his place to the last man standing from the tenth place
+    /// down, whose own place is marked and, once the minute's marks pass
+    /// on, empties: the record keeps the keeper's name in it, so no bench
+    /// keeper comes on for an empty goal (as on save A's day 76, 14/8's
+    /// 1231 sent off and 1257 in goal).
+    #[test]
+    fn a_marked_matchs_keeper_sent_off_has_a_stand_in() {
+        let eleven = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0];
+        let mut m = Match { nat_bits: 1, ..Match::default() };
+        mark_place_off(&mut m, 0, &eleven, 1);
+        assert_eq!((m.sides[0].hurt_places, m.sides[0].stand_in), (1 << 9, 9));
+        let mut records = Records::blank();
+        records.team_mut(0, 0).unwrap().set_lineup(eleven);
+        stand_in(&mut m, 0, &mut records);
+        assert_eq!(records.team(0, 0).unwrap().lineup(), [10, 2, 3, 4, 5, 6, 7, 8, 9, 1, 0]);
+        assert_eq!(m.sides[0].stand_in, 0, "once");
+        let mut plain = Match::default();
+        mark_place_off(&mut plain, 0, &eleven, 1);
+        assert_eq!((plain.sides[0].hurt_places, plain.sides[0].stand_in), (0, 0));
     }
 
     /// A marked match wears its men (`FUN_00658b30`): from the minute his
