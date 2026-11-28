@@ -2533,12 +2533,23 @@ impl Cycle {
                 crate::transfers::after_poaching(records, &self.data.rules.value, &mut season.random, &talk, buyer);
             }
         }
-        // The day's last loop: the loan talks, then the purchase talks. A
-        // human club out of a talk is told why at once (message 0x11f).
+        // The day's last loop: the loan and purchase talks as they stand
+        // in the planner, whatever their kind. A human club out of a talk
+        // is told why at once (message 0x11f).
         let mut told = Vec::new();
         drop(guard);
-        self.loan_talks(&mut told)?;
-        self.purchase_talks(&mut told)?;
+        loop {
+            let kind = {
+                let guard = self.state();
+                let day = guard.season.as_ref().and_then(|s| i16::try_from(s.day).ok());
+                guard.records.as_ref().zip(day).and_then(|(r, day)| crate::transfers::next_talk_kind(r, day))
+            };
+            match kind {
+                Some(crate::transfers::LOAN_TALK) => self.loan_talks(&mut told)?,
+                Some(crate::transfers::PURCHASE) => self.purchase_talks(&mut told)?,
+                _ => break,
+            }
+        }
         for d in told {
             let text = if d.squad_full { SQUAD_FULL } else { BANK_NO_CREDIT };
             let args = Args::ClubAlert { title: ALERT_FOR, text, country: d.club.0, number: d.club.1 };
@@ -2547,8 +2558,9 @@ impl Cycle {
         Ok(())
     }
 
-    /// The day's loan talks one by one (`FUN_0076cb3e`'s last loop, kind
-    /// 4 → `FUN_00681ae6`): they leave the list, a loan no human bids for
+    /// The day's loan talks one by one while the first talk left is a
+    /// loan's (`FUN_0076cb3e`'s last loop, kind 4 → `FUN_00681ae6`): they
+    /// leave the list, a loan no human bids for
     /// goes to its computer club at once (`FUN_00682814`, `FUN_0070d5ef`),
     /// and against a human bidder the computer ones bid in rounds, his own
     /// turn his dialog 206 on the talk (`FUN_0068221a`: message 0x9b code
@@ -2602,7 +2614,8 @@ impl Cycle {
         }
     }
 
-    /// The day's purchase talks one by one (`FUN_0076cb3e`'s last loop),
+    /// The day's purchase talks one by one while the first talk left is a
+    /// purchase's (`FUN_0076cb3e`'s last loop),
     /// a fee talk a round at a time: the seller's — his dialog 308 with a
     /// human manager, `FUN_0076e018` for a computer one — then the
     /// bidder's, and on an agreed fee the move (`FUN_0070ca69`; the

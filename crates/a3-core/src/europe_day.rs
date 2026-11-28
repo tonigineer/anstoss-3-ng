@@ -311,8 +311,11 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, random: &mut Ran
             }
         }
         // `FUN_00422775`: the Intertoto's games book nothing.
+        // The game's straight reds with the kinds they were given for
+        // (`FUN_00674e74` → `FUN_00674a06` at the sending-off).
+        let reds: Vec<(u16, i16)> = m.sides.iter().flat_map(|s| s.red_kinds).filter(|r| r.0 != 0).collect();
         if run.block == ENTRANTS {
-            intertoto_records(records, sides, goals);
+            intertoto_records(records, sides, goals, &reds);
             let played: Vec<Side> = sides.into_iter().filter(|s| records.globals.played(i16::from(s.0))).collect();
             next_marks(records, calendar, &played, day);
         } else {
@@ -329,7 +332,7 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, random: &mut Ran
                 UEFA_FINAL => crate::year::european_final_ground(records, false),
                 _ => club(sides[0]).unwrap_or_default(),
             };
-            after_honours(records, ground, sides, goals);
+            after_honours(records, ground, sides, goals, &reds);
             next_marks(records, calendar, &sides, day);
         }
         if let Some(p) = records.block_mut(run.block).and_then(|b| b.get_mut(at..at + PAIRING)) {
@@ -886,14 +889,14 @@ fn before_money(records: &mut Records, [home, away]: [Side; 2], [h, a]: [u8; 2])
 /// (`FUN_00710893`: `FUN_0062bfc9`, `FUN_0062f609`, `FUN_0042a76e`) the
 /// replica reckons where they are asked for, and the club object written
 /// back (`FUN_0063df96`) is the record itself.
-fn after_honours(records: &mut Records, ground: (u8, i16), sides: [Side; 2], [h, a]: [u8; 2]) {
+fn after_honours(records: &mut Records, ground: (u8, i16), sides: [Side; 2], [h, a]: [u8; 2], reds: &[(u16, i16)]) {
     for (side, own, other) in [(sides[0], h, a), (sides[1], a, h)] {
         if let Some((country, number)) = club(side) {
             crate::honours::history_european_game(records, u16::from(country), number as u16, own, other);
         }
     }
     for side in sides {
-        bans_served(records, side);
+        bans_served(records, side, reds);
     }
     for side in sides {
         if club(side).is_some_and(|c| c != ground) {
@@ -910,15 +913,15 @@ fn after_honours(records: &mut Records, ground: (u8, i16), sides: [Side; 2], [h,
 /// An Intertoto game's (`FUN_00422775`): each side of a played country
 /// its runs and its bans run down, the visitor its travel to the home
 /// ground; no history, no trainers' points, no bonus.
-fn intertoto_records(records: &mut Records, [home, away]: [Side; 2], [h, a]: [u8; 2]) {
+fn intertoto_records(records: &mut Records, [home, away]: [Side; 2], [h, a]: [u8; 2], reds: &[(u16, i16)]) {
     let played = |r: &Records, side: Side| r.globals.played(i16::from(side.0));
     if played(records, home) {
         streaks(records, home, h, a);
-        bans_served(records, home);
+        bans_served(records, home, reds);
     }
     if played(records, away) {
         streaks(records, away, a, h);
-        bans_served(records, away);
+        bans_served(records, away, reds);
         if let Some(ground) = club(home) {
             travel(records, away, ground);
         }
@@ -936,8 +939,12 @@ const BAN_GAMES: u8 = 0x1f;
 /// counts the game among his season's and his career's European
 /// appearances (R+0x264, R+0x265); a second yellow (0x10) counts his
 /// yellow (R+0x235) and bans him a game, its kind 0x40; else a yellow
-/// (8) counts, a straight red (0x20) keeps the ban's games and marks its
-/// length not known yet (kind 0x80), and a man with neither stands
+/// (8) counts, a straight red (0x20) keeps the ban's games — those its
+/// kind gave at the sending-off (`FUN_00674a06` for a European game:
+/// half the league's [`crate::matches::RED_BANS`] and one, ten at most,
+/// the kind beside them, a human club's man an offence of level 2 noted
+/// where the kind is one of [`NOTED_REDS`]) — and marks its length not
+/// known yet (kind 0x80), and a man with neither stands
 /// unbanned, his third yellow and every second after it, under no ban
 /// kind yet, banning him a game (kind 0x20) — the check the second
 /// yellow's branch makes reads the kind it just set and never bans. One
@@ -947,10 +954,21 @@ const BAN_GAMES: u8 = 0x1f;
 /// `FUN_0070302d`). The position a human club's man learns from the
 /// game (`FUN_00745281`, clubs with a manager at +0x8a/+0x8b) and the
 /// human trainer's count of young men played (`FUN_006dd3dd`) wait.
-fn bans_served(records: &mut Records, side: Side) {
+fn bans_served(records: &mut Records, side: Side, reds: &[(u16, i16)]) {
     let Some((country, number)) = club(side) else { return };
-    let Some(squad) = records.team(u16::from(country), number as u16).map(|t| t.players()) else { return };
+    let Some(team) = records.team(u16::from(country), number as u16) else { return };
+    let (squad, human) = (team.players(), team.humans() != [0, 0]);
     for id in squad {
+        if let Some(&(_, kind)) = reds.iter().find(|r| r.0 == id)
+            && let Some(p) = records.player_mut(id)
+        {
+            let k = usize::from(kind as u8 & BAN_GAMES);
+            p.set_europe_ban(((crate::matches::RED_BANS[k] >> 1) + 1).min(MOST_RED_GAMES));
+            p.put::<u8>(EUROPE_BAN_KIND, kind as u8);
+            if human && NOTED_REDS[k] != 0 {
+                crate::discipline::note_offence(p, RED_OFFENCE);
+            }
+        }
         let Some(p) = records.player_mut(id) else { continue };
         let bits = p.match_bits();
         if bits & PLAYED == 0 {
@@ -995,6 +1013,12 @@ fn bans_served(records: &mut Records, side: Side) {
         }
     }
 }
+
+/// A European red's ban in games at most, and the kinds whose red notes
+/// a human club's man an offence (`DAT_008a0700`, of level 2).
+const MOST_RED_GAMES: u8 = 10;
+const NOTED_REDS: [u8; 32] = [0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+const RED_OFFENCE: u8 = 2;
 
 /// The bits of a man's game (R+0x25b): he played, was cautioned, sent
 /// off with a second yellow or straight (`sim`'s ledger bits), and the
@@ -1538,7 +1562,7 @@ mod tests {
         // B wins 2:0 at home.
         let (ra, rb, ha, hb, ta, tb, p) = (runs(&ours, a), runs(&ours, b), history(&ours, a), history(&ours, b), travelled(&ours, a), travelled(&ours, b), points(&ours));
         before_money(&mut ours, [sb, sa], [2, 0]);
-        after_honours(&mut ours, (b.0, b.1 as i16), [sb, sa], [2, 0]);
+        after_honours(&mut ours, (b.0, b.1 as i16), [sb, sa], [2, 0], &[]);
         assert_eq!(runs(&ours, b), [0, rb[1] + 1, rb[2] + 1, 0]);
         assert_eq!(runs(&ours, a), [ra[0] + 1, 0, 0, ra[3] + 1]);
         let q = points(&ours);
@@ -1563,7 +1587,7 @@ mod tests {
         let c = (1..=0x40u8).filter(|&k| k != a.0).find_map(|k| ours.team(u16::from(k), 0).map(|_| (k, 0u16))).unwrap();
         let (ta, p) = (travelled(&ours, a), points(&ours));
         before_money(&mut ours, [(c.0, Some(c.1)), sa], [1, 1]);
-        after_honours(&mut ours, (c.0, c.1 as i16), [(c.0, Some(c.1)), sa], [1, 1]);
+        after_honours(&mut ours, (c.0, c.1 as i16), [(c.0, Some(c.1)), sa], [1, 1], &[]);
         assert_eq!(runs(&ours, a), [0, 0, 0, 0]);
         assert_eq!(points(&ours), p);
         assert_eq!(travelled(&ours, a), ta + TRIP_ABROAD * (squad + TRIP_ESCORT));
@@ -1593,7 +1617,8 @@ mod tests {
     /// it: an appearance this season and in the career; a yellow counted,
     /// the third banning a game (kind 0x20); a second yellow counting its
     /// yellow and banning a game (kind 0x40); a straight red keeping the
-    /// ban's games and its length not known (0x80). After it each man's
+    /// ban's games — those its kind gave, where the game told one — and
+    /// its length not known (0x80). After it each man's
     /// mark for the club's next match is the ban that match's kind reads
     /// (`FUN_0062f66d`): a league match the league ban a red left while
     /// its day stands, the European cup the European ban.
@@ -1624,7 +1649,16 @@ mod tests {
             (p.get::<u8>(EUROPE_APPEARANCES), p.career_europe_appearances())
         };
         let was: Vec<(u8, u8)> = men[..5].iter().map(|&id| apps(&ours, id)).collect();
-        bans_served(&mut ours, (club.0, Some(club.1)));
+        // Men[6] sent off straight for kind 0x1e: half its league games
+        // and one (`FUN_00674a06`), its kind kept beside the 0x80 — as
+        // the original's day-67 dump holds 28/22's 6756 (1, 0x9e).
+        set(&mut ours, men[6], PLAYED | STRAIGHT_RED, 0, 0, 0);
+        bans_served(&mut ours, (club.0, Some(club.1)), &[(men[6], 0x1e)]);
+        assert_eq!(
+            (ours.player(men[6]).unwrap().europe_ban(), ours.player(men[6]).unwrap().get::<u8>(EUROPE_BAN_KIND)),
+            (1, 0x9e),
+            "a red's games by its kind"
+        );
         let r = |id: u16| {
             let p = ours.player(id).unwrap();
             (p.europe_cards()[0], p.europe_ban(), p.get::<u8>(EUROPE_BAN_KIND))

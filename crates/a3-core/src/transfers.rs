@@ -949,7 +949,21 @@ pub fn loan_day(
     talks
 }
 
-/// The day's next loan talk with a bidder left. The talk ends at once
+/// The day's first talk still booked, a loan's or a purchase's: the
+/// day's last loop takes them as they stand in the planner, whatever
+/// their kind (`FUN_0076cb3e`: `FUN_00761cf1`, kind 4 to `FUN_00681ae6`,
+/// the others but 2 to `FUN_00768638`, each entry removed after).
+fn first_talk(records: &Records, day: i16) -> Option<Appointment> {
+    appointments(records).into_iter().find(|t| t.day == day && matches!(t.kind, LOAN_TALK | PURCHASE))
+}
+
+/// The kind of the day's first talk still booked ([`first_talk`]).
+pub fn next_talk_kind(records: &Records, day: i16) -> Option<i16> {
+    first_talk(records, day).map(|t| t.kind)
+}
+
+/// The day's next loan talk with a bidder left, while the day's first
+/// talk is a loan's. The talk ends at once
 /// when the player has left the lending club (`FUN_006968c4`) or the
 /// transfer list (`FUN_007597a4`); else each other club of the
 /// appointment (`FUN_006782aa` skips the lender) drops out when it can
@@ -969,9 +983,7 @@ pub fn next_loan_talk(
     day: i16,
     told: &mut Vec<Dropout>,
 ) -> Option<LoanTalk> {
-    while let Some(t) =
-        appointments(records).into_iter().find(|t| t.day == day && t.kind == LOAN_TALK)
-    {
+    while let Some(t) = first_talk(records, day).filter(|t| t.kind == LOAN_TALK) {
         cancel_talk(records, t.player);
         let Some(&lender) = t.clubs.first() else { continue };
         let with_lender = records
@@ -1607,7 +1619,7 @@ pub fn next_purchase_talk(
     day: i16,
     told: &mut Vec<Dropout>,
 ) -> Option<(u16, Option<PurchaseTalk>)> {
-    let t = appointments(records).into_iter().find(|t| t.day == day && t.kind == PURCHASE)?;
+    let t = first_talk(records, day).filter(|t| t.kind == PURCHASE)?;
     let talk = purchase_bidders(records, random, tables, medical, nation_kinds, &t, day, told);
     Some((t.player, talk))
 }
@@ -2603,6 +2615,48 @@ mod tests {
         assert_eq!(appointments(&records).len(), before + 1);
     }
 
+    /// The day's purchase talks off the planner, so that a loan booked on
+    /// it comes first ([`first_talk`]).
+    fn purchases_off(records: &mut Records, day: i16) {
+        for t in appointments(records).into_iter().filter(|t| t.day == day && t.kind == PURCHASE) {
+            cancel_talk(records, t.player);
+        }
+    }
+
+    /// The day's talks go as the planner holds them, whatever their kind
+    /// (`FUN_0076cb3e`'s last loop): on the original's day 78 of save A a
+    /// loan, then a purchase, then a loan again — the loan's talk stops
+    /// at the purchase standing first.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season dumps from $ANSTOSS3_ORACLE"]
+    fn the_days_talks_go_in_the_planners_order() {
+        use a3_files::an3::Save;
+        let Some(oracle) = std::env::var_os("ANSTOSS3_ORACLE") else {
+            eprintln!("no oracle season dumps among the saves: ANSTOSS3_ORACLE is not set");
+            return;
+        };
+        let Ok(save) = Save::read(&std::path::PathBuf::from(oracle).join("runs/season/day-078.an3")) else {
+            eprintln!("no oracle season dump of day 78 among the saves; tools/oracle/season.sh writes it");
+            return;
+        };
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let rules = crate::season::Rules::load(&a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap();
+        let tables = (&rules.contract, &rules.value);
+        let mut records = Records::from_save(save).unwrap();
+        let mut random = crate::random::Random::new(3);
+        let day = 78;
+        assert_eq!(next_talk_kind(&records, day), Some(LOAN_TALK));
+        let loan = next_loan_talk(&mut records, &mut random, tables, day, &mut Vec::new()).expect("the first loan");
+        assert_eq!(loan.player, 3284);
+        while loan_turn(&records, &mut random, tables, &mut loan.clone()).is_some() {}
+        assert_eq!(next_talk_kind(&records, day), Some(PURCHASE), "the purchase of 1518 before the loan of 1806");
+        assert!(next_loan_talk(&mut records, &mut random, tables, day, &mut Vec::new()).is_none());
+        let (player, _) = next_purchase_talk(&mut records, &mut random, tables, &rules.medical, &[], day, &mut Vec::new()).unwrap();
+        assert_eq!(player, 1518);
+        close_purchase_talk(&mut records, player);
+        assert_eq!(next_talk_kind(&records, day), Some(LOAN_TALK));
+    }
+
     /// A loan talk booked on save A for the human club with a listed
     /// player of another: on its day it leaves the list, the rest stay;
     /// the human club bids when it can pay the fee, and drops out when
@@ -2652,7 +2706,8 @@ mod tests {
             b[LIST_FIRST + k * LIST_ENTRY + 0x10..][..4].copy_from_slice(&fee.to_le_bytes());
             let lender = (l.country, l.number as i16);
             let day = records.globals.day() as i16 + 1;
-            assert!(book(&mut records, LOAN_TALK, day, l.id, lender, bidder, [0; TERMS]));
+            purchases_off(&mut records, day);
+        assert!(book(&mut records, LOAN_TALK, day, l.id, lender, bidder, [0; TERMS]));
             let before = appointments(&records);
             let today = before.iter().filter(|t| t.day == day && t.kind == LOAN_TALK).count();
             let mut told = Vec::new();
@@ -2713,6 +2768,7 @@ mod tests {
             .expect("no listing whose top terms the player would take");
         let lender = (l.country, l.number as i16);
         let day = records.globals.day() as i16 + 1;
+        purchases_off(&mut records, day);
         assert!(book(&mut records, LOAN_TALK, day, l.id, lender, human, [0; TERMS]));
         let mut random = crate::random::Random::from_state(12345, 67890);
         let mut talk = next_loan_talk(&mut records, &mut random, tables, day, &mut Vec::new()).expect("no loan talk");
@@ -2796,6 +2852,7 @@ mod tests {
         };
         let (lender_books, borrower_books) = (books(&records, lender), books(&records, borrower));
         let day = records.globals.day() as i16 + 1;
+        purchases_off(&mut records, day);
         assert!(book(&mut records, LOAN_TALK, day, l.id, lender, borrower, [0; TERMS]));
         let mut random = crate::random::Random::new(1);
         let rules = crate::season::Rules::load(&a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap();
@@ -2864,6 +2921,7 @@ mod tests {
         let b = records.block_mut(&list_name()).unwrap();
         b[LIST_FIRST + k * LIST_ENTRY + 0x10..][..4].copy_from_slice(&fee.to_le_bytes());
         let day = records.globals.day() as i16 + 1;
+        purchases_off(&mut records, day);
         assert!(book(&mut records, LOAN_TALK, day, l.id, lender, human, [0; TERMS]));
         assert!(join(&mut records, l.id, computer));
         // The frames as they open: the same draws without the rounds.

@@ -2301,7 +2301,7 @@ fn human_matchday(records: &mut Records, (nation, team): (u16, u16), at: usize, 
 /// (`DAT_008a06b8`), and the countries that take six tenths of a ban
 /// over four (`FUN_00674a06`) and lengthen a yellow's ban by the
 /// matchdays played (`FUN_00746658`).
-const RED_BANS: [u8; 32] = [0, 2, 2, 0, 4, 0, 0, 2, 2, 5, 10, 4, 2, 8, 4, 2, 4, 10, 10, 10, 2, 4, 8, 6, 6, 4, 2, 2, 1, 1, 1, 1];
+pub(crate) const RED_BANS: [u8; 32] = [0, 2, 2, 0, 4, 0, 0, 2, 2, 5, 10, 4, 2, 8, 4, 2, 4, 10, 10, 10, 2, 4, 8, 6, 6, 4, 2, 2, 1, 1, 1, 1];
 const RED_BANS_SHORTER: [u16; 2] = [0x10, 0x3f];
 const YELLOW_BANS_LONGER: [u16; 2] = [0x10, 0x39];
 /// The league ban's kinds (its second byte, R+0x230): a second yellow's,
