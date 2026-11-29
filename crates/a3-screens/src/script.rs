@@ -8649,7 +8649,7 @@ mod tests {
                     on 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 308 choose 4095 0\non 332 ok\non 269 ok\n\
                     on 93 press 1943\non 383 click at 460 210\non 99 press 2\non 307 click at 320 240\n\
                     on 310 click at 320 240\non 331 press 4303\non 65 click at 165 330\non 423 ok\n\
-                    on 1 click at 320 357\non 375 click at 617 182; press 4715";
+                    on 1 click at 320 357\non 375 click at 617 182; press 4715\non 371 ok";
         let invite = "now row 1401 0\n".repeat(7);
         let then = format!(
             "now click bar 6\nuntil dialog 348\nnow drag at 540 289 to 180 257\nuntil dialog 296\n\
@@ -11624,7 +11624,7 @@ mod tests {
         let ways = "on 89 press 1875\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\non 120 ok\n\
                     on 51 ok\non 392 ok\non 435 ok\non 360 ok\non 419 ok\non 380 press 4731\non 381 wait\non 2 wait\n\
                     on 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 270 ok\non 461 ok\n\
-                    on 308 choose 4095 0\non 96 ok\non 93 press 1943\non 499 ok\non 332 ok\non 269 ok\non 161 ok";
+                    on 308 choose 4095 0\non 96 ok\non 93 press 1943\non 499 ok\non 332 ok\non 269 ok\non 161 ok\non 371 ok";
         let row = game.save_games().iter().position(|s| s.name == "A").unwrap();
         let load = LOAD.replace("row 5144 0", &format!("row 5144 {row}"));
         let play = |then: &str| Runner::play(&game, &Script::parse(&format!("{}\n{then}", load.trim_end())).unwrap());
@@ -12055,7 +12055,7 @@ mod tests {
     /// Walking on from A with the generator at 12345/67890, the original
     /// opens its first event window (dialog 51) on day 64, for a youth
     /// player grown out of the day's news (text 861) — the replica's
-    /// draws part before it. With the generator at 13506/69954
+    /// draws part before it. With the generator at 13683/69954
     /// (the court's draw of day 67, the men's own training rolls, the
     /// week end's look at its last day's matches, each matchday's own
     /// two lists, the resting world's rolls, the condition the
@@ -12067,7 +12067,8 @@ mod tests {
     /// training, the funds' week move, the clubs' weeks with their form
     /// books, the European games' men booked and marked for their next
     /// match, the turn's marking against the next opponent and a keeper
-    /// sent off making way for the bench's move the replica's later ones)
+    /// sent off making way for the bench's move and the own goal drawn
+    /// below a total under nought the replica's later ones)
     /// its first
     /// comes from a
     /// training: player event 4, the brawl of text 7, in the same window, its caption "Ereignis", Union's manager and the
@@ -12084,7 +12085,7 @@ mod tests {
                         on 41 ok\non 383 click at 460 210\non 99 press 2\non 307 click at 320 240\non 310 click at 320 240\n\
                         on 331 press 4303\non 65 click at 165 330\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 2 wait\non 381 wait\non 270 ok\non 338 ok\n";
-        let then = format!("now random 13506 69954\n{handlers}until dialog 51");
+        let then = format!("now random 13683 69954\n{handlers}until dialog 51");
         let Some(runner) = on_save(&game, "A", &then) else { return };
         let dialog = &game.dialogs[&51];
         let text = |id: u16| runner.host.view().text(control(dialog, id).unwrap()).to_owned();

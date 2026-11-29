@@ -4455,7 +4455,9 @@ fn scorer_pick(men: &[Shooter], lanes: [i16; 3], marked: u16, random: &mut Rando
 /// (`OWN_GOAL_W`, the unclassified at nought) times
 /// hundred less the man's strength there, summed in a short; one draw
 /// below the total, first cumulative above it, the head when none;
-/// nothing drawn when the weighted list stands empty.
+/// nothing drawn when the weighted list stands empty. A total below
+/// nought is drawn below sign-extended (0x77e513), so the draw falls
+/// below its size and is set against the cumulatives as a short.
 fn own_goal_pick(men: &[Shooter], random: &mut Random) -> u16 {
     let mut ids: Vec<u16> = Vec::new();
     let mut cums: Vec<i16> = Vec::new();
@@ -4472,9 +4474,9 @@ fn own_goal_pick(men: &[Shooter], random: &mut Random) -> u16 {
     if ids.is_empty() {
         return 0;
     }
-    // a better man than hundred weighs pulls his own-goal danger below
-    // nought; the draw then simply has no choice left
-    let draw = random.below(i32::from(cum).max(0) as u32) as i16;
+    // a better man than hundred pulls his own-goal danger below nought;
+    // the original still draws below the total taken unsigned
+    let draw = random.below(i32::from(cum) as u32) as i16;
     ids[cums.iter().position(|&c| c > draw).unwrap_or(0)]
 }
 
@@ -8052,6 +8054,14 @@ mod tests {
         assert_eq!(own_goal_pick(&men, &mut Random::new(at(0, 100))), 1);
         assert_eq!(own_goal_pick(&men, &mut Random::new(at(100, 350))), 2);
         assert_eq!(own_goal_pick(&men, &mut Random::new(at(350, 400))), 3);
+        // two men above hundred: the total of −9 still draws, below nine,
+        // and no cumulative lies above the draw, so the head goes
+        let men = [man(4, 1, 102), man(5, 3, 101)];
+        let mut r = Random::new(5);
+        let mut probe = r.clone();
+        assert_eq!(own_goal_pick(&men, &mut r), 4);
+        assert_ne!(r, Random::new(5), "the negative total draws");
+        assert!(probe.below(-9i32 as u32) < 9);
     }
 
     #[test]

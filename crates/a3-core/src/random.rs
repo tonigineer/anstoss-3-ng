@@ -49,13 +49,17 @@ impl Random {
 
     /// A number below `n`; 0 when there is no choice.
     ///
+    /// The choice is asked unsigned but divided signed (`ldiv` of the
+    /// high bits by `n`): a range above `i32::MAX`, a negative total
+    /// sign-extended, draws below its size taken positive.
+    ///
     /// Original: FUN_0078a810
     #[track_caller]
     pub fn below(&mut self, n: u32) -> u32 {
         if n < 2 {
             return 0;
         }
-        let result = (self.next() >> 16) as u32 % n;
+        let result = ((self.next() >> 16) as i32 % n as i32) as u32;
         let at = Location::caller();
         with_draws(|draws| {
             if let Some(draws) = draws.as_mut() {
