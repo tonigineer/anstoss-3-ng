@@ -875,11 +875,14 @@ mod tests {
         let tables = crate::first_season::Tables::load(&exe).unwrap();
         let league = crate::league::LeagueTables::load(&exe).unwrap();
         let mood = crate::mood::MoodTables::load(&exe).unwrap();
+        let medical = crate::medical::MedicalTables::load(&exe).unwrap();
+        let world = crate::world::World::load(&dir.join("Data.a3")).unwrap();
+        let calendar = crate::calendar::Calendar::load(&exe, &world).unwrap();
         let mut r = load();
         let mut walked = |half: u16| {
             (0..400).any(|s| {
                 r.globals.set_half_weeks(half);
-                crate::training_day::news(&mut r, day, &slots, &mut Vec::new(), &tables, &league, &mood, &[], &|_| [crate::training::FREE; 3], (&mut Default::default(), &mut Vec::new(), &mut Vec::new()), &mut Random::new(s), &mut |_, _, _| {})
+                crate::training_day::news(&mut r, day, &slots, &mut Vec::new(), &tables, &league, &mood, &medical, &calendar, &[], &|_| [crate::training::FREE; 3], (&mut Default::default(), &mut Vec::new(), &mut Vec::new()), &mut Random::new(s), &mut |_, _, _| {})
                     .iter()
                     .any(|p| {
                         !crate::news::CHILDREN_TEXTS.contains(&p.text)

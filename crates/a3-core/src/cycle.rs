@@ -1525,7 +1525,9 @@ impl Cycle {
                         let gates = crate::human_day::event_slots(
                             &mut season.random,
                             (today % 7) as i16,
-                            state.records.as_mut().filter(|_| month_first),
+                            month_first,
+                            state.records.as_mut(),
+                            &mut posted,
                         );
                         slots = Some(gates);
                         if let Some(records) = state.records.as_mut() {
@@ -1677,6 +1679,8 @@ impl Cycle {
                                 &self.data.rules.first_season,
                                 &self.data.rules.league,
                                 &self.data.rules.discipline.mood,
+                                &self.data.rules.medical,
+                                &self.data.calendar,
                                 &self.data.world.nation_kinds,
                                 &|club| crate::training_day::units_today(&season.clubs, &self.data.world, club, today),
                                 (&mut season.reported, &mut news_controls, &mut fine_questions),

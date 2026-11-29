@@ -34,7 +34,10 @@
 //! the row's name in its `%s` through [`Fill::Market`]), and the human
 //! manager's own day ([`crate::private_news`]: a part of his stadium or
 //! grounds finished under 0x5d, his wife and his board under 0x5e and
-//! 0x5f, the black cash box's attacks under 0x5c and 0x61).
+//! 0x5f, the black cash box's attacks under 0x5c and 0x61) and the rare
+//! happening of one in a hundred ([`crate::human_day::rare_happening`]: a
+//! referee in money trouble, the association's raised point bonus and its
+//! lifted foreign limits, all under 0x5a without a club).
 //! Not here: the training's ability and trait events (105 to 107), the session's own
 //! injury and luck news (`FUN_0074a1ec`: text 0x396 with the next match
 //! or 0x714, then 0x397 with the injury's name, and 0x332 to 0x33a), and
@@ -208,10 +211,28 @@ pub enum Fill {
     /// Its `%s` a staff person's name (`FUN_00637cbb`), as the
     /// co-trainer's news has it (`FUN_005f2090`, or `sprintf`).
     Staff(u16),
+    /// Its `%s` a referee's name (`FUN_00637cbb` over the two names at
+    /// his record's +0 and +2, which `FUN_0063161e` fetched), as the rare
+    /// happening of a referee in money trouble has it.
+    Referee(i16),
+    /// Its `%s` `%s` two amounts of money (`FUN_004daf8f` twice into
+    /// `FUN_005f32ce`: what was raised and what it stands at now), left
+    /// for the window to write, as with [`Fill::FalseReport`].
+    Money(i32, i32),
     /// Its `%s` a man's name, then `"\n"` (`DAT_008ab2dc`) and another
     /// event text by its id (`strcat`, as `FUN_0074b5d7` builds the
     /// captain's complaint over the load).
     NamedAndText(u16, u16),
+    /// The media's three-part tale (`FUN_005f3baf` case 8): its text's
+    /// `%s` a man's **surname** (`FUN_006fea7c`), then `", "`, the event
+    /// text `second` (0xf7 or 0xf8 as a coin fell), `", "` and 0xf9 —
+    /// three texts in `"%s, %s, %s"` (`0x88e414`) behind one another.
+    SurnamedThen(u16, u16),
+    /// The two-part event both of whose texts stand as they are
+    /// (`FUN_005f2199`: `strcpy` of the two into `DAT_00a2f700` and
+    /// `DAT_00a2f8f4`, the pause 2000 into `DAT_00a2f6ea`, as the law's
+    /// riots tell theirs).
+    Then(u16),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -343,7 +364,7 @@ pub fn make(
     let body = saq(posted.text);
     let text = match posted.fill {
         Fill::GameNamed(id) => game(posted.text).replacen("%s", &name(id), 1),
-        Fill::Plain | Fill::Club => body.to_owned(),
+        Fill::Plain | Fill::Club | Fill::Money(..) | Fill::Then(..) => body.to_owned(),
         Fill::FalseReport(number, _) => {
             let who = usize::from(number)
                 .checked_sub(1)
@@ -395,6 +416,11 @@ pub fn make(
         // second (`FUN_0060d1bf` case 0x18).
         Fill::Bomb(_, shooter, _) => format!("{}\n{}", body.replacen("%s", &name(shooter), 1), saq(0x2b)),
         Fill::NamedThen(id, _) => body.replacen("%s", &name(id), 1),
+        // The third part stands at 0xf9 (`FUN_005f3baf` case 8's last
+        // `FUN_005ef430`, which no `Posted` carries).
+        Fill::SurnamedThen(id, part) => {
+            format!("{}, {}, {}", body.replacen("%s", &last(id), 1), saq(part), saq(0xf9))
+        }
         Fill::Value(player, _) => numbered(body, &[name(player), String::new()]),
         Fill::Market(row) => {
             // The row's name as the market block carries it, from the
@@ -416,6 +442,7 @@ pub fn make(
         }
         Fill::Number(n) => body.replacen("%d", &n.to_string(), 1),
         Fill::Staff(id) => body.replacen("%s", &records.person_name(id), 1),
+        Fill::Referee(id) => body.replacen("%s", &records.referee_name(id).unwrap_or_default(), 1),
         Fill::NamedAndText(id, tail) => format!("{}\n{}", body.replacen("%s", &name(id), 1), saq(tail)),
     };
     // The second part of the two-part events (`DAT_00a2f8f4`).
@@ -428,6 +455,7 @@ pub fn make(
             Some(format!("{}\n{}", saq(0x2c).replacen("%s", &name(keeper), 1), saq(tail)))
         }
         Fill::NamedThen(_, part) => Some(saq(part).to_owned()),
+        Fill::Then(part) => Some(saq(part).to_owned()),
         _ => None,
     };
     let value = match posted.fill {

@@ -648,7 +648,9 @@ pub fn refresh_individual(records: &Records, clubs: &mut BTreeMap<(usize, usize)
 /// girlfriend's name and birthday are drawn from, `league` the goal
 /// classes a father's club is weighed by, `plan` a club's three
 /// sessions of today ([`units_today`]), `mood` what
-/// the team's mood does to its squad, `nation_kinds` the nations' kinds
+/// the team's mood does to its squad, `medical` the default length of an
+/// injury's kind and `calendar` the league's matchdays
+/// ([`crate::calendar::Calendar::entry`]), `nation_kinds` the nations' kinds
 /// a far-from-home tale is weighed by
 /// ([`crate::world::World::nation_kinds`]), `reported` the humans' doping
 /// reports, `controls` where a reported club's positive control goes
@@ -666,6 +668,8 @@ pub fn news(
     tables: &crate::first_season::Tables,
     league: &LeagueTables,
     mood: &MoodTables,
+    medical: &crate::medical::MedicalTables,
+    calendar: &crate::calendar::Calendar,
     nation_kinds: &[u8],
     plan: &dyn Fn((u16, u16)) -> [u8; training::SESSIONS],
     (reported, controls, questions): (&mut Reports, &mut Vec<crate::doping_control::Control>, &mut Vec<crate::fine_question::Asked>),
@@ -743,7 +747,15 @@ pub fn news(
             };
             // (Else the town's share in the stadium's building is not built.)
             if !told && records.team(club.0, club.1).is_some_and(|t| t.humans()[1] != 0) {
-                crate::private_news::day(records, club, today, (league, mood, planned), recent, (&mut posted, questions), random);
+                crate::private_news::day(
+                    records,
+                    club,
+                    today,
+                    (league, mood, planned, medical, calendar),
+                    recent,
+                    (&mut posted, questions),
+                    random,
+                );
             }
         }
         // The rest of the club's turn in `FUN_0064f981`'s second loop
@@ -992,6 +1004,23 @@ pub fn units_today(clubs: &BTreeMap<(usize, usize), ClubState>, world: &world::W
 const PLAYER_NEWS: u32 = 1000;
 const OTHER_NEWS: u32 = 5000;
 
+/// The away marks that keep a man off the day's session: his reason in the
+/// low four bits, `crate::discipline::SUSPENDED` above them
+/// (`FUN_006fef73`'s byte +0x66 — the record's +0x26b — read over the away
+/// date's year at +0x6a together with `FUN_006feff8`'s count of it; either
+/// test asks the count first, so an unmarked trip or a spent one lets him
+/// train).
+const DUTY_MARKS: u8 = 0x1f;
+
+/// Away from the club for a marked reason, and the trip still running: the
+/// day's session leaves him out. A national side — the club's number byte
+/// at +0x103 at 200 — reads the date's other half and the byte above
+/// instead, which no club day asks.
+fn on_duty(records: &Records, player: &crate::records::Player) -> bool {
+    crate::load::days_to(&records.globals, player.away_to()) != 0
+        && player.away_kind() & DUTY_MARKS != 0
+}
+
 /// One session of the day (`FUN_0074a1ec` at intensity 0, with nothing
 /// asked back).
 fn session(
@@ -1023,11 +1052,10 @@ fn session(
     for &id in ids {
         let Some(player) = records.player(id) else { continue };
         if days_out(records, player) < 7 {
-            // The national check (`FUN_006fef73`, `FUN_006feff8`) is
-            // not in the corpus and caps nothing here; a 0x20 unit only
-            // trains its own kind — the record's scratch byte +0x3,
-            // kept at +0x21d by the load copies.
-            if unit != 0x20 || player.get::<u8>(0x21d) == 1 {
+            // Away and marked, he trains with nobody that day (`on_duty`);
+            // a 0x20 unit only trains its own kind — the record's scratch
+            // byte +0x3, kept at +0x21d by the load copies.
+            if !on_duty(records, player) && (unit != 0x20 || player.get::<u8>(0x21d) == 1) {
                 trainable.push(id);
                 let own_play = (id > crate::mood::LAST_REAL_ID)
                     .then(|| records.managers.get(usize::from(id - crate::mood::LAST_REAL_ID - 1)))
@@ -1660,8 +1688,9 @@ fn fade(records: &Records, own: &mut [Entry]) {
 }
 
 /// The men's own abilities after a session (`FUN_00749508` behind
-/// `FUN_0074a1ec`). Those fit today working on one count by it — a
-/// keeper's after the field players' sixteen — the unit's flags halving
+/// `FUN_0074a1ec`). Those fit today and standing at the club, working on
+/// one, count by it — a keeper's after the field players' sixteen — the
+/// unit's flags halving
 /// three of the counts; then each of them who lacks it rolls by what the
 /// unit teaches ([`TEACHES`]) over how many work on it: the fewer, the
 /// likelier. Past 99 he has learnt it ([`learnt`]) and works on nothing;
@@ -1678,7 +1707,12 @@ fn learn(
     let column = |records: &Records, entry: &Entry| -> Option<usize> {
         let ability = usize::try_from(entry.ability).ok().filter(|&a| a < FIELD_ABILITIES)?;
         let p = records.player(entry.id)?;
-        (days_out(records, p) == 0)
+        // A man the club holds away stands out of the count and of the
+        // teaching alike while the trip runs, over any reason — the
+        // mark above the trip's date is not asked here, only the date
+        // itself; a national side reads that date's other half
+        // (`FUN_006feff8`, [`away`]).
+        (days_out(records, p) == 0 && !away(records, entry.id))
             .then(|| ability + if p.get::<u8>(0x21d) == 1 { KEEPER_COLUMNS } else { 0 })
     };
     let mut working = [0u32; 2 * KEEPER_COLUMNS];
@@ -2139,7 +2173,7 @@ pub(crate) fn days_out(records: &Records, p: &Player) -> i32 {
 /// His days out set anew, as the handle's write-back keeps them
 /// (`FUN_006364cf`'s +0x2c): none clears the injury's end, its day and
 /// the doctor's visits; else it lasts that many days from today.
-fn set_days_out(records: &mut Records, id: u16, days: i32) {
+pub(crate) fn set_days_out(records: &mut Records, id: u16, days: i32) {
     if days < 1 {
         if let Some(p) = records.player_mut(id) {
             p.set_visits(0);
@@ -2217,12 +2251,14 @@ fn draw_any(records: &Records, list: &[u16], random: &mut Random) -> Option<u16>
     (id <= crate::mood::LAST_REAL_ID && !away(records, id)).then_some(id)
 }
 
-/// Whether a man stands away from the club: the handle's +0x6a, which
-/// the load copy builds from the record's `away_to`, and which the
-/// draws of a man check under their flag (`FUN_005eb193`, `FUN_005ead2f`,
-/// `FUN_005eaed7`, `FUN_005eb0ab`: `psVar[0x35] != 0`).
+/// Whether a man stands away from the club: the handle's +0x6a, whose
+/// days the save leaves as the date they last to (`away_to`, +0x1e4) and
+/// which the draws of a man check under their flag (`FUN_005eb193`,
+/// `FUN_005ead2f`, `FUN_005eaed7`, `FUN_005eb0ab`: `psVar[0x35] != 0`).
 fn away(records: &Records, id: u16) -> bool {
-    records.player(id).is_some_and(|p| p.away_to()[0] != 0)
+    records
+        .player(id)
+        .is_some_and(|p| crate::load::days_to(&records.globals, p.away_to()) != 0)
 }
 
 /// Event 105 (`FUN_0060c1c0`'s case 5): a trained man with any first
@@ -3144,8 +3180,10 @@ fn leave_dislike_lists(records: &mut Records, one: u16, other: u16) {
 }
 
 /// The luck of one trained player (`FUN_0074a1ec`'s chain): a young
-/// one rises, a good day rests him, else his rank stands or falls. The
-/// chain works on the record's scratch bytes before the save begins —
+/// one rises; else a man out of form is rolled at twice, once for his
+/// condition and once, when that roll missed, for his freshness; else
+/// his rank stands or falls. The chain works on the record's scratch
+/// bytes before the save begins —
 /// the load copies give their kept places: the rank byte (+0x2) at
 /// +0x21c, the feet (+0x3 to +0x5) at +0x21d to +0x21f, the line-up
 /// flag (+0x10) at +0x1c8 (`FUN_00636638` and friends). The news of
@@ -3158,52 +3196,60 @@ fn luck(records: &mut Records, id: u16, date: NaiveDate, random: &mut Random) {
         if random.below(0x4b0) == 0 {
             rank += 1;
         }
-    } else if statistics::form_today(player) < 0xc {
-        if random.below(0x2ee) == 0 {
-            train_condition(player, 5);
-        }
-    } else if !(statistics::form_today(player) < 0xb || random.below(0x1c2) != 0) {
-        train_freshness(player, -5);
     } else {
-        let played = player.get::<u8>(0x1c8);
-        let willing = played & 4 == 0
-            || rank < 2
-            || rank > 5
-            || statistics::form_today(player) > 8
-            || random.below(400) != 0;
-        if !willing {
-            rank -= 1;
-        } else {
-            let going = age < 0x20
-                || statistics::form_today(player) > 8
+        // A good day rests him, and a man out of form may look for one
+        // twice over: the first roll failing, the same man is rolled at
+        // again (`0x74aa1a`'s way on to `0x74aa44`).
+        let mut found = false;
+        if statistics::form_today(player) < 0xc && random.below(0x2ee) == 0 {
+            train_condition(player, 5);
+            found = true;
+        }
+        if !found && statistics::form_today(player) > 0xa && random.below(0x1c2) == 0 {
+            train_freshness(player, -5);
+            found = true;
+        }
+        if !found {
+            let played = player.get::<u8>(0x1c8);
+            let willing = played & 4 == 0
                 || rank < 2
-                || rank > 6
-                || random.below(200) != 0;
-            if !going {
+                || rank > 5
+                || statistics::form_today(player) > 8
+                || random.below(400) != 0;
+            if !willing {
                 rank -= 1;
             } else {
-                let mut grew = false;
-                if rank < 4
-                    && statistics::form_today(player) > 7
-                    && age < 0x18
-                    && random.below(200) == 0
-                {
-                    rank += 1;
-                    grew = true;
-                }
-                if !grew && rank > 7 {
-                    let side = player.get::<u8>(0x21e);
-                    if side == 0 && age > 0x1e && random.below(400) == 0 {
-                        let foot = player.get::<u8>(0x21d);
-                        let other = player.get::<u8>(0x21f);
-                        if foot != 1 && foot != 2 && other != 2 {
-                            // `FUN_00745d3c(p, 2)`; the first place
-                            // stands free under the gate, so the
-                            // weighing of two never starts here.
-                            if player.get::<u8>(0x21e) == 0 {
-                                player.put::<u8>(0x21e, 2);
-                            } else if player.get::<u8>(0x21f) == 0 {
-                                player.put::<u8>(0x21f, 2);
+                let going = age < 0x20
+                    || statistics::form_today(player) > 8
+                    || rank < 2
+                    || rank > 6
+                    || random.below(200) != 0;
+                if !going {
+                    rank -= 1;
+                } else {
+                    let mut grew = false;
+                    if rank < 4
+                        && statistics::form_today(player) > 7
+                        && age < 0x18
+                        && random.below(200) == 0
+                    {
+                        rank += 1;
+                        grew = true;
+                    }
+                    if !grew && rank > 7 {
+                        let side = player.get::<u8>(0x21e);
+                        if side == 0 && age > 0x1e && random.below(400) == 0 {
+                            let foot = player.get::<u8>(0x21d);
+                            let other = player.get::<u8>(0x21f);
+                            if foot != 1 && foot != 2 && other != 2 {
+                                // `FUN_00745d3c(p, 2)`; the first place
+                                // stands free under the gate, so the
+                                // weighing of two never starts here.
+                                if player.get::<u8>(0x21e) == 0 {
+                                    player.put::<u8>(0x21e, 2);
+                                } else if player.get::<u8>(0x21f) == 0 {
+                                    player.put::<u8>(0x21f, 2);
+                                }
                             }
                         }
                     }
@@ -3223,7 +3269,7 @@ fn train_freshness(player: &mut Player, steps: i32) {
 
 /// `FUN_0060be4d`: one roll over the weights; the first entry heavier
 /// than what the roll left takes the day.
-fn pick(table: &[(u32, u32)], total: u32, random: &mut Random) -> u32 {
+pub(crate) fn pick(table: &[(u32, u32)], total: u32, random: &mut Random) -> u32 {
     let mut rest = random.below(total);
     for &(weight, code) in table {
         if weight > rest {
@@ -3341,10 +3387,11 @@ mod tests {
             .into_iter()
             .find(|&id| records.player(id).is_some_and(|p| p.get::<u8>(0x21d) != 1))
             .unwrap();
+        let gone = crate::medical::date_in(&records.globals, 7);
         let p = records.player_mut(id).unwrap();
         p.set_good(0xffff);
         p.set_bad(0);
-        p.set_away_to([1, 0]);
+        p.set_away_to(gone);
         let mut entry = Entry::default();
         entry.id = id;
         entry.progress = [individual::LEARNT; FIELD_ABILITIES];
@@ -3567,7 +3614,8 @@ mod tests {
         assert!(trainable.iter().any(|&id| id > crate::mood::LAST_REAL_ID), "A lists its playing manager among the trained");
         let mut probe = random.clone();
         let away = youngs[probe.below(youngs.len() as u32) as usize];
-        records.player_mut(away).unwrap().set_away_to([1, 0]);
+        let to = crate::medical::date_in(&records.globals, 7);
+        records.player_mut(away).unwrap().set_away_to(to);
         let mut expected = random.clone();
         expected.below(youngs.len() as u32);
         let held = records.player(away).unwrap().dislikes();
@@ -3876,7 +3924,8 @@ mod tests {
         let (a, b) = (probe.below(defs.len() as u32) as usize, probe.below(defs.len() as u32) as usize);
         assert_ne!(a, b, "the two draws must name different men");
         let (away, man) = (defs[a], defs[b]);
-        records.player_mut(away).unwrap().set_away_to([1, 0]);
+        let to = crate::medical::date_in(&records.globals, 7);
+        records.player_mut(away).unwrap().set_away_to(to);
         seed_fit(&mut records, away);
         seed_fit(&mut records, man);
         let away_places = records.player(away).unwrap().positions();

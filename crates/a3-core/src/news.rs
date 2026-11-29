@@ -5115,8 +5115,9 @@ pub fn partner_text(text: u16) -> bool {
         || text == 0x6e1
 }
 
-/// One draw over a weighed table (`FUN_0060be4d` registered with no cap
-/// beyond the weights): the first entry heavier than what the roll left.
+/// One draw over a weighed table whose picker stands registered at the
+/// cap −1 (`FUN_0060bdb7` raises a cap under the weights' sum to it):
+/// the first entry heavier than what the roll left.
 fn weighed(table: &[(u32, u16)], random: &mut Random) -> u16 {
     weighed_within(table, 0, random)
 }
@@ -5419,8 +5420,9 @@ const WOMEN_HOBBY: u8 = 0xc;
 /// The squad's player news of the day (`FUN_005e20fd`, run by
 /// `FUN_005ef8cc` when its roll of a thousand falls under the club's
 /// squad count +0xe2): a man of the squad is drawn, one happening of
-/// `PLAYER_EVENTS` weighed on one roll off the picker's cap — the short
-/// there reads −1 and widens to the raw 16-bit roll — and its key meted
+/// `PLAYER_EVENTS` weighed on one roll under the weights' sum of four
+/// hundred seventy three — the picker's cap is registered as −1 and
+/// `FUN_0060bdb7` raises a cap under the sum to it — and its key meted
 /// against the events lately met: met lately, the happening is consumed
 /// with nothing told, and a new one goes among them before the switch
 /// reads the man's character bit ([`asked_trait`]) and the case's own
@@ -5590,7 +5592,7 @@ pub fn player_news(
     random: &mut Random,
 ) -> bool {
     let Some(man) = drawn_man(records, club, random) else { return false };
-    let code = weighed_within(&PLAYER_EVENTS, u32::MAX, random);
+    let code = weighed(&PLAYER_EVENTS, random);
     if code == 0 {
         return false;
     }
@@ -6045,7 +6047,7 @@ pub fn manager_news(
     if man > LAST_REAL_ID {
         return false;
     }
-    let code = weighed_within(&MANAGER_EVENTS, u32::MAX, random);
+    let code = weighed(&MANAGER_EVENTS, random);
     if code == 0 {
         return false;
     }
@@ -6301,21 +6303,20 @@ mod tests {
     use super::*;
 
     /// The happenings table weighs four hundred seventy three over its
-    /// fifty codes, and the picker rolls once off its short cap (the
-    /// stored −1 widened to the raw short): the walk lands on the code
-    /// its weights carry, and both the silent code and a drawn one show
-    /// among the rolls.
+    /// fifty codes, and the picker rolls once below that sum — its
+    /// registered cap of −1 raised to the weights' sum by `FUN_0060bdb7`
+    /// — so the walk always lands on the code its weights carry: no roll
+    /// among ten thousand draws the silent code.
     #[test]
     fn the_happenings_weigh_over_one_raw_roll() {
         assert_eq!(PLAYER_EVENTS.iter().map(|&(weight, _)| weight).sum::<u32>(), 473);
-        let mut silent = false;
-        let mut drawn = false;
         for seed in 0..10_000u64 {
             let mut random = Random::new(seed);
             let mut copy = random.clone();
-            let roll = copy.below(u32::MAX);
-            let code = weighed_within(&PLAYER_EVENTS, u32::MAX, &mut random);
+            let roll = copy.below(473);
+            let code = weighed(&PLAYER_EVENTS, &mut random);
             assert!(random == copy, "one roll, no more");
+            assert!(roll < 473);
             let mut rest = roll;
             let mut expected = 0;
             for &(weight, happening) in &PLAYER_EVENTS {
@@ -6326,13 +6327,8 @@ mod tests {
                 rest -= weight;
             }
             assert_eq!(code, expected);
-            silent |= code == 0;
-            drawn |= code != 0;
-            if silent && drawn {
-                return;
-            }
+            assert_ne!(code, 0, "no roll of below(473) stands past the weights");
         }
-        panic!("neither a silent nor a drawn code among 10 000 rolls");
     }
 
     /// The squad's roll of a thousand on A: a man drawn below the squad's
@@ -6341,8 +6337,8 @@ mod tests {
     /// here — even for a man whose character bit the happening asks is
     /// clear, since the key stands there before the switch reads it — and
     /// the same happening met again is consumed without the list moving.
-    /// A roll of 473 and up hands out the silent code and leaves the list
-    /// as it was.
+    /// The cap raised to the weights' sum leaves no roll past them: a
+    /// silent code never stands from this picker.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn the_happenings_roll_draws_a_man_and_metes_its_code() {
@@ -6361,7 +6357,7 @@ mod tests {
         let weighed_to = |codes: &[u16]| {
             seed(&|random| {
                 random.below(count);
-                codes.contains(&weighed_within(&PLAYER_EVENTS, u32::MAX, random))
+                codes.contains(&weighed(&PLAYER_EVENTS, random))
             })
         };
 
@@ -6370,7 +6366,7 @@ mod tests {
         let s = weighed_to(&[57]);
         let mut expected = Random::new(s);
         expected.below(count);
-        expected.below(u32::MAX);
+        expected.below(473);
         let mut recent = Vec::new();
         let mut random = Random::new(s);
         player_news(&mut r, club, today, false, &league, &mut recent, &mut Vec::new(), &mut random);
@@ -6399,14 +6395,17 @@ mod tests {
         player_news(&mut r, club, today, false, &league, &mut recent, &mut Vec::new(), &mut random);
         assert_eq!(recent, [57 + HAPPENING_MET, 51 + HAPPENING_MET]);
 
-        // The silent code: a roll of 473 and up weighs nothing.
-        let s = seed(&|random| {
-            random.below(count);
-            weighed_within(&PLAYER_EVENTS, u32::MAX, random) == 0
-        });
-        let mut random = Random::new(s);
-        player_news(&mut r, club, today, false, &league, &mut recent, &mut Vec::new(), &mut random);
-        assert_eq!(recent, [57 + HAPPENING_MET, 51 + HAPPENING_MET]);
+        // The registered cap of −1 stands raised to the weights' sum, so
+        // no roll of the day's weigh lands past them: among the seeds
+        // tried, a silent code never stands and the list never goes on.
+        assert!(
+            !(0..100_000u64).any(|s| {
+                let mut random = Random::new(s);
+                random.below(count);
+                weighed(&PLAYER_EVENTS, &mut random) == 0
+            }),
+            "a roll below(473) never weighs the silent code"
+        );
     }
 
     /// The private-life happenings on A's human squad: with the trait
@@ -6434,14 +6433,14 @@ mod tests {
         let weighed_to = |code: u16| {
             seed(&|random| {
                 random.below(count);
-                weighed_within(&PLAYER_EVENTS, u32::MAX, random) == code
+                weighed(&PLAYER_EVENTS, random) == code
             })
         };
         let drawn_by = |s: u64| squad[{ let mut random = Random::new(s); random.below(count) } as usize];
         let rolls = |s: u64| {
             let mut expected = Random::new(s);
             expected.below(count);
-            expected.below(u32::MAX);
+            expected.below(473);
             expected
         };
 
@@ -6553,14 +6552,14 @@ mod tests {
         let weighed_to = |code: u16| {
             seed(&|random| {
                 random.below(count);
-                weighed_within(&PLAYER_EVENTS, u32::MAX, random) == code
+                weighed(&PLAYER_EVENTS, random) == code
             })
         };
         let drawn_by = |s: u64| squad[{ let mut random = Random::new(s); random.below(count) } as usize];
         let rolls = |s: u64| {
             let mut expected = Random::new(s);
             expected.below(count);
-            expected.below(u32::MAX);
+            expected.below(473);
             expected
         };
         let set_row = |r: &mut Records, row: usize, units: [u8; 3]| {
@@ -6673,14 +6672,14 @@ mod tests {
         let weighed_to = |code: u16| {
             seed(&|random| {
                 let at = random.below(count);
-                weighed_within(&PLAYER_EVENTS, u32::MAX, random) == code && squad[at as usize] <= LAST_REAL_ID
+                weighed(&PLAYER_EVENTS, random) == code && squad[at as usize] <= LAST_REAL_ID
             })
         };
         let drawn_by = |s: u64| squad[{ let mut random = Random::new(s); random.below(count) } as usize];
         let rolls = |s: u64| {
             let mut expected = Random::new(s);
             expected.below(count);
-            expected.below(u32::MAX);
+            expected.below(473);
             expected
         };
         let at_gates = |r: &mut Records, man: u16| {
@@ -6775,14 +6774,14 @@ mod tests {
         let weighed_to = |code: u16| {
             seed(&|random| {
                 let at = random.below(count);
-                weighed_within(&PLAYER_EVENTS, u32::MAX, random) == code && squad[at as usize] <= LAST_REAL_ID
+                weighed(&PLAYER_EVENTS, random) == code && squad[at as usize] <= LAST_REAL_ID
             })
         };
         let drawn_by = |s: u64| squad[{ let mut random = Random::new(s); random.below(count) } as usize];
         let rolls = |s: u64| {
             let mut expected = Random::new(s);
             expected.below(count);
-            expected.below(u32::MAX);
+            expected.below(473);
             expected
         };
         let mark_clean = |r: &mut Records, man: u16, on: bool| {
@@ -6941,14 +6940,14 @@ mod tests {
         let weighed_to = |code: u16| {
             seed(&|random| {
                 let at = random.below(count);
-                weighed_within(&PLAYER_EVENTS, u32::MAX, random) == code && squad[at as usize] <= LAST_REAL_ID
+                weighed(&PLAYER_EVENTS, random) == code && squad[at as usize] <= LAST_REAL_ID
             })
         };
         let drawn_by = |s: u64| squad[{ let mut random = Random::new(s); random.below(count) } as usize];
         let rolls = |s: u64| {
             let mut expected = Random::new(s);
             expected.below(count);
-            expected.below(u32::MAX);
+            expected.below(473);
             expected
         };
         let mark_clean = |r: &mut Records, man: u16| {
@@ -7099,14 +7098,14 @@ mod tests {
         let weighed_to = |code: u16| {
             seed(&|random| {
                 let at = random.below(count);
-                weighed_within(&PLAYER_EVENTS, u32::MAX, random) == code && squad[at as usize] <= LAST_REAL_ID
+                weighed(&PLAYER_EVENTS, random) == code && squad[at as usize] <= LAST_REAL_ID
             })
         };
         let drawn_by = |s: u64| squad[{ let mut random = Random::new(s); random.below(count) } as usize];
         let rolls = |s: u64| {
             let mut expected = Random::new(s);
             expected.below(count);
-            expected.below(u32::MAX);
+            expected.below(473);
             expected
         };
         let mark_star = |r: &mut Records, man: u16| {
@@ -7241,14 +7240,14 @@ mod tests {
         let weighed_to = |code: u16| {
             seed(&|random| {
                 let at = random.below(count);
-                weighed_within(&PLAYER_EVENTS, u32::MAX, random) == code && squad[at as usize] <= LAST_REAL_ID
+                weighed(&PLAYER_EVENTS, random) == code && squad[at as usize] <= LAST_REAL_ID
             })
         };
         let drawn_by = |s: u64| squad[{ let mut random = Random::new(s); random.below(count) } as usize];
         let rolls = |s: u64| {
             let mut expected = Random::new(s);
             expected.below(count);
-            expected.below(u32::MAX);
+            expected.below(473);
             expected
         };
         let mark_sens = |r: &mut Records, man: u16| {
@@ -7396,14 +7395,14 @@ mod tests {
         let weighed_to = |code: u16| {
             seed(&|random| {
                 let at = random.below(count);
-                weighed_within(&PLAYER_EVENTS, u32::MAX, random) == code && squad[at as usize] <= LAST_REAL_ID
+                weighed(&PLAYER_EVENTS, random) == code && squad[at as usize] <= LAST_REAL_ID
             })
         };
         let drawn_by = |s: u64| squad[{ let mut random = Random::new(s); random.below(count) } as usize];
         let rolls = |s: u64| {
             let mut expected = Random::new(s);
             expected.below(count);
-            expected.below(u32::MAX);
+            expected.below(473);
             expected
         };
         let mark_valued = |r: &mut Records, man: u16, on: bool| {
@@ -7513,7 +7512,7 @@ mod tests {
         let weighed_to = |code: u16, of_age: bool| {
             seed(&|random| {
                 let at = random.below(count) as usize;
-                weighed_within(&MANAGER_EVENTS, u32::MAX, random) == code
+                weighed(&MANAGER_EVENTS, random) == code
                     && squad[at] <= LAST_REAL_ID
                     && (!of_age || grown[at])
             })
@@ -7522,7 +7521,7 @@ mod tests {
         let rolls = |s: u64| {
             let mut expected = Random::new(s);
             expected.below(count);
-            expected.below(u32::MAX);
+            expected.below(300);
             expected
         };
         let studies_of = |r: &Records, man: u16| r.player(man).unwrap().get::<u8>(MANAGER_STATE) & 3;
@@ -7621,14 +7620,14 @@ mod tests {
         let weighed_to = |code: u16| {
             seed(&|random| {
                 let at = random.below(count);
-                weighed_within(&PLAYER_EVENTS, u32::MAX, random) == code && squad[at as usize] <= LAST_REAL_ID
+                weighed(&PLAYER_EVENTS, random) == code && squad[at as usize] <= LAST_REAL_ID
             })
         };
         let drawn_by = |s: u64| squad[{ let mut random = Random::new(s); random.below(count) } as usize];
         let rolls = |s: u64| {
             let mut expected = Random::new(s);
             expected.below(count);
-            expected.below(u32::MAX);
+            expected.below(473);
             expected
         };
         let mark_joker = |r: &mut Records, man: u16, on: bool| {

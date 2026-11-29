@@ -133,6 +133,189 @@ const FAMILIES: [(u32, u16); 16] = [
 ];
 const FAMILIES_CAP: u32 = 10_000;
 
+/// The law's family (11) and its happenings by weight: the four entries
+/// at `0x88e04c` that `FUN_005e9eb9` registers with a cap of 0xffffffff,
+/// which the picker `FUN_0060be4d` raises to the weights' sum of 6. 1
+/// the association court's suspension, 2 nothing, 3 the fans' riots
+/// after a last match lost away, 4 the tax people's ear for a rival
+/// club's black cash.
+const LAW_FAMILY: u16 = 11;
+/// The code the law's happenings are told under.
+const LAW_EVENT: u16 = 0x5b;
+const LAW: [(u32, u16); 4] = [(1, 1), (3, 2), (1, 3), (1, 4)];
+/// The riot fine (`DAT_00a3b37c`) and the black cash raid's cost of
+/// account (`DAT_00a3b36c`) land on the club's other costs (club +0x2c0);
+/// the raid spares a club whose black cash stands at `DAT_00a3b3bc` or
+/// below. The riot strikes where the club's nuisance level (club +0x494,
+/// the tickets' deduction) times a hundred does not fall short of a roll
+/// of 500.
+const LAW_RIOT_FINE: i32 = 100_000;
+const LAW_RAID_COST: i32 = 200_000;
+const LAW_POOR_CASH: i32 = 10_000;
+const LAW_NUISANCE: usize = 0x494 + crate::finances::CLUB_TO_TEAM;
+const LAW_OTHER_COSTS: usize = 0x2c0 + crate::finances::CLUB_TO_TEAM;
+const LAW_TAKINGS: usize = 0x230 + crate::finances::CLUB_TO_TEAM;
+const LAW_TAX: usize = 0x310 + crate::finances::CLUB_TO_TEAM;
+/// The tax rate's base (`DAT_00b5dfaa`, [`crate::settlement`]): the raid
+/// takes it of the black cash found.
+const LAW_TAX_BASE: usize = 0xb5dfaa;
+/// The court draws at most fifteen men before it gives up.
+const LAW_TRIES: usize = 15;
+
+/// The media's family (3) and its happenings by weight: the thirty-one
+/// entries at `0x88e370` that `FUN_005f3b97` registers with a cap of
+/// 0xffffffff, which the picker `FUN_0060be4d` raises to the weights' sum
+/// of 69 — the codes leave out 14 and 20, and the sentinel (0, 0) ends
+/// the table.
+const MEDIA_FAMILY: u16 = 3;
+/// The code the media's happenings are told under — the same 0x61 the
+/// club's own attacks tell under.
+const MEDIA_EVENT: u16 = 0x61;
+const MEDIA: [(u32, u16); 32] = [
+    (1, 1),
+    (10, 2),
+    (5, 3),
+    (5, 4),
+    (1, 5),
+    (2, 6),
+    (3, 7),
+    (4, 8),
+    (1, 9),
+    (3, 10),
+    (1, 11),
+    (4, 12),
+    (4, 13),
+    (1, 15),
+    (2, 16),
+    (2, 17),
+    (1, 18),
+    (1, 19),
+    (1, 21),
+    (1, 22),
+    (1, 23),
+    (1, 24),
+    (1, 25),
+    (2, 26),
+    (2, 27),
+    (4, 28),
+    (1, 29),
+    (1, 30),
+    (1, 31),
+    (1, 32),
+    (1, 33),
+    (0, 0),
+];
+/// What the media's choosers look at of a man: the knock lying on him (the
+/// handle's +0x2f, which the record keeps as the day it lasts to, +0x1de),
+/// out over six days (its +0x2c), and the second trait word's bit 2 that
+/// code 9 asks for (`FUN_005eb968`).
+const KNOCK_AT: usize = 0x1de;
+const OUT_OVER: i32 = 6;
+const TRAIT_TWO: u16 = 2;
+/// The injuries the media's happenings bring, by code: the kind
+/// (`FUN_00766b92`) and the days it gives it. 1 the club's doctor sends
+/// him to the clinic (0x3b, 42 days); 2 a slipped disc (0x1b, 180); 4 the
+/// flu (0x28, 2); 5 a torn muscle (0x3c, 42); 6 a fall when skiing (0x52,
+/// 90); 9 a broken bone (0x3a, 14); 10 a chill (0x3d, 2); 25 a foul on
+/// the pitch (0xb, 7); 26 a fall on the way (0x53, 3).
+const MEDIA_INJURIES: [(u16, u8, i32); 9] = [
+    (1, 0x3b, 42),
+    (2, 0x1b, 180),
+    (4, 0x28, 2),
+    (5, 0x3c, 42),
+    (6, 0x52, 90),
+    (9, 0x3a, 14),
+    (10, 0x3d, 2),
+    (25, 0xb, 7),
+    (26, 0x53, 3),
+];
+/// Code 8's tale: the coin's two texts as it falls (0xf8 flat, 0xf7
+/// otherwise), the injuries they bring — a knock of the head (0x48) and a
+/// back complaint (0x49), five days each — and five off the distractions
+/// (`FUN_00701210`).
+const TALE_TEXTS: [u16; 2] = [0xf8, 0xf7];
+const TALE_INJURIES: [(u8, i32); 2] = [(0x48, 5), (0x49, 5)];
+const TALE_DISTRACTED: i32 = -5;
+/// Code 30's tale (0x784) costs two of the distractions as well.
+const UNREST_TEXT: u16 = 0x784;
+const UNREST_DISTRACTED: i32 = -2;
+/// Code 11's news of the keeper benched (0xfc) takes two off the team's
+/// being together (`FUN_00700a6d`).
+const BENCH_TEXT: u16 = 0xfc;
+const BENCH_MOOD: i32 = -2;
+/// The plain news of the squad made fresh (0x108) and of its condition
+/// (0x109), and what each does to every man: three points of freshness
+/// (`FUN_005e5f40`, a hundredth a point) and three of condition
+/// (`FUN_00411130) — the latter for a roll under seventy in a hundred.
+const FRESH_NEWS: u16 = 0x108;
+const FIT_NEWS: u16 = 0x109;
+const SQUAD_GAIN: i32 = 3;
+const FIT_ODDS: u32 = 100;
+const FIT_UNDER: u32 = 0x46;
+/// What the club has spent on its doctors (club +0x2ac, `DAT_00a3b348`):
+/// under this the club sends a man to the clinic (1, 23) rather than
+/// nurse him itself.
+const MEDICAL_SPENT: usize = 0x2ac + crate::finances::CLUB_TO_TEAM;
+const CLINIC_FROM: i32 = 500_000;
+/// The club's mood (club +0x9e, the team's `mood`), under which its man
+/// may be sent to a specialist (28).
+const WORRIED_UNDER: u8 = 0x32;
+/// The days out that ask for the newspaper (7: a hundred and more; 16:
+/// thirty and more, of a kind lasting 70 days and more at the best care)
+/// or seven days more in bed; code 31's twenty-two; and the thirty days
+/// code 7's campaign takes off the absence.
+const LONG_OUT: i32 = 100;
+const NEWSPAPER_LESS: i32 = 30;
+const OPERATION_FROM: i32 = 0x1e;
+const OPERATION_LONG: u8 = 0x46;
+const LONGER_IN_BED: i32 = 7;
+const RELAPSE_FROM: i32 = 0x16;
+/// A knock set to seven days (3), nought (12) or five (15), and code
+/// 13's two days more on the knock's end.
+const KNOCK_SHORT: u16 = 7;
+const KNOCK_CLEARED: u16 = 0;
+const KNOCK_LIGHT: u16 = 5;
+const KNOCK_LONGER: u16 = 2;
+/// The bits of the man's earlier cases (L+0x31, record +0x22b): 7 the
+/// court's kinds and 8 a doping case (27 asks both), 0xc marked by the
+/// club's clinic (23, 24).
+const EARLIER_AT: usize = 0x22b;
+const COURT_KINDS: u8 = 7;
+const COURT_DOPING: u8 = 8;
+const CLINIC_MARKS: u8 = 0xc;
+/// A man the press carries to the court (27's 0x10f): a ban of 180 days
+/// (`FUN_005db517(man, 0xb4)`), marked as at [`crate::court`].
+const BROUGH_BEFORE_COURT: u16 = 0x10f;
+const COURT_BAN_DAYS: i32 = 0xb4;
+const COURT_MARK: u8 = 0x80;
+/// Code 6's country (club +0x104) and its first days (before 31); code
+/// 10's winter months; code 26's first days (6 to 8); code 29's one in a
+/// hundred and twenty-five and code 30's one in seventy-five.
+const SKIING_COUNTRY: u8 = 0xe;
+const SKIING_DAYS: i32 = 0x1f;
+const SKIED_IN_FROM: i32 = 6;
+const SKIED_IN_TO: i32 = 8;
+const DOPING_ODDS: u32 = 0x7d;
+const UNREST_ODDS: u32 = 0x4b;
+/// The doped in bit 2 of his doping byte (R+0x26d, `FUN_006ff99a`), and
+/// the news of him the press tells (0x757).
+const DOPED_FOR_PRESS: u8 = 2;
+const DOPED_TEXT: u16 = 0x757;
+/// A country whose clubs the calendar's rows stand for (1,
+/// `FUN_00698f9c`), the level of a club outside the leagues (club
+/// +0x105, the team's `level`), the first and last day a league match
+/// stands on (`FUN_0062d73b`), and its matchdays' greatest.
+const LEAGUE_KIND: u8 = 1;
+const LEAGUE_OUTSIDE: u8 = 10;
+const LEAGUE_FIRST_DAY: i16 = 0x28;
+const LEAGUE_LAST_DAY: i16 = crate::calendar::DAYS as i16;
+const LAST_MATCHDAY: u32 = 0x3b;
+/// The parts of a man's contentment the media move: his being with the
+/// team (+0x290, `FUN_00700a6d`) and his distractions (+0x294,
+/// `FUN_00701210`).
+const TEAM_PART: usize = 1;
+const DISTRACTION_PART: usize = 5;
+
 /// The ground's family and its texts: the delay by one week and by two,
 /// the reasons ("Krankheit des Architekten" to "eines Bombenfundes").
 const GROUND_FAMILY: u16 = 13;
@@ -380,16 +563,19 @@ const PROTEST_TEXT: u16 = 0x71f;
 /// goes to `posted`; the family drawn last is handed back, 0 for none or
 /// for a day ended before the draw. Of the families' happenings the
 /// training's ([`training`]), the trainer's ([`trainer`]), the fans' ([`fans`]), the ground's
-/// ([`ground`]) and the board's ([`boardroom`]) are built, and of the
+/// ([`ground`]), the board's ([`boardroom`]), the law's ([`law`]) and the
+/// media's ([`media`])
+/// are built, and of the
 /// team-mates' ([`teammates`]) a player-manager's friendships; the
 /// salary dispute ([`crate::salary_dispute`]) leaves its question in
 /// `asked`; the others take their draw of the day all the same. `mood` gives a man his
-/// reasons.
+/// reasons, `medical` the default length of an injury's kind and
+/// `calendar` the league's matchdays.
 pub fn day(
     records: &mut Records,
     club: (u16, u16),
     today: i32,
-    (league, mood, planned): (&LeagueTables, &MoodTables, bool),
+    (league, mood, planned, medical, calendar): (&LeagueTables, &MoodTables, bool, &crate::medical::MedicalTables, &crate::calendar::Calendar),
     recent: &mut Vec<i32>,
     (posted, asked): (&mut Vec<Posted>, &mut Vec<crate::fine_question::Asked>),
     random: &mut Random,
@@ -424,6 +610,10 @@ pub fn day(
         ground(records, club, posted, random);
     } else if family == BOARDROOM_FAMILY {
         boardroom(records, (slot, club), league, recent, posted, random);
+    } else if family == MEDIA_FAMILY {
+        media(records, club, today, (medical, calendar), posted, random);
+    } else if family == LAW_FAMILY {
+        law(records, club, posted, random);
     } else if family == crate::salary_dispute::FAMILY {
         if let Some(dispute) = crate::salary_dispute::draw(records, (slot, club), random) {
             asked.push(crate::fine_question::Asked::Salary(dispute));
@@ -778,6 +968,138 @@ fn out_of_the_cup(team: &crate::records::Team) -> bool {
         own < other
     } else {
         own2 < other2 && own + own2 < other + other2
+    }
+}
+
+/// The law's family (11, `FUN_005e9ed1`): one happening weighed over the
+/// four at `0x88e04c`; its code only runs through a debug line
+/// ("EreignisRecht %d", `FUN_006c6380`) on the way. 2 tells nothing, 1
+/// the court's suspension ([`court`]), 3 the fans' riots ([`riots`]) and
+/// 4 the black cash raid ([`black_cash`]).
+fn law(records: &mut Records, club: (u16, u16), posted: &mut Vec<Posted>, random: &mut Random) {
+    match crate::news::weighed_within(&LAW, 0, random) {
+        1 => court(records, club, posted, random),
+        3 => riots(records, club, posted, random),
+        4 => black_cash(records, club, posted, random),
+        _ => {}
+    }
+}
+
+/// Code 1: the association court suspends a man till his next league
+/// game for a rough foul in a youth game (text 0x118, his name filled in)
+/// — and clears the ban games he already serves, the sending-off's day
+/// left with none standing (`FUN_00637177`'s write-back zeroes it with
+/// the games); the new suspension the text promises never reaches the
+/// record. Up to fifteen men are drawn ([`drawn`], none a manager or
+/// away); a man stands for it with plain league-ban games on him (the
+/// object's +0x35, its 0x40 and 0x80 bits clear). None found tells
+/// nothing.
+fn court(records: &mut Records, club: (u16, u16), posted: &mut Vec<Posted>, random: &mut Random) {
+    let mut found = 0u16;
+    for _ in 0..LAW_TRIES {
+        if let Some(id) = drawn(records, club, random).filter(|&id| {
+            records.player(id).is_some_and(|p| {
+                let ([games, _], _) = crate::cards::league_ban_on_load(records, &p);
+                games & 0x1f != 0 && games & 0xc0 == 0
+            })
+        }) {
+            found = id;
+            break;
+        }
+    }
+    if found == 0 {
+        return;
+    }
+    posted.push(Posted { club, code: LAW_EVENT, text: 0x118, fill: Fill::Named(found) });
+    if let Some(p) = records.player_mut(found) {
+        p.set_league_ban([0, 0]);
+        p.set_sent_off_on(0);
+    }
+}
+
+/// Code 3: the fans' riots after the last match, when one stands kept
+/// (team +0x312 not 0xff, `FUN_0063fab8`), was a visiting one — league
+/// away or a European game's first leg, its odd side byte
+/// (`FUN_0063fb66`) — and was lost ([`lost_leg`], `FUN_0063fcb8`). Then
+/// a roll of 500 against the club's nuisance level (+0x494): level times
+/// a hundred falling short tells the two texts bare (`FUN_005f2199`),
+/// else they come with a hundred thousand on the other costs — and the
+/// money the original formats into 0x11b finds no place in its German,
+/// so both ways tell the very same pair.
+fn riots(records: &mut Records, club: (u16, u16), posted: &mut Vec<Posted>, random: &mut Random) {
+    let Some(team) = records.team(club.0, club.1) else { return };
+    let side = team.get::<u8>(0x312);
+    if side == 0xff || side & 1 == 0 || !lost_leg(team) {
+        return;
+    }
+    let fine = i32::from(team.get::<i16>(LAW_NUISANCE)) * 100 >= random.below(500) as i32;
+    posted.push(Posted { club, code: LAW_EVENT, text: 0x11a, fill: Fill::Then(0x11b) });
+    if fine {
+        if let Some(t) = records.team_mut(club.0, club.1) {
+            let old = t.get::<i32>(LAW_OTHER_COSTS);
+            t.put(LAW_OTHER_COSTS, old.wrapping_add(LAW_RIOT_FINE));
+        }
+    }
+}
+
+/// The kept last match lost (`FUN_0063fcb8`): of the goals pair the
+/// record keeps — the first leg's (+0x31c/+0x31d) while +0x320's bits
+/// 0x30 stand clear, the second's (+0x31e/+0x31f) else — the club's own
+/// goals fall short of the other side's.
+fn lost_leg(team: &crate::records::Team) -> bool {
+    let (own_at, other_at) =
+        if team.get::<u8>(0x320) & 0x30 == 0 { (0x31c, 0x31d) } else { (0x31e, 0x31f) };
+    let (first, other) = (i32::from(team.get::<u8>(own_at)), i32::from(team.get::<u8>(other_at)));
+    let home = team.get::<u8>(0x314) == team.country() && team.get::<u16>(0x316) == u16::from(team.number());
+    i32::from(if home { first } else { other }) < i32::from(if home { other } else { first })
+}
+
+/// Code 4: the tax people's ear for a rival club's black cash. Fewer
+/// than two of the day's human clubs (`FUN_006355f4`,
+/// [`crate::statistics::human_clubs`]) tell nothing; else one of the
+/// others is drawn. A club without a manager (club +0x8b), or whose
+/// black cash (its manager's +0x19c, nought without a trainer at club
+/// +0x8a) stands at ten thousand or below, only gets its contentment
+/// reckoned over (`FUN_0063a317`, not built). Else the black cash
+/// question (template 0x13, `FUN_005f2813`) is put and, with no window
+/// to ask it, answered by paying: the tax rate's base (`DAT_00b5dfaa`,
+/// [`crate::settlement`]) times the cash, truncated, goes to the tax
+/// paid (+0x310), the rest of the cash into the league's takings (+0x230,
+/// "straight onto the club's account"), the black cash to nought and two
+/// hundred thousand (`DAT_00a3b36c`) onto the other costs; the text
+/// 0x11f names the tax as its `%s`, which the window writes. The
+/// accounting entry (`FUN_0063de51`) is not built.
+fn black_cash(records: &mut Records, club: (u16, u16), posted: &mut Vec<Posted>, random: &mut Random) {
+    let clubs = crate::statistics::human_clubs(records);
+    if clubs.len() < 2 {
+        return;
+    }
+    let others: Vec<(u16, u16)> = clubs
+        .into_iter()
+        .filter(|&(country, number)| (u16::from(country), number as u16) != club)
+        .map(|(country, number)| (u16::from(country), number as u16))
+        .collect();
+    let pick = random.below(others.len() as u32) as usize;
+    let Some(&(country, number)) = others.get(pick) else { return };
+    let Some(other) = records.team(country, number) else { return };
+    let [trainer, manager] = other.humans();
+    let Some(slot) = usize::from(manager).checked_sub(1) else { return };
+    let cash = if trainer == 0 { 0 } else { records.managers.get(slot).map_or(0, |m| m.black_cash()) };
+    if cash <= LAW_POOR_CASH {
+        return;
+    }
+    let tax = crate::tickets::ftol(f64::from(records.globals.get::<f32>(LAW_TAX_BASE)) * f64::from(cash));
+    posted.push(Posted { club: (country, number), code: LAW_EVENT, text: 0x11f, fill: Fill::Money(tax, 0) });
+    if let Some(t) = records.team_mut(country, number) {
+        let paid = t.get::<u32>(LAW_TAX);
+        t.put(LAW_TAX, paid.wrapping_add(tax as u32));
+        let took = t.get::<i32>(LAW_TAKINGS);
+        t.put(LAW_TAKINGS, took.wrapping_add(cash - tax));
+        let costs = t.get::<i32>(LAW_OTHER_COSTS);
+        t.put(LAW_OTHER_COSTS, costs.wrapping_add(LAW_RAID_COST));
+    }
+    if let Some(m) = records.managers.get_mut(slot) {
+        m.set_black_cash(0);
     }
 }
 
@@ -1307,6 +1629,364 @@ fn fan_happening(records: &mut Records, club: (u16, u16), code: u16, posted: &mu
     true
 }
 
+/// The media's family (3, `FUN_005f3baf`): one happening drawn from the
+/// table above. Most are told under 0x61 over a man of the squad the
+/// happening's chooser names ([`media_man`]); the two of the squad as a
+/// whole (21, 22) tell plainly and move every man; those that tell
+/// nothing (17, 19, 32, 33) and the two that only ask the manager a
+/// question (18, 28) still had their turn. Whether one had it.
+///
+/// Two chains are known and left unbuilt, and neither draws anything here
+/// where the original draws: code 29's doped man goes past the telling
+/// into the headline's machinery (`FUN_00638335`, `FUN_00789c32`), the
+/// doping report (`FUN_006ffb14`) and his national team and the swap pool
+/// (`FUN_0070de6c`, whose `FUN_0066d975` does draw) — so a doped man is
+/// only told; and the questions of 18 and 28 (`FUN_005f2813`) have no
+/// window, so nothing of an answer's bookkeeping (the manager's
+/// contentment, the club's +0x2c0 and +0x2ac) is written, while code 28's
+/// gate of the club's mood is kept.
+pub fn media(
+    records: &mut Records,
+    club: (u16, u16),
+    today: i32,
+    (medical, calendar): (&crate::medical::MedicalTables, &crate::calendar::Calendar),
+    posted: &mut Vec<Posted>,
+    random: &mut Random,
+) -> bool {
+    let code = crate::news::weighed_within(&MEDIA, 0, random);
+    if code == 0 {
+        return false;
+    }
+    let Some(team) = records.team(club.0, club.1) else { return false };
+    let spent = team.get::<i32>(MEDICAL_SPENT);
+    let country = team.country();
+    let level = team.level();
+    let spirits = team.mood();
+    let first_of_the_line = team.lineup()[0];
+    let month = records.globals.get::<i16>(MONTH_AT);
+    match code {
+        // 1: the club's doctor, whose bills stay under half a million,
+        // sends him to the clinic.
+        1 => {
+            let Some(id) = media_man(records, club, 1, |p| unwounded(records, p), random) else { return false };
+            if spent >= CLINIC_FROM {
+                return false;
+            }
+            told(posted, club, 0xef, id);
+            media_injure(records, code, id, today);
+        }
+        // 2: a slipped disc — spared while he already plays with a knock
+        // on him, else a coin, and only its head side tells.
+        2 => {
+            let Some(id) = media_man(records, club, 1, |p| unwounded(records, p), random) else { return false };
+            let with_a_knock = records.player(id).is_some_and(|p| p.knocks() & 8 != 0);
+            if !with_a_knock && random.below(2) != 0 {
+                return false;
+            }
+            told(posted, club, 0xf0, id);
+            media_injure(records, code, id, today);
+        }
+        // 3, 15: knocked about, for a week and for five days.
+        3 | 15 => {
+            let Some(id) = media_man(records, club, 1, |p| unwounded(records, p), random) else { return false };
+            told(posted, club, if code == 3 { 0xf1 } else { 0x100 }, id);
+            crate::training_day::knock_for(records, id, if code == 3 { KNOCK_SHORT } else { KNOCK_LIGHT }, today);
+        }
+        // 4: the flu.
+        4 => {
+            let Some(id) = media_man(records, club, 1, |p| unwounded(records, p), random) else { return false };
+            told(posted, club, 0xf2, id);
+            media_injure(records, code, id, today);
+        }
+        // 5: a keeper's torn muscle — of the keepers fit to play, and two
+        // must be fit for one to be drawn at all.
+        5 => {
+            let Some(id) = media_man(records, club, 2, |p| keeper_unwounded(records, p), random) else { return false };
+            told(posted, club, 0xf3, id);
+            media_injure(records, code, id, today);
+        }
+        // 6: a fall when skiing, in the country of 0x0e and its first days
+        // (before the 31st). The original tells and hurts even when the
+        // chooser found no man; here nothing does without one.
+        6 => {
+            if country != SKIING_COUNTRY || today >= SKIING_DAYS {
+                return false;
+            }
+            let Some(id) = media_man(records, club, 1, |p| unwounded(records, p), random) else { return false };
+            told(posted, club, 0xf4, id);
+            media_injure(records, code, id, today);
+        }
+        // 7 and 31, of a man the newspaper writes about and of one it
+        // writes to bed again: 7 from a hundred days out, and thirty days
+        // off the absence; 31 from twenty-two days out, seven more.
+        7 | 31 => {
+            let Some(id) = media_man(records, club, 1, |p| crate::training_day::days_out(records, p) > OUT_OVER, random) else { return false };
+            let out = records.player(id).map_or(0, |p| crate::training_day::days_out(records, p));
+            let (gate, by) = if code == 7 { (LONG_OUT, -NEWSPAPER_LESS) } else { (RELAPSE_FROM, LONGER_IN_BED) };
+            if out < gate {
+                return false;
+            }
+            told(posted, club, if code == 7 { 0xf5 } else { 0x78f }, id);
+            crate::training_day::set_days_out(records, id, out + by);
+        }
+        // 8: the three-part tale a coin decides — 0xf8 and a knock of the
+        // head when it falls flat, 0xf7 and a back complaint else — five
+        // off his distractions, his surname the first of its parts.
+        8 => {
+            let Some(id) = media_man(records, club, 1, |p| unwounded(records, p), random) else { return false };
+            let odd = random.below(2) != 0;
+            posted.push(Posted { club, code: MEDIA_EVENT, text: 0xf6, fill: Fill::SurnamedThen(id, TALE_TEXTS[usize::from(odd)]) });
+            if let Some(p) = records.player_mut(id) {
+                crate::mood::change(p, DISTRACTION_PART, TALE_DISTRACTED);
+            }
+            let (kind, days) = TALE_INJURIES[usize::from(odd)];
+            crate::training_day::injure(records, id, kind, days, today);
+        }
+        // 9: a broken bone, of the men of the second trait word's bit 2 —
+        // two must stand for one to be drawn at all.
+        9 => {
+            let Some(id) = media_man(records, club, 2, |p| of_trait_two(records, p), random) else { return false };
+            told(posted, club, 0xfa, id);
+            media_injure(records, code, id, today);
+        }
+        // 10: a chill, out of the winter months (before March and after
+        // November).
+        10 => {
+            if (WINTER_BEFORE..=WINTER_AFTER).contains(&month) {
+                return false;
+            }
+            let Some(id) = media_man(records, club, 1, |p| unwounded(records, p), random) else { return false };
+            told(posted, club, 0xfb, id);
+            media_injure(records, code, id, today);
+        }
+        // 11: the keeper sits on the bench — the line-up's first man, and
+        // a keeper by his main position; two off his being with the team.
+        11 => {
+            let id = first_of_the_line;
+            if !records.player(id).is_some_and(|p| p.positions()[0] == KEEPER) {
+                return false;
+            }
+            if let Some(p) = records.player_mut(id) {
+                crate::mood::change(p, TEAM_PART, BENCH_MOOD);
+            }
+            told(posted, club, BENCH_TEXT, id);
+        }
+        // 12 and 13: the knock that has lain on him — 12 the club has it
+        // healed, 13 it holds two days longer.
+        12 | 13 => {
+            let Some(id) = media_man(records, club, 1, |p| knocked(records, p), random) else { return false };
+            told(posted, club, if code == 12 { 0xfd } else { 0xfe }, id);
+            if code == 12 {
+                crate::training_day::knock_for(records, id, KNOCK_CLEARED, today);
+            } else if let Some(p) = records.player_mut(id) {
+                p.put::<u16>(KNOCK_AT, p.get::<u16>(KNOCK_AT).wrapping_add(KNOCK_LONGER));
+            }
+        }
+        // 16: an operation delayed seven days more in bed, of a man thirty
+        // days out already and of a kind that takes seventy days at the
+        // best care.
+        16 => {
+            let Some(id) = media_man(records, club, 1, |p| crate::training_day::days_out(records, p) > OUT_OVER, random) else { return false };
+            let Some(p) = records.player(id) else { return false };
+            let out = crate::training_day::days_out(records, p);
+            if out < OPERATION_FROM || medical.base_days(p.injury_kind()) < OPERATION_LONG {
+                return false;
+            }
+            told(posted, club, 0x101, id);
+            crate::training_day::set_days_out(records, id, out + LONGER_IN_BED);
+        }
+        17 | 19 => return true,
+        // 18: the manager asked, and nothing of the answer booked (above).
+        18 => return true,
+        // 21: the squad brought fresh; 22 each of them rolled at a hundred
+        // and, under seventy, three points of condition the stronger.
+        21 | 22 => {
+            posted.push(Posted::plain(club, MEDIA_EVENT, if code == 21 { FRESH_NEWS } else { FIT_NEWS }));
+            let Some(team) = records.team(club.0, club.1) else { return true };
+            let squad = team.players();
+            for id in squad {
+                let fit = code == 21 || random.below(FIT_ODDS) < FIT_UNDER;
+                if !fit {
+                    continue;
+                }
+                let Some(p) = records.player_mut(id) else { continue };
+                if code == 21 {
+                    let mut fresh = p.freshness();
+                    fresh[0] = (i32::from(fresh[0]) + SQUAD_GAIN * 100).clamp(0, 10_000) as i16;
+                    p.set_freshness(fresh);
+                } else {
+                    p.set_condition((i32::from(p.condition()) + SQUAD_GAIN * 100).clamp(0, 10_000) as i16);
+                }
+            }
+        }
+        // 23: the club's own clinic, where its bills stay under half a
+        // million; 24 a specialist, whether or not they do. Both mark the
+        // man's earlier cases.
+        23 | 24 => {
+            if code == 23 && spent >= CLINIC_FROM {
+                return false;
+            }
+            let Some(id) = media_man(records, club, 1, |p| unwounded(records, p), random) else { return false };
+            told(posted, club, if code == 23 { 0x10a } else { 0x10b }, id);
+            if let Some(p) = records.player_mut(id) {
+                p.put::<u8>(EARLIER_AT, p.get::<u8>(EARLIER_AT) | CLINIC_MARKS);
+            }
+        }
+        // 25: a foul on the pitch, the day after a league match of his
+        // club (the calendar two days back).
+        25 => {
+            if !league_on(records, calendar, country, level, (today - 2) as i16) {
+                return false;
+            }
+            let Some(id) = media_man(records, club, 1, |p| unwounded(records, p), random) else { return false };
+            told(posted, club, 0x10c, id);
+            media_injure(records, code, id, today);
+        }
+        // 26: a fall on the way, on the sixth to eighth day.
+        26 => {
+            if !(SKIED_IN_FROM..=SKIED_IN_TO).contains(&today) {
+                return false;
+            }
+            let Some(id) = media_man(records, club, 1, |p| unwounded(records, p), random) else { return false };
+            told(posted, club, 0x10d, id);
+            media_injure(records, code, id, today);
+        }
+        // 27: the court's doing — a man whose earlier cases name neither a
+        // court kind nor a doping case hears of the club's own case, and
+        // one that does is carried before the court for 180 days.
+        27 => {
+            let Some(id) = media_man(records, club, 1, |p| unwounded(records, p), random) else { return false };
+            let Some(earlier) = records.player(id).map(|p| p.get::<u8>(EARLIER_AT)) else { return false };
+            if earlier & COURT_KINDS == 0 && earlier & COURT_DOPING == 0 {
+                told(posted, club, 0x10e, id);
+            } else {
+                told(posted, club, BROUGH_BEFORE_COURT, id);
+                let banned = crate::medical::date_in(&records.globals, COURT_BAN_DAYS);
+                if let Some(p) = records.player_mut(id) {
+                    p.set_long_to(banned);
+                    p.set_long_unknown(COURT_MARK);
+                }
+            }
+        }
+        // 28: a specialist paid for while the club's mood sits under fifty
+        // — the question itself has no window (above).
+        28 => return spirits < WORRIED_UNDER,
+        // 29: a doped man found by the press, one draw in a hundred and
+        // twenty-five; what follows the telling is not built (above).
+        29 => {
+            if random.below(DOPING_ODDS) != 0 {
+                return false;
+            }
+            let Some(id) = media_man(records, club, 1, |p| unwounded(records, p), random) else { return false };
+            if !records.player(id).is_some_and(|p| p.doping() & DOPED_FOR_PRESS != 0) {
+                return false;
+            }
+            told(posted, club, DOPED_TEXT, id);
+        }
+        // 30: unrest, one draw in seventy-five, two off his distractions.
+        30 => {
+            if random.below(UNREST_ODDS) != 0 {
+                return true;
+            }
+            let Some(id) = media_man(records, club, 1, |p| unwounded(records, p), random) else { return false };
+            posted.push(Posted { club, code: MEDIA_EVENT, text: UNREST_TEXT, fill: Fill::Named(id) });
+            if let Some(p) = records.player_mut(id) {
+                crate::mood::change(p, DISTRACTION_PART, UNREST_DISTRACTED);
+            }
+        }
+        _ => return true,
+    }
+    true
+}
+
+/// The media's news of a man, told under 0x61 over his name
+/// (`FUN_005ee5c0(club, 0x61, text, man, 2)`).
+fn told(posted: &mut Vec<Posted>, club: (u16, u16), text: u16, id: u16) {
+    posted.push(Posted { club, code: MEDIA_EVENT, text, fill: Fill::Named(id) });
+}
+
+/// The injury one of the media's happenings brings (`FUN_00766b92`), from
+/// the table above; the tale of 8 brings its own.
+fn media_injure(records: &mut Records, code: u16, id: u16, today: i32) {
+    if let Some(&(_, kind, days)) = MEDIA_INJURIES.iter().find(|&&(c, _, _)| c == code) {
+        crate::training_day::injure(records, id, kind, days, today);
+    }
+}
+
+/// A man the plainest of the media's choosers takes (`FUN_005eb4aa`): no
+/// injury keeps him out (the handle's +0x2c) and no knock lies on him
+/// (+0x2f).
+fn unwounded(records: &Records, p: &crate::records::Player) -> bool {
+    crate::training_day::days_out(records, p) == 0 && p.get::<u16>(KNOCK_AT) == 0
+}
+
+/// The same, and a keeper by his main position (`FUN_005eb582`).
+fn keeper_unwounded(records: &Records, p: &crate::records::Player) -> bool {
+    p.positions()[0] == KEEPER && unwounded(records, p)
+}
+
+/// The same, and of the second trait word's bit 2 (`FUN_005eb968`).
+fn of_trait_two(records: &Records, p: &crate::records::Player) -> bool {
+    p.traits()[1] & TRAIT_TWO != 0 && unwounded(records, p)
+}
+
+/// A man with a knock lying on him but no injury keeping him out, which
+/// is what the choosers of 12 and 13 look for (`FUN_005eba50`); 7, 16 and
+/// 31 ask only for a man out over six days (`FUN_005ebb28`).
+fn knocked(records: &Records, p: &crate::records::Player) -> bool {
+    crate::training_day::days_out(records, p) == 0 && p.get::<u16>(KNOCK_AT) != 0
+}
+
+/// A man drawn over the squad by one of the media's choosers
+/// (`FUN_005eb4aa` and its kin, all called at the club with their second
+/// parameter set): the men that stand for the chooser, in the squad's
+/// order, one of them drawn — none at all when fewer than `fewest` stand,
+/// and the choice lost, with no second draw, when the man drawn is a
+/// pseudo-player (0x4269 and above) or stands away from the club (the
+/// handle's +0x6a).
+fn media_man(
+    records: &Records,
+    club: (u16, u16),
+    fewest: usize,
+    stands: impl Fn(&crate::records::Player) -> bool,
+    random: &mut Random,
+) -> Option<u16> {
+    let Some(team) = records.team(club.0, club.1) else { return None };
+    let men: Vec<u16> = team
+        .players()
+        .into_iter()
+        .filter(|&id| records.player(id).is_some_and(&stands))
+        .collect();
+    if men.len() < fewest {
+        return None;
+    }
+    let id = men[random.below(men.len() as u32) as usize];
+    (id <= crate::mood::LAST_REAL_ID && records.player(id).is_some_and(|p| p.away_to()[0] == 0)).then_some(id)
+}
+
+/// A league match of the club on a day (`FUN_0062d73b`, the kind of its
+/// country looked for in `FUN_00698f9c`): none outside the calendar's
+/// days, none for a club outside the leagues or in a country that keeps
+/// no clubs of its own; else the calendar's entry of its row naming a
+/// matchday.
+fn league_on(
+    records: &Records,
+    calendar: &crate::calendar::Calendar,
+    country: u8,
+    level: u8,
+    t: i16,
+) -> bool {
+    if !(LEAGUE_FIRST_DAY..LEAGUE_LAST_DAY).contains(&t)
+        || level >= LEAGUE_OUTSIDE
+        || records.countries.kind(usize::from(country)) != LEAGUE_KIND
+    {
+        return false;
+    }
+    calendar
+        .row(u16::from(country), usize::from(level))
+        .is_some_and(|row| (1..=LAST_MATCHDAY).contains(&calendar.entry(row, usize::from(t as u16))))
+}
+
 /// The board's patience (`FUN_00770267`): content from 62 of confidence
 /// (a majority of his own club's shares makes it 100), it clears its
 /// marks and the club's; below, and only in the club's kinds 2 and 3, a
@@ -1505,6 +2185,19 @@ mod tests {
         MoodTables::load(&a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap()
     }
 
+    fn medical() -> crate::medical::MedicalTables {
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        crate::medical::MedicalTables::load(&a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap()
+    }
+
+    /// The matchdays of the leagues A's world holds.
+    fn calendar() -> crate::calendar::Calendar {
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let exe = a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap();
+        let world = crate::world::World::load(&dir.join("Data.a3")).unwrap();
+        crate::calendar::Calendar::load(&exe, &world).unwrap()
+    }
+
     #[test]
     fn the_families_weigh_1761_of_ten_thousand() {
         assert_eq!(FAMILIES.iter().map(|&(w, _)| w).sum::<u32>(), 1761);
@@ -1537,7 +2230,7 @@ mod tests {
         m.put::<u32>(STATE_AT, m.get::<u32>(STATE_AT) | STADIUM_DONE);
         let mut random = Random::new(1);
         let mut posted = Vec::new();
-        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut random), 0);
+        assert_eq!(day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut random), 0);
         assert_eq!(posted, [Posted::plain(club, OWN_EVENT, STADIUM_DONE_TEXT)]);
         assert!(random == Random::new(1), "no draw");
         assert_eq!(r.managers[slot].get::<u32>(STATE_AT) & STADIUM_DONE, 0);
@@ -1554,7 +2247,7 @@ mod tests {
         let s = seed(&|random| random.below(100) < 50);
         let mut random = Random::new(s);
         let mut posted = Vec::new();
-        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut random), 0);
+        assert_eq!(day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut random), 0);
         let mut expected = Random::new(s);
         expected.below(100);
         assert!(random == expected, "the deeds' roll alone");
@@ -1566,10 +2259,10 @@ mod tests {
         let s = seed(&|random| random.below(100) >= 50 && random.below(FAMILIES_CAP) < 300);
         let mut random = Random::new(s);
         let mut posted = Vec::new();
-        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut random), 1, "the training's family");
+        assert_eq!(day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut random), 1, "the training's family");
         assert!(posted.len() <= 1);
         let s = seed(&|random| random.below(100) >= 50 && random.below(FAMILIES_CAP) >= 1761);
-        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut Vec::new(), &mut Vec::new()), &mut Random::new(s)), 0, "most days none");
+        assert_eq!(day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut Vec::new(), (&mut Vec::new(), &mut Vec::new()), &mut Random::new(s)), 0, "most days none");
 
         // The player attacked: one of the victim's club — here his own —
         // fit, hurt by the second roll and told by name.
@@ -1586,7 +2279,7 @@ mod tests {
         m.set_attacked_player(id);
         let s = seed(&|random| random.below(100) < 50 && random.below(5) != 0 && random.below(2) == 1);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
+        day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
         assert_eq!(posted, [Posted { club, code: ATTACK_EVENT, text: 0x2de, fill: Fill::Named(id) }]);
         assert_eq!(r.player(id).unwrap().injury_kind(), 0x14);
         assert_eq!(crate::load::days_to(&r.globals, r.player(id).unwrap().injured_to()), 28);
@@ -1599,7 +2292,7 @@ mod tests {
         m.set_illegal_closed(m.illegal_closed() | FIRE);
         let s = seed(&|random| random.below(100) < 50);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
+        day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
         let team = r.team(club.0, club.1).unwrap();
         assert!(Range::of(&r, team).unwrap().articles().iter().all(|a| a.stock == 0));
         assert_eq!(posted.len(), usize::from(before > 0));
@@ -1633,14 +2326,14 @@ mod tests {
 
         let mut random = Random::new(s);
         let mut posted = Vec::new();
-        assert_eq!(day(&mut r, club, 7 * 40 + 6, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut random), 1);
+        assert_eq!(day(&mut r, club, 7 * 40 + 6, (&league, &mood(), false, &medical(), &calendar()), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut random), 1);
         let mut expected = Random::new(s);
         (expected.below(100), expected.below(FAMILIES_CAP));
         assert!(posted.is_empty() && random == expected, "the weekend draws no happening");
         assert_eq!(r.persons[usize::from(co)].get::<i8>(PERSON_KIND), 3);
 
         let mut posted = Vec::new();
-        assert_eq!(day(&mut r, club, 7 * 40 + 2, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s)), 1);
+        assert_eq!(day(&mut r, club, 7 * 40 + 2, (&league, &mood(), false, &medical(), &calendar()), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s)), 1);
         assert_eq!(posted, [Posted { club, code: TRAINING_EVENT, text: FORGOT_TEXT, fill: Fill::Staff(co) }]);
         assert_eq!(r.persons[usize::from(co)].get::<i8>(PERSON_KIND), 2);
     }
@@ -1679,18 +2372,18 @@ mod tests {
         (p.set_good(0), p.set_bad(0));
         let learns = seed(960..990, &|_| true);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood, false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(learns));
+        day(&mut r, club, today, (&league, &mood, false, &medical(), &calendar()), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(learns));
         assert_eq!(posted, [Posted { club, code: TRAINING_EVENT, text: KEEPER_TEXT, fill: Fill::Named(keeper) }]);
         assert_eq!(r.player(keeper).unwrap().good(), LEARNT_ABILITY);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood, false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(learns));
+        day(&mut r, club, today, (&league, &mood, false, &medical(), &calendar()), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(learns));
         assert!(posted.is_empty(), "the bit learnt once");
 
         let sinks = seed(1080..1110, &|random| random.below(MOOD_ODDS) == 0);
         let before = r.team(club.0, club.1).unwrap().mood();
-        day(&mut r, club, today, (&league, &mood, false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(sinks));
+        day(&mut r, club, today, (&league, &mood, false, &medical(), &calendar()), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(sinks));
         assert!(posted.is_empty() && r.team(club.0, club.1).unwrap().mood() == before, "no training planned");
-        day(&mut r, club, today, (&league, &mood, true), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(sinks));
+        day(&mut r, club, today, (&league, &mood, true, &medical(), &calendar()), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(sinks));
         assert_eq!(posted, [Posted { club, code: TRAINING_EVENT, text: MOOD_TEXT, fill: Fill::Plain }]);
         assert_eq!(i32::from(r.team(club.0, club.1).unwrap().mood()), (i32::from(before) - 10).max(0));
     }
@@ -1729,16 +2422,16 @@ mod tests {
         r.globals.put::<i16>(MONTH_AT, 12);
         r.team_mut(club.0, club.1).unwrap().set_next_day(today as i16 + 3);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(winter));
+        day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(winter));
         assert_eq!(posted, [Posted { club, code: TRAINING_EVENT, text: WINTER_TEXT, fill: Fill::Plain }]);
         assert_eq!((row(&r, 2), row(&r, 3)), (vec![1; 3], vec![crate::training::FREE; 3]));
 
         set_plan(&mut r);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(matchday));
+        day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(matchday));
         assert!(posted.is_empty() && row(&r, 2) == [1; 3], "no match tomorrow, nothing freed");
         r.team_mut(club.0, club.1).unwrap().set_next_day(today as i16 + 1);
-        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(matchday));
+        day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(matchday));
         assert_eq!(posted, [Posted { club, code: TRAINING_EVENT, text: MATCH_TEXT, fill: Fill::Plain }]);
         assert_eq!((row(&r, 2), row(&r, 3)), (vec![crate::training::FREE; 3], vec![1; 3]));
     }
@@ -1774,7 +2467,7 @@ mod tests {
         let s = seed(&ground_day);
         let mut random = Random::new(s);
         let mut posted = Vec::new();
-        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut random), GROUND_FAMILY);
+        assert_eq!(day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut random), GROUND_FAMILY);
         assert!(posted.is_empty());
         let mut expected = Random::new(s);
         ground_day(&mut expected);
@@ -1787,7 +2480,7 @@ mod tests {
             crate::stadium::store(&mut r, hc, club.1, &subs);
             let s = seed(&|random| ground_day(random) && random.below(2) == pick && random.below(10) == reason && random.below(2) == coin);
             let mut posted = Vec::new();
-            day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
+            day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
             let (stand, weeks) = if pick == 0 { (1, 4) } else { (3, 7) };
             let (text, by) = if coin == 0 { (0x36d, 2) } else { (0x36c, 1) };
             assert_eq!(posted, [Posted { club, code: OWN_EVENT, text, fill: Fill::Delay(stand as u8, 0x36e + reason as u16) }]);
@@ -1835,7 +2528,7 @@ mod tests {
 
         let s = seed(&|random| fan_day(random) && random.below(6) == 0);
         let mut posted = Vec::new();
-        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s)), FAN_FAMILY);
+        assert_eq!(day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s)), FAN_FAMILY);
         assert_eq!(posted, [Posted::plain(club, MERCHANDISE_EVENT, 0x232)]);
         assert_eq!(range(&r).stock(scarves), 200);
         assert_eq!(recent, [20_001]);
@@ -1843,7 +2536,7 @@ mod tests {
         let s = seed(&|random| fan_day(random) && random.below(6) == 0 && random.below(6) == 4);
         let mut random = Random::new(s);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut recent, (&mut posted, &mut Vec::new()), &mut random);
+        day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut recent, (&mut posted, &mut Vec::new()), &mut random);
         let mut expected = Random::new(s);
         assert!(fan_day(&mut expected) && expected.below(6) == 0 && expected.below(6) == 4);
         assert!(random == expected, "two draws, nothing past them");
@@ -1855,7 +2548,7 @@ mod tests {
 
         let s = seed(&|random| fan_day(random) && random.below(6) == 2);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s));
+        day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s));
         assert!(posted.is_empty());
         assert_eq!(range(&r).stock(flags), 99);
         assert_eq!(recent, [20_001, 20_005, 20_003], "short of stock, told all the same");
@@ -1866,7 +2559,7 @@ mod tests {
             let money = r.team(club.0, club.1).unwrap().get::<i32>(0x30c + crate::finances::CLUB_TO_TEAM);
             let mut recent = Vec::new();
             let mut posted = Vec::new();
-            day(&mut r, club, today, (&league, &mood(), false), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s));
+            day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s));
             assert!(posted.is_empty());
             assert_eq!(recent.contains(&20_006), told);
             assert_eq!(r.team(club.0, club.1).unwrap().get::<i32>(0x30c + crate::finances::CLUB_TO_TEAM), money);
@@ -1906,7 +2599,7 @@ mod tests {
         let raw = r.managers[slot].confidence();
         let s = seed(&|random| trainer_day(random) && random.below(16) == 3);
         let mut posted = Vec::new();
-        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s)), TRAINER_FAMILY);
+        assert_eq!(day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s)), TRAINER_FAMILY);
         assert_eq!(posted, [Posted::plain(club, BOARD_EVENT, 0x1e1)]);
         assert_eq!(r.managers[slot].popularity()[0], liked.saturating_sub(20));
         assert_eq!(r.managers[slot].confidence(), (raw - 10).max(0));
@@ -1916,7 +2609,7 @@ mod tests {
         let s = seed(&|random| trainer_day(random) && random.below(16) == 3 && random.below(16) == 12);
         let mut random = Random::new(s);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut recent, (&mut posted, &mut Vec::new()), &mut random);
+        day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut recent, (&mut posted, &mut Vec::new()), &mut random);
         let mut expected = Random::new(s);
         assert!(trainer_day(&mut expected) && expected.below(16) == 3 && expected.below(16) == 12);
         assert!(random == expected, "two draws, nothing past them");
@@ -1929,7 +2622,7 @@ mod tests {
         for dismissals in [0, 1] {
             r.globals.put::<u8>(DISMISSALS, dismissals);
             let mut posted = Vec::new();
-            day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
+            day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
             assert_eq!(posted.len(), usize::from(dismissals));
             assert_eq!(r.team(club.0, club.1).unwrap().board(), board + dismissals);
         }
@@ -1958,7 +2651,7 @@ mod tests {
             .1;
         let s = seed(&|random| trainer_day(random) && random.below(16) == 9);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
+        day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
         assert_eq!(posted, [Posted { club, code: BOARD_EVENT, text: 0x1e7, fill: Fill::Named(best) }]);
         assert_eq!(r.player(best).unwrap().get::<u16>(ORDER_AT) & ORDER_BIT, ORDER_BIT);
 
@@ -1967,7 +2660,7 @@ mod tests {
         assert!(crate::stock::confidence(&r, slot) < 100);
         let s = seed(&|random| trainer_day(random) && random.below(16) == 15);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
+        day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
         assert!(posted.is_empty(), "not his day");
         let [d, m, y] = r.globals.date();
         let team = r.team_mut(club.0, club.1).unwrap();
@@ -1975,7 +2668,7 @@ mod tests {
         team.put::<u8>(BIRTHDAY_AT + 1, m as u8);
         team.put::<u16>(BIRTHDAY_AT + 2, y);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
+        day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
         assert_eq!(posted, [Posted { club, code: PRESIDENT_EVENT, text: BIRTHDAY_TEXT, fill: Fill::President }]);
         let president = crate::event_text::president(&r, club);
         let shown = crate::event_text::make(&r, &texts, &|id| format!("<{id}>"), &[], &posted[0]).text;
@@ -2011,7 +2704,7 @@ mod tests {
         r.team_mut(club.0, club.1).unwrap().put::<u8>(OPPOSITION_AT, 5);
         let s = seed(&|random| board_day(random) && random.below(11) == 4);
         let mut posted = Vec::new();
-        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s)), BOARDROOM_FAMILY);
+        assert_eq!(day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s)), BOARDROOM_FAMILY);
         assert_eq!(posted, [Posted { club, code: BOARD_EVENT, text: DUEL_TEXT, fill: Fill::PresidentAndOpposition }]);
         assert_eq!(strength(&r), 6);
         assert_eq!(recent, [21_005]);
@@ -2022,7 +2715,7 @@ mod tests {
 
         let mut random = Random::new(s);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut recent, (&mut posted, &mut Vec::new()), &mut random);
+        day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut recent, (&mut posted, &mut Vec::new()), &mut random);
         let mut expected = Random::new(s);
         assert!(board_day(&mut expected) && expected.below(11) == 4);
         assert!(random == expected, "one draw, met lately: nothing past it");
@@ -2033,11 +2726,11 @@ mod tests {
         let s = seed(&|random| board_day(random) && random.below(11) == 6);
         r.managers[slot].put::<i16>(OPPOSITION_LIKING_AT, 50);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
+        day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
         assert!(posted.is_empty());
         r.team_mut(club.0, club.1).unwrap().put::<u8>(OPPOSITION_AT, 2);
         let mut recent = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s));
+        day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s));
         assert_eq!(posted, [Posted::plain(club, BOARD_EVENT, KEYS_TEXT)]);
         assert_eq!(r.managers[slot].get::<i16>(OPPOSITION_LIKING_AT), 45);
         assert_eq!(recent, [21_007]);
@@ -2046,7 +2739,7 @@ mod tests {
         let s = seed(&|random| board_day(random) && random.below(11) == 9);
         let mut posted = Vec::new();
         let mut recent = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s));
+        day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s));
         assert!(posted.is_empty());
         assert_eq!(recent, [21_010]);
 
@@ -2054,7 +2747,7 @@ mod tests {
         r.team_mut(club.0, club.1).unwrap().put::<u8>(OPPOSITION_AT, 5);
         let s = seed(&|random| board_day(random) && random.below(11) == 7);
         let mut posted = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
+        day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
         if crate::career::going_down(&r, (hc, club.1)) {
             assert_eq!(posted, [Posted { club, code: BOARD_EVENT, text: PROTEST_TEXT, fill: Fill::Opposition }]);
             let shown = crate::event_text::make(&r, &texts, &|id| format!("<{id}>"), &[], &posted[0]).text;
@@ -2107,14 +2800,14 @@ mod tests {
         content(&mut r, friend, 80);
         let mut recent = Vec::new();
         let mut posted = Vec::new();
-        assert_eq!(day(&mut r, club, today, (&league, &mood(), false), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s)), TEAMMATES_FAMILY);
+        assert_eq!(day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s)), TEAMMATES_FAMILY);
         assert_eq!(r.managers[slot].friend(), friend as i16, "the wish waits");
         assert_eq!(r.player(friend).unwrap().best_friend(), 0);
         assert_eq!(recent, [19_044]);
 
         content(&mut r, friend, 90);
         let mut recent = Vec::new();
-        day(&mut r, club, today, (&league, &mood(), false), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s));
+        day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s));
         assert_eq!((r.player(friend).unwrap().best_friend(), r.player(own).unwrap().best_friend()), (own, friend));
         assert_eq!(r.managers[slot].friend(), 0);
         assert!(posted.is_empty());

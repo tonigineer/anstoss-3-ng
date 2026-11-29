@@ -473,7 +473,7 @@ fn ranking_points(records: &mut Records, index: usize, code: u32, tie: &[u8; PAI
 /// a game (`DAT_00b5dfac`, 300 000 at a new game, raised by the league's
 /// talks) and the club's account of them (club +0x24c).
 const CL_SLOT: usize = 2;
-const POINTS_BONUS: usize = 0xb5dfac;
+pub(crate) const POINTS_BONUS: usize = 0xb5dfac;
 const CL_PRIZES: usize = 0x24c + CLUB_TO_TEAM;
 /// The TV money a game brings (`DAT_00a3b3e4` × 600, × 4800, × 6000):
 /// both clubs of a group game, the home club of a quarter- or
