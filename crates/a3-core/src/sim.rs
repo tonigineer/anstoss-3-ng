@@ -1610,6 +1610,22 @@ fn club_object(m: &Match, which: usize, records: &Records) -> Option<crate::reco
     records.team(m.ids[at], m.ids[at + 1]).cloned()
 }
 
+/// The side's club object changed and released (`FUN_0063df96`): a
+/// national side's back into its block ([`crate::national::store_team`]),
+/// any other side's record in place.
+fn with_club_object(m: &Match, which: usize, records: &mut Records, f: impl FnOnce(&mut crate::records::Team)) {
+    let at = which * 2;
+    if is_national(m, which) {
+        let nation = m.ids[at] as i16;
+        if let Some(mut team) = crate::national::team(records, nation) {
+            f(&mut team);
+            crate::national::store_team(records, nation, &team);
+        }
+    } else if let Some(team) = records.team_mut(m.ids[at], m.ids[at + 1]) {
+        f(team);
+    }
+}
+
 /// A human club's tactics as `FUN_006f7d4d` leaves them for the minutes
 /// (`FUN_006f7c57`, club +0x8a set): its trainer's entry among the four
 /// saved objects at `DAT_01bdd6d8 + (number - 1)·0x38` takes the club's
@@ -2823,7 +2839,7 @@ fn straight_red(
 /// shooting after a swap or a stand anew (`FUN_006f6c20`, `FUN_006fae69`
 /// over +0xa9a) count no man hurt off.
 fn fielded(m: &Match, which: usize, records: &Records) -> Option<crate::records::Team> {
-    let mut team = records.team(m.ids[which * 2], m.ids[which * 2 + 1])?.clone();
+    let mut team = club_object(m, which, records)?;
     let side = &m.sides[which];
     team.set_lineup(team.lineup().map(|id| if side.sent_off.contains(&id) || side.injured.contains(&id) { 0 } else { id }));
     Some(team)
@@ -3174,11 +3190,11 @@ fn stand_in(m: &mut Match, which: usize, records: &mut Records) {
     if place == 0 {
         return;
     }
-    if let Some(team) = records.team_mut(m.ids[which * 2], m.ids[which * 2 + 1]) {
+    with_club_object(m, which, records, |team| {
         let mut lineup = team.lineup();
         lineup.swap(0, place);
         team.set_lineup(lineup);
-    }
+    });
 }
 
 /// A man sent off (the card's `bit`, then `FUN_00414b25`): one who came
@@ -3328,7 +3344,7 @@ fn pass_on_marks(m: &mut Match, clock: &Clock, mut records: Option<&mut Records>
         if mark == 0 {
             continue;
         }
-        let human = records.team(m.ids[which * 2], m.ids[which * 2 + 1]).is_some_and(|t| t.human() != 0);
+        let human = club_object(m, which, records).is_some_and(|t| t.human() != 0);
         if m.sides[which].assistant == 0 && human {
             continue;
         }
@@ -3381,12 +3397,11 @@ fn bring_on_gone(m: &mut Match, which: usize, gone: bool, clock: &Clock, records
                 let place = weakest_field(m, which, &eleven, records, data, foreigner);
                 if place != 0 {
                     mark_off(&mut m.sides[which], eleven[place], clock.minute);
-                    let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
-                    if let Some(team) = records.team_mut(country, number) {
+                    with_club_object(m, which, records, |team| {
                         let mut lineup = team.lineup();
                         lineup[place] = 0;
                         team.set_lineup(lineup);
-                    }
+                    });
                 }
                 come_on(m, which, 0, at, world::GOALKEEPER, clock, records, random);
                 return;
@@ -3398,7 +3413,7 @@ fn bring_on_gone(m: &mut Match, which: usize, gone: bool, clock: &Clock, records
         return;
     }
     let Some(place) = (1..11).find(|&k| eleven[k] == 0) else { return };
-    let Some(team) = records.team(m.ids[which * 2], m.ids[which * 2 + 1]) else { return };
+    let Some(team) = club_object(m, which, records) else { return };
     let kind = duel::zone(team.spots()[place]);
     let mut best = (None, 0);
     for (at, &id) in bench.iter().enumerate() {
@@ -3420,8 +3435,7 @@ fn bring_on_gone(m: &mut Match, which: usize, gone: bool, clock: &Clock, records
 /// kinds 6..9 (`FUN_00677ccf`) before the others; with `foreigner` only
 /// the men the foreigners' rule counts (`FUN_007058c8`). Nought for none.
 fn weakest_field(m: &Match, which: usize, eleven: &[u16; 11], records: &Records, data: &crate::data::Data, foreigner: bool) -> usize {
-    let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
-    let Some(team) = records.team(country, number) else { return 0 };
+    let Some(team) = club_object(m, which, records) else { return 0 };
     let spots = team.spots();
     let (mut mid, mut other) = ((0, 9999), (0, 9999));
     for place in 1..11 {
@@ -3446,17 +3460,15 @@ fn weakest_field(m: &Match, which: usize, eleven: &[u16; 11], records: &Records,
 /// record keeping the gone keeper's name in it. Nobody standing moves
 /// nobody.
 fn into_goal(m: &Match, which: usize, eleven: &mut [u16; 11], records: &mut Records, data: &crate::data::Data) {
-    let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
     let place = weakest_field(m, which, eleven, records, data, false);
-    if place == 0 {
+    if place == 0 || club_object(m, which, records).is_none() {
         return;
     }
-    let Some(team) = records.team(country, number) else { return };
-    let mut lineup = team.lineup();
-    lineup.swap(0, place);
-    if let Some(team) = records.team_mut(country, number) {
+    with_club_object(m, which, records, |team| {
+        let mut lineup = team.lineup();
+        lineup.swap(0, place);
         team.set_lineup(lineup);
-    }
+    });
     eleven[0] = eleven[place];
     eleven[place] = 0;
 }
@@ -3472,8 +3484,8 @@ fn into_goal(m: &Match, which: usize, eleven: &mut [u16; 11], records: &mut Reco
 /// event anew ([`stand_shooter`]).
 fn restand_side(m: &mut Match, which: usize, records: &mut Records, data: &crate::data::Data) {
     let (eleven, _) = swap_lists(m, which, records);
-    let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
-    let Some(team) = records.team(country, number) else { return };
+    let number = m.ids[which * 2 + 1];
+    let Some(team) = club_object(m, which, records) else { return };
     let mut standing = team.clone();
     standing.set_lineup(eleven);
     let mut club = crate::load::club_state_as_it_stands(records, &standing, data);
@@ -3494,10 +3506,10 @@ fn restand_side(m: &mut Match, which: usize, records: &mut Records, data: &crate
         }
     }
     let spots = club.lineup.spots.map(|(x, y)| [x, y]);
-    if let Some(team) = records.team_mut(country, number) {
+    with_club_object(m, which, records, |team| {
         team.set_lineup(lineup);
         team.set_spots(spots);
-    }
+    });
     for place in 0..11 {
         stand_shooter(m, which, place, records, data);
     }
@@ -3513,7 +3525,7 @@ fn stand_shooter(m: &mut Match, which: usize, place: usize, records: &Records, d
     if m.sides[which].shooters.iter().all(|s| s.id == 0) {
         return;
     }
-    let Some(team) = records.team(m.ids[which * 2], m.ids[which * 2 + 1]) else { return };
+    let Some(team) = club_object(m, which, records) else { return };
     m.sides[which].shooters[place] = side_shooters(data, records, &team)[place];
 }
 
@@ -3536,17 +3548,16 @@ fn bench_keeper(bench: &[u16; 7], records: &Records) -> Option<usize> {
 /// ([`bring_on`]), the record's lists written, and the side counts the
 /// substitution (+0x34).
 fn come_on(m: &mut Match, which: usize, place: usize, at: usize, kind: u8, clock: &Clock, records: &mut Records, random: &mut Random) {
-    let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
-    let Some(team) = records.team(country, number) else { return };
+    let Some(team) = club_object(m, which, records) else { return };
     let (mut lineup, mut bench) = (team.lineup(), team.bench());
     let on = bench[at];
     bring_on(m, which, on, kind, clock, records, random);
     lineup[place] = on;
     bench[at] = 0;
-    if let Some(team) = records.team_mut(country, number) {
+    with_club_object(m, which, records, |team| {
         team.set_lineup(lineup);
         team.set_bench(bench);
-    }
+    });
     m.sides[which].talks += 1;
 }
 
@@ -5085,7 +5096,7 @@ fn man_on(records: &Records, data: &crate::data::Data, id: u16, kind: u8) -> Opt
 /// +0x148 and +0x15e, a man sent off or hurt off an empty place.
 fn swap_lists(m: &Match, which: usize, records: &Records) -> ([u16; 11], [u16; 7]) {
     let side = &m.sides[which];
-    let Some(team) = records.team(m.ids[which * 2], m.ids[which * 2 + 1]) else { return ([0; 11], [0; 7]) };
+    let Some(team) = club_object(m, which, records) else { return ([0; 11], [0; 7]) };
     let eleven = team.lineup().map(|id| if side.sent_off.contains(&id) || side.injured.contains(&id) { 0 } else { id });
     (eleven, team.bench())
 }
@@ -8736,6 +8747,33 @@ mod tests {
         let (id, kind) = injury(&mut m, 0, 30, &mut records, &mut Random::new(3)).expect("a man of the block hurt");
         assert!(kind != 0 && team.players().contains(&id));
         assert_eq!(records.player(id).map(|p| p.injury_kind()), Some(kind));
+    }
+
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_national_side_brings_its_own_bench_on_for_a_hurt_man() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&game).unwrap();
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let nation = (0..200i16)
+            .find(|&n| crate::national::team(&records, n).is_some_and(|t| t.players().len() >= 18))
+            .expect("a nation with a full squad");
+        crate::national::line_up_computer(&mut records, &data, nation);
+        let before = crate::national::team(&records, nation).unwrap();
+        let mut m = fixture();
+        m.ids = [nation as u16, crate::national::TEAM as u16, 0, 0];
+        (m.sides[0].talk_max, m.sides[0].assistant, m.sides[0].talks, m.sides[0].shot_pwr) = (3, 1, 0, 0);
+        let hurt = before.lineup()[6];
+        hurt_off(&mut m, 0, 0, hurt, 30, &records);
+        // the mark passes on over the club object (FUN_00412cf2 →
+        // FUN_004145c7) and the block takes it back (FUN_0063df96)
+        pass_on_marks(&mut m, &Clock { minute: 30, ..Clock::default() }, Some(&mut records), Some(&data), &mut Random::new(1));
+        let after = crate::national::team(&records, nation).unwrap();
+        assert_eq!(m.sides[0].talks, 1, "a man came on");
+        assert!(before.bench().iter().any(|&id| id != 0 && after.lineup().contains(&id)), "from the block's bench");
+        assert!(!after.lineup().contains(&hurt));
+        assert!(m.sides[0].shot_pwr != 0, "its shooting reckoned anew");
     }
 
     #[test]

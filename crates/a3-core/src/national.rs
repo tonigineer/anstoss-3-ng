@@ -297,6 +297,19 @@ pub fn team(records: &Records, nation: i16) -> Option<crate::records::Team> {
     crate::records::Team::new(team_block(records, nation)?).ok()
 }
 
+/// The national club released into its block (`FUN_0063df96` →
+/// `FUN_0063de51`): the team record's fields back where [`team`] read
+/// them.
+pub fn store_team(records: &mut Records, nation: i16, team: &crate::records::Team) {
+    if !usize::try_from(nation).is_ok_and(|n| n < NATIONS) {
+        return;
+    }
+    if let Some(block) = records.block_mut(&format!("{NATIONAL_TEAMS:#x}[{nation}]")) {
+        let n = block.len().min(team.bytes().len());
+        block[..n].copy_from_slice(&team.bytes()[..n]);
+    }
+}
+
 /// The national club as the week turn loads it (`FUN_0063dd1c` with 200,
 /// `FUN_0063a88f`): its squad, eleven, bench and system from the team's
 /// block, a co-trainer always (club +0x84 := 1), the coach's training
@@ -534,10 +547,7 @@ pub fn store_line_up(records: &mut Records, data: &crate::data::Data, nation: i1
     team.set_set_piece(club.set_piece);
     club.tactics.write(&mut team);
     team.set_training_flags(club.training.flags);
-    if let Some(block) = records.block_mut(&format!("{NATIONAL_TEAMS:#x}[{nation}]")) {
-        let n = block.len().min(team.bytes().len());
-        block[..n].copy_from_slice(&team.bytes()[..n]);
-    }
+    store_team(records, nation, &team);
     let coach = usize::from(coach_number(records, nation));
     if (1..=4).contains(&coach)
         && let Some(block) = records.block_mut(&format!("{COACH_RECORDS:#x}[{}]", coach - 1))
