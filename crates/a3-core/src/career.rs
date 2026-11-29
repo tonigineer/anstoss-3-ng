@@ -784,6 +784,231 @@ pub fn offers(records: &Records, list: &[Sought], random: &mut crate::random::Ra
     offers
 }
 
+/// A club's offer of a post to a human (`FUN_007565f9`'s entry of 0xec
+/// bytes): the club, the kind (+0x2e: nought a post at once, one for next
+/// season), what it offers (+4 … +0x2c) and what he asks back (+0x38 …
+/// +0x60), and the roles it has him for (+0x2a: bit 0 trainer, bit 1
+/// manager).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PostOffer {
+    pub club: (u8, u16),
+    pub kind: u16,
+    pub offer: crate::jobs::Terms,
+    pub demand: crate::jobs::Terms,
+    pub roles: u16,
+}
+
+/// Italy and Spain, whose clubs offer by their own row of the amounts.
+const OFFER_RICH: [u8; 2] = [0x1c, 0x3f];
+const OFFER_RICH_CLASS: usize = 3;
+/// The amounts' units: thousands for the salary and the title, hundreds
+/// for the point and the cup round (`DAT_00a3b3e4`, `DAT_00a3b3fc`).
+const OFFER_UNITS: [i64; 4] = [1000, 100, 100, 1000];
+/// The club's figure that cuts or raises the salary (`DAT_00a3b308`,
+/// `DAT_00a3b330`, `DAT_00a3b2d8`).
+const OFFER_POOR: i64 = 3_000_000;
+const OFFER_TIGHT: i64 = 1_000_000;
+const OFFER_RICH_FIGURE: i64 = 8_000_000;
+/// The team's fans' class (club +0xec), its last season's place (+0x10b)
+/// and its season's flags (+0x110): in Europe 0x4000 (`FUN_0069a2e5`),
+/// champion 1 (`FUN_0069a161`), a cup run 0x1000 (`FUN_0069a261`),
+/// promoted 4 (`FUN_0069a1e1`).
+const OFFER_FANS: usize = 0x11c;
+const OFFER_LAST_PLACE: usize = 0x134;
+const OFFER_FLAGS: usize = 0x110;
+const OFFER_FLAG_RAISES: [(u16, i64); 3] = [(0x4000, 14), (0x1, 13), (0x1000, 12)];
+const OFFER_PROMOTED: u16 = 0x4;
+/// The hardest goal, which trebles the bonus; past it nothing.
+const OFFER_GOAL_HARDEST: usize = 11;
+
+/// A club's offer to the human at `slot` (`FUN_007565f9`): the four
+/// amounts drawn by the club's class (Italy and Spain 3, else its league
+/// level up to 2; the point bonus steps by its count), the bonus a tenth
+/// of the title's by a draw below 5 plus 18; the salary cut or raised by
+/// the club's figure (`FUN_00621eac`); all by his weight — 70 and twice
+/// his standing (`FUN_006a61e5`), raised for a standing past 11 and past
+/// 8, for few fans, for Europe, a title and a cup run, for a place among
+/// the six without promotion, and by the club's class —; the years by a
+/// draw below 100 and his standing, the option by the same draw, the
+/// exit clause on a draw below 50 of nought and the roles on two draws
+/// below 10 under 6 — a manager with the majority of his club's shares
+/// (`FUN_00406b4f`) gets neither option nor roll, exit and both roles;
+/// his demand a tenth more, in fives, his years a draw below 2 plus 2.
+/// Both are rounded down on the money scale (`FUN_004d425c`). The goal
+/// is the club's own season goal (team +0x136); the original blends it
+/// for a post at once with the goal its place reaches by the day of the
+/// season (`FUN_00776107`, `FUN_0077600e`, `FUN_00775cb7`), not built.
+pub fn post_offer(
+    records: &Records,
+    rules: &crate::season::Rules,
+    slot: usize,
+    club: (u8, u16),
+    kind: u16,
+    random: &mut crate::random::Random,
+) -> Option<PostOffer> {
+    let team = records.team(u16::from(club.0), club.1)?;
+    let m = records.managers.get(slot)?;
+    let class = if OFFER_RICH.contains(&team.country()) { OFFER_RICH_CLASS } else { usize::from(team.level().min(2)) };
+    let mut amount = |item: usize| -> i64 {
+        let [base, step, count] = rules.amounts[item].get(class).copied().unwrap_or_default();
+        let step = if item == crate::jobs::POINT { count } else { step };
+        (i64::from(base) + i64::from(step) * i64::from(random.below(u32::from(count)))) * OFFER_UNITS[item]
+    };
+    let (mut salary, point, cup, title) = (amount(0), amount(1), amount(2), amount(3));
+    let mut bonus = title * 10 / (i64::from(random.below(5)) + 18);
+    if bonus == 0 {
+        bonus = OFFER_UNITS[1];
+    }
+    let figure = crate::finances::figure(team, records.globals.fund_prices());
+    salary = match figure {
+        f if f < -OFFER_POOR => salary * 75 / 100,
+        f if f < -OFFER_TIGHT => salary * 9 / 10,
+        f if f > OFFER_RICH_FIGURE => salary * 125 / 100,
+        f if f > OFFER_TIGHT => salary * 11 / 10,
+        _ => salary,
+    };
+    let standing = i64::from(m.standing());
+    let mut weight = standing * 2 + 70;
+    if standing > 11 {
+        weight = weight * 12 / 10;
+    }
+    if standing > 8 {
+        weight = weight * 12 / 10;
+    }
+    match team.get::<u8>(OFFER_FANS) {
+        0 => weight = weight * 12 / 10,
+        1 => weight = weight * 11 / 10,
+        _ => {}
+    }
+    let flags = team.get::<u16>(OFFER_FLAGS);
+    for (bit, by) in OFFER_FLAG_RAISES {
+        if flags & bit != 0 {
+            weight = weight * by / 10;
+        }
+    }
+    let last = team.get::<u8>(OFFER_LAST_PLACE);
+    if (1..7).contains(&last) && flags & OFFER_PROMOTED == 0 {
+        weight = weight * 11 / 10;
+    }
+    match team.class() {
+        0 => weight += weight / 20 * 3,
+        1 => weight += weight / 10,
+        2 => weight += weight / 20,
+        _ => {}
+    }
+    bonus = bonus * weight / 100;
+    let r = random.below(100);
+    let years = match standing {
+        s if s < 5 => [(40, 1), (90, 2), (100, 3)],
+        s if s < 10 => [(15, 1), (85, 2), (100, 3)],
+        _ => [(60, 2), (90, 3), (100, 4)],
+    }
+    .iter()
+    .find(|&&(below, _)| r < below)
+    .map_or(2, |&(_, years)| years);
+    let mut goal = crate::league::goal(team).max(0) as usize;
+    if goal > OFFER_GOAL_HARDEST {
+        bonus = 0;
+        goal = OFFER_GOAL_HARDEST;
+    } else if goal == OFFER_GOAL_HARDEST {
+        bonus *= 3;
+    }
+    let money = [salary * 11 / 10 * weight / 100, point * weight / 100, cup * weight / 100, title * weight / 100, bonus];
+    let majority = crate::stock::majority(records, slot);
+    let option = match r {
+        _ if majority => 0,
+        r if r < 50 => 0,
+        r if r < 80 => 1,
+        _ => 2,
+    };
+    let exit = random.below(50) == 0 || majority;
+    let roles = if majority {
+        3
+    } else {
+        u16::from(random.below(10) < 6) | u16::from(random.below(10) < 6) << 1
+    };
+    let mut demand = money.map(|v| crate::jobs::round_down(v * 11 / 10 / 5 * 5));
+    let years_asked = random.below(2) as i32 + 2;
+    // His present contract's money, four fifths of it, is the least he
+    // asks (`FUN_00756ed7`, the object's +0x50 … +0x60, after the
+    // rounding).
+    if m.country() != 0 {
+        let pay = [m.pay_fixed(), m.pay_point(), m.cup_premium(), m.title_premium(), m.goal_premium()];
+        for (d, p) in demand.iter_mut().zip(pay) {
+            *d = (*d).max(i64::from(p / 5 * 4));
+        }
+    }
+    Some(PostOffer {
+        club,
+        kind,
+        offer: crate::jobs::Terms { money: money.map(crate::jobs::round_down), years, goal, option, exit },
+        demand: crate::jobs::Terms { money: demand, years: years_asked, goal, option: 0, exit: true },
+        roles,
+    })
+}
+
+/// A manager's state (+0x22) and the byte of his club for next season
+/// (+0x130, the object's +0x46): both nought, he stands without a club.
+const MANAGER_STATE: usize = 0x22;
+const NEXT_CLUB: usize = 0x130;
+/// The offers a human is shown at most from the week's list.
+const OFFERS_SHOWN: usize = 2;
+
+/// The week's offers put to the humans (`FUN_007553a0`, behind
+/// `FUN_00751180` in the week's turn): in their order, each human at a
+/// club — no talk with his board this week (`FUN_006a8a4b`), no club
+/// signed for next season — whom clubs offered a post at once
+/// ([`offers`]) gets the terms of the first two (`FUN_00750330` →
+/// [`post_offer`]). Not built: the offers to the clubless (the pool of
+/// `FUN_00752747`), a partner club's (team +0x872) offer to its own
+/// club's man, his own club's extension (`FUN_007564bd` →
+/// `FUN_00757631`), the offers for next season (`FUN_00750528` →
+/// `FUN_00750582`), and the dialog the offers are shown in (step 0x7a,
+/// `FUN_006c0102`) with its answer (`FUN_00751075`); a human whose
+/// partner club has its posts open is passed by.
+pub fn put_offers(
+    records: &Records,
+    rules: &crate::season::Rules,
+    offers: &Offers,
+    random: &mut crate::random::Random,
+) -> Vec<(usize, Vec<PostOffer>)> {
+    let mut put = Vec::new();
+    let order = records.globals.order();
+    let humans = usize::from(records.globals.humans()).min(order.len());
+    let played = crate::opponent::played_nations(records);
+    for &human in &order[..humans] {
+        let Some(slot) = usize::try_from(human - 1).ok() else { continue };
+        let Some(m) = records.managers.get(slot) else { continue };
+        if m.get::<u8>(MANAGER_STATE) == 0 && m.get::<u8>(NEXT_CLUB) == 0 {
+            continue;
+        }
+        if m.country() != 0 && played.iter().any(|&c| u16::from(c) == m.country()) {
+            let partner = records.team(m.country(), m.team()).map_or(-1, |t| t.linked()[0]);
+            if let Ok(partner) = u16::try_from(partner)
+                && records.team(m.country(), partner).is_some_and(|p| {
+                    let ([manager_trainer, trainer, _], [human_trainer, _]) = (p.staff(), p.humans());
+                    human_trainer == 0 && trainer == 0 && manager_trainer == 0
+                })
+            {
+                continue;
+            }
+        }
+        let list = offers.get(slot).map_or(&[][..], Vec::as_slice);
+        if m.country() == 0 || crate::contract::talk_in_week(records, slot) || m.get::<u8>(NEXT_CLUB) != 0 || list.is_empty() {
+            continue;
+        }
+        let made: Vec<PostOffer> = list
+            .iter()
+            .take(OFFERS_SHOWN)
+            .filter_map(|&(country, number, _)| post_offer(records, rules, slot, (country, number), 0, random))
+            .collect();
+        if !made.is_empty() {
+            put.push((slot, made));
+        }
+    }
+    put
+}
+
 /// His contract's years left (manager +0x172, the object's +0x66), his
 /// two bytes behind them (+0x178, +0x179; the object's +0x6c, and bit 0
 /// of +0x6d, `FUN_007564bd`), his state (+0x22: bits 1 and 2, what the
@@ -1221,6 +1446,68 @@ mod tests {
         records.career_mut(0).unwrap()[CLUB_STATIONS] = 0;
         records.globals.set_day(OFFERS_TO + 1);
         assert_eq!(rolled(&records, &sought(14), 0), Offers::default());
+    }
+
+    /// A human at his club whom a club of the second level offered a post
+    /// is put its terms: four draws by the class's counts, 5, 100, 50,
+    /// two below 10 for the roles and 2 for his years; of three offers
+    /// two; none with his club for next season signed, nor without an
+    /// offer.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_human_at_a_club_is_put_the_weeks_offer() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let rules = crate::season::Rules::load(&a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap();
+        let mut records = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        records.globals.set_day(133);
+        records.globals.set_week_start(133);
+        let slot = records.globals.order()[0] as usize - 1;
+        records.managers[slot].put(NEXT_CLUB, 0u8);
+        let country = crate::opponent::played_nations(&records)[0] as u8;
+        let own = (records.managers[slot].country(), records.managers[slot].team());
+        let number = (0..20u16).find(|&n| (u16::from(country), n) != own).unwrap();
+        records.team_mut(u16::from(country), number).unwrap().set_level(1);
+        let mut offers = Offers::default();
+        offers[slot].push((country, number, OFFER_KIND));
+        let majority = crate::stock::majority(&records, slot);
+        let expect = |records: &Records, offers: &Offers, times: usize| {
+            let mut random = crate::random::Random::new(11);
+            let mut after = random.clone();
+            for _ in 0..times {
+                for item in 0..4 {
+                    after.below(u32::from(rules.amounts[item][1][2]));
+                }
+                for range in [5, 100, 50] {
+                    after.below(range);
+                }
+                if !majority {
+                    after.below(10);
+                    after.below(10);
+                }
+                after.below(2);
+            }
+            let put = put_offers(records, &rules, offers, &mut random);
+            assert_eq!(random, after, "{times} offers' draws");
+            put
+        };
+        let put = expect(&records, &offers, 1);
+        assert_eq!(put.len(), 1);
+        let (to, made) = &put[0];
+        assert_eq!((*to, made.len(), made[0].club, made[0].kind), (slot, 1, (country, number), 0));
+        let [base, step, count] = rules.amounts[0][1];
+        let salary = (i64::from(base)..=i64::from(base) + i64::from(step) * i64::from(count)).map(|s| s * 1000);
+        assert!(made[0].offer.money[0] > 0 && made[0].offer.money[0] < salary.max().unwrap() * 4, "{:?}", made[0]);
+        assert!((2..=3).contains(&made[0].demand.years) && (1..=4).contains(&made[0].offer.years));
+        offers[slot].push((country, number + 1, OFFER_KIND));
+        offers[slot].push((country, number + 2, OFFER_KIND));
+        assert_eq!(expect(&records, &offers, 2)[0].1.len(), 2);
+        records.managers[slot].put(NEXT_CLUB, country);
+        assert!(expect(&records, &offers, 0).is_empty());
+        records.managers[slot].put(NEXT_CLUB, 0u8);
+        offers[slot].clear();
+        assert!(expect(&records, &offers, 0).is_empty());
     }
 
     /// The kept saves' own table of the human clubs comes back byte for

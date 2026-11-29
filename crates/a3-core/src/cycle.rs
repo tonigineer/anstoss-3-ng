@@ -1235,7 +1235,11 @@ impl Cycle {
                         if let Some(season) = guard.season.as_mut() {
                             crate::career::drop_told(&mut season.job_notes);
                             let sought = crate::career::weigh_humans(records, &self.data, &mut season.random);
-                            let _ = crate::career::offers(records, &sought, &mut season.random);
+                            let offers = crate::career::offers(records, &sought, &mut season.random);
+                            // and the offers are put to the humans at a club
+                            // (`FUN_007553a0`); the dialog that shows them
+                            // is not built.
+                            let _ = crate::career::put_offers(records, &self.data.rules, &offers, &mut season.random);
                         }
                     }
                     // Last in the block the nations call their squads
