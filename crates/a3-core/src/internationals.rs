@@ -627,12 +627,21 @@ mod tests {
         }
         // then the kick-off over the national club objects: the press
         // windows and three throws a side for the computer's tactics
+        // over the save as the fourth loop left it, before the minutes
+        // booked the nations' men
+        let mut laid = Records::from_save(a3_files::an3::Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        laid.globals.set_day(wednesday as _);
+        for m in &listed {
+            for which in 0..2 {
+                crate::national::line_up_computer(&mut laid, &data, m.ids[which * 2] as i16);
+            }
+        }
         let mut again = listed.clone();
-        crate::sim::kick_off_nations(&mut again, &records, &data, &mut copy);
+        crate::sim::kick_off_nations(&mut again, &laid, &data, &mut copy);
         // and the sixth loop: the men entered from the blocks, a throw a
         // listed man, the half's added time, then the celebrity's tip
-        crate::sim::ready_row(&mut again, &mut records, &data, &mut copy);
-        let _tip = crate::sim::celebrity_tip(&again, &records, &mut copy);
+        crate::sim::ready_row(&mut again, &mut laid, &data, &mut copy);
+        let _tip = crate::sim::celebrity_tip(&again, &laid, &mut copy);
         // and the minutes: the walk up to the tip on the untouched twin
         // draws what the copy drew, and the minutes after it the rest
         let mut early = Random::from_state(7, 7);
@@ -653,7 +662,7 @@ mod tests {
         assert_eq!(row.iter().map(|m| m.goals).collect::<Vec<_>>(), walked.iter().map(|m| m.goals).collect::<Vec<_>>());
         for m in &again {
             for which in 0..2 {
-                let team = crate::national::team(&records, m.ids[which * 2] as i16).unwrap();
+                let team = crate::national::team(&laid, m.ids[which * 2] as i16).unwrap();
                 assert_eq!(m.sides[which].entries[..11], team.lineup()[..], "nation {}", m.ids[which * 2]);
             }
         }

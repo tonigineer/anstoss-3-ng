@@ -4652,7 +4652,11 @@ fn saved_formation(team: &crate::records::Team) -> Option<([u16; 11], [u16; 7])>
 /// stands the listed man as saved.
 pub(crate) fn saved_eleven(m: &Match, which: usize, records: &Records) -> Vec<u16> {
     let at = which * 2;
-    let team = match records.team(m.ids[at], m.ids[at + 1]) {
+    // A national side's club object is its block (`FUN_0063dd1c` with
+    // 200): the chooser's foul (`FUN_0065b0b5`, `FUN_0065bd27`) books
+    // over the eleven the qualifiers' fourth loop laid there.
+    let national = is_national(m, which).then(|| crate::national::team(records, m.ids[at] as i16)).flatten();
+    let team = match national.as_ref().or_else(|| records.team(m.ids[at], m.ids[at + 1])) {
         Some(team) => team,
         None => return Vec::new(),
     };
@@ -8683,6 +8687,25 @@ mod tests {
         m.nat_bits = 2 | (3 << 8) | (2 << 12);
         national_tactics(&mut m, Some(&records));
         assert_eq!([m.sides[0].tilt, m.sides[1].tilt], [0x7f, saved[1]]);
+    }
+
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_national_side_books_its_fouls_over_its_own_block() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let (nation, team) = (0..200i16)
+            .find_map(|n| crate::national::team(&records, n).filter(|t| !t.players().is_empty()).map(|t| (n, t)))
+            .expect("a nation with a squad");
+        let mut m = fixture();
+        m.ids = [nation as u16, crate::national::TEAM as u16, 7, 1];
+        // the eleven comes from the block, not a club record numbered 200
+        let eleven = saved_eleven(&m, 0, &records);
+        assert!(eleven.iter().any(|&id| id != 0), "nation {nation} stands nobody");
+        assert!(eleven.iter().filter(|&&id| id != 0).all(|id| team.players().contains(id)));
+        // and the chooser's foul throws over its candidates (FUN_0065b0b5)
+        assert!(!foul_candidates(&m, 0, &eleven, &records).is_empty());
     }
 
     #[test]
