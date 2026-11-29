@@ -660,6 +660,26 @@ pub fn play_matches(
     random: &mut Random,
 ) {
     let mut clock = Clock::default();
+    // The walk's substitutions and its standings anew write the club
+    // object's formation ([`restand_side`], `come_on`, `duel`), which the
+    // day's close never copies back: the season's saves keep each side's
+    // eleven exactly as its line-up pass stored it (the oracle's day-105
+    // save of team 84 still reads the co-trainer's eleven, full bench and
+    // spots, after the day-104 match took two men off). Stand the
+    // record's formation back as the walk found it once the minutes are
+    // over; what the match leaves on the men stands on them already,
+    // from the walk's own ledger.
+    let mut restore: Vec<((u16, u16), ([u16; 11], [u16; 7], [[i16; 2]; 11]))> = Vec::new();
+    if let Some(records) = records.as_deref() {
+        for m in matches.iter() {
+            for which in 0..2 {
+                let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
+                if let Some(team) = records.team(country, number) {
+                    restore.push(((country, number), (team.lineup(), team.bench(), team.spots())));
+                }
+            }
+        }
+    }
     if let Some(records) = records.as_deref() {
         for m in matches.iter_mut() {
             for which in 0..2 {
@@ -770,6 +790,15 @@ pub fn play_matches(
                 }
                 match_bytes(m, records);
                 matchday_strips(m, records);
+            }
+        }
+    }
+    if let Some(records) = records.as_deref_mut() {
+        for ((country, number), (lineup, bench, spots)) in restore {
+            if let Some(team) = records.team_mut(country, number) {
+                team.set_lineup(lineup);
+                team.set_bench(bench);
+                team.set_spots(spots);
             }
         }
     }
