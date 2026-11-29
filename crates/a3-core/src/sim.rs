@@ -784,7 +784,7 @@ pub fn play_matches(
                     random.below(best.len() as u32);
                 }
                 post_match_wear(m, records);
-                post_match_moods(m, records, random);
+                post_match_moods(m, clock.minute, records, random);
                 post_match_books(m, records);
                 if let Some(tables) = lessons {
                     post_match_lessons(m, records, tables);
@@ -5811,16 +5811,16 @@ pub(crate) fn mood_by(p: &mut Player, by: i32) {
 /// forwards by the chances ([`chance_moods`], `FUN_00623926`), the keeper
 /// and the defenders by the goals let in at ninety
 /// ([`defence_mood`], `FUN_00623bb4`), then the winner's squad
-/// (`FUN_00623fd5`) and the loser's (`FUN_00624164`). The midfield's
-/// tenth rule for a side of twelve chances and more on a midfield
-/// under 27 reads a global's +0xe (`DAT_01bad044`) under a hundred for
-/// two: a seam, taken as one.
-fn post_match_moods(m: &Match, records: &mut Records, random: &mut Random) {
+/// (`FUN_00623fd5`) and the loser's (`FUN_00624164`). `minute` is the
+/// day's clock as the walk leaves it (`DAT_01bad044`'s +0xe, handed down
+/// as `FUN_006f8f44`'s fourth parameter): ninety after the second half,
+/// past a hundred once any match of the row went into extra time.
+fn post_match_moods(m: &Match, minute: i16, records: &mut Records, random: &mut Random) {
     let squads: Vec<Vec<u16>> =
         (0..2).map(|w| records.team(m.ids[w * 2], m.ids[w * 2 + 1]).map(|t| t.players()).unwrap_or_default()).collect();
     let started: Vec<Vec<u16>> = (0..2).map(|w| kick_off_eleven(m, w, records)).collect();
     for w in 0..2 {
-        chance_moods(m, w, &squads[w], &started[w], records, random);
+        chance_moods(m, w, minute, &squads[w], &started[w], records, random);
     }
     for w in 0..2 {
         let (own, conceded) = (i32::from(m.score90[w]), i32::from(m.score90[1 - w]));
@@ -5904,7 +5904,7 @@ fn post_match_moods(m: &Match, records: &mut Records, random: &mut Random) {
 /// hundred (a forward) under the chance for the step on his mood; a
 /// forward one more on a throw of three under his goals, any other a
 /// goal of his one more.
-fn chance_moods(m: &Match, w: usize, squad: &[u16], started: &[u16], records: &mut Records, random: &mut Random) {
+fn chance_moods(m: &Match, w: usize, minute: i16, squad: &[u16], started: &[u16], records: &mut Records, random: &mut Random) {
     let (own, other) = (&m.sides[w], &m.sides[1 - w]);
     let ratio = if own.day[2] < 1 || other.day[2] < 1 { 100 } else { i32::from(own.day[2]) * 100 / i32::from(other.day[2]) };
     let theirs = i32::from(other.chances) * ratio;
@@ -5933,7 +5933,7 @@ fn chance_moods(m: &Match, w: usize, squad: &[u16], started: &[u16], records: &m
         let (bits, kind, scored) = live_man(m, w, started, id, records);
         if bits & 1 != 0 {
             let form = records.player(id).map_or(0, statistics::form_today);
-            let v = midfield_mood(own, other, bits, kind, form, goals, against, random);
+            let v = midfield_mood(own, other, bits, kind, form, goals, against, minute, random);
             records.player_mut(id).map(|p| content_by(p, v));
         }
         let Some(p) = records.player_mut(id) else { continue };
@@ -5960,13 +5960,15 @@ fn chance_moods(m: &Match, w: usize, squad: &[u16], started: &[u16], records: &m
 /// One man's word from the chances on his contentment with the team
 /// (`FUN_0062338a`, a man who played): two down for a man who came on
 /// and went off again; a midfielder by his side's chances and midfield
-/// (+0x39, +0xca) and the foe's, a forward by his side's chances against
+/// (+0x39, +0xca) and the foe's — twelve chances and more on a midfield
+/// under 27 lift him two while the day's `minute` stands under a hundred,
+/// one after extra time —, a forward by his side's chances against
 /// its goals; then a side far the weaker on the day (+0xc6) that lost by
 /// one or two halves a fall, one far the stronger that won by as much a
 /// rise, and one the weaker by more than 21 that lost by one throws two
 /// for a step back up.
 #[allow(clippy::too_many_arguments)]
-fn midfield_mood(own: &Side, other: &Side, bits: u8, kind: u8, form: i32, goals: i32, against: i32, random: &mut Random) -> i32 {
+fn midfield_mood(own: &Side, other: &Side, bits: u8, kind: u8, form: i32, goals: i32, against: i32, minute: i16, random: &mut Random) -> i32 {
     let mut v = if bits & 6 == 6 { -2 } else { 0 };
     let (ch, mid) = (i32::from(own.chances), i32::from(own.day[2]));
     let (foe_ch, foe_mid) = (i32::from(other.chances), i32::from(other.day[2]));
@@ -5987,7 +5989,9 @@ fn midfield_mood(own: &Side, other: &Side, bits: u8, kind: u8, form: i32, goals:
             v += 1;
         }
         if 12 <= ch && mid <= 0x1a {
-            v += 1;
+            // two while the day's clock (+0xe of `FUN_0062338a`'s fifth
+            // parameter) stands under a hundred, one after extra time
+            v += if minute < 100 { 2 } else { 1 };
         } else if (13 <= ch && mid <= 0x28) || (13 < ch && 0x28 < mid) {
             v += 1;
         }
@@ -7961,6 +7965,22 @@ mod tests {
         for ((&id, want), name) in men.iter().zip(expect).zip(["keeper", "off", "spared", "on", "idle", "back"]) {
             assert_eq!(before(&records, id), want, "{name} {id}");
         }
+    }
+
+    #[test]
+    fn a_midfield_of_twelve_chances_lifts_two_after_ninety_minutes_one_after_extra_time() {
+        // FUN_0062338a: twelve chances on a midfield under 27 read the
+        // day's clock, under a hundred two, else one
+        let mut own = Side::default();
+        own.chances = 12;
+        own.day = [30, 0, 20, 0];
+        let mut other = Side::default();
+        other.chances = 5;
+        other.day = [30, 0, 30, 0];
+        let mut r = Random::new(1);
+        let ninety = midfield_mood(&own, &other, 1, 7, 10, 2, 1, 90, &mut r);
+        let extra = midfield_mood(&own, &other, 1, 7, 10, 2, 1, 120, &mut r);
+        assert_eq!(ninety, extra + 1);
     }
 
     #[test]
