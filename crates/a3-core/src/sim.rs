@@ -1394,10 +1394,11 @@ fn kick_off_strengths_of(
 /// formation at +0xa9a): each man is loaded (`FUN_00636459`) and stored
 /// back (`FUN_006364cf`), so an injury run out by the match's day heals
 /// with it, the kind kept ([`training_day::store_back`]). Nothing the
-/// kick-off reckons after the loop reads what it clears.
+/// kick-off reckons after the loop reads what it clears. A national
+/// side's eleven is its club object's, the block's.
 fn store_back_elevens(m: &Match, records: &mut Records, data: &crate::data::Data) {
     for which in 0..2 {
-        let eleven = records.team(m.ids[which * 2], m.ids[which * 2 + 1]).map(|t| t.lineup()).unwrap_or_default();
+        let eleven = club_object(m, which, records).map(|t| t.lineup()).unwrap_or_default();
         let kinds = eleven_kinds(m, which, records, data);
         for (at, id) in eleven.into_iter().enumerate().filter(|&(_, id)| id != 0) {
             if let Some(p) = records.player_mut(id) {
@@ -1434,10 +1435,12 @@ const UNSUSPENDED: u8 = 0x80;
 /// assists, its scorer marks, cup and European goals and his grade, and
 /// his form as it stands taken twice, the kick-off's (+0xb7) and, unless
 /// the game is a friendly (+0x24 set), the one his trend is reckoned
-/// against (+0x0a, the record's +0x34d).
+/// against (+0x0a, the record's +0x34d). A national side's squad is its
+/// club object's (`FUN_0063a88f`): an international clears the caution
+/// a man brought from his club's last match.
 fn kick_off_reset(m: &Match, records: &mut Records, friendly: bool) {
     for which in 0..2 {
-        let squad = records.team(m.ids[which * 2], m.ids[which * 2 + 1]).map(|t| t.players()).unwrap_or_default();
+        let squad = club_object(m, which, records).map(|t| t.players()).unwrap_or_default();
         for id in squad {
             let Some(p) = records.player_mut(id) else { continue };
             p.set_match_bits(if p.suspension() == 0 { UNSUSPENDED } else { 0 });
@@ -1462,12 +1465,13 @@ fn kick_off_reset(m: &Match, records: &mut Records, friendly: bool) {
 /// day's passes end it (`FUN_006f8e73`'s `FUN_006f8dc7` writing the
 /// minutes he stood into +0x58, kept with the +0x57 bits and +0x28 kind
 /// by `FUN_006364cf`): his bits as the walk's ledger has them, the
-/// caution's 8 among them ([`Side::booked`]), the minutes and his kind.
+/// caution's 8 among them ([`Side::booked`]), the minutes and his kind;
+/// a national side's over its club object's squad.
 fn match_bytes(m: &Match, records: &mut Records) {
     let full = if m.flags & EXTRA != 0 { 120 } else { 90 };
     for which in 0..2 {
         let started = kick_off_eleven(m, which, records);
-        let squad = records.team(m.ids[which * 2], m.ids[which * 2 + 1]).map(|t| t.players()).unwrap_or_default();
+        let squad = club_object(m, which, records).map(|t| t.players()).unwrap_or_default();
         for id in squad {
             let (mut bits, kind, _) = live_man(m, which, &started, id, records);
             if m.sides[which].booked.contains(&id) {
@@ -1563,12 +1567,17 @@ pub fn kick_off_row(row: &mut [Match], records: &mut Records, data: &crate::data
 /// pressing byte and eleven) and the computer's tactics with their three
 /// throws a side (`FUN_0042c1aa`), laid over the side as
 /// `FUN_006f7d4d` does. The club objects are not stored back into the
-/// blocks; the men's store-back and reset (`FUN_006f6fc7`'s loop,
-/// `FUN_006f7b67`) draw nothing and wait.
-pub fn kick_off_nations(row: &mut [Match], records: &Records, data: &crate::data::Data, random: &mut Random) {
+/// blocks. After the strengths the men of both squads are reset and the
+/// elevens stored back as a club's are (`FUN_006f7b67`'s loop over the
+/// club object's +0xb50, [`kick_off_reset`], not a friendly's; then
+/// `FUN_006f6fc7`'s, [`store_back_elevens`]): a man the international
+/// plays no longer stands cautioned from his club's last match.
+pub fn kick_off_nations(row: &mut [Match], records: &mut Records, data: &crate::data::Data, random: &mut Random) {
     for m in row.iter_mut() {
         let mut teams = [0, 1].map(|which| crate::national::team(records, m.ids[which * 2] as i16));
         kick_off_strengths_of(m, [teams[0].as_ref(), teams[1].as_ref()], records, data, random);
+        kick_off_reset(m, records, false);
+        store_back_elevens(m, records, data);
         for which in 0..2 {
             press_window_of(&mut m.sides[which], teams[which].as_ref(), records, KICK_OFF_PRESS_FROM, random);
         }

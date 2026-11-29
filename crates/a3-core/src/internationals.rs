@@ -637,7 +637,7 @@ mod tests {
             }
         }
         let mut again = listed.clone();
-        crate::sim::kick_off_nations(&mut again, &laid, &data, &mut copy);
+        crate::sim::kick_off_nations(&mut again, &mut laid, &data, &mut copy);
         // and the sixth loop: the men entered from the blocks, a throw a
         // listed man, the half's added time, then the celebrity's tip
         crate::sim::ready_row(&mut again, &mut laid, &data, &mut copy);
@@ -653,7 +653,7 @@ mod tests {
                 crate::national::line_up_computer(&mut twin, &data, m.ids[which * 2] as i16);
             }
         }
-        crate::sim::kick_off_nations(&mut walked, &twin, &data, &mut early);
+        crate::sim::kick_off_nations(&mut walked, &mut twin, &data, &mut early);
         crate::sim::ready_row(&mut walked, &mut twin, &data, &mut early);
         let _tip = crate::sim::celebrity_tip(&walked, &twin, &mut early);
         assert!(early == copy, "nothing drawn but the visitors' shares, the kick-off and the men up to the tip");
@@ -677,6 +677,74 @@ mod tests {
                 assert_eq!(wear(&records, nation), worn_before[k] + games, "nation {nation}");
             }
         }
+    }
+
+    /// A qualifiers' day resets the nations' squads at their kick-off as
+    /// a club's: a man cautioned in his club's last match stands
+    /// uncautioned for the international (and so for his club's next
+    /// match), and the match's end writes what it left on him — the
+    /// eleven started, the rest no minutes.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_qualifiers_day_clears_the_nations_men_of_their_club_cautions() {
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        if !keeps.join("A.an3").exists() {
+            eprintln!("no A among the saves");
+            return;
+        }
+        let mut records = Records::from_save(a3_files::an3::Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let data = crate::data::Data::load(&dir).unwrap();
+        let wednesday = (3..365).find(|&d| data.calendar.entry(0, d) & 0x7f00_0000 == QUALIFIERS).unwrap();
+        records.globals.set_day(wednesday as _);
+        let listed = qualifiers_row(&records, &data.calendar, wednesday);
+        let nation = listed[0].ids[0] as i16;
+        let squad = crate::national::team(&records, nation).unwrap().players();
+        assert!(squad.len() > 11, "{} men", squad.len());
+        for &id in &squad {
+            let p = records.player_mut(id).unwrap();
+            p.set_match_bits(8 | 1);
+            p.set_minutes(77);
+        }
+        let mut row = listed.clone();
+        sim_kick_off(&mut row, &mut records, &data);
+        for &id in &squad {
+            let p = records.player(id).unwrap();
+            assert_eq!(p.match_bits() & 8, 0, "man {id} cautioned at the kick-off");
+            assert_eq!(p.minutes(), 0, "man {id}");
+        }
+        let mut records = Records::from_save(a3_files::an3::Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        records.globals.set_day(wednesday as _);
+        for &id in &squad {
+            records.player_mut(id).unwrap().set_match_bits(8 | 1);
+        }
+        let (row, ..) = crate::matches::walk_day(&mut records, &data, wednesday, &[], &mut Random::from_state(7, 7));
+        let m = &row[0];
+        let eleven = crate::national::team(&records, nation).unwrap().lineup();
+        for &id in &squad {
+            let p = records.player(id).unwrap();
+            if !m.sides[0].booked.contains(&id) {
+                assert_eq!(p.match_bits() & 8, 0, "man {id} still cautioned");
+            }
+            if eleven.contains(&id) {
+                assert_ne!(p.match_bits() & 3, 0, "man {id} of the eleven");
+            } else if p.match_bits() & 3 == 0 {
+                assert_eq!(p.minutes(), 0, "man {id} never on");
+            }
+        }
+    }
+
+    /// The qualifiers' row up to its kick-off as `walk_day` walks it.
+    fn sim_kick_off(row: &mut [crate::sim::Match], records: &mut Records, data: &crate::data::Data) {
+        let mut random = Random::from_state(7, 7);
+        crate::sim::pre_match(row, Some(records), &mut random);
+        crate::sim::crowd_row(row, records, data, &mut random);
+        for m in row.iter() {
+            for which in 0..2 {
+                crate::national::line_up_computer(records, data, m.ids[which * 2] as i16);
+            }
+        }
+        crate::sim::kick_off_nations(row, records, data, &mut random);
     }
 
     /// Under his nation's standard a player is skipped a third of the
