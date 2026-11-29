@@ -517,6 +517,8 @@ fn develop_player(p: &mut Player, age: i32, club: &mut Club, half: bool, random:
 
 /// The half week the winter break falls in (`DAT_00b5cbd2 == 0x38`).
 pub const WINTER_BREAK: u16 = 56;
+/// The half week the fans are reckoned from the gates (`0x30`, day 168).
+pub const SECOND_HALF: u16 = 48;
 
 /// The half weeks since the season's start (`0xb5cbd2`), as the original
 /// counts them: one on every day from the first the week turns half (day
@@ -546,6 +548,11 @@ pub fn half_week(records: &mut Records, today: i32, random: &mut Random) -> Opti
     if fresh && count % 2 == 0 {
         crate::betting::redraw_quotas(records, random);
         crate::betting::settle_matchday(records, random);
+    }
+    // The second half's first reckons the human clubs' fans from their
+    // home gates (`FUN_0071727e`, also on a 0x16c no season reaches).
+    if fresh && count == SECOND_HALF {
+        crate::matches::fans_from_gates(records, random);
     }
     let developed = (count == WINTER_BREAK).then(|| develop_played(records, true, random));
     // The champions' day honours every first league's leader

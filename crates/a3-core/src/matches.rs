@@ -1976,6 +1976,31 @@ fn fans_after(records: &mut Records, home: (u8, u16), away: (u8, u16), lead: i16
     fans(records, fewer, &|v| v.wrapping_mul(7) / 10);
 }
 
+/// The second half's fans of the human clubs (`FUN_0071727e` on half
+/// week 48, `FUN_00717438`): each with a home game so far gets ninety and
+/// a draw below 21 hundredths of its mean home gate (club +0xd24 the
+/// games, the i32 gates from +0xd28; the team's +0x260 and +0x264), in
+/// the order of the human clubs' list (`FUN_006355f4`). The gates hold 23.
+pub(crate) fn fans_from_gates(records: &mut Records, random: &mut Random) {
+    const HOME_GAMES: usize = 0x260;
+    const HOME_GATES: usize = 0x264;
+    const GATES: u8 = 23;
+    for (country, number) in crate::statistics::human_clubs(records) {
+        let Some(team) = u16::try_from(number).ok().and_then(|n| records.team(country.into(), n)) else { continue };
+        let games = team.get::<u8>(HOME_GAMES);
+        if games == 0 {
+            continue;
+        }
+        let sum = (0..usize::from(games.min(GATES))).fold(0i32, |s, k| s.wrapping_add(team.get::<i32>(HOME_GATES + 4 * k)));
+        let mean = sum / i32::from(games);
+        let slot = usize::from(team.human()).checked_sub(1);
+        let r = random.below(21) as i32;
+        if let Some(e) = slot.and_then(|s| records.extras.get_mut(s)) {
+            e.put::<i32>(MERCHANDISE_FANS, ((r + 90).wrapping_mul(mean) as u32 / 100) as i32);
+        }
+    }
+}
+
 /// Weights a goal is drawn by, over the position: nought for the keeper,
 /// little for the defence, most for the attack — times the player's
 /// strength. The positions run 1 to 10, keeper to striker; the special
@@ -3268,5 +3293,35 @@ mod listing_tests {
         assert!(stood >= 22 * walked.len(), "{stood} men played");
         assert!(yellows > 0, "no yellow among {stood}");
         assert!(human, "the human's club played");
+    }
+
+    /// The second half's first half week reckons the human's fans from
+    /// his home gates: on A, two home games of 20 000 and 30 000 make
+    /// ninety and a draw below 21 hundredths of 25 000, one draw; with no
+    /// home game nothing is drawn nor set.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_second_half_takes_the_fans_from_the_gates() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let save = dir.parent().unwrap().join("saves-kept").join("A.an3");
+        let mut records = Records::from_save(Save::read(&save).unwrap()).unwrap();
+        let (country, number) = statistics::human_clubs(&records)[0];
+        let team = records.team_mut(country.into(), number as u16).unwrap();
+        team.put::<u8>(0x260, 2);
+        team.put::<i32>(0x264, 20_000);
+        team.put::<i32>(0x268, 30_000);
+        let slot = usize::from(team.human()) - 1;
+        let mut random = Random::from_state(4711, 815);
+        let mut expected = random.clone();
+        let r = expected.below(21) as i32;
+        fans_from_gates(&mut records, &mut random);
+        assert_eq!(records.extras[slot].get::<i32>(MERCHANDISE_FANS), (r + 90) * 25_000 / 100);
+        assert_eq!(random, expected);
+        records.team_mut(country.into(), number as u16).unwrap().put::<u8>(0x260, 0);
+        records.extras[slot].put::<i32>(MERCHANDISE_FANS, 7);
+        fans_from_gates(&mut records, &mut random);
+        assert_eq!(records.extras[slot].get::<i32>(MERCHANDISE_FANS), 7);
+        assert_eq!(random, expected);
     }
 }
