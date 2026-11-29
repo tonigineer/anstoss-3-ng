@@ -734,6 +734,41 @@ mod tests {
         }
     }
 
+    /// The fourth loop marks a computer nation's men with their nation's
+    /// ban, which the store-back keeps: a man serving his club's
+    /// suspension plays the international unsuspended and comes back
+    /// free of it.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_qualifiers_day_lifts_the_club_suspensions_of_the_nations_men() {
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        if !keeps.join("A.an3").exists() {
+            eprintln!("no A among the saves");
+            return;
+        }
+        let mut records = Records::from_save(a3_files::an3::Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let data = crate::data::Data::load(&dir).unwrap();
+        let wednesday = (3..365).find(|&d| data.calendar.entry(0, d) & 0x7f00_0000 == QUALIFIERS).unwrap();
+        records.globals.set_day(wednesday as _);
+        let listed = qualifiers_row(&records, &data.calendar, wednesday);
+        let nation = listed[0].ids[0] as i16;
+        assert!(!crate::opponent::played_nations(&records).contains(&(nation as u16)));
+        let squad = crate::national::team(&records, nation).unwrap().players();
+        for &id in &squad {
+            records.player_mut(id).unwrap().set_suspension(1);
+        }
+        crate::matches::walk_day(&mut records, &data, wednesday, &[], &mut Random::from_state(7, 7));
+        for &id in &squad {
+            let p = records.player(id).unwrap();
+            let ban = crate::national::national_ban(&records, p.nation(), id);
+            assert_eq!(p.suspension(), ban, "man {id}");
+            if ban == 0 {
+                assert_ne!(p.match_bits() & 0x80, 0, "man {id} kicked off suspended");
+            }
+        }
+    }
+
     /// The qualifiers' row up to its kick-off as `walk_day` walks it.
     fn sim_kick_off(row: &mut [crate::sim::Match], records: &mut Records, data: &crate::data::Data) {
         let mut random = Random::from_state(7, 7);

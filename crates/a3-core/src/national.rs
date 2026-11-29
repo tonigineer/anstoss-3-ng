@@ -496,7 +496,9 @@ pub fn next_opponent(records: &Records, nation: i16) -> Option<(u8, i16, bool)> 
 /// +0x103 at 200, [`may_play`]): his club's absence, its mark and his
 /// contract do not count, so the national ones stand in their place. A
 /// squad short of sixteen would call men up first (`FUN_0062fdc9`),
-/// which waits; the co-trainer draws nothing.
+/// which waits; the co-trainer draws nothing. The ban marks stay on the
+/// men (R+0x229): a man serving a club suspension comes back from the
+/// international free of it.
 pub fn line_up_computer(records: &mut Records, data: &crate::data::Data, nation: i16) {
     use crate::autolineup::{FOREIGNERS, FREE};
     if coach_number(records, nation) != 0 {
@@ -504,8 +506,14 @@ pub fn line_up_computer(records: &mut Records, data: &crate::data::Data, nation:
     }
     let Some(mut club) = loaded_club(records, data, nation) else { return };
     if !crate::opponent::played_nations(records).contains(&(nation as u16)) {
+        // Into each man's object +0x30, which the kick-off's reset reads
+        // and the store-back writes into R+0x229 (`FUN_006364e7`): the
+        // nation's ban stands in place of his club's.
         for status in &mut club.status {
             status.suspended = national_ban(records, status.nations[0], status.id);
+            if let Some(p) = records.player_mut(status.id) {
+                p.set_suspension(status.suspended);
+            }
         }
     }
     for status in &mut club.status {
