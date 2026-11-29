@@ -1602,7 +1602,11 @@ fn fresher(records: &mut Records, club: (u16, u16), random: &mut Random) {
 /// trainer's standing (`FUN_0040a168`, `FUN_006a61e5`), else the kind of
 /// the first staff person standing (club +0x7e, else +0x80), else two.
 pub(crate) fn trainer_kind(records: &Records, club: (u16, u16)) -> i16 {
-    let Some(team) = records.team(club.0, club.1) else { return 2 };
+    records.team(club.0, club.1).map_or(2, |team| trainer_kind_of(records, team))
+}
+
+/// [`trainer_kind`] over a club object already in hand.
+pub(crate) fn trainer_kind_of(records: &Records, team: &crate::records::Team) -> i16 {
     match team.humans()[0] {
         0 => {
             let staff = team.staff();

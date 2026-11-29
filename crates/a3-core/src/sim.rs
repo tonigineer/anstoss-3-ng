@@ -5020,8 +5020,9 @@ fn spent_tactics(m: &mut Match, which: usize, lead: i32, behind: i32, clock: &Cl
 /// late with stance 5 ([`spent_tactics`]).
 const SPENT_KIND: u32 = 0x5000_0000;
 
-/// The coach's question (`FUN_004134d0`) for the side `which` of its
-/// club: a squad (club +0xe2) under sixteen asks nothing; else his kind
+/// The coach's question (`FUN_004134d0`) for the side `which` over its
+/// club object ([`club_object`], a nation's block): a squad (club +0xe2)
+/// under sixteen asks nothing; else his kind
 /// (`FUN_0040a1ec`, [`crate::private_news::trainer_kind`]) and a throw
 /// of a hundred pick the rules he tries in turn — a kind 2 or 3 the
 /// defender for a forward when ahead ([`ahead_swap`]) and the fresh
@@ -5039,12 +5040,17 @@ fn coach_swap(
     data: Option<&crate::data::Data>,
     random: &mut Random,
 ) -> bool {
-    let club = (m.ids[which * 2], m.ids[which * 2 + 1]);
-    let Some(team) = records.team(club.0, club.1) else { return false };
+    let Some(mut team) = club_object(m, which, records) else { return false };
     if team.players().len() < SWAP_SQUAD {
         return false;
     }
-    let kind = crate::private_news::trainer_kind(records, club);
+    if is_national(m, which) {
+        // `FUN_0063a88f` fills a zeroed slot (`FUN_00639e63`): the coach's
+        // number at +0x8a, no staff at +0x7e/+0x80, so a nation no human
+        // coaches asks a kind 2.
+        team.set_staff([0; 3]);
+    }
+    let kind = crate::private_news::trainer_kind_of(records, &team);
     let roll = random.below(100) as i32;
     if !(2..=15).contains(&kind) {
         return false;
@@ -5104,8 +5110,8 @@ fn swap_lists(m: &Match, which: usize, records: &Records) -> ([u16; 11], [u16; 7
 /// The kinds the eleven's men play (live +0x28): the kind under each
 /// place's spot as the kick-off set it (`FUN_006f6fc7`, `FUN_00696cc5`).
 fn eleven_kinds(m: &Match, which: usize, records: &Records, data: &crate::data::Data) -> [u8; 11] {
-    let Some(team) = records.team(m.ids[which * 2], m.ids[which * 2 + 1]) else { return [0; 11] };
-    let spots = crate::load::club_state_as_it_stands(records, team, data).lineup.spots;
+    let Some(team) = club_object(m, which, records) else { return [0; 11] };
+    let spots = crate::load::club_state_as_it_stands(records, &team, data).lineup.spots;
     spots.map(|spot| data.rules.pitch.kind_under(spot))
 }
 
@@ -5333,8 +5339,7 @@ fn fresh_swap(m: &Match, which: usize, roll: i32, lead: i32, minute: i16, record
 /// call-up books (`FUN_004fc361`, `FUN_004fc242`) wait.
 #[allow(clippy::too_many_arguments)]
 fn make_swap(m: &mut Match, which: usize, out: usize, bench: usize, kind: u8, clock: &Clock, records: &mut Records, random: &mut Random) {
-    let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
-    let Some(team) = records.team(country, number) else { return };
+    let Some(team) = club_object(m, which, records) else { return };
     let (mut eleven, mut benched) = (team.lineup(), team.bench());
     let (gone, on) = (eleven[out], benched[bench]);
     if let Some(p) = records.player_mut(gone) {
@@ -5345,10 +5350,10 @@ fn make_swap(m: &mut Match, which: usize, out: usize, bench: usize, kind: u8, cl
     bring_on(m, which, on, kind, clock, records, random);
     eleven[out] = on;
     benched[bench] = 0;
-    if let Some(team) = records.team_mut(country, number) {
+    with_club_object(m, which, records, |team| {
         team.set_lineup(eleven);
         team.set_bench(benched);
-    }
+    });
 }
 
 /// The man coming on (`FUN_00414c0a`): his live +0x57 bits, the side's
@@ -8774,6 +8779,53 @@ mod tests {
         assert!(before.bench().iter().any(|&id| id != 0 && after.lineup().contains(&id)), "from the block's bench");
         assert!(!after.lineup().contains(&hurt));
         assert!(m.sides[0].shot_pwr != 0, "its shooting reckoned anew");
+    }
+
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_national_coach_swaps_over_his_own_block() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&game).unwrap();
+        let save = || Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let seed = (0u64..)
+            .find(|&s| {
+                let mut r = Random::new(s);
+                r.below(3) == 0 && r.below(100) < 20
+            })
+            .unwrap();
+        let clock = Clock { minute: 60, half2: 1, ..Clock::default() };
+        let mut tried = 0;
+        for nation in 0..200i16 {
+            let mut records = save();
+            let full = crate::national::team(&records, nation).is_some_and(|t| t.players().len() >= 18);
+            if !full || crate::national::coach_number(&records, nation) != 0 {
+                continue;
+            }
+            crate::national::line_up_computer(&mut records, &data, nation);
+            let before = crate::national::team(&records, nation).unwrap();
+            let mut m = fixture();
+            m.ids = [nation as u16, crate::national::TEAM as u16, 0, 0];
+            m.goals = [1, 0];
+            m.sides[1].rated = [500; 5];
+            (m.sides[0].talk_max, m.sides[0].assistant, m.sides[0].talks) = (3, 1, 0);
+            // the seed's throw lies under 20, where both rules try alike
+            let swaps = ahead_swap(&m, 0, 0, 1, 0, 60, &records, &data).or_else(|| fresh_swap(&m, 0, 0, 1, 60, &records, &data));
+            if swaps.is_none() {
+                continue;
+            }
+            tried += 1;
+            // a nation no human coaches asks a kind 2 (its object's staff
+            // zeroed, FUN_0063a88f) over the block's squad, eleven and
+            // bench, and the block takes the swap back (FUN_0063df96)
+            substitutions(&mut m, &clock, Some(&mut records), Some(&data), &mut Random::new(seed));
+            let after = crate::national::team(&records, nation).unwrap();
+            assert_eq!(m.sides[0].talks, 1, "nation {nation}'s coach swapped");
+            assert!(before.bench().iter().any(|&id| id != 0 && after.lineup().contains(&id)), "from the block's bench");
+            assert!(m.sides[0].came_on.iter().any(|id| before.bench().contains(id)));
+            break;
+        }
+        assert!(tried > 0, "no nation could swap");
     }
 
     #[test]
