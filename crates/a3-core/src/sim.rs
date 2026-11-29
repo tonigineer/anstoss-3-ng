@@ -5671,13 +5671,29 @@ fn wear_by_rows(p: &mut Player, minutes: i32, mult: i32, rows: &[[i32; 4]; 5]) {
 /// pick (`DAT_00a559ec`) answers nought here. Its closing
 /// `FUN_0069faf8`, which lays the human's saved formation back over the
 /// club, is the formation's business, not the men's.
+///
+/// A national side's men who did not stand take the graded pass's
+/// sat-out step here (`FUN_006f86e1` over the club object's +0xb50, its
+/// `FUN_006f8d88` on a man of no place, [`sat_out`]): the block's squad
+/// is the club object's, which no day's settling walks after the row as
+/// it walks a club's ([`sat_out_rest`]), so a nation's called-up man left
+/// on its bench or at home loses a condition step for the qualifier.
 pub fn post_match_wear(m: &Match, records: &mut Records) {
     let extra = m.flags & EXTRA != 0;
     for which in 0..2 {
         let band = WEAR_MULT[wear_band(m.sides[which].fatigue, extra)];
         let spared = tactics_pick(m, which, records, tactics::SPARE);
         let started = kick_off_eleven(m, which, records);
-        for (id, minutes) in stood_men(m, which, records) {
+        let stood = stood_men(m, which, records);
+        if is_national(m, which) {
+            let squad = club_object(m, which, records).map(|t| t.players()).unwrap_or_default();
+            for id in squad.into_iter().filter(|&id| id != 0 && !stood.iter().any(|s| s.0 == id)) {
+                if let Some(p) = records.player_mut(id) {
+                    sat_out(p);
+                }
+            }
+        }
+        for (id, minutes) in stood {
             let (_, kind, _) = live_man(m, which, &started, id, records);
             let mut mult = band;
             if kind == world::GOALKEEPER {
@@ -8795,6 +8811,38 @@ mod tests {
         });
         assert_eq!(random.below(1000), again.below(1000));
         assert!(team.lineup().iter().all(|&id| (2..=12).contains(&records.player(id).unwrap().grade())));
+    }
+
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_national_sides_men_off_the_pitch_lose_a_condition_step() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&game).unwrap();
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let nation = (0..200i16)
+            .find(|&n| crate::national::team(&records, n).is_some_and(|t| t.players().len() >= 18))
+            .expect("a nation with a full squad");
+        crate::national::line_up_computer(&mut records, &data, nation);
+        let team = crate::national::team(&records, nation).unwrap();
+        let mut m = fixture();
+        m.ids = [nation as u16, crate::national::TEAM as u16, 7, 1];
+        m.sides[0].started = team.lineup();
+        let off: Vec<u16> = team.players().into_iter().filter(|id| !team.lineup().contains(id)).collect();
+        assert!(!off.is_empty());
+        for &id in &off {
+            records.player_mut(id).unwrap().set_condition(5000);
+        }
+        let eleven: Vec<i16> = team.lineup().iter().map(|&id| records.player(id).unwrap().condition()).collect();
+        post_match_wear(&m, &mut records);
+        // FUN_006f86e1's FUN_006f8d88 over the block's squad: a step each
+        for &id in &off {
+            assert_eq!(records.player(id).unwrap().condition(), 4900, "man {id}");
+        }
+        // the eleven wear by their minutes instead, a full match lifting them
+        for (k, &id) in team.lineup().iter().enumerate() {
+            assert!(records.player(id).unwrap().condition() >= eleven[k], "man {id}");
+        }
     }
 
     #[test]
