@@ -61,6 +61,7 @@ pub mod internationals;
 pub mod halftime;
 pub mod interview;
 pub mod joining;
+pub mod judging;
 pub mod jobs;
 pub mod league;
 pub mod licence;

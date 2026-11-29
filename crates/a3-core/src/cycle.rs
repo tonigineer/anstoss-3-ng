@@ -1567,6 +1567,12 @@ impl Cycle {
                             // week's slips settled, before the day's loop
                             // (`FUN_00747144`, `FUN_00786285`).
                             if today % 7 == 0 {
+                                // The humans are judged on their standing
+                                // just before (`FUN_00752812` on the even
+                                // half weeks); it draws nothing.
+                                if records.globals.half_weeks() % 2 == 0 {
+                                    crate::judging::week(records, &self.data);
+                                }
                                 // The week's units counted so far become
                                 // last week's (`FUN_0074e870` in the half
                                 // week's tick, after the day's dump).
