@@ -143,9 +143,11 @@ pub(crate) fn walk_day(
     let mut posted = Vec::new();
     // A qualifiers' day's row holds the nations' matches alone
     // (`FUN_0067d891`): the walk's first loops mark and number them and
-    // reckon each gate at the home nation's ground, and the kick-off
-    // reads each national side's club object; their line-ups (which draw
-    // nothing here) and minutes wait, so they stop there.
+    // reckon each gate at the home nation's ground, the fourth lines the
+    // computer's nations up, the kick-off reads each national side's club
+    // object and the sixth enters their men (`FUN_00658cfb` over the
+    // blocks) with the half's added time, and the celebrity tips; their
+    // minutes wait.
     let nations = crate::internationals::qualifiers_row(records, &data.calendar, day);
     if row.is_empty() && !nations.is_empty() {
         row = nations;
@@ -157,6 +159,8 @@ pub(crate) fn walk_day(
             }
         }
         sim::kick_off_nations(&mut row, records, data, random);
+        posted = sim::ready_row(&mut row, records, data, random);
+        let _tip = sim::celebrity_tip(&row, records, random);
         return (row, spans, cups, posted);
     }
     if !row.is_empty() {

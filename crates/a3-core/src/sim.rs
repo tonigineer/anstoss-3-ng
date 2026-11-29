@@ -1707,6 +1707,8 @@ fn at_home(m: &Match, which: usize) -> bool {
 /// with the first trait word's 0x800 (live +0x10) not on an off day
 /// stands at eighty. Each place's grade byte enters at 0x23
 /// ([`Side::grades`]), his condition at +0x1f8 ([`Side::conditions`]).
+/// A national side's club object is its block ([`crate::national::team`]),
+/// whose eleven and bench the qualifiers' fourth loop laid.
 fn enter_sides(m: &mut Match, records: &Records, data: &crate::data::Data, random: &mut Random) {
     enter_men(m, records, data, &mut || random.below(100));
 }
@@ -1714,7 +1716,14 @@ fn enter_sides(m: &mut Match, records: &Records, data: &crate::data::Data, rando
 /// [`enter_sides`] over a run of throws, one a listed man.
 fn enter_men(m: &mut Match, records: &Records, data: &crate::data::Data, throw: &mut dyn FnMut() -> u32) {
     let pitch = &data.rules.pitch;
-    let teams = [0, 1].map(|which| records.team(m.ids[which * 2], m.ids[which * 2 + 1]));
+    let nations = [0, 1].map(|which| {
+        is_national(m, which).then(|| crate::national::team(records, m.ids[which * 2] as i16)).flatten()
+    });
+    let teams = [0, 1].map(|which| match &nations[which] {
+        Some(team) => Some(team),
+        None if is_national(m, which) => None,
+        None => records.team(m.ids[which * 2], m.ids[which * 2 + 1]),
+    });
     let listed = teams.map(|team| {
         let mut ids = [0u16; LEDGER_SLOTS];
         if let Some(team) = team {

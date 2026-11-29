@@ -587,7 +587,8 @@ mod tests {
     /// ground: one throw under twenty a match for the visitors' share,
     /// the home side the rest, and the pitch of a played nation's first
     /// club wears once for every game on it; then the kick-off over the
-    /// national club objects draws its press windows and tactics.
+    /// national club objects draws its press windows and tactics, and the
+    /// sixth loop enters the men the blocks list.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn a_qualifiers_day_reckons_each_gate_at_the_home_ground() {
@@ -624,7 +625,18 @@ mod tests {
         // windows and three throws a side for the computer's tactics
         let mut again = listed.clone();
         crate::sim::kick_off_nations(&mut again, &records, &data, &mut copy);
-        assert!(random == copy, "nothing drawn but the visitors' shares and the kick-off");
+        // and the sixth loop: the men entered from the blocks, a throw a
+        // listed man, the half's added time, then the celebrity's tip
+        crate::sim::ready_row(&mut again, &mut records, &data, &mut copy);
+        let _tip = crate::sim::celebrity_tip(&again, &records, &mut copy);
+        assert!(random == copy, "nothing drawn but the visitors' shares, the kick-off and the men");
+        for m in &row {
+            for which in 0..2 {
+                let team = crate::national::team(&records, m.ids[which * 2] as i16).unwrap();
+                assert_eq!(m.sides[which].entries[..11], team.lineup()[..], "nation {}", m.ids[which * 2]);
+            }
+        }
+        assert!(row.iter().all(|m| m.sides.iter().all(|s| s.entries[0] != 0 && s.parts[0] > 0)));
         assert!(row.iter().all(|m| m.sides.iter().all(|s| s.talk_max == 3)));
         assert!(row.iter().any(|m| m.sides.iter().any(|s| s.tilt != 0)), "the computer's tilt laid over the sides");
         assert!(sizes.iter().any(|&s| s > 0));
