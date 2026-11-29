@@ -1354,9 +1354,12 @@ impl Cycle {
                         // into the human clubs' planners (`FUN_0072d850`).
                         crate::court::book_week(records);
                         // Each human club in turn (`FUN_0064e25b`'s loop):
-                        // its manager's image weighed (`FUN_00757da9`),
-                        // its merchandise's week (`FUN_00614208`).
+                        // its men's intensities by the four buttons
+                        // (`FUN_0074bd20`), its manager's image weighed
+                        // (`FUN_00757da9`), its merchandise's week
+                        // (`FUN_00614208`).
                         for (country, number) in crate::statistics::human_clubs(records) {
+                            crate::training_day::reckon_intensities(records, (country, number));
                             crate::image::weigh(records, (country, number), &mut season.random);
                             crate::merchandise::week(
                                 records,
@@ -1365,6 +1368,7 @@ impl Cycle {
                                 &mut season.random,
                             );
                         }
+                        crate::training_day::refresh_individual(records, &mut season.clubs, &self.data.world);
                         // The betting shop's offer on that day's league
                         // matches (`FUN_0078046d`), before the market.
                         crate::betting::make_offer(records, &ahead, &mut season.random);

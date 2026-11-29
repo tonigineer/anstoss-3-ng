@@ -521,6 +521,48 @@ pub fn week_start(records: &mut Records, mood: &MoodTables, random: &mut Random)
     }
 }
 
+/// A human club's men set to train as the four buttons have it, at the
+/// week's block (`FUN_0074bd20` from `FUN_0064e25b`'s club loop): the
+/// store forgets the men gone (`FUN_00746ef2`), each of the squad takes
+/// his entry or a new one (`FUN_00746c48`), and his intensity by
+/// [`individual::intensity`] (`FUN_0074bbeb`: the button of his last
+/// match's minutes, R+0x25c, then his condition and freshness) goes into
+/// his record (R+0x34c, L+0xb5) and his entry (+0x18), kept again
+/// (`FUN_00746d33`). It overrides what the manager chose by hand.
+pub fn reckon_intensities(records: &mut Records, club: (u8, i16)) {
+    let Some(slot) = human_slot(records, club) else { return };
+    let Some(team) = records.team(club.0.into(), club.1 as u16) else { return };
+    let (ids, states) = (team.players(), team.intensity_states());
+    if let Some(store) = records.individual.get_mut(slot) {
+        let mut entries = store.entries();
+        individual::purge(&mut entries, &ids);
+        store.set_entries(&entries);
+    }
+    let today = usize::from(records.globals.day());
+    let mut own = snapshot(records, slot, &ids);
+    for entry in &mut own {
+        let Some(p) = records.player(entry.id) else { continue };
+        entry.intensity = individual::intensity(
+            states,
+            days_out(records, p),
+            p.minutes(),
+            today,
+            i32::from(cond_percent(p)),
+            i32::from(fresh_percent(p)),
+        );
+        if let Some(p) = records.player_mut(entry.id) {
+            p.set_intensity(entry.intensity as u8);
+        }
+    }
+    if let Some(store) = records.individual.get_mut(slot) {
+        let mut entries = store.entries();
+        for &entry in &own {
+            individual::keep(&mut entries, entry);
+        }
+        store.set_entries(&entries);
+    }
+}
+
 /// The human slot (0 to 3) of a club a human runs (the club object's
 /// +0x11de less one).
 fn human_slot(records: &Records, (country, number): (u8, i16)) -> Option<usize> {
@@ -4254,6 +4296,43 @@ mod tests {
     /// them, an assist three of Spielmacher to a midfielder alone; a
     /// computer club's goal teaches nobody. Past 99 he learns what his
     /// entry works on, not what the match taught, and works on nothing.
+    /// The week's block sets the human's men by the four buttons: one who
+    /// sat out the last match, under half his condition but fresh, trains
+    /// normal although all buttons stand at light; one who played it all
+    /// on the hard button trains hard, but normal once he is under half
+    /// fresh. The record and the store's entry both take it, and a man
+    /// who left loses his entry.
+    #[test]
+    #[ignore = "reads the oracle's kept saves beside $ANSTOSS3_DIR"]
+    fn the_weeks_block_sets_the_mens_intensities_by_the_buttons() {
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let save = a3_files::an3::Save::read(&dir.parent().unwrap().join("saves-kept/A.an3")).unwrap();
+        let mut records = Records::from_save(save).unwrap();
+        assert_ne!(records.globals.day(), 0);
+        let team = records.team(14, 84).unwrap();
+        let (squad, slot) = (team.players(), usize::from(team.human()) - 1);
+        let (idle, full, tired) = (squad[1], squad[2], squad[3]);
+        records.team_mut(14, 84).unwrap().set_intensity_states(individual::with_state(0, 0, 2));
+        for (id, minutes, condition, fresh) in [(idle, 0, 4500, 10_000), (full, 90, 8000, 9000), (tired, 90, 8000, 4000)] {
+            let p = records.player_mut(id).unwrap();
+            p.set_minutes(minutes);
+            p.set_condition(condition);
+            p.set_freshness([fresh, 0, 0]);
+            p.set_injured_to([0; 2]);
+        }
+        let mut entries = records.individual[slot].entries();
+        let gone = entries.iter_mut().find(|e| e.id == 0).unwrap();
+        gone.id = 9999;
+        records.individual[slot].set_entries(&entries);
+        reckon_intensities(&mut records, (14, 84));
+        let entries = records.individual[slot].entries();
+        for (id, intensity) in [(idle, individual::NORMAL), (full, individual::HARD), (tired, individual::NORMAL)] {
+            assert_eq!(i16::from(records.player(id).unwrap().intensity()), intensity, "man {id}");
+            assert_eq!(entries.iter().find(|e| e.id == id).map(|e| e.intensity), Some(intensity), "man {id}");
+        }
+        assert!(entries.iter().all(|e| e.id != 9999));
+    }
+
     #[test]
     #[ignore = "reads the oracle's kept saves beside $ANSTOSS3_DIR"]
     fn matches_teach_the_human_clubs_men() {
