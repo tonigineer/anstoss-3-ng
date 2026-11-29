@@ -247,7 +247,8 @@ pub struct Side {
     /// own net (`FUN_006590c8`, `FUN_00659311` of the kind five).
     pub own_goals: u8,
     /// +0x3d (+0x99/+0x28d): the straight reds whose kind came from the
-    /// other table (`FUN_006748ea`, see `straight_red`).
+    /// other table (`FUN_006748ea`, see `straight_red`), and side two's
+    /// cards whose kind did (`FUN_00674794`, see `booking`).
     pub other_reds: u8,
     /// +0x3a (+0x96/+0x28a): the side's mean grade in tenths, as the
     /// graded pass leaves it ([`post_match_grades`], `FUN_006f86e1`).
@@ -2582,8 +2583,11 @@ fn foul_candidates(m: &Match, which: usize, eleven: &[u16], records: &Records) -
 /// candidates names the man, an empty place nobody; under
 /// `35 - 2·added` of a hundred the kind comes from `FUN_00674794`'s
 /// table, else from the man's own (`FUN_006746aa`), and the card books.
-/// A second yellow re-reckons the side over the ten left as a straight
-/// red does ([`reckon_after_red`]).
+/// Only side two hands the card that the kind came from the other table
+/// (`FUN_0065bd27` pushes its flag as `FUN_0065ab3a`'s sixth parameter,
+/// which lifts +0x3d at +0x28d); side one sets the same flag but hands
+/// `FUN_0065a6b0` nought, so its +0x99 stays. A second yellow re-reckons
+/// the side over the ten left as a straight red does ([`reckon_after_red`]).
 fn booking(m: &mut Match, which: usize, records: &Records, data: Option<&crate::data::Data>, minute: i16, random: &mut Random) {
     if m.sides[which].men <= 8 {
         return;
@@ -2597,7 +2601,8 @@ fn booking(m: &mut Match, which: usize, records: &Records, data: Option<&crate::
     let Some(p) = eleven.get(slot).filter(|&&id| id != 0).and_then(|&id| records.player(id)) else {
         return;
     };
-    let kind = if (random.below(100) as i32) < 0x23 - 2 * m.added_draw as i32 {
+    let other = (random.below(100) as i32) < 0x23 - 2 * m.added_draw as i32;
+    let kind = if other {
         foul_kind(&FOULS_OTHER, random.below(6), 0x20)
     } else {
         let second = p.traits()[1];
@@ -2614,6 +2619,9 @@ fn booking(m: &mut Match, which: usize, records: &Records, data: Option<&crate::
     };
     let booked = cautioned(&m.sides[which], p);
     book_card(m, which, p.id(), &eleven, kind, booked, minute);
+    if other && which == 1 && eleven.iter().take(11).any(|&x| x == p.id()) {
+        m.sides[1].other_reds += 1;
+    }
     // the sending-off's tail (FUN_0065a6b0's FUN_006f794a twice,
     // FUN_006f6c20 and FUN_006f6c35), as the straight red's
     if let (true, Some(data)) = (booked && m.sides[which].sent_off.contains(&p.id()), data) {
@@ -9281,6 +9289,30 @@ mod tests {
             0 < m.bookings
         });
         assert!(booked, "ninety minutes book a card now and then");
+    }
+
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn only_side_two_counts_its_cards_of_the_other_table() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let mut counted = [0; 2];
+        for seed in 1u64..200 {
+            for which in 0..2 {
+                let mut m = fixture();
+                m.ids = [0, 0, 0, 1];
+                m.sides[0].men = 11;
+                m.sides[1].men = 11;
+                booking(&mut m, which, &records, None, 10, &mut Random::new(seed));
+                assert!(m.sides[which].other_reds <= 1 && m.sides[1 - which].other_reds == 0);
+                counted[which] += usize::from(m.sides[which].other_reds);
+            }
+        }
+        // FUN_0065b0b5 hands FUN_0065a6b0 nought, FUN_0065bd27 its flag:
+        // about 35 of a hundred of side two's cards come from the other table
+        assert_eq!(counted[0], 0, "side one's +0x99 never rises for a card");
+        assert!((40..100).contains(&counted[1]), "side two's +0x28d rose {} times", counted[1]);
     }
 
     #[test]

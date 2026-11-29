@@ -857,7 +857,7 @@ fn mark_station(car: &mut [u8], kind: u8) {
         0xc => (NATIONALS_AT, NATIONAL_STATIONS, WON_CONTINENTAL),
         _ => (CLUBS_AT, CLUB_STATIONS, WON_OTHER),
     };
-    let last = usize::from(car[count_at]).wrapping_sub(1);
+    let last = usize::from(car[count_at].wrapping_sub(1));
     if let Some(row) = car.get_mut(base + last * STATION + mark) {
         *row = row.wrapping_add(1);
     }
