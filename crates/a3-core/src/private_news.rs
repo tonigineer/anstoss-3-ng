@@ -133,6 +133,39 @@ const FAMILIES: [(u32, u16); 16] = [
 ];
 const FAMILIES_CAP: u32 = 10_000;
 
+/// The money's family (2, `FUN_005e60bc`) and its happenings by weight:
+/// the 112 entries at `0x88da98` that `FUN_005e60a4` registers at
+/// `DAT_00a2ebd8` with a cap of 0xffffffff, which the picker raises to
+/// the weights' sum of 229. Codes 1 to 112, told under 0x62
+/// (`FUN_005e9cfb`); met lately by the code + 14000.
+const MONEY_FAMILY: u16 = 2;
+const MONEY_EVENT: u16 = 0x62;
+const MONEY_MET: i32 = 14_000;
+const MONEY_TRIES: usize = 2;
+#[rustfmt::skip]
+const MONEY: [(u32, u16); 112] = [
+    (1, 1), (1, 2), (1, 3), (7, 4), (1, 5), (1, 6), (1, 7), (5, 8), (1, 9), (1, 10),
+    (12, 11), (1, 12), (1, 13), (1, 14), (2, 15), (1, 16), (1, 17), (1, 18), (1, 19), (1, 20),
+    (1, 21), (1, 22), (1, 23), (1, 24), (1, 25), (1, 26), (1, 27), (1, 28), (1, 29), (1, 30),
+    (1, 31), (2, 32), (1, 33), (1, 34), (1, 35), (1, 36), (2, 37), (1, 38), (2, 39), (1, 40),
+    (1, 41), (4, 42), (2, 43), (1, 44), (2, 45), (1, 46), (5, 47), (3, 48), (3, 49), (2, 50),
+    (5, 51), (2, 52), (5, 53), (2, 54), (4, 55), (1, 56), (3, 57), (4, 58), (1, 59), (1, 60),
+    (2, 61), (1, 62), (1, 63), (1, 64), (1, 65), (4, 66), (3, 67), (6, 68), (5, 69), (2, 70),
+    (8, 71), (2, 72), (1, 73), (7, 74), (5, 75), (1, 76), (5, 77), (3, 78), (2, 79), (1, 80),
+    (3, 81), (2, 82), (1, 83), (1, 84), (2, 85), (3, 86), (2, 87), (2, 88), (4, 89), (4, 90),
+    (2, 91), (2, 92), (3, 93), (2, 94), (1, 95), (1, 96), (1, 97), (1, 98), (1, 99), (1, 100),
+    (1, 101), (1, 102), (1, 103), (1, 104), (1, 105), (1, 106), (1, 107), (1, 108), (1, 109), (1, 110),
+    (1, 111), (1, 112),
+];
+/// Code 51: in December (`_DAT_00b5cbdc` 12) a club whose money stands
+/// under minus a million (`FUN_00621eac` against `DAT_00a3b348`) is told
+/// 0xaa and books 7500 (`DAT_00a3b3c4`) on club +0x2c4.
+const YEAR_END_DEBT: u16 = 51;
+const YEAR_END_MONTH: i16 = 12;
+const YEAR_END_TEXT: u16 = 0xaa;
+const YEAR_END_SUM: i32 = 7500;
+const YEAR_END_AT: usize = 0x2c4 + crate::finances::CLUB_TO_TEAM;
+
 /// The law's family (11) and its happenings by weight: the four entries
 /// at `0x88e04c` that `FUN_005e9eb9` registers with a cap of 0xffffffff,
 /// which the picker `FUN_0060be4d` raises to the weights' sum of 6. 1
@@ -612,6 +645,8 @@ pub fn day(
         boardroom(records, (slot, club), league, recent, posted, random);
     } else if family == MEDIA_FAMILY {
         media(records, club, today, (medical, calendar), posted, random);
+    } else if family == MONEY_FAMILY {
+        money(records, club, recent, posted, random);
     } else if family == LAW_FAMILY {
         law(records, club, posted, random);
     } else if family == crate::salary_dispute::FAMILY {
@@ -620,6 +655,50 @@ pub fn day(
         }
     }
     family
+}
+
+/// The money's family (2, `FUN_005e60bc`): a happening drawn, and drawn
+/// once more when it was met lately; one not met has its turn
+/// ([`money_happening`]) and goes among the recent ones when it told.
+/// Whether one had its turn.
+pub fn money(records: &mut Records, club: (u16, u16), recent: &mut Vec<i32>, posted: &mut Vec<Posted>, random: &mut Random) -> bool {
+    for _ in 0..MONEY_TRIES {
+        let code = crate::news::weighed_within(&MONEY, 0, random);
+        if code == 0 {
+            return false;
+        }
+        let key = i32::from(code) + MONEY_MET;
+        if recent.contains(&key) {
+            continue;
+        }
+        if money_happening(records, club, code, posted) {
+            crate::news::add_recent(recent, key);
+        }
+        return true;
+    }
+    false
+}
+
+/// One of the money's happenings by its code (`FUN_005e6153`, which
+/// logs it as "EreignisGeld"); whether it told. Of its 112 codes the
+/// year-end debt ([`YEAR_END_DEBT`]) is built; the others tell nothing
+/// here yet.
+fn money_happening(records: &mut Records, club: (u16, u16), code: u16, posted: &mut Vec<Posted>) -> bool {
+    let fund_prices = records.globals.fund_prices();
+    let month = records.globals.get::<i16>(MONTH_AT);
+    let Some(team) = records.team_mut(club.0, club.1) else { return false };
+    match code {
+        YEAR_END_DEBT => {
+            if month != YEAR_END_MONTH || crate::finances::figure(team, fund_prices) >= -crate::licence::MILLION {
+                return false;
+            }
+            let booked = team.get::<i32>(YEAR_END_AT);
+            team.put::<i32>(YEAR_END_AT, booked.wrapping_add(YEAR_END_SUM));
+            posted.push(Posted { club, code: MONEY_EVENT, text: YEAR_END_TEXT, fill: Fill::Money(YEAR_END_SUM, 0) });
+            true
+        }
+        _ => false,
+    }
 }
 
 /// The board's family (16, `FUN_00610192`): a happening drawn once; one
@@ -2196,6 +2275,43 @@ mod tests {
         let exe = a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap();
         let world = crate::world::World::load(&dir.join("Data.a3")).unwrap();
         crate::calendar::Calendar::load(&exe, &world).unwrap()
+    }
+
+    /// The money's 112 happenings weigh 229; a draw met lately is drawn
+    /// once more, two met end the family without a turn, and a December
+    /// debt under minus a million is told and booked.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_money_family_draws_twice_and_books_the_year_end_debt() {
+        use a3_files::an3::Save;
+        assert_eq!(MONEY.iter().map(|&(w, _)| w).sum::<u32>(), 229);
+        assert!(MONEY.iter().enumerate().all(|(k, &(_, code))| usize::from(code) == k + 1));
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut r = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let (hc, hn) = crate::statistics::human_clubs(&r)[0];
+        let club = (u16::from(hc), hn as u16);
+        let first = |s: u64| crate::news::weighed_within(&MONEY, 0, &mut Random::new(s));
+        let s = (0..100_000u64).find(|&s| first(s) == YEAR_END_DEBT).unwrap();
+        let mut posted = Vec::new();
+        let mut recent = vec![i32::from(YEAR_END_DEBT) + MONEY_MET];
+        let mut random = Random::new(s);
+        let mut expected = Random::new(s);
+        crate::news::weighed_within(&MONEY, 0, &mut expected);
+        let again = crate::news::weighed_within(&MONEY, 0, &mut expected);
+        recent.push(i32::from(again) + MONEY_MET);
+        assert!(!money(&mut r, club, &mut recent, &mut posted, &mut random));
+        assert!(random == expected && posted.is_empty(), "two met draw nothing more");
+        r.globals.put::<i16>(MONTH_AT, YEAR_END_MONTH);
+        r.team_mut(club.0, club.1).unwrap().put::<i32>(YEAR_END_AT, 0);
+        let mut recent = Vec::new();
+        let told = money(&mut r, club, &mut recent, &mut posted, &mut Random::new(s));
+        let team = r.team(club.0, club.1).unwrap();
+        let debt = crate::finances::figure(team, r.globals.fund_prices()) < -crate::licence::MILLION;
+        assert!(told);
+        assert_eq!(posted.len(), usize::from(debt));
+        assert_eq!(team.get::<i32>(YEAR_END_AT), if debt { YEAR_END_SUM } else { 0 });
+        assert_eq!(recent.contains(&(i32::from(YEAR_END_DEBT) + MONEY_MET)), debt);
     }
 
     #[test]
