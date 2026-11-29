@@ -1150,6 +1150,11 @@ record! {
     /// is: 0 not, else the least in form of all, of the eleven, of the
     /// keepers and defenders, the midfielders, the strikers.
     0x14a8 => individual_rule, set_individual_rule: u8;
+    /// What the youth trainers are told to work on, the combo's seven
+    /// choices in dialog 428 (its texts 3446 to 3452), 0 to 6; a new youth
+    /// of a human club gets its kind's bit (`FUN_006354aa`, and the switch
+    /// in [`crate::newplayer`]'s youth).
+    0x14a9 => youth_focus, set_youth_focus: u8;
     /// A training camp's conditions: food, going out, control, 0 to 4.
     0x14aa => camp_rules, set_camp_rules: [u8; 3];
     /// 1: he plays in his own team too, a player-manager (the manager

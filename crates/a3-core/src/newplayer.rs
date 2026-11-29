@@ -337,6 +337,129 @@ fn foot(p: &mut Player, random: &mut Random) {
     }
 }
 
+/// The youth training focus of the club's human trainer `human`, when it
+/// has one (`FUN_006354aa` behind the club's `+0x8a` in `FUN_0066c0c2`);
+/// nought for a trainer out of the four humans.
+fn focus_of(records: &Records, human: u8) -> Option<u8> {
+    (human != 0).then(|| records.managers.get(usize::from(human) - 1).map_or(0, |m| m.youth_focus()))
+}
+
+/// The human clubs (`DAT_00b5cbe2`, eight bytes each: the country's byte,
+/// the number at +2) and their count (`FUN_006355f4`); a national side
+/// runs under number 200 and stands in the table of the human coaches
+/// (`DAT_00b5d17a`, four entries, `FUN_006b990d`).
+const HUMAN_CLUBS: usize = 0xb5cbe2;
+const HUMAN_CLUBS_COUNT: usize = 0xb5cc02;
+const HUMAN_NATIONS: usize = 0xb5d17a;
+const HUMAN_NATION_ENTRY: usize = 4;
+const NATIONAL_SIDE: u16 = 200;
+
+/// Whether the club is run by a human (`FUN_00677428`): in the table of
+/// the human clubs with its country and number, a national side in the
+/// table of the human coaches; such a club's new youth enters the youth
+/// list without a roll.
+fn listed(records: &Records, (country, number): (u8, u16)) -> bool {
+    let find = |list: [u8; 32], count: usize| -> bool {
+        list.chunks(8).take(count).any(|entry| {
+            entry[0] == country && u16::from_le_bytes([entry[2], entry[3]]) == number
+        })
+    };
+    if number == NATIONAL_SIDE {
+        find(records.globals.get(HUMAN_NATIONS), HUMAN_NATION_ENTRY)
+    } else {
+        let count = records.globals.get::<i16>(HUMAN_CLUBS_COUNT).max(0) as usize;
+        find(records.globals.get(HUMAN_CLUBS), count)
+    }
+}
+
+/// The good and bad ability bits counted against the three a new youth may
+/// hold, of the eleven abilities his position plays, nine for a keeper
+/// (`FUN_0074b34c`).
+const HELD_ALL: u16 = 0xffff;
+const HELD_KEEPER: u16 = 0x1ff;
+/// A new youth may hold three good or bad abilities at most.
+const HELD_MOST: u32 = 3;
+/// The plain characters the trainer works on (`R+0x1c8`, `R+0x1ca`,
+/// `FUN_0066c0c2`'s switch).
+const FOCUS_PLAIN: u16 = 1;
+const FOCUS_BOLD: u16 = 0x40;
+const FOCUS_BUSY: u16 = 8;
+
+/// The new youth of a human club takes what his trainer's focus `focus`
+/// works on (`FUN_0066c0c2`'s switch), while he holds under three good or
+/// bad abilities of his position: nought a mix of three kinds, the last of
+/// these only for a forward of the nine; one and three one good ability,
+/// two another, four a third with a plain character on top; five a bold and
+/// a busy character; a focus out of the six a plain character. A keeper, the
+/// first position, takes nothing of the first five.
+fn focus_bits(p: &mut Player, focus: u8, random: &mut Random) {
+    let held = |p: &Player| -> u32 {
+        let mask = if p.positions()[0] == 1 { HELD_KEEPER } else { HELD_ALL };
+        u32::from((p.good() & mask).count_ones() + (p.bad() & mask).count_ones())
+    };
+    let add_good = |p: &mut Player, bit: u16| p.set_good(p.good() | bit);
+    let set_plain = |p: &mut Player, which: usize, bit: u16| {
+        let mut traits = p.traits();
+        traits[which] = bit;
+        p.set_traits(traits);
+    };
+    let plain_free = |p: &Player| p.traits()[0] == 0;
+    let keeper = p.positions()[0] == 1;
+    let good_drawn = |p: &Player, random: &mut Random| held(p) < HELD_MOST && random.below(100) < 30;
+    match focus {
+        0 => {
+            if keeper {
+                return;
+            }
+            // One kind in three, a second in ten, and a third, only for the
+            // forward of the nine, in ten again; only the first two count.
+            let mut held = held(p);
+            if held < HELD_MOST && random.below(100) < 30 {
+                add_good(p, 0x200);
+                held += 1;
+            }
+            if held < HELD_MOST && random.below(100) < 10 {
+                add_good(p, 0x20);
+                held += 1;
+            }
+            if p.positions()[0] == 9 && held < HELD_MOST && random.below(100) < 10 {
+                add_good(p, 0x800);
+            }
+        }
+        1 | 3 => {
+            if !keeper && good_drawn(p, random) {
+                add_good(p, 0x4);
+            }
+        }
+        2 => {
+            if !keeper && good_drawn(p, random) {
+                add_good(p, 0x1);
+            }
+        }
+        4 => {
+            if !keeper && good_drawn(p, random) {
+                add_good(p, 0x2);
+            }
+            if plain_free(p) && random.below(100) < 10 {
+                set_plain(p, 0, FOCUS_PLAIN);
+            }
+        }
+        5 => {
+            if plain_free(p) && random.below(100) < 20 {
+                set_plain(p, 0, FOCUS_BOLD);
+            }
+            if random.below(100) < 20 {
+                set_plain(p, 1, FOCUS_BUSY);
+            }
+        }
+        _ => {
+            if plain_free(p) && random.below(100) < 30 {
+                set_plain(p, 1, FOCUS_PLAIN);
+            }
+        }
+    }
+}
+
 /// A new player for a club (`FUN_0066b6c6`), of `position` and drawn by
 /// `worth`; `plain` for a computer club's.
 pub(crate) fn make(
@@ -430,16 +553,16 @@ const OVERWEIGHT: u32 = 0x20;
 /// The youth stations' kinds by class (C, B, A).
 const YOUTH_STATION: u8 = 9;
 
-/// A new youth for a computer club's youth team (`FUN_0066c0c2`; a human
-/// club's draws more bits, not built), while it holds under fifteen with
-/// those moved up (`FUN_004d7940`): 13 to 17 years, one in five of a
-/// nation drawn, of a position drawn, made by the club's youth support
-/// (`FUN_0066b6c6`) and fresh, with no contract, salary or seasons; of
-/// strength 1 to 3 under fifteen, else 3 to 5; R+0x26f at 8, one in 150
-/// with R+0x1b4's 0x4000; his nation's language; his station as a youth
-/// of his class, into the youth team; his foot; over fifteen a smoker
-/// one in five and overweight one in twelve and a half; one in twenty
-/// onto the youth list.
+/// A new youth for a club's youth team (`FUN_0066c0c2`), while it holds
+/// under fifteen with those moved up (`FUN_004d7940`): 13 to 17 years, one
+/// in five of a nation drawn, of a position drawn, made by the club's youth
+/// support (`FUN_0066b6c6`) and fresh, with no contract, salary or seasons;
+/// of strength 1 to 3 under fifteen, else 3 to 5; R+0x26f at 8, one in 150
+/// with R+0x1b4's 0x4000; of a human club his trainer's focus ([`focus_of`]
+/// and [`focus_bits`]); his nation's language; his station as a youth of
+/// his class, into the youth team; his foot; over fifteen a smoker one in
+/// five and overweight one in twelve and a half; of a human club straight
+/// onto the youth list ([`listed`]), else one in twenty.
 pub(crate) fn youth_for(records: &mut Records, (country, number): (u8, u16), random: &mut Random) -> Option<u16> {
     let (youths, moved_up) = crate::youth::youths(records, country, number);
     if youths.len() + moved_up >= crate::youth::FULL {
@@ -449,7 +572,9 @@ pub(crate) fn youth_for(records: &mut Records, (country, number): (u8, u16), ran
     let (day, month, year) = birth_date(records, age as i32, random);
     let nation = if random.below(ABROAD_ODDS) == 0 { random.below(NATIONS) as u8 + 1 } else { country };
     let position = DRAWN_POSITIONS[random.below(12) as usize];
-    let worth = records.team(u16::from(country), number)?.get::<i32>(YOUTH_SUPPORT);
+    let team = records.team(u16::from(country), number)?;
+    let worth = team.get::<i32>(YOUTH_SUPPORT);
+    let focus = focus_of(records, team.humans()[0]);
     let id = make(records, (country, number as i16), position, worth, true, random)?;
     let start = records.globals.start_year();
     {
@@ -471,6 +596,9 @@ pub(crate) fn youth_for(records: &mut Records, (country, number): (u8, u16), ran
         if random.below(150) == 0 {
             p.set_shown(p.shown() | RARE_BIT);
         }
+        if let Some(focus) = focus {
+            focus_bits(p, focus, random);
+        }
         speaks(p, nation);
     }
     let class = crate::youth::class(records, id) as u8;
@@ -487,7 +615,7 @@ pub(crate) fn youth_for(records: &mut Records, (country, number): (u8, u16), ran
             p.set_shown(p.shown() | OVERWEIGHT);
         }
     }
-    if random.below(20) == 0 {
+    if listed(records, (country, number)) || random.below(20) == 0 {
         crate::youth::add_prospect(records, id, (country, number));
     }
     Some(id)
