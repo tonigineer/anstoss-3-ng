@@ -110,6 +110,11 @@ const KIND_FOREIGN: u8 = 2;
 /// A nation's call: by the qualifiers or a human (`& 3` 1), or of its
 /// own (9, or 10 for the long one).
 const CALLED: u16 = 9;
+/// The qualifiers' six groups (the save block `0x1ba07c0`, whose data
+/// starts at 0x1ba07e0), 0xda bytes each: the count of nations, their
+/// words, and from +0x9e each matchday's three pairings of indices.
+const QUALIFIER_GROUPS: u32 = 0x1ba07c0;
+const GROUP: usize = 0xda;
 
 /// The nations' calls of the week (`FUN_006bd31f`, the week's turn of
 /// `FUN_006da3a9` state 1 on a day that is a multiple of seven, last in
@@ -137,7 +142,39 @@ pub fn week_calls(records: &mut Records, data: &crate::data::Data, random: &mut 
     let entry = data.calendar.entry(0, wednesday);
     let odds = |n: usize| u32::from(data.rules.national_odds.get(n).copied().unwrap_or(0));
     match entry & 0x7f00_0000 {
-        QUALIFIERS => {}
+        QUALIFIERS => {
+            // The qualifiers' matchday of the week: the calendar's slot,
+            // five on in odd years (`FUN_0067d772`). Each of the six groups
+            // (`0x1ba07e0 + group × 0xda`) names its three pairings of that
+            // day (`FUN_006b8149`); both sides are called, the long way when
+            // no human's nation plays. Every other country of the world
+            // with clubs (`DAT_00ae61ae`) is called the long way too.
+            let matchday = usize::from(entry as u16 & 0x3f) + usize::from(globals.start_year() % 2) * 5;
+            let groups = records.block(&format!("{QUALIFIER_GROUPS:#x}")).map(<[u8]>::to_vec).unwrap_or_default();
+            let word = |b: &[u8], at: usize| b.get(at..at + 2).map_or(0, |w| i16::from_le_bytes([w[0], w[1]]));
+            for group in 0..6 {
+                let Some(g) = groups.get(group * GROUP..(group + 1) * GROUP) else { break };
+                let count = word(g, 0);
+                for k in 0..3 {
+                    let at = 0x9e + matchday * 6 + k * 2;
+                    let (Some(&home), Some(&away)) = (g.get(at), g.get(at + 1)) else { continue };
+                    if i16::from(home) >= count || i16::from(away) >= count {
+                        continue;
+                    }
+                    let home = word(g, 2 + 2 * usize::from(home)).clamp(0, NATIONS as i16 - 1) as usize;
+                    let away = word(g, 2 + 2 * usize::from(away)).clamp(0, NATIONS as i16 - 1) as usize;
+                    let human = |n: usize| crate::statistics::is_human(records, n as u8, NATIONAL_SIDE);
+                    let call = if !human(home) && !human(away) { CALLED } else { 1 };
+                    calls[home] = call;
+                    calls[away] = call;
+                }
+            }
+            for nation in 1..0x75 {
+                if calls[nation] == 0 && records.countries.kind(nation) != 0 {
+                    calls[nation] = CALLED;
+                }
+            }
+        }
         FRIENDLIES => {
             let slot = (entry & 0x3f) as usize;
             for k in 0..4 {
@@ -468,6 +505,35 @@ mod tests {
         let mut copy = random.clone();
         assert!(week_calls(&mut records, &data, &mut random).is_empty());
         assert_eq!(random.below(1000), copy.below(1000));
+    }
+
+    /// A qualifiers' week calls without a draw: the nations of the groups'
+    /// pairings and every other country with clubs, all for four days,
+    /// and their squads stand away from their clubs.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_qualifiers_week_calls_the_groups_and_the_rest() {
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        if !keeps.join("A.an3").exists() {
+            eprintln!("no A among the saves");
+            return;
+        }
+        let mut records = Records::from_save(a3_files::an3::Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let data = crate::data::Data::load(&dir).unwrap();
+        let wednesday = (3..365).find(|&d| data.calendar.entry(0, d) & 0x7f00_0000 == QUALIFIERS).unwrap();
+        records.globals.set_day(140);
+        records.globals.set_week_start((wednesday - 3) as _);
+        let mut random = Random::from_state(7, 7);
+        let mut copy = random.clone();
+        let called = week_calls(&mut records, &data, &mut random);
+        assert_eq!(random.below(1000), copy.below(1000));
+        assert!(called.len() > 10);
+        assert!(called.iter().all(|&(n, call)| call & 3 == 1 && records.countries.kind(n.into()) != 0 || call == 1));
+        let away = records.teams.iter().flat_map(|t| t.players()).filter(|&id| {
+            records.player(id).is_some_and(|p| p.away_kind() & 0xf == CALLED_AWAY && crate::load::days_to(&records.globals, p.away_to()) == 4)
+        });
+        assert!(away.count() > 100);
     }
 
     /// Under his nation's standard a player is skipped a third of the
