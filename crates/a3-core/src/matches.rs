@@ -1251,7 +1251,7 @@ fn settle_walked_tie(
     crate::europe_day::team_runs(records, sides[1], ag, ag, false);
     let mut scorers: [Vec<u16>; 2] = Default::default();
     for (which, &(country, number)) in sides.iter().enumerate() {
-        book_cup_men(records, (country, number), &m.sides[which], family);
+        book_cup_men(records, (country, number), &m.sides[which], family, |k| data.rules.pitch.kind(k));
         let takers = m.sides[which].goal_book.iter().take_while(|&&(id, _)| id != 0).take(usize::from([hg, ag][which]));
         scorers[which].extend(takers.map(|&(id, _)| id));
     }
@@ -1386,11 +1386,12 @@ const SEASON_CUP_APPEARANCES: usize = 0x25e;
 /// straight reds (R+0x269) and marks the league ban a red's, a human
 /// club's length still to come, and a yellow counts (R+0x231) and, the
 /// country's cup rule making it the last ([`cards::cup`]), bans him from
-/// the cup (0x20). Seams as after a league match: the position a human
-/// club's man learns (`FUN_00745281`), the human club's list of its men
-/// (`FUN_007441f4`) and its trainer's count of young men played
-/// (`FUN_006dd3dd`).
-fn book_cup_men(records: &mut Records, (country, number): (u8, u16), side: &sim::Side, family: u32) {
+/// the cup (0x20). A human club's man who played learns of his place
+/// first ([`crate::league_unrest::plays_his_place`], `FUN_00745281`), by
+/// `kind`, the kind of position a position makes. Seams as after a league
+/// match: the human club's list of its men (`FUN_007441f4`) and its
+/// trainer's count of young men played (`FUN_006dd3dd`).
+fn book_cup_men(records: &mut Records, (country, number): (u8, u16), side: &sim::Side, family: u32, kind: impl Fn(u8) -> u8) {
     let nation = u16::from(country);
     let Some(t) = records.team(nation, number) else { return };
     let (human, squad, level) = (t.humans() != [0, 0], t.players(), t.level());
@@ -1436,6 +1437,9 @@ fn book_cup_men(records: &mut Records, (country, number): (u8, u16), side: &sim:
             if let Some(a) = apps.get_mut(slot) {
                 *a = a.wrapping_add(1);
                 p.set_career_cup_appearances(apps);
+            }
+            if human {
+                crate::league_unrest::plays_his_place(p, &kind);
             }
             if bits & STRAIGHT_RED != 0
                 && let Some(kind) = red_kind

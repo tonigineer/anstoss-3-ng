@@ -73,6 +73,29 @@ const NEUTRAL: u8 = 1;
 const LOVED: u8 = 2;
 const HATED: u8 = 3;
 
+/// What a human club's man who played learns of his place as his books
+/// are kept (`FUN_00745281`, the cup tie's `FUN_00744a69` for each man
+/// with bit 1 of his match bits): one not taken off (bit 4), neither a
+/// keeper by his main position (R+0x21d, the handle's +0x3) nor played as
+/// one (+0x28), who played the kind of his main position loses the
+/// reason 0x10 and so has his morale reckoned anew from his contentment
+/// (`FUN_00770942`) — the post-match pass having moved his contentment
+/// with the team without it (`FUN_00700b12`). Seams: one played at the
+/// kind of his second or third position counts towards learning it
+/// (`FUN_00705930`, `FUN_007059f9`; past 0x18 a throw of two swaps the
+/// two and posts the news 0x44, 0x46 or 0x47), at another kind his count
+/// of it (`FUN_00705b6c`, `FUN_00745cae`, `FUN_00745d3c`).
+pub(crate) fn plays_his_place(p: &mut Player, kind: impl Fn(u8) -> u8) {
+    let played = p.get::<u8>(PLAYED_KIND);
+    let main = p.positions()[0];
+    if p.match_bits() & WENT_OFF != 0 || main == KEEPER || played == KEEPER {
+        return;
+    }
+    if kind(played) == main {
+        mood::clear_reasons(p, OUT_OF_PLACE);
+    }
+}
+
 /// What the match leaves on the men of a club's squad, in its order
 /// (`FUN_00770bae`). `kind` is the kind of position a position makes (the
 /// table at 0x89e23c).
@@ -316,5 +339,29 @@ mod tests {
             counted.below(100);
         }
         assert_eq!(random.below(1000), counted.below(1000));
+    }
+
+    /// A defender of a human club who played his place through takes the
+    /// morale his contentment holds now, the post-match pass having lifted
+    /// it without one; taken off, or a keeper, or played elsewhere, he keeps
+    /// the stale one.
+    #[test]
+    fn a_man_who_played_his_place_has_his_morale_reckoned_anew() {
+        let kind = |k: u8| if k == 7 { 3 } else { k };
+        let man = |main: u8, played: u8, bits: u8| {
+            let mut p = Player::new(&vec![0; Player::SIZE]).unwrap();
+            p.set_contentment([100, 100, 100, 100, 100, 100, 100]);
+            p.set_flags(OUT_OF_PLACE | TOO_GOOD);
+            p.set_morale(80);
+            p.set_positions([main, 0, 0]);
+            p.put::<u8>(PLAYED_KIND, played);
+            p.set_match_bits(bits);
+            plays_his_place(&mut p, kind);
+            (p.morale(), p.flags())
+        };
+        assert_eq!(man(3, 7, 0x81), (90, TOO_GOOD));
+        assert_eq!(man(3, 7, 0x85), (80, OUT_OF_PLACE | TOO_GOOD));
+        assert_eq!(man(KEEPER, KEEPER, 0x81), (80, OUT_OF_PLACE | TOO_GOOD));
+        assert_eq!(man(3, 9, 0x81), (80, OUT_OF_PLACE | TOO_GOOD));
     }
 }
