@@ -197,6 +197,8 @@ fn referees_month(records: &mut Records) {
 /// of four twentieths more, the product divided unsigned; July's opening
 /// draws nothing and raises it to +0x1b0 at least (the run-time club's
 /// offsets, the team record's [`CLUB_TO_TEAM`] further on).
+/// Its end releases the club with every part (`FUN_0063df96`), which
+/// stores each man back ([`crate::training_day::store_back`]).
 fn club_month(records: &mut Records, (country, number): (u16, u16), month: u16, random: &mut Random) {
     book_month(records, (country, number), month);
     let roll = (month != 7).then(|| random.below(4) as i32);
@@ -212,6 +214,11 @@ fn club_month(records: &mut Records, (country, number): (u16, u16), month: u16, 
     }
     if month % 3 == 1 {
         quarter_men(records, (country, number));
+    }
+    // The club's release with every part (`FUN_0063df96`, 0x785399)
+    // stores each man back: an injury run out by the new month's day heals.
+    for id in records.team(country, number).map(|t| t.players()).unwrap_or_default() {
+        crate::training_day::store_back(records, id);
     }
 }
 
@@ -1562,6 +1569,43 @@ mod tests {
             assert_eq!(p.morale(), if renewed { mood::morale(p) } else { 3 }, "{id}");
         }
         assert_ne!(mood::morale(records.player(men[0].0).unwrap()), 3);
+    }
+
+    /// The month's end stores every man of the club back (`FUN_0063df96`
+    /// at the end of `FUN_00784f66`): an injury that ran out by the new
+    /// month's day heals, its end, day and visits cleared, the kind kept;
+    /// one lasting on stays.
+    #[test]
+    fn a_new_month_heals_the_injuries_run_out() {
+        let Some(mut records) = save_a() else { return };
+        let club = (1..0x75u16)
+            .flat_map(|c| (0..records.countries.team_count(usize::from(c)).max(0) as u16).map(move |n| (c, n)))
+            .find(|&(c, n)| records.team(c, n).is_some_and(|t| t.players().len() > 3))
+            .unwrap();
+        let squad = records.team(club.0, club.1).unwrap().players();
+        let [_, _, year] = records.globals.date();
+        let today = records.globals.day_of_year();
+        for (&id, to) in squad.iter().zip([[year, today], [year - 1, 200], crate::medical::date_in(&records.globals, 9)]) {
+            let p = records.player_mut(id).unwrap();
+            p.set_injury_kind(4);
+            p.set_injured_on(today.wrapping_sub(20));
+            p.set_visits(2);
+            p.set_injured_to(to);
+        }
+        let mut random = Random::from_state(20261129, 1);
+        club_month(&mut records, club, 11, &mut random);
+        for (i, &id) in squad[..3].iter().enumerate() {
+            let p = records.player(id).unwrap();
+            let healed = i < 2;
+            assert_eq!(p.injured_to() == [0, 0], healed, "{id}");
+            assert_eq!((p.injured_on() == 0, p.visits() == 0), (healed, healed), "{id}");
+            assert_eq!(p.injury_kind(), 4, "{id}");
+        }
+        assert_eq!(days_out_of(&records, squad[2]), 9);
+    }
+
+    fn days_out_of(records: &Records, id: u16) -> i32 {
+        crate::training_day::days_out(records, records.player(id).unwrap())
     }
 
     /// Save A from the installation, when there is one.
