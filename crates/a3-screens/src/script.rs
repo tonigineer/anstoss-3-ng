@@ -73,6 +73,10 @@ pub(crate) enum Until {
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
     Ok,
+    /// OK, if the dialog still stands after the actions before it: one
+    /// handler for a window two kinds of question wear, one closing on
+    /// its row, the other on OK after it (dialog 50).
+    OkIfOpen,
     Cancel,
     Press(u16),
     Click(u16),
@@ -241,6 +245,7 @@ fn parse_action(action: &str) -> Option<Action> {
     let id = |word: &str| word.parse::<u16>().ok();
     Some(match words[..] {
         ["ok"] => Action::Ok,
+        ["ok", "if", "open"] => Action::OkIfOpen,
         ["cancel"] => Action::Cancel,
         ["wait"] => Action::Wait,
         ["random", s1, s2] => Action::Random(s1.parse().ok()?, s2.parse().ok()?),
@@ -363,7 +368,7 @@ impl<'a> Runner<'a> {
             for (n, action) in actions.iter().enumerate() {
                 self.act(shown, action)?;
                 let gone = !self.host.waiting() || self.host.view().id != shown;
-                if gone && n + 1 < actions.len() {
+                if gone && actions[n + 1..].iter().any(|a| !matches!(a, Action::OkIfOpen)) {
                     return Err(Error::LeftOver(id));
                 }
                 if gone {
@@ -577,7 +582,7 @@ pub(crate) fn target_of(controls: &Dialog, dialog: u16, action: &Action) -> Resu
     let find = |id: u16| control(controls, id).ok_or(Error::NoControl { dialog, control: id });
     let button = |found: Option<usize>| found.ok_or(Error::NoControl { dialog, control: 0 });
     Ok(match *action {
-        Action::Ok => Target::Button(button(ok_button(controls))?),
+        Action::Ok | Action::OkIfOpen => Target::Button(button(ok_button(controls))?),
         Action::Cancel => Target::Button(button(cancel_button(controls))?),
         Action::Press(id) => Target::Button(find(id)?),
         Action::Click(id) => {
@@ -9506,7 +9511,7 @@ mod tests {
                         on 65 click at 165 330\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 384 press 4741\non 2 wait\n\
                         on 381 wait\non 356 press 4542\non 22 press 1306\non 152 press 2594\n\
-                        on 379 ok\non 314 ok\non 50 click at 300 303; ok\non 371 ok\n";
+                        on 379 ok\non 314 ok\non 50 click at 300 303; ok if open\non 371 ok\n";
         let turns = "until dialog 417\nnow press 1\n".repeat(5);
         let then = format!(
             "{handlers}now click bar 9\nuntil dialog 417\nnow click bar 18\nuntil dialog 417\n\

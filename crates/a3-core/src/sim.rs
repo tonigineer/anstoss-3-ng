@@ -5411,7 +5411,9 @@ fn penalties(m: &mut Match, records: Option<&Records>, random: &mut Random) {
 /// is down, which no traced league day is.
 fn half_time_break(m: &mut Match, records: &mut Records, data: &crate::data::Data, random: &mut Random) {
     for which in 0..2 {
-        let computer = records.team(m.ids[which * 2], m.ids[which * 2 + 1]).is_some_and(|t| t.humans()[0] == 0);
+        // club +0x8a of the side's club object (`FUN_0063dd1c`): a
+        // nation's block, not the club 200 the country's records lack
+        let computer = club_object(m, which, records).is_some_and(|t| t.humans()[0] == 0);
         if computer {
             computer_break(m, which, records);
         }
@@ -5437,7 +5439,6 @@ fn half_time_break(m: &mut Match, records: &mut Records, data: &crate::data::Dat
 /// (`FUN_006317c6`'s +0xd of club +0x7e, else +0x80): a safe one talks
 /// the leading side down harder.
 fn computer_break(m: &mut Match, which: usize, records: &mut Records) {
-    let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
     // what the side leads by (`FUN_00414f22`)
     let d = if which == 0 { lead(m) } else { -lead(m) };
     let side = &mut m.sides[which];
@@ -5453,8 +5454,10 @@ fn computer_break(m: &mut Match, which: usize, records: &mut Records) {
         0..2 => (side.tilt, side.stance, side.tier) = (4, 4, 2),
         _ => (side.tilt, side.stance, side.tier) = (4, 5, 3),
     }
-    let Some(team) = records.team(country, number) else { return };
-    let staff = team.staff();
+    let Some(team) = club_object(m, which, records) else { return };
+    // a nation's object holds no staff (`FUN_0063a88f` over the slot
+    // `FUN_00639e63` zeroed), so its coach's job reads nought
+    let staff = if is_national(m, which) { [0; 3] } else { team.staff() };
     let boss = if staff[0] != 0 { staff[0] } else { staff[1] };
     let job = (1..PERSON_IDS)
         .contains(&boss)
@@ -8826,6 +8829,32 @@ mod tests {
             break;
         }
         assert!(tried > 0, "no nation could swap");
+    }
+
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_national_side_no_human_coaches_takes_the_computers_break() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&game).unwrap();
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let nation = (0..200i16)
+            .find(|&n| {
+                crate::national::team(&records, n).is_some_and(|t| t.players().len() >= 18 && t.humans()[0] == 0)
+                    && crate::national::coach_number(&records, n) == 0
+            })
+            .expect("a nation no human coaches");
+        crate::national::line_up_computer(&mut records, &data, nation);
+        let mut m = fixture();
+        m.ids = [nation as u16, crate::national::TEAM as u16, 0, 0];
+        m.goals = [0, 1];
+        m.sides[0].morale = 100;
+        // club +0x8a of the nation's object is nought (FUN_0064987a), so
+        // one down its coach plays 5, 2 and tier 1 (FUN_0064b644) and,
+        // no staff in the object, talks the side up by ten
+        half_time_break(&mut m, &mut records, &data, &mut Random::new(1));
+        let s = m.sides[0];
+        assert_eq!((s.tilt, s.stance, s.tier, s.morale), (5, 2, 1, 110));
     }
 
     #[test]
