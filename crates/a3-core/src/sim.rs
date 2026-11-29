@@ -757,7 +757,7 @@ pub fn play_matches(
                 // `FUN_006f7af1` over every man at +0xb50).
                 let kickoff: Vec<Vec<(u16, i32)>> = (0..2)
                     .map(|w| {
-                        let squad = records.team(m.ids[w * 2], m.ids[w * 2 + 1]).map(|t| t.players()).unwrap_or_default();
+                        let squad = club_object(m, w, records).map(|t| t.players()).unwrap_or_default();
                         squad.into_iter().filter_map(|id| records.player(id).map(|p| (id, statistics::form_today(p)))).collect()
                     })
                     .collect();
@@ -5835,7 +5835,7 @@ pub fn post_match_grades(
     // its club's will a point nearer a hundred (the head of FUN_006f86e1)
     crate::club_moves::will_step(records, (m.ids[at], m.ids[at + 1]));
     let started = kick_off_eleven(m, which, records);
-    let Some(team) = records.team(m.ids[at], m.ids[at + 1]) else { return (0, 0xff, Vec::new()) };
+    let Some(team) = club_object(m, which, records) else { return (0, 0xff, Vec::new()) };
     let full = if m.flags & EXTRA != 0 { 120 } else { 90 };
     let (own, against) = (m.goals[which], m.goals[1 - which]);
     let (mut sum, mut count, mut best, mut men) = (0i32, 0i32, 0xffu8, Vec::new());
@@ -5873,10 +5873,10 @@ pub fn post_match_grades(
         }
     }
     let mean = if count < 1 { 0 } else { (sum * 10 / count) as u8 };
-    if let Some(team) = records.team_mut(m.ids[at], m.ids[at + 1]) {
+    with_club_object(m, which, records, |team| {
         team.set_markers([0; marking::PAIRS]);
         team.set_marked([0; marking::PAIRS]);
-    }
+    });
     (mean, best, men)
 }
 
@@ -5940,7 +5940,7 @@ pub(crate) fn mood_by(p: &mut Player, by: i32) {
 /// past a hundred once any match of the row went into extra time.
 fn post_match_moods(m: &Match, minute: i16, records: &mut Records, random: &mut Random) {
     let squads: Vec<Vec<u16>> =
-        (0..2).map(|w| records.team(m.ids[w * 2], m.ids[w * 2 + 1]).map(|t| t.players()).unwrap_or_default()).collect();
+        (0..2).map(|w| club_object(m, w, records).map(|t| t.players()).unwrap_or_default()).collect();
     let started: Vec<Vec<u16>> = (0..2).map(|w| kick_off_eleven(m, w, records)).collect();
     for w in 0..2 {
         chance_moods(m, w, minute, &squads[w], &started[w], records, random);
@@ -8755,6 +8755,37 @@ mod tests {
         let (id, kind) = injury(&mut m, 0, 30, &mut records, &mut Random::new(3)).expect("a man of the block hurt");
         assert!(kind != 0 && team.players().contains(&id));
         assert_eq!(records.player(id).map(|p| p.injury_kind()), Some(kind));
+    }
+
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_national_side_grades_its_own_block() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&game).unwrap();
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let nation = (0..200i16)
+            .find(|&n| crate::national::team(&records, n).is_some_and(|t| t.players().len() >= 18))
+            .expect("a nation with a full squad");
+        crate::national::line_up_computer(&mut records, &data, nation);
+        let team = crate::national::team(&records, nation).unwrap();
+        assert!(team.lineup().iter().all(|&id| id != 0));
+        let mut m = fixture();
+        m.ids = [nation as u16, crate::national::TEAM as u16, 7, 1];
+        m.sides[0].started = team.lineup();
+        let kickoff: Vec<(u16, i32)> =
+            team.players().into_iter().filter_map(|id| records.player(id).map(|p| (id, statistics::form_today(p)))).collect();
+        // FUN_006f86e1 over the club object's +0xb50 (the block for club
+        // 200): one throw below four a man of twenty minutes (FUN_006f7f6f)
+        let mut random = Random::new(5);
+        let (mean, best, men) = post_match_grades(&m, 0, &kickoff, &mut records, &mut random);
+        assert!(mean != 0 && best != 0xff && !men.is_empty());
+        let mut again = Random::new(5);
+        (0..11).for_each(|_| {
+            again.below(4);
+        });
+        assert_eq!(random.below(1000), again.below(1000));
+        assert!(team.lineup().iter().all(|&id| (2..=12).contains(&records.player(id).unwrap().grade())));
     }
 
     #[test]
