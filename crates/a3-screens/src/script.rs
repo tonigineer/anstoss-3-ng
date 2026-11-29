@@ -3676,7 +3676,8 @@ mod tests {
         // The matches left their mark on the players: at least twenty of
         // the twenty-two stand per game even with injuries and suspensions,
         // the goals of their season's league column grew by just the new
-        // ones, and the top-scorers list took each of them once.
+        // ones, and the top-scorers list took each of them once — own
+        // goals aside.
         let new_games: usize = (3..league.played()).map(|md| league.games(md).len()).sum();
         let new_goals: usize = (3..league.played())
             .flat_map(|md| league.games(md))
@@ -3690,18 +3691,26 @@ mod tests {
             "apps {apps_before} → {}, {new_games} games",
             apps(records, &squad)
         );
+        // An own goal counts on the scoreboard but goes to nobody's goals
+        // and into no top-scorers line: the man it came off books it in
+        // his own goals' byte (`FUN_006590c8`).
+        let owns = |r: &a3_core::records::Records| {
+            squad.iter().map(|&id| usize::from(r.player(id).map_or(0, |p| p.own_goals()))).sum::<usize>()
+        };
+        let new_own = owns(records) - owns(&before);
+        let scorers_goals = new_goals - new_own;
         // a man sold on leaves the goals he scored in these days behind
         // with his rows, so the column may fall short by his
         let scored = goals(records, &squad);
         assert!(
-            scored <= goals_before + new_goals && goals_before + new_goals - scored <= moved,
-            "scorers' goals {goals_before} → {scored}, {new_goals} new, {moved} men moved"
+            scored <= goals_before + scorers_goals && goals_before + scorers_goals - scored <= moved,
+            "scorers' goals {goals_before} → {scored}, {new_goals} new, {new_own} of them own goals, {moved} men moved"
         );
         let tor_after: usize = statistics::torjaeger(records, nation, 0)
             .iter()
             .map(|r| usize::from(r.values[0]))
             .sum();
-        assert_eq!(tor_after, tor_before + new_goals, "the top-scorers list");
+        assert_eq!(tor_after, tor_before + scorers_goals, "the top-scorers list, {new_own} own goals aside");
         // And the matchday rows in the players' forty-six, as the walk's
         // graded pass writes them: twenty to twenty-two starters to every
         // game, at most the engine's three changes a side — the man off
