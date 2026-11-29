@@ -116,6 +116,63 @@ const CALLED: u16 = 9;
 const QUALIFIER_GROUPS: u32 = 0x1ba07c0;
 const GROUP: usize = 0xda;
 
+/// The qualifiers' matchday a calendar entry names: its slot, five on in
+/// odd years (`FUN_0067d772` on `entry & 0x3f` and `DAT_00b5cbca`).
+fn qualifier_matchday(records: &Records, entry: u32) -> usize {
+    usize::from(entry as u16 & 0x3f) + usize::from(records.globals.start_year() % 2) * 5
+}
+
+/// A matchday's pairings of the qualifiers, group by group and in each
+/// its three in order (`FUN_006b8149` on `0x1ba07e0 + group × 0xda`): the
+/// pairing's two indices (+0x9e + matchday × 6 + k × 2 and the byte
+/// behind) both under the group's count, their nations the words at
+/// +2 + index × 2. The group, the pairing's place and the two nations.
+fn qualifier_pairings(records: &Records, matchday: usize) -> Vec<(usize, usize, i16, i16)> {
+    let groups = records.block(&format!("{QUALIFIER_GROUPS:#x}")).map(<[u8]>::to_vec).unwrap_or_default();
+    let word = |b: &[u8], at: usize| b.get(at..at + 2).map_or(0, |w| i16::from_le_bytes([w[0], w[1]]));
+    let mut pairings = Vec::new();
+    for group in 0..6 {
+        let Some(g) = groups.get(group * GROUP..(group + 1) * GROUP) else { break };
+        let count = word(g, 0);
+        for k in 0..3 {
+            let at = 0x9e + matchday * 6 + k * 2;
+            let (Some(&home), Some(&away)) = (g.get(at), g.get(at + 1)) else { continue };
+            if i16::from(home) >= count || i16::from(away) >= count {
+                continue;
+            }
+            pairings.push((group, k, word(g, 2 + 2 * usize::from(home)), word(g, 2 + 2 * usize::from(away))));
+        }
+    }
+    pairings
+}
+
+/// The day's qualifiers as the match list holds them (`FUN_0062a325`
+/// with the World Cup's qualifiers on row 0 of the calendar,
+/// `FUN_0067d891`): each pairing of the matchday a match of the two
+/// national sides (club 200), the home nation's ground at +0x28 with
+/// club nought at +0x2a, its kind `0x08000000 + group × 0x1e + matchday
+/// × 3 + k` and its stage nought. Nothing is drawn; any other day lists
+/// none here.
+pub fn qualifiers_row(records: &Records, calendar: &crate::calendar::Calendar, day: usize) -> Vec<crate::sim::Match> {
+    let entry = calendar.entry(0, day);
+    if entry & 0x7f00_0000 != QUALIFIERS {
+        return Vec::new();
+    }
+    let matchday = qualifier_matchday(records, entry);
+    qualifier_pairings(records, matchday)
+        .into_iter()
+        .map(|(group, k, home, away)| {
+            let mut m = crate::sim::Match::default();
+            m.ids = [home as u8 as u16, NATIONAL_SIDE as u16, away as u8 as u16, NATIONAL_SIDE as u16];
+            m.home_nation = home as u8;
+            m.home_id = 0;
+            m.kind = QUALIFIERS + (group * 0x1e + matchday * 3 + k) as u32;
+            m.stage = 0;
+            m
+        })
+        .collect()
+}
+
 /// The nations' calls of the week (`FUN_006bd31f`, the week's turn of
 /// `FUN_006da3a9` state 1 on a day that is a multiple of seven, last in
 /// its block): with friendlies on Wednesday each human's nation and his
@@ -149,25 +206,14 @@ pub fn week_calls(records: &mut Records, data: &crate::data::Data, random: &mut 
             // day (`FUN_006b8149`); both sides are called, the long way when
             // no human's nation plays. Every other country of the world
             // with clubs (`DAT_00ae61ae`) is called the long way too.
-            let matchday = usize::from(entry as u16 & 0x3f) + usize::from(globals.start_year() % 2) * 5;
-            let groups = records.block(&format!("{QUALIFIER_GROUPS:#x}")).map(<[u8]>::to_vec).unwrap_or_default();
-            let word = |b: &[u8], at: usize| b.get(at..at + 2).map_or(0, |w| i16::from_le_bytes([w[0], w[1]]));
-            for group in 0..6 {
-                let Some(g) = groups.get(group * GROUP..(group + 1) * GROUP) else { break };
-                let count = word(g, 0);
-                for k in 0..3 {
-                    let at = 0x9e + matchday * 6 + k * 2;
-                    let (Some(&home), Some(&away)) = (g.get(at), g.get(at + 1)) else { continue };
-                    if i16::from(home) >= count || i16::from(away) >= count {
-                        continue;
-                    }
-                    let home = word(g, 2 + 2 * usize::from(home)).clamp(0, NATIONS as i16 - 1) as usize;
-                    let away = word(g, 2 + 2 * usize::from(away)).clamp(0, NATIONS as i16 - 1) as usize;
-                    let human = |n: usize| crate::statistics::is_human(records, n as u8, NATIONAL_SIDE);
-                    let call = if !human(home) && !human(away) { CALLED } else { 1 };
-                    calls[home] = call;
-                    calls[away] = call;
-                }
+            let matchday = qualifier_matchday(records, entry);
+            for (_, _, home, away) in qualifier_pairings(records, matchday) {
+                let home = home.clamp(0, NATIONS as i16 - 1) as usize;
+                let away = away.clamp(0, NATIONS as i16 - 1) as usize;
+                let human = |n: usize| crate::statistics::is_human(records, n as u8, NATIONAL_SIDE);
+                let call = if !human(home) && !human(away) { CALLED } else { 1 };
+                calls[home] = call;
+                calls[away] = call;
             }
             for nation in 1..0x75 {
                 if calls[nation] == 0 && records.countries.kind(nation) != 0 {
@@ -534,6 +580,54 @@ mod tests {
             records.player(id).is_some_and(|p| p.away_kind() & 0xf == CALLED_AWAY && crate::load::days_to(&records.globals, p.away_to()) == 4)
         });
         assert!(away.count() > 100);
+    }
+
+    /// A qualifiers' day lists the groups' pairings as the nations'
+    /// matches, and the walk reckons each one's gate at the home nation's
+    /// ground: one throw under twenty a match for the visitors' share,
+    /// the home side the rest, and the pitch of a played nation's first
+    /// club wears once for every game on it.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_qualifiers_day_reckons_each_gate_at_the_home_ground() {
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        if !keeps.join("A.an3").exists() {
+            eprintln!("no A among the saves");
+            return;
+        }
+        let mut records = Records::from_save(a3_files::an3::Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let data = crate::data::Data::load(&dir).unwrap();
+        let wednesday = (3..365).find(|&d| data.calendar.entry(0, d) & 0x7f00_0000 == QUALIFIERS).unwrap();
+        records.globals.set_day(wednesday as _);
+        let listed = qualifiers_row(&records, &data.calendar, wednesday);
+        assert!(listed.len() > 6, "{} pairings", listed.len());
+        assert!(listed.iter().all(|m| m.ids[1] == 200 && m.ids[3] == 200 && m.home_nation as u16 == m.ids[0] && m.home_id == 0));
+        assert!(listed.iter().all(|m| m.kind & 0x7f00_0000 == QUALIFIERS));
+        assert!(qualifiers_row(&records, &data.calendar, wednesday + 1).is_empty());
+        let wear = |records: &Records, nation: u8| {
+            crate::stadium::subs(records, nation, 0).map_or(0, |subs| subs.iter().map(|s| u32::from(s.0[0x68])).sum::<u32>())
+        };
+        let homes: Vec<u8> = listed.iter().map(|m| m.home_nation).collect();
+        let worn_before: Vec<u32> = homes.iter().map(|&n| wear(&records, n)).collect();
+        let sizes: Vec<i32> = listed.iter().map(|m| crate::crowd::ground_size(&records, (m.home_nation, 0))).collect();
+        let mut random = Random::from_state(7, 7);
+        let mut copy = random.clone();
+        let (row, ..) = crate::matches::walk_day(&mut records, &data, wednesday, &[], &mut random);
+        assert_eq!(row.len(), listed.len());
+        for (m, size) in row.iter().zip(&sizes) {
+            let visitors = (size / 100) * (10 + copy.below(20) as i32);
+            assert_eq!(m.fans, [size - visitors, visitors]);
+        }
+        assert!(random == copy, "nothing drawn but the visitors' shares");
+        assert!(sizes.iter().any(|&s| s > 0));
+        assert!(homes.iter().any(|&n| crate::stadium::subs(&records, n, 0).is_some()), "a played nation at home");
+        for (k, &nation) in homes.iter().enumerate() {
+            let games = homes.iter().filter(|&&n| n == nation).count() as u32;
+            if crate::stadium::subs(&records, nation, 0).is_some() {
+                assert_eq!(wear(&records, nation), worn_before[k] + games, "nation {nation}");
+            }
+        }
     }
 
     /// Under his nation's standard a player is skipped a third of the

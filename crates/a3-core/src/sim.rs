@@ -974,11 +974,18 @@ fn marked_referee(m: &mut Match, records: &mut Records, random: &mut Random) {
 pub fn crowd_row(row: &mut [Match], records: &mut Records, data: &crate::data::Data, random: &mut Random) {
     let today = records.globals.day() as i16;
     for m in row.iter_mut() {
+        let side = |which: usize| (m.ids[which * 2] as u8, m.ids[which * 2 + 1] as i16);
+        let kind = m.kind & 0x7f00_0000;
+        if NATIONS_KINDS.contains(&kind) {
+            let ground = (m.home_nation, m.home_id as i16);
+            m.fans = crate::crowd::nations_fans(records, ground, kind == TOURNAMENT_KIND, random);
+            m.form = crowd_lean(m.fans[0], m.fans[1]);
+            crate::crowd::wear(records, side(0), ground, random);
+            continue;
+        }
         if national_side(m.ids[1]) || national_side(m.ids[3]) {
             continue;
         }
-        let side = |which: usize| (m.ids[which * 2] as u8, m.ids[which * 2 + 1] as i16);
-        let kind = m.kind & 0x7f00_0000;
         if kind == EUROPEAN_KIND || kind == INTERTOTO_KIND {
             let ground = (m.home_nation, m.home_id as i16);
             if let Some(((home, away), prices)) =
@@ -1020,6 +1027,12 @@ pub fn crowd_row(row: &mut [Match], records: &mut Records, data: &crate::data::D
         crate::crowd::wear(records, side(0), side(0), random);
     }
 }
+
+/// The nations' kinds whose gate the walk reckons at their ground's
+/// size (`FUN_0078b26c` at 0x78c660): the World Cup's qualifiers, the
+/// nations' friendlies and the tournament's games.
+const TOURNAMENT_KIND: u32 = 0x0200_0000;
+const NATIONS_KINDS: [u32; 3] = [0x0800_0000, 0x0400_0000, TOURNAMENT_KIND];
 
 /// The kinds of a European tie, of an Intertoto game and of a national
 /// cup's tie (+0x20's top bits).

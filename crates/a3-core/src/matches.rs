@@ -141,6 +141,17 @@ pub(crate) fn walk_day(
 ) -> (Vec<sim::Match>, Spans, CupSpans, Vec<crate::event_text::Posted>) {
     let (mut row, spans, cups) = walk_row(records, &data.calendar, day, listed);
     let mut posted = Vec::new();
+    // A qualifiers' day's row holds the nations' matches alone
+    // (`FUN_0067d891`): the walk's first loops mark and number them and
+    // reckon each gate at the home nation's ground; the national sides'
+    // line-ups, kick-off and minutes wait, so they stop there.
+    let nations = crate::internationals::qualifiers_row(records, &data.calendar, day);
+    if row.is_empty() && !nations.is_empty() {
+        row = nations;
+        sim::pre_match(&mut row, Some(records), random);
+        sim::crowd_row(&mut row, records, data, random);
+        return (row, spans, cups, posted);
+    }
     if !row.is_empty() {
         posted = sim::pre_match_walk(&mut row, records, data, random);
         sim::play_matches(&mut row, true, Some(records), None, Some(data), random);

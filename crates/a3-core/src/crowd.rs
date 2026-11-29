@@ -659,6 +659,53 @@ fn asked(
     (taken, [h, a])
 }
 
+/// The nations without a played or foreign league whose grounds stand
+/// among the national stadiums (`FUN_00638335`'s switch, a number
+/// clamped into 200..=211), and their block there (`DAT_0089e480`, less
+/// one: `0x1a2c2f8 + (k − 1) × 0xb40`).
+const NATIONAL_GROUNDS: [(u8, usize); 10] =
+    [(4, 12), (6, 13), (8, 14), (13, 15), (23, 16), (30, 17), (41, 18), (53, 19), (54, 20), (71, 21)];
+const NATIONAL_STADIUMS: u32 = 0x1a2c2f8;
+/// The stadium copy's size (+0x3c; the record's +0x5c, `FUN_00637f49`).
+const SIZE: usize = 0x3c;
+
+/// What a ground holds as the stadium copy reads it (`FUN_00638335` with
+/// −1): a played or playable country's club's, a foreign league's from
+/// its records ([`crate::presale::ground_capacity`]); a nation of the
+/// ten without either its first national stadium; any other ground the
+/// zeroed copy `0x1a2bf38` fills, which the replica holds empty.
+pub(crate) fn ground_size(records: &Records, (nation, number): (u8, i16)) -> i32 {
+    let count = records.countries.team_count(usize::from(nation));
+    let played = records.globals.played(i16::from(nation)) || crate::opponent::PLAYABLE.contains(&u16::from(nation));
+    let foreign = records.countries.kind(usize::from(nation)) == 2;
+    if (played || foreign) && i32::from(number) < i32::from(count) {
+        return crate::presale::ground_capacity(records, nation, number);
+    }
+    let Some(&(_, k)) = NATIONAL_GROUNDS.iter().find(|&&(n, _)| n == nation) else { return 0 };
+    let stand = usize::try_from(number.clamp(200, 0xd3) - 200).unwrap_or(0);
+    records
+        .block(&format!("{NATIONAL_STADIUMS:#x}[{}][{stand}]", k - 1))
+        .and_then(|b| b.get(SIZE..SIZE + 4))
+        .map_or(0, |c| i32::from_le_bytes(c.try_into().unwrap()))
+}
+
+/// The crowd of a nations' match (`FUN_0078b26c` at 0x78c660, the kinds
+/// 0x08000000, 0x04000000 and 0x02000000): the ground fills to what it
+/// holds; a tournament's game splits it in halves, any other gives the
+/// visitors its hundredths times ten and a throw under twenty
+/// (0x78c765) and the home side the rest. The home fans and the
+/// visitors. The ground's fill at its prices (`FUN_0078d3e0` with the
+/// home side's class, +0x11e0 of the national club) waits with the
+/// national clubs.
+pub(crate) fn nations_fans(records: &Records, ground: (u8, i16), tournament: bool, random: &mut Random) -> [i32; 2] {
+    let size = ground_size(records, ground);
+    if tournament {
+        return [size / 2, size / 2];
+    }
+    let visitors = (size / 100).wrapping_mul(10 + random.below(20) as i32);
+    [size.wrapping_sub(visitors), visitors]
+}
+
 /// The pitch after a game on it (`FUN_0078b26c`'s tail, whatever its
 /// branch): on the home club's own ground (`FUN_006782aa` of the match's
 /// +0x28 against club +0x104/+0x103) it wears by a throw under its
