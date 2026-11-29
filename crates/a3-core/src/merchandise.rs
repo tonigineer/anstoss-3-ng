@@ -244,7 +244,18 @@ impl Range {
     fn text(&self, (at, len): (usize, usize)) -> String {
         let bytes = self.0.get(at..at + len).unwrap_or_default();
         let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-        bytes[..end].iter().map(|&b| char::from(b)).collect()
+        a3_files::sav::cp1252(&bytes[..end])
+    }
+
+    /// Writes `text` into the field as the game's own Windows-1252 bytes,
+    /// nought-ended and cut to the field's room (a character the code
+    /// page lacks becomes `?`).
+    fn put_text(&mut self, (at, len): (usize, usize), text: &str) {
+        let Some(field) = self.0.get_mut(at..at + len) else { return };
+        field.fill(0);
+        for (b, c) in field[..len - 1].iter_mut().zip(text.chars()) {
+            *b = a3_files::bitmap_font::to_cp1252(c).unwrap_or(b'?');
+        }
     }
 
     pub fn article(&self, place: usize) -> Option<Article> {
@@ -1191,11 +1202,7 @@ fn propose(
         range.0[set..set + 2].copy_from_slice(&man.unwrap_or(0).to_le_bytes());
         match man {
             Some(id) => {
-                let text = records.known_as(id).unwrap_or_default();
-                let field = &mut range.0[name.0..name.0 + name.1];
-                field.fill(0);
-                let n = text.len().min(name.1 - 1);
-                field[..n].copy_from_slice(&text.as_bytes()[..n]);
+                range.put_text(name, &records.known_as(id).unwrap_or_default());
             }
             None => return -1,
         }
@@ -1700,5 +1707,19 @@ mod tests {
         let pen = Article { kind: 1, markup: 5, ..shirt };
         // 999 · 1.05 · 0.9 = 944.055 → 900 cents.
         assert_eq!(range.price(&tables, &pen), 900);
+    }
+
+    /// The named man of a proposed kind stands in the range as the game's
+    /// Windows-1252 bytes, and the article's name reads him back whole.
+    #[test]
+    fn a_named_mans_article_keeps_his_accents() {
+        let mut range = Range(vec![0; 0xd34]);
+        range.put_text(OTHER_NAME, "András Schäfer");
+        let at = OTHER_NAME.0;
+        assert_eq!(&range.0[at..at + 15], b"Andr\xe1s Sch\xe4fer\0");
+        range.put_i16(OTHER_SET, 1);
+        assert_eq!(range.name("%5-T-Shirt", "", "", 2000), "András Schäfer-T-Shirt");
+        range.put_text(OTHER_NAME, &"x".repeat(40));
+        assert_eq!(range.text(OTHER_NAME).len(), OTHER_NAME.1 - 1, "cut to the field, nought-ended");
     }
 }
