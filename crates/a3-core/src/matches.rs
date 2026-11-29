@@ -1385,7 +1385,7 @@ const SEASON_CUP_APPEARANCES: usize = 0x25e;
 /// yellow bans him from the cup (0x40), a straight red counts among his
 /// straight reds (R+0x269) and marks the league ban a red's, a human
 /// club's length still to come, and a yellow counts (R+0x231) and, the
-/// country's cup rule making it the last ([`cards::cup`]), bans him from
+/// country's cup rule making it the last ([`cards::cup_booked`]), bans him from
 /// the cup (0x20). A human club's man who played learns of his place
 /// first ([`crate::league_unrest::plays_his_place`], `FUN_00745281`), by
 /// `kind`, the kind of position a position makes. Seams as after a league
@@ -1408,7 +1408,7 @@ fn book_cup_men(records: &mut Records, (country, number): (u8, u16), side: &sim:
             let mut counted = q.cup_cards();
             counted[0] = counted[0].wrapping_add(1);
             q.set_cup_cards(counted);
-            cards::cup(records, nation, &q)
+            cards::cup_booked(records, nation, &q)
         };
         let (mut ban, mut on) = cards::league_ban_on_load(records, p);
         let red_kind = side.red_kinds.iter().find(|r| r.0 == id && id != 0).map(|r| r.1);

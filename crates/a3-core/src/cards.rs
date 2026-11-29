@@ -44,6 +44,24 @@ pub fn cup(records: &Records, country: u16, player: &Player) -> bool {
     }
 }
 
+/// Whether the yellow card just counted (R+0x231 already holding it)
+/// suspends a player of a club of `country` from the cup: the cup tie's
+/// own reckoning (`FUN_00744de9` → `FUN_00746487` → `FUN_00746339`), each
+/// rule of [`cup`] one card later — rule 5 at the second card, not the
+/// first.
+pub fn cup_booked(records: &Records, country: u16, player: &Player) -> bool {
+    let [_, rule] = records.countries.card_rules(usize::from(country));
+    let cards =
+        if country == CUP_COUNTS_LEAGUE { player.league_cards()[0] } else { player.cup_cards()[0] };
+    match rule {
+        1 => cards & 3 == 0,
+        2 => cards == 4 || cards >= 7 && cards % 3 == 1,
+        3 => cards == 4 || cards == 7 || cards >= 9,
+        5 => cards > 1,
+        _ => cards.is_multiple_of(5),
+    }
+}
+
 /// In the European cups.
 pub fn europe(player: &Player) -> bool {
     let cards = player.europe_cards()[0];
@@ -138,4 +156,37 @@ fn league_ban_loaded(records: &Records, p: &Player) -> [u8; 2] {
     let ban = p.league_ban();
     let on = p.sent_off_on();
     if (on == 0 || on < records.globals.day() as i16) && ban[1] & STRAIGHT_RED != 0 { [0, 0] } else { ban }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On save A: country 28's cup takes rule 5 — the man on one yellow
+    /// is warned before the tie, but the tie's own reckoning bans him only
+    /// at the second (`FUN_00746339`); a rule-1 cup's at the fourth.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_cup_tie_bans_a_yellow_one_card_after_the_warning() {
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let path = dir.parent().unwrap().join("saves-kept").join("A.an3");
+        if !path.exists() {
+            eprintln!("no A.an3 among the kept saves");
+            return;
+        }
+        let r = Records::from_save(a3_files::an3::Save::read(&path).unwrap()).unwrap();
+        assert_eq!(r.countries.card_rules(28)[1], 5);
+        assert_eq!(r.countries.card_rules(14)[1], 1);
+        let mut p = r.player(6562).unwrap().clone();
+        let with = |p: &mut Player, n: u8| p.set_cup_cards([n, 0, 0]);
+        with(&mut p, 1);
+        assert!(cup(&r, 28, &p));
+        assert!(!cup_booked(&r, 28, &p));
+        with(&mut p, 2);
+        assert!(cup_booked(&r, 28, &p));
+        with(&mut p, 3);
+        assert!(cup(&r, 14, &p) && !cup_booked(&r, 14, &p));
+        with(&mut p, 4);
+        assert!(cup_booked(&r, 14, &p));
+    }
 }
