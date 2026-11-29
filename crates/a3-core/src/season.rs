@@ -475,6 +475,12 @@ pub struct Season {
     /// save keeps (`DAT_00b621d8`).
     pub interview: Option<crate::interview::Interview>,
     pub interview_recent: crate::interview::Recent,
+    /// The day's interview fixtures, which wait behind the cup results'
+    /// windows: the original flushes its day's displays first
+    /// (`FUN_007108d3`'s `FUN_0072f6f3`, whose cup draw window rolls its
+    /// order) and only then asks whether an interview is due
+    /// (`FUN_00660a72`).
+    pub interview_fixtures: Vec<crate::interview::Fixture>,
     /// The last information before the day's human matches while dialog
     /// 96 shows it, a page a match (`CInfoseiteHaupt`'s copy of the list
     /// at `0x1bdd7b8`, `FUN_006fa703`).

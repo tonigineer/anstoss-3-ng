@@ -1801,21 +1801,18 @@ impl Cycle {
                         // among them opening its sales record.
                         crate::year::note_next_matches(records, &self.data, season.day, &mut season.random);
                         // The interview after a human's match
-                        // (`FUN_007108d3`'s tail, `FUN_00660a72`): the
-                        // first match that draws one, its questions
-                        // read anew from the file.
+                        // (`FUN_007108d3`'s tail): its fixtures stand
+                        // here, but whether one of them is due is only
+                        // asked behind the day's flushed displays
+                        // (`FUN_0072f6f3` before `FUN_00660a72`) — the
+                        // cup draw window that flush opens rolls its
+                        // order before the interview's question does.
                         let mut fixtures = crate::interview::fixtures(records, &played.leagues);
-                        fixtures.extend(played.cups.iter().copied());
-                        if let Some(due) = crate::interview::due(records, &fixtures, &mut season.random) {
-                            season.interview = crate::interview::Interview::begin(
-                                records,
-                                &self.data.rules,
-                                a3_files::interview::load(&self.data.dir),
-                                due,
-                                &mut season.interview_recent,
-                                &mut season.random,
-                            );
+                        for f in &mut fixtures {
+                            f.engine = played.walked.contains(&f.sides);
                         }
+                        fixtures.extend(played.cups.iter().copied());
+                        season.interview_fixtures = fixtures;
                     }
                 }
                 self.day_events(news)?;
@@ -1924,6 +1921,31 @@ impl Cycle {
                 }
                 if let Some(cups) = cups {
                     self.ask(Request::with(CUP_RESULTS, Args::CupResults(cups)))?;
+                }
+                // Only behind those windows — the cup draw window they
+                // opened rolled its order there (`FUN_007108d3`'s
+                // `FUN_0072f6f3`) — is an interview due (`FUN_00660a72`):
+                // the first match that draws one, its questions read anew
+                // from the file.
+                {
+                    let mut guard = self.state();
+                    let state = &mut *guard;
+                    if let (Some(season), Some(records)) = (state.season.as_mut(), state.records.as_ref())
+                        && let Some(due) = crate::interview::due(
+                            records,
+                            std::mem::take(&mut season.interview_fixtures).as_slice(),
+                            &mut season.random,
+                        )
+                    {
+                        season.interview = crate::interview::Interview::begin(
+                            records,
+                            &self.data.rules,
+                            a3_files::interview::load(&self.data.dir),
+                            due,
+                            &mut season.interview_recent,
+                            &mut season.random,
+                        );
+                    }
                 }
                 // The interview behind it (event 0x126, dialog 383): the
                 // dialog plays it through; the reporter keeps his mood.

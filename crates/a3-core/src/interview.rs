@@ -197,10 +197,13 @@ pub struct Fixture {
     pub kind: u32,
     pub leg: [i16; 2],
     /// Whether its record holds what the match engine writes into it:
-    /// the sides' counters, the score at the clock's marks and the
-    /// weather. The replica's stand-in scores its matches and leaves
-    /// them at nought, so its fixtures say false and the facts read from
-    /// them stay off.
+    /// the sides' counters, the score at the clock's marks, the elevens
+    /// and their kinds. A match the engine walked carries them into its
+    /// report ([`crate::report::Counts`]); the replica's stand-in scores
+    /// a match it did not walk and leaves them at nought, so its fixtures
+    /// say false and the facts read from them stay off. The weather
+    /// (+0x466) stays nought either way, the kick-off's draw of it
+    /// waiting.
     pub engine: bool,
 }
 
@@ -605,6 +608,9 @@ struct Match {
     /// club's level (+0x105).
     tie: i16,
     opp_level: u8,
+    /// The year the game stands in (`DAT_00b5cbca`), which some questions
+    /// only fit while their reform still runs.
+    year: i32,
     /// The match's record, where the human's report keeps it.
     rec: Option<Record>,
     /// The manager, the club's money, its squad and its run of results.
@@ -630,6 +636,9 @@ struct Club {
     ability: i16,
     fans: u8,
     media: u8,
+    /// The squad's mood, 0 to 200 (club +0x9e, the team's +0xc4,
+    /// `FUN_007147ce`).
+    mood: u8,
     contract_years: i16,
     /// The board's confidence (`FUN_007701b2`), his majority of the
     /// club's shares (`FUN_00406b4f`), his age (`FUN_006a54d0`), and the
@@ -666,6 +675,12 @@ struct Club {
     /// The club's league results by matchday, its own goals first, none
     /// for a day not played (`FUN_006907da`).
     results: Vec<Option<(u8, u8)>>,
+    /// Of the club's league matches played, those it won and those it
+    /// lost (`FUN_0072bf77`: `FUN_006907da` reads the club's own row of
+    /// the table, its goals first, and a match counts when the first of
+    /// them is not -1).
+    wins: i16,
+    losses: i16,
     /// The player it sold dear this week (`FUN_0069fcee`).
     big_sale: i16,
 }
@@ -730,6 +745,7 @@ impl Club {
             );
             c.age = crate::free_agents::today(records).map_or(0, |d| crate::autolineup::age(born, d));
         }
+        c.mood = team.mood();
         c.figure = crate::finances::figure(team, records.globals.fund_prices());
         let slot = usize::from(team.human());
         if (1..=4).contains(&slot) {
@@ -765,6 +781,13 @@ impl Club {
                     _ => None,
                 })
                 .collect();
+            for md in 1..=league.matchdays() {
+                if let Some((at_home, _, Some((home, away)))) = league.result(md, place) {
+                    let (own, foe) = if at_home == place { (home, away) } else { (away, home) };
+                    c.wins += i16::from(own > foe);
+                    c.losses += i16::from(own < foe);
+                }
+            }
         }
         c
     }
@@ -998,6 +1021,10 @@ fn holds(case: u8, m: &Match) -> bool {
         0xe2 => md > 0 && md <= m.matchdays / 2,
         0xe8 => m.country != 0x10,
         0xee => m.rival >= 0,
+        // The season of the group round: the question about the new
+        // European Cup system is only asked while the year stands before
+        // 2005 (`DAT_00b5cbca`).
+        0xe9 => m.year < 2005,
         _ => holds_club(case, m),
     }
 }
@@ -1026,6 +1053,9 @@ fn holds_club(case: u8, m: &Match) -> bool {
         0x30 => c.fans > 90,
         0xc7 => c.fans == 100,
         0xc2 => c.media > 80,
+        // The squad's mood well up, and well down its byte over nought.
+        0x8a => c.mood > 0x78,
+        0x96 => c.mood < 0x46,
         0x71 => c.contract_years > 1,
         0x04 => c.confidence < 70,
         0x06 => c.confidence < 65,
@@ -1076,6 +1106,8 @@ fn holds_club(case: u8, m: &Match) -> bool {
         0x88 => md > 10 && c.run(md, |_, f| f != 0) > 10,
         0xc4 => md > -1 && c.run(md, |o, f| o != f) > 4,
         0xc5 => md > 3 && c.run(md - 1, |o, f| !lost(o, f)) > 2,
+        // The club has lost more of its league matches than it has won.
+        0xd8 => c.wins < c.losses,
         _ => false,
     }
 }
@@ -1223,6 +1255,7 @@ impl Interview {
             munich: munich(records, &rules.interview, club),
             tie: tie(&fixture, home),
             opp_level: other.level(),
+            year: i32::from(records.globals.date()[2]),
             rec: Record::of(records, own, &fixture, home),
             club: Club::of(records, rules, own, usize::from(manager) - 1),
         };

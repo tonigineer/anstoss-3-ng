@@ -121,7 +121,8 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     // The amateur clubs the day loaded go back to their records.
     crate::amateur_club::release(records);
     let reported = faced.iter().map(|f| f.club).collect();
-    MatchDay { leagues: played, reported, faced, controls, cups, posted }
+    let walked = reports.iter().filter(|p| p.counts.is_some()).map(|p| p.sides).collect();
+    MatchDay { leagues: played, reported, faced, controls, cups, posted, walked }
 }
 
 /// The day's listed league matches in one row ([`walk_row`]), walked
@@ -383,6 +384,10 @@ pub struct MatchDay {
     /// What the pre-match walk told the human clubs (a bench-warmer's
     /// complaint, [`sim::ready_row`]).
     pub posted: Vec<crate::event_text::Posted>,
+    /// The humans' matches the engine walked, by their sides, home
+    /// first: their reports hold the engine's record, which the
+    /// interview's facts read ([`crate::interview::Fixture::engine`]).
+    pub walked: Vec<[(u8, i16); 2]>,
 }
 
 /// A match a human's club played: the club its report is shown for, both
@@ -720,7 +725,7 @@ fn cup_day(
                 goals: played.goals.map(i16::from),
                 kind: played.kind,
                 leg: played.leg.map(i16::from),
-                engine: false,
+                engine: played.counts.is_some(),
             });
             reported.push(Faced { club, sides: played.sides, attendance: played.attendance, fans: Some(m.visitors), half: played.half });
             reports.push(played);

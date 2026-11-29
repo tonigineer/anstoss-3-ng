@@ -78,6 +78,7 @@ pub fn season(records: &Records, data: &Data, random: Random) -> Season {
         loan_talk: None,
         interview: None,
         interview_recent: Default::default(),
+        interview_fixtures: Vec::new(),
         prematch: Vec::new(),
         halftime: Vec::new(),
         halftime_at: 0,

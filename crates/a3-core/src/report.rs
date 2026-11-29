@@ -94,7 +94,14 @@ pub struct Played {
 /// +0xd4, +0xdc, +0xde): its plain chances (+0x95), the byte at +0x99
 /// the verdict weighs, the men hurt off (+0xa0), its first cards
 /// (+0x130), sendings-off (+0x138) and straight reds (+0x13a); and the
-/// match's bookings (+0x45a).
+/// match's bookings (+0x45a). Besides, what the interview's facts read
+/// of the engine's record (`FUN_0066177d`): the score at the clock's
+/// marks (+0x14..+0x1b: 90, 10, 75 and 85 minutes, a byte each side),
+/// and each side's style (+0x2e), talks (+0x34), bookings for the hard
+/// fouls (+0x43), forwards hurt off (+0x45), own goals (+0x49), shots off
+/// the post and the bar (+0x4c, +0x4d), foul marks (+0x4e), the eleven it
+/// kicked off with (+0x54, a short each) and the kind each of them plays
+/// (+0x78, a short each).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     pub chances: [u8; 2],
@@ -104,6 +111,16 @@ pub struct Counts {
     pub reds: [i16; 2],
     pub straight_reds: [i16; 2],
     pub bookings: i16,
+    pub at_marks: [[u8; 2]; 4],
+    pub styles: [u16; 2],
+    pub talks: [u8; 2],
+    pub hard_fouls: [u8; 2],
+    pub forwards_hurt: [u8; 2],
+    pub own_goals: [u8; 2],
+    pub woodwork: [[u8; 2]; 2],
+    pub foul_marks: [u16; 2],
+    pub elevens: [[u16; 11]; 2],
+    pub kinds: [[u8; 11]; 2],
 }
 
 impl Counts {
@@ -117,6 +134,16 @@ impl Counts {
             reds: [a.reds, b.reds],
             straight_reds: [a.straight_reds, b.straight_reds],
             bookings: m.bookings,
+            at_marks: [m.score90, m.score10, m.score75, m.score85],
+            styles: [a.style, b.style],
+            talks: [a.talks, b.talks],
+            hard_fouls: [a.hard_fouls, b.hard_fouls],
+            forwards_hurt: [a.forwards_hurt, b.forwards_hurt],
+            own_goals: [a.own_goals, b.own_goals],
+            woodwork: [[a.posts, a.bars], [b.posts, b.bars]],
+            foul_marks: [a.foul_marks, b.foul_marks],
+            elevens: [a.started, b.started],
+            kinds: [a.started_kinds, b.started_kinds],
         }
     }
 }
@@ -272,6 +299,20 @@ fn lay_record(r: &mut [u8], p: &Played) {
             r[0x130 + at..0x132 + at].copy_from_slice(&c.cautions[side].to_le_bytes());
             r[0x138 + at..0x13a + at].copy_from_slice(&c.reds[side].to_le_bytes());
             r[0x13a + at..0x13c + at].copy_from_slice(&c.straight_reds[side].to_le_bytes());
+            r[0x8a + at..0x8c + at].copy_from_slice(&c.styles[side].to_le_bytes());
+            r[0x90 + at] = c.talks[side];
+            r[0x9f + at] = c.hard_fouls[side];
+            r[0xa1 + at] = c.forwards_hurt[side];
+            r[0xa5 + at] = c.own_goals[side];
+            r[0xa8 + at..0xaa + at].copy_from_slice(&c.woodwork[side]);
+            r[0xaa + at..0xac + at].copy_from_slice(&c.foul_marks[side].to_le_bytes());
+            for k in 0..11 {
+                r[0xb0 + at + k * 2..0xb2 + at + k * 2].copy_from_slice(&c.elevens[side][k].to_le_bytes());
+                r[0xd4 + at + k * 2..0xd6 + at + k * 2].copy_from_slice(&u16::from(c.kinds[side][k]).to_le_bytes());
+            }
+        }
+        for (k, mark) in c.at_marks.iter().enumerate() {
+            r[0x14 + k * 2..0x16 + k * 2].copy_from_slice(mark);
         }
         r[0x45a..0x45c].copy_from_slice(&c.bookings.to_le_bytes());
     }
