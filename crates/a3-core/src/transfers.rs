@@ -1176,6 +1176,32 @@ pub struct PurchaseTalk {
     /// What computer clubs settled on without a dialog (`FUN_0076d021`,
     /// and `FUN_00768638` asm 0x769797 after the rounds).
     pub settled: Option<Settled>,
+    /// Where the bidders' rounds over his contract stand.
+    pub rounds: PurchaseRounds,
+}
+
+impl PurchaseTalk {
+    /// Frame k: 0 the seller's, k the k-th bidder's.
+    pub fn frame(&self, k: usize) -> Option<&Asking> {
+        if k == 0 { Some(&self.asking) } else { self.offers.get(k - 1) }
+    }
+
+    pub fn frame_mut(&mut self, k: usize) -> Option<&mut Asking> {
+        if k == 0 { Some(&mut self.asking) } else { self.offers.get_mut(k - 1) }
+    }
+}
+
+/// Where a purchase talk's rounds stand (`FUN_00768638` asm
+/// 0x7691a4–0x7693f9): the frame in turn (-0x2e), whether a human frame
+/// was still in as they began (`DAT_01c5c1f0`: then a human's turn is his
+/// dialog's), the human frame whose turn awaits his answer, and whether
+/// they are through.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct PurchaseRounds {
+    pub at: usize,
+    pub human: bool,
+    pub turn: Option<usize>,
+    pub done: bool,
 }
 
 /// A purchase talk settled between computer clubs: who takes the player,
@@ -1823,17 +1849,44 @@ fn purchase_bidders(
         best: 1,
         fee: None,
         settled: None,
+        rounds: PurchaseRounds::default(),
     };
     if talk.asking.manager == 0 && talk.offers.iter().all(|f| f.manager == 0) {
         talk.settled = computer_settlement(records, random, tables, medical, t, &talk, day);
         return Some(talk);
     }
-    contract_rounds(records, random, tables, &mut talk, day);
-    talk.fee = fee_opening(records, random, tables, medical, &talk, day);
-    if talk.fee.is_none() {
-        talk.settled = computer_fee(records, random, tables, medical, &talk, day);
-    }
+    let first = usize::from(talk.opening.released);
+    let n = talk.offers.len() + 1;
+    talk.rounds = PurchaseRounds {
+        at: 1,
+        human: (first..n).filter_map(|j| talk.frame(j)).any(|f| !f.out && f.manager != 0),
+        turn: None,
+        done: crate::tournament::still(records, day),
+    };
+    purchase_rounds(records, random, tables, medical, &mut talk, day);
     Some(talk)
+}
+
+/// The rounds of a purchase talk on to the next human frame's turn —
+/// `Some` of it, which his dialog 319 answers (`FUN_0076a19b`) before
+/// they go on — or through, `None`, the fee's talk then opened or the
+/// move settled ([`fee_opening`], [`computer_fee`]).
+pub fn purchase_rounds(
+    records: &mut Records,
+    random: &mut crate::random::Random,
+    tables: (&crate::contract::ContractTables, &crate::value::ValueTables),
+    medical: &crate::medical::MedicalTables,
+    talk: &mut PurchaseTalk,
+    day: i16,
+) -> Option<usize> {
+    if let Some(k) = contract_rounds(records, random, tables, talk) {
+        return Some(k);
+    }
+    talk.fee = fee_opening(records, random, tables, medical, talk, day);
+    if talk.fee.is_none() {
+        talk.settled = computer_fee(records, random, tables, medical, talk, day);
+    }
+    None
 }
 
 /// What a club of the second league down pays one of the first or the
@@ -2063,48 +2116,49 @@ fn among_the_best(records: &Records, team: &crate::records::Team, p: &crate::rec
 /// `FUN_0076a49a`, the remark by `FUN_0076a4ee`; not built). Then each
 /// frame still in, from the first bidder on and from the seller's on
 /// later passes unless he lets the man go (-0x28), bids in turn — a
-/// computer club by `FUN_0076a307`, a human one by `FUN_0076a19b`, who
-/// is only told of the round (message 0x9a, not built) and stays in on
-/// his opening offer — until one frame or none is left in.
+/// computer club by `FUN_0076a307`, a human one by `FUN_0076a19b`: with
+/// a human frame in as the rounds began, message 0x9a code 3 to his own
+/// manager, whose dialog 319 (`CVertragsverhandlungMitSpieler`) the
+/// rounds wait on, returned here as his turn — until one frame or none
+/// is left in. Its "Abbrechen" puts his frame out (`FUN_005c2532`); its
+/// "Verhandeln" (`FUN_005c1f8c`) is not built, so a human still in
+/// stays on the terms he opened on, and the rounds end once no computer
+/// club is left in, where the original would wait on the humans.
 fn contract_rounds(
     records: &Records,
     random: &mut crate::random::Random,
     tables: (&crate::contract::ContractTables, &crate::value::ValueTables),
     talk: &mut PurchaseTalk,
-    day: i16,
-) {
-    let mut sides: Vec<Side> = vec![talk.seller];
-    sides.extend(&talk.bidders);
-    let mut frames: Vec<Asking> = std::iter::once(talk.asking).chain(talk.offers.iter().copied()).collect();
-    if frames.iter().all(|f| f.manager == 0) || crate::tournament::still(records, day) {
-        return;
-    }
+) -> Option<usize> {
     let first = usize::from(talk.opening.released);
-    let n = frames.len();
-    let mut k = 1;
-    loop {
-        while k < n {
-            if !frames[k].out {
-                if frames[k].manager == 0
-                    && let Some(at) = computer_bid(records, random, tables, talk, sides[k], &mut frames[k])
-                {
+    let n = talk.offers.len() + 1;
+    let out = |talk: &PurchaseTalk, j: usize| talk.frame(j).is_none_or(|f| f.out);
+    let human = |talk: &PurchaseTalk, j: usize| talk.frame(j).is_some_and(|f| f.manager != 0);
+    while !talk.rounds.done {
+        let k = talk.rounds.at;
+        let had_turn = talk.rounds.turn.take() == Some(k);
+        if !had_turn && !out(talk, k) {
+            if !human(talk, k) {
+                let side = if k == 0 { talk.seller } else { talk.bidders[k - 1] };
+                let mut frame = *talk.frame(k)?;
+                if let Some(at) = computer_bid(records, random, tables, talk, side, &mut frame) {
                     talk.winner = Some(k);
                     talk.best = at;
                 }
+                *talk.frame_mut(k)? = frame;
+            } else if talk.rounds.human {
+                talk.rounds.turn = Some(k);
+                return Some(k);
             }
-            // One frame left in, or none a computer bid is left among
-            // them: the rounds are through.
-            if (first..n).filter(|&j| !frames[j].out).count() <= 1
-                || (first..n).all(|j| frames[j].out || frames[j].manager != 0)
-            {
-                talk.asking = frames[0];
-                talk.offers = frames[1..].to_vec();
-                return;
-            }
-            k += 1;
         }
-        k = first;
+        // One frame left in, or none a computer bid is left among
+        // them: the rounds are through.
+        if (first..n).filter(|&j| !out(talk, j)).count() <= 1 || (first..n).all(|j| out(talk, j) || human(talk, j)) {
+            talk.rounds.done = true;
+        }
+        talk.rounds.at = if k + 1 < n { k + 1 } else { first };
     }
+    None
 }
 
 /// A computer club's bid (`FUN_0076a307`): it raises its terms
@@ -2331,6 +2385,10 @@ mod tests {
         let tables = (&rules.contract, &rules.value);
         while let Some((player, talk)) = next_purchase_talk(records, random, tables, &rules.medical, &[], day, told) {
             if let Some(mut talk) = talk {
+                // A human's turns passed by, on the terms he opened on.
+                while talk.rounds.turn.is_some() {
+                    purchase_rounds(records, random, tables, &rules.medical, &mut talk, day);
+                }
                 if let Some(fee) = talk.fee.as_mut() {
                     loop {
                         fee.ask(crate::fee_talk::amount(crate::fee_talk::step(fee.demand)), fee.pressing());
@@ -2367,6 +2425,48 @@ mod tests {
         assert_eq!((fee.asking, fee.least, fee.most), (10_350, 2_070, 2_459));
         assert_eq!(fee.demand, 10_000);
         assert!(fee.out[1] && !fee.out[0] && fee.offer <= fee.most);
+    }
+
+    /// Nsoki's purchase talk on A, day 64, listed for a fixed fee (E+0xd
+    /// 3) so that Union, his human seller, does not let him go: 59/3's
+    /// first bid is taken, and the rounds come round to the seller's frame
+    /// as his turn (`FUN_0076a19b`, his dialog 319). His "Abbrechen" puts
+    /// it out, which leaves one frame in: the rounds end there with no
+    /// draw more, 59/3 the winner on the terms taken (as the original's
+    /// day-145 rounds of the season replay end).
+    #[test]
+    #[ignore = "reads the kept saves next to $ANSTOSS3_DIR"]
+    fn a_human_sellers_turn_in_the_rounds_waits_on_his_answer() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let save = dir.parent().unwrap().join("saves-kept").join("A.an3");
+        let mut records = Records::from_save(Save::read(&save).unwrap()).unwrap();
+        let rules = crate::season::Rules::load(&a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap();
+        let tables = (&rules.contract, &rules.value);
+        let k = listings(&records).iter().position(|l| l.id == 3262).unwrap();
+        records.block_mut(&list_name()).unwrap()[LIST_FIRST + k * LIST_ENTRY + 0xd] = 3;
+        // Young's talk, computer clubs only, comes second.
+        let mut random = crate::random::Random::from_state(12345, 67890);
+        let (player, talk) = next_purchase_talk(&mut records, &mut random, tables, &rules.medical, &[], 64, &mut Vec::new()).unwrap();
+        let mut talk = talk.unwrap();
+        assert_eq!(player, 3262);
+        assert!(!talk.opening.released && talk.rounds.human);
+        assert_eq!((talk.rounds.turn, talk.winner, talk.bidders.as_slice()), (Some(0), Some(1), &[(59, 3)][..]));
+        let taken = talk.offers[0];
+        talk.frame_mut(0).unwrap().out = true;
+        let before = random.clone();
+        assert_eq!(purchase_rounds(&mut records, &mut random, tables, &rules.medical, &mut talk, 64), None);
+        assert!(talk.rounds.done && talk.rounds.turn.is_none());
+        assert_eq!((talk.winner, talk.offers[0]), (Some(1), taken));
+        assert!(talk.fee.is_some());
+        // The fee talk opens with its draws, the rounds none.
+        let mut rounds_only = before.clone();
+        let mut again = talk.clone();
+        again.rounds = PurchaseRounds { done: false, ..talk.rounds };
+        again.rounds.at = 0;
+        again.rounds.turn = Some(0);
+        assert_eq!(contract_rounds(&records, &mut rounds_only, tables, &mut again), None);
+        assert_eq!(rounds_only, before);
     }
 
     /// The two purchase talks save A books for day 64 open as

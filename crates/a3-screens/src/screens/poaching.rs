@@ -6,6 +6,13 @@
 //! leave, his face growing angrier as his patience runs out, till he agrees
 //! or breaks the talk off. Still to come: the fill disabling "ab sofort"
 //! (6004) when he may not come at once (L+0x98 0).
+//!
+//! The same template is a human frame's turn in a purchase talk's rounds
+//! (`CVertragsverhandlungMitSpieler`, message 0x9a code 3 by
+//! `FUN_0076a19b`): the player's contract beside the terms his frame
+//! stands on. Its "Abbrechen" (`FUN_005c23a3`) puts the frame out of the
+//! rounds; the rest of it — the bidders' news (`FUN_005c05aa`), its own
+//! "Verhandeln" (`FUN_005c1f8c`) and the offer's spins — is not built.
 
 use a3_core::cycle::dialogs::POACHING_TALK;
 use a3_core::transfers::TERMS;
@@ -127,6 +134,8 @@ pub struct PoachingTalk {
     player: u16,
     patience: i16,
     ending: Option<Reply>,
+    /// A purchase talk's turn rather than a poaching talk.
+    purchase: bool,
 }
 
 impl Screen for PoachingTalk {
@@ -136,22 +145,40 @@ impl Screen for PoachingTalk {
 
     /// `FUN_0076ad3b` and the dialog's fill `FUN_005b7add`.
     fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
-        let Args::Record(id) = args else { return };
+        // A purchase talk's turn: the talk the rounds wait on, and the
+        // terms the human's frame stands on.
+        let turn = cx.state.season.as_ref().and_then(|s| s.purchase_talk.as_ref()).and_then(|t| {
+            let frame = t.frame(t.rounds.turn?)?;
+            Some((t.player, frame.terms))
+        });
+        let (id, standing) = match args {
+            Args::Record(id) => (id, None),
+            Args::None => match turn {
+                Some((id, terms)) => (id, Some(terms)),
+                None => return,
+            },
+            _ => return,
+        };
         let (game, dialog) = (cx.game, cx.dialog);
         self.player = id;
+        self.purchase = standing.is_some();
         self.patience = a3_core::contract::POACHING_PATIENCE;
         self.ending = None;
         if let Some(face) = control(dialog, FACE).and_then(|f| view.anim_mut(f)) {
             face.frames = FACE_FRAMES.collect();
             face.frame = FACE_BY_PATIENCE[usize::try_from(self.patience).unwrap_or(0).min(7)];
         }
-        let works = |id: u16| id == CANCEL || id == HAGGLE || id == WHEN || id == LEAGUE_TOGGLE || TOGGLES.iter().any(|t| t.0 == id);
+        let purchase = self.purchase;
+        let works = |id: u16| {
+            id == CANCEL
+                || (!purchase && (id == HAGGLE || id == WHEN || id == LEAGUE_TOGGLE || TOGGLES.iter().any(|t| t.0 == id)))
+        };
         mark_inert(view, dialog, |t| matches!(t, Target::Button(c) if dialog.controls[c].id.is_some_and(works)));
         let (Some(records), Some(season)) = (cx.state.records.as_ref(), cx.state.season.as_ref()) else {
             return;
         };
         let now = a3_core::transfers::terms(records, id);
-        let offer = offer(now, records.globals.day() as i16);
+        let offer = standing.unwrap_or_else(|| offer(now, records.globals.day() as i16));
         self.offer = offer;
         // The manager's club: its name, league and crest.
         let club = records
@@ -218,6 +245,7 @@ impl Screen for PoachingTalk {
         let put = |offer: &mut [u8; TERMS], f: u16| offer[14..16].copy_from_slice(&f.to_le_bytes());
         match target {
             Target::Button(c) if id(c) == CANCEL => return Outcome::Close(Reply::Cancel),
+            _ if self.purchase => return Outcome::Stay,
             Target::Button(c) if id(c) == HAGGLE => return self.haggle(cx, view),
             // `FUN_005b90a3` … `FUN_005b926e`: the spin's position to its
             // amount (`FUN_005c69c9`).

@@ -2686,7 +2686,8 @@ impl Cycle {
     }
 
     /// The day's purchase talks one by one while the first talk left is a
-    /// purchase's (`FUN_0076cb3e`'s last loop),
+    /// purchase's (`FUN_0076cb3e`'s last loop), the rounds over his
+    /// contract waiting on each human frame's turn in his dialog 319, then
     /// a fee talk a round at a time: the seller's — his dialog 308 with a
     /// human manager, `FUN_0076e018` for a computer one — then the
     /// bidder's, and on an agreed fee the move (`FUN_0070ca69`; the
@@ -2712,7 +2713,51 @@ impl Cycle {
                     told,
                 )
             };
-            let Some((player, talk)) = next else { return Ok(()) };
+            let Some((player, mut talk)) = next else { return Ok(()) };
+            // A human frame's turns in the rounds: his dialog 319 on the
+            // talk (`FUN_0076a19b`, message 0x9a code 3 to his manager,
+            // `CVertragsverhandlungMitSpieler`), whose "Abbrechen" puts
+            // his frame out and writes the talk back (`FUN_005c23a3`).
+            while let Some(k) = talk.as_ref().and_then(|t| t.rounds.turn) {
+                let Some(mut t) = talk.take() else { break };
+                let slot = t.frame(k).map_or(0, |f| usize::from(f.manager)).checked_sub(1);
+                let n = {
+                    let guard = self.state();
+                    let managers = guard.season.as_ref().map_or(0, |s| s.managers.len());
+                    guard.records.as_ref().and_then(|r| (0..managers).find(|&n| slot.is_some() && r.human_slot(n) == slot))
+                };
+                if let Some(n) = n {
+                    self.season(|s| {
+                        s.current = n;
+                        s.purchase_talk = Some(t.clone());
+                    });
+                    let reply = self.ask(Request::new(POACHING_TALK))?;
+                    self.season(|s| {
+                        s.purchase_talk = None;
+                        s.current = 0;
+                    });
+                    if reply == Reply::Cancel
+                        && let Some(frame) = t.frame_mut(k)
+                    {
+                        frame.out = true;
+                    }
+                }
+                let mut guard = self.state();
+                let state = &mut *guard;
+                let (Some(season), Some(records)) = (state.season.as_mut(), state.records.as_mut()) else {
+                    return Ok(());
+                };
+                let Ok(day) = i16::try_from(season.day) else { return Ok(()) };
+                crate::transfers::purchase_rounds(
+                    records,
+                    &mut season.random,
+                    (&rules.contract, &rules.value),
+                    &rules.medical,
+                    &mut t,
+                    day,
+                );
+                talk = Some(t);
+            }
             if let Some(talk) = talk.filter(|t| t.fee.is_some()) {
                 let fee = talk.fee.clone().expect("fee talk");
                 self.season(|s| s.fee_talk = Some(fee));
