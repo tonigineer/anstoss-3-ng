@@ -1599,6 +1599,17 @@ fn is_national(m: &Match, which: usize) -> bool {
     m.ids[which * 2 + 1] == crate::national::TEAM as u16
 }
 
+/// The side's club object (`FUN_0063dd1c`): a national side's is its
+/// block ([`crate::national::team`], loaded by `FUN_0063a88f` as a club's
+/// record is), any other side's its club's record.
+fn club_object(m: &Match, which: usize, records: &Records) -> Option<crate::records::Team> {
+    let at = which * 2;
+    if is_national(m, which) {
+        return crate::national::team(records, m.ids[at] as i16);
+    }
+    records.team(m.ids[at], m.ids[at + 1]).cloned()
+}
+
 /// A human club's tactics as `FUN_006f7d4d` leaves them for the minutes
 /// (`FUN_006f7c57`, club +0x8a set): its trainer's entry among the four
 /// saved objects at `DAT_01bdd6d8 + (number - 1)·0x38` takes the club's
@@ -2959,10 +2970,11 @@ fn injury_kind(records: &Records, p: &Player, flags: u8, random: &mut Random) ->
 /// nine men on the pitch (`FUN_0065ce98` asks `FUN_006f6bd0`; the first
 /// side's `FUN_0065cd8a` asks nothing); the hurt man goes off as a duel's
 /// does ([`hurt_off`], `FUN_0065c8b1`, side two's `FUN_0065cb2c`),
-/// booked on his own side. Returns the man and his kind.
+/// booked on his own side. Returns the man and his kind. Both read the
+/// match's club object (`param_2`): a national side's block
+/// ([`club_object`]), its eleven, flags and doctors' spending.
 fn injury(m: &mut Match, which: usize, minute: i16, records: &mut Records, random: &mut Random) -> Option<(u16, u8)> {
-    let at = which * 2;
-    let team = records.team(m.ids[at], m.ids[at + 1])?;
+    let team = club_object(m, which, records)?;
     let (flags, spent) = (team.get::<u8>(training_day::CLUB_FLAGS), team.get::<i32>(MEDICAL_SPENT));
     let eleven = pitch_eleven(m, which, records);
     if which == 1 && eleven.iter().filter(|&&id| id != 0).count() <= 9 {
@@ -3045,8 +3057,8 @@ fn book_duel_injuries(records: &mut Records, injuries: &[(u16, u8)]) {
 pub(super) fn hurt_off(m: &mut Match, booked: usize, club: usize, id: u16, minute: i16, records: &Records) {
     let eleven = pitch_eleven(m, club, records);
     let Some(slot) = eleven.iter().take(11).position(|&x| x == id) else { return };
-    let at = club * 2;
-    let spot = records.team(m.ids[at], m.ids[at + 1]).map_or([0; 2], |t| t.spots()[slot]);
+    // the spot on the club object's +0xae6 (a national side's block)
+    let spot = club_object(m, club, records).map_or([0; 2], |t| t.spots()[slot]);
     let zone = duel::zone(spot);
     let good = records.player(id).filter(|p| p.positions()[0] != world::GOALKEEPER).map_or(0, |p| p.good());
     close_grade(&mut m.sides[booked], id, minute);
@@ -8706,6 +8718,24 @@ mod tests {
         assert!(eleven.iter().filter(|&&id| id != 0).all(|id| team.players().contains(id)));
         // and the chooser's foul throws over its candidates (FUN_0065b0b5)
         assert!(!foul_candidates(&m, 0, &eleven, &records).is_empty());
+    }
+
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_national_side_is_hurt_among_its_own_block() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let (nation, team) = (0..200i16)
+            .find_map(|n| crate::national::team(&records, n).filter(|t| !t.players().is_empty()).map(|t| (n, t)))
+            .expect("a nation with a squad");
+        let mut m = fixture();
+        m.ids = [nation as u16, crate::national::TEAM as u16, 7, 1];
+        // the roll 900..903's injury throws over the block's eleven
+        // (FUN_0065cd8a over the club object FUN_0063a88f loaded)
+        let (id, kind) = injury(&mut m, 0, 30, &mut records, &mut Random::new(3)).expect("a man of the block hurt");
+        assert!(kind != 0 && team.players().contains(&id));
+        assert_eq!(records.player(id).map(|p| p.injury_kind()), Some(kind));
     }
 
     #[test]
