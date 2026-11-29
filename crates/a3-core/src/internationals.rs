@@ -8,9 +8,9 @@
 //!
 //! What a nation owes is booked every Monday from the international
 //! calendar (`FUN_006bd31f` writes 1 or 2 per nation into the table at
-//! `DAT_001ba06d0`); the booking stands unported, so a new game of the
-//! replica owes nothing while a loaded save brings its counters along —
-//! and here they run down, one per date played.
+//! `DAT_001ba06d0`, one for a four-day call, two for a seven-day one);
+//! a new game of the replica books it as the week's calls come, and here
+//! the counters run down, one per date played.
 //!
 //! The original plays over the nation's cached player handles; the
 //! fields it reads were copied off the player's record when the cache
@@ -120,11 +120,13 @@ const CALLED: u16 = 9;
 /// times, on an even day of February to April or August to November,
 /// each nation outside the table at `0x89e0b8` by twice its odds, its
 /// call nine or ten. The qualifiers' week calls without a draw (the
-/// groups' pairings, `FUN_006b8149`), which is not built. The squads the
-/// calls name and their dates (`FUN_006bc85c`, `FUN_006bcc34`) and the
-/// humans' event 0xab (`FUN_006b91af`) are not built either; the calls are
-/// returned, by nation.
-pub fn week_calls(records: &Records, data: &crate::data::Data, random: &mut Random) -> Vec<(u8, u16)> {
+/// groups' pairings, `FUN_006b8149`), which is not built. As its call
+/// comes each nation names its squad anew (`select_squad`,
+/// `FUN_006bc85c`), and it is that squad whose men stand away from their
+/// clubs for the window the call names (`call_in`); the calls are
+/// returned, by nation. The humans' event 0xab (`FUN_006b91af`) is not
+/// built.
+pub fn week_calls(records: &mut Records, data: &crate::data::Data, random: &mut Random) -> Vec<(u8, u16)> {
     let globals = &records.globals;
     let day = i32::from(globals.day());
     if day % 7 != 0 {
@@ -176,10 +178,234 @@ pub fn week_calls(records: &Records, data: &crate::data::Data, random: &mut Rand
             }
         }
     }
-    (1..0x75)
+    let called: Vec<(u8, u16)> = (1..0x75)
         .filter(|&n| calls[n] != 0 && !crate::statistics::is_human(records, n as u8, NATIONAL_SIDE))
         .map(|n| (n as u8, calls[n]))
-        .collect()
+        .collect();
+    // Every club's men once, in the order the nation's lists take them:
+    // by country, the clubs in their order, the men in the club's list
+    // (`FUN_006bc1e5`).
+    let mut men: Vec<u16> = Vec::new();
+    for country in 1..0x75u16 {
+        let count = records.countries.team_count(usize::from(country)).max(0) as u16;
+        for number in 0..count {
+            let Some(index) = records.team_index(country, number) else {
+                continue;
+            };
+            men.extend_from_slice(&records.teams[index].players());
+        }
+    }
+    for &(nation, call) in &called {
+        // A call by the qualifiers or a human holds a man four days, a
+        // nation's own seven when it is the long kind (`& 8`)
+        // (`FUN_006bd31f`'s `(call & 3) == 1 ? 4 : 7`, `call & 8 != 0`).
+        let days = if call & 3 == 1 { 4 } else { 7 };
+        // The nation first names its squad anew, and it is that squad the
+        // call holds away from the clubs (`FUN_006bc85c(nation, 0)`).
+        select_squad(records, usize::from(nation), &men);
+        call_in(records, usize::from(nation), days, call & 8 != 0);
+    }
+    called
+}
+
+/// The nation's rated lists a call names its squad from, kept in the
+/// save at `0xa81678`: eleven lists of `0x56` bytes by the main position,
+/// each a count then places four bytes wide — the id and his rating
+/// (`FUN_006bc85c` rebuilds them, `FUN_006bc906` names the squad).
+const POOL: usize = 0xa81678;
+/// A place of a list, a list of the table, the table's bytes, and its
+/// lists over the positions 0 to 10.
+const POOL_ENTRY: usize = 4;
+const POOL_LIST: usize = 0x56;
+const POOL_BYTES: usize = 0x3b2;
+const POOL_LISTS: usize = 0x3b2 / 0x56;
+/// The most a position's list keeps (`FUN_006bb8b9`'s cap, 0x13).
+const POOL_MOST: usize = 0x13;
+/// What a call names by position (`FUN_006bc906`'s tables at `0x8a5740`
+/// and `0x8a574c`, one byte per position): the least it takes from the
+/// position's list, and the least named over the positions so far — the
+/// two sum to the 22 a squad holds, so the least of one position is the
+/// most the next positions may leave it.
+const QUOTA_LESS: [u8; 11] = [0, 3, 2, 4, 2, 1, 1, 1, 1, 3, 4];
+const QUOTA_TOTAL: [u8; 11] = [0, 3, 5, 9, 11, 12, 13, 14, 15, 18, 22];
+/// A man no nation may name: bit 1 of his ending career and of the byte
+/// beside it (`NO_NATIONAL`, the handle's +0xb3 and +0xb6).
+const NO_NATIONAL: u8 = 2;
+/// The call-up's mark: a two in the reason's low half, the club's byte
+/// +0x26b, above `FUN_006fe907`'s four-bit reason.
+const CALLED_AWAY: u8 = 2;
+
+/// The nation's squad named anew as its call comes (`FUN_006bc85c` with
+/// a call's kind, then `FUN_006bc906`): its lists of rated men are built
+/// from the men already listed, ten to the good, and from every man of
+/// that nation at every club — one under the bar of either flag is out,
+/// as is every man on a long absence; a man between his 24th and his
+/// 31st year is three to the good. The squad then empties and fills from
+/// those lists, best first by position, a man of no long absence and not
+/// more than a week hurt, until each position has its least and the
+/// squad its total; the 22 a squad may hold close the list.  Nothing is
+/// drawn between the men.
+fn select_squad(records: &mut Records, nation: usize, men: &[u16]) {
+    let mut pool = vec![Vec::new(); POOL_LISTS];
+    let today = records
+        .globals
+        .date_of(i16::try_from(records.globals.day()).unwrap_or(0));
+    // The men the nation's lists held at all, rated from its record
+    // again and ten to the good for standing in them (`FUN_006bc747`).
+    let listed: Vec<u16> = records
+        .block(&format!("{POOL:#x}[{nation}]"))
+        .map_or(Vec::new(), |b| {
+            (1..=10usize)
+                .flat_map(|position| {
+                    let at = position * POOL_LIST;
+                    let Some(w) = b.get(at..at + 2) else { return Vec::new() };
+                    let count = i16::from_le_bytes([w[0], w[1]]).max(0) as usize;
+                    (0..count.min(POOL_MOST))
+                        .filter_map(|k| b.get(at + 2 + k * POOL_ENTRY..at + 4 + k * POOL_ENTRY))
+                        .map(|w| u16::from_le_bytes([w[0], w[1]]))
+                        .filter(|&id| id != 0)
+                        .collect()
+                })
+                .collect()
+        });
+    for id in listed {
+        let Some(p) = records.player(id) else { continue };
+        if barred(p, nation) {
+            continue;
+        }
+        let rating = i32::from(p.strength()) * 10 + crate::statistics::form_today(p) + 10;
+        offer(&mut pool, p, id, rating);
+    }
+    // and every other man of the nation the clubs hold, in the order the
+    // original walks them (`FUN_006bc1e5`)
+    for &id in men {
+        let Some(p) = records.player(id) else { continue };
+        if barred(p, nation) || crate::load::days_to(&records.globals, p.long_to()) != 0 {
+            continue;
+        }
+        let mut rating = i32::from(p.strength()) * 10 + crate::statistics::form_today(p);
+        let age = today.map_or(0, |d| crate::statistics::age_on(p, d));
+        if 0x17 < age && age < 0x1f {
+            rating += 3;
+        }
+        offer(&mut pool, p, id, rating);
+    }
+    write_pool(records, nation, &pool);
+    // The squad emptied and named from the lists (`FUN_006bc906`'s kind
+    // 0): the fit of each position's best, until the position has its
+    // least and the squad its total.
+    let mut squad: Vec<u16> = Vec::new();
+    let mut named = 0usize;
+    for position in 1..=10usize {
+        let mut from_list = 0usize;
+        for k in 0..pool[position].len() {
+            let id = pool[position][k].0;
+            let fit = records.player(id).is_some_and(|p| {
+                crate::load::days_to(&records.globals, p.long_to()) == 0
+                    && crate::load::days_to(&records.globals, p.injured_to()) <= 7
+            });
+            if !fit {
+                continue;
+            }
+            crate::national::call_up(&mut squad, records, id);
+            named += 1;
+            from_list += 1;
+            if from_list >= usize::from(QUOTA_LESS[position])
+                && named >= usize::from(QUOTA_TOTAL[position])
+            {
+                break;
+            }
+        }
+    }
+    crate::national::set_squad(records, nation as i16, &squad);
+}
+
+/// Whether a man stands outside a nation's lists: either flag's bit 1,
+/// or he is not of that nation.
+fn barred(p: &crate::records::Player, nation: usize) -> bool {
+    usize::from(p.nation()) != nation
+        || p.retiring() & NO_NATIONAL != 0
+        || p.picks() & NO_NATIONAL != 0
+}
+
+/// One man offered to his position's list (`FUN_006bb8b9`): a man already
+/// in it stays as he is; else he lands before every man as little rated
+/// as he, and the list keeps its nineteen best.
+fn offer(pool: &mut [Vec<(u16, i32)>], p: &crate::records::Player, id: u16, rating: i32) {
+    let position = usize::from(p.positions()[0]);
+    let Some(list) = pool.get_mut(position) else { return };
+    if list.iter().any(|&(other, _)| other == id) {
+        return;
+    }
+    let at = list.iter().position(|&(_, held)| held <= rating).unwrap_or(list.len());
+    if at >= POOL_MOST {
+        return;
+    }
+    list.insert(at, (id, rating));
+    list.truncate(POOL_MOST);
+}
+
+/// The lists written back whole over the save's table, as the original
+/// copies its rebuilt one over the old (`FUN_006bc85c`): the table
+/// cleared, then each position its count and its places.
+fn write_pool(records: &mut Records, nation: usize, pool: &[Vec<(u16, i32)>]) {
+    let Some(table) = records.block_mut(&format!("{POOL:#x}[{nation}]")) else {
+        return;
+    };
+    let room = table.len().min(POOL_BYTES);
+    table[..room].fill(0);
+    for (position, list) in pool.iter().enumerate() {
+        let at = position * POOL_LIST;
+        if at + 2 > room {
+            break;
+        }
+        table[at..at + 2].copy_from_slice(&(list.len() as i16).to_le_bytes());
+        for (k, &(id, rating)) in list.iter().enumerate() {
+            let place = at + 2 + k * POOL_ENTRY;
+            if place + POOL_ENTRY > room {
+                break;
+            }
+            table[place..place + 2].copy_from_slice(&id.to_le_bytes());
+            table[place + 2..place + 4].copy_from_slice(&(rating as i16).to_le_bytes());
+        }
+    }
+}
+
+/// The call-up of one nation (`FUN_006bcc34` → `FUN_006bcb10` over the
+/// nation's squad, no draw between the men): every man its squad lists
+/// stands away from his club for `days` (`news::send_away`'s setter,
+/// `FUN_006fe907`'s rule that a trip already longer than this one is
+/// left alone), and the long kind books the nation's dates in the table
+/// at `0x1ba06d0` — one for four days, two for seven. The nation's table
+/// of the clubs its men stand at (`+0x20`) and the morale bump a human's
+/// own country takes from its internationals (`f_2c4`) are not built.
+fn call_in(records: &mut Records, nation: usize, days: i32, long: bool) {
+    let squad: Vec<u16> = records
+        .block(&format!("{NATIONAL_TEAMS:#x}[{nation}]"))
+        .map_or(Vec::new(), |b| {
+            let count =
+                i16::from_le_bytes([b[NATIONAL_COUNT], b[NATIONAL_COUNT + 1]]).max(0) as usize;
+            (0..count)
+                .filter_map(|k| b.get(NATIONAL_SQUAD + 2 * k..NATIONAL_SQUAD + 2 * k + 2))
+                .map(|w| u16::from_le_bytes([w[0], w[1]]))
+                .collect()
+        });
+    let to = crate::medical::date_in(&records.globals, days);
+    for id in squad {
+        let Some(p) = records.player(id) else { continue };
+        if crate::load::days_to(&records.globals, p.away_to()) > days {
+            continue;
+        }
+        let Some(p) = records.player_mut(id) else { continue };
+        p.set_away_to(to);
+        p.set_away_kind(p.away_kind() & 0xf0 | CALLED_AWAY);
+    }
+    if long {
+        if let Some(gates) = records.block_mut(GATES) {
+            let booked = u16::from(days > 5) + 1;
+            gates[2 * nation..2 * nation + 2].copy_from_slice(&booked.to_le_bytes());
+        }
+    }
 }
 
 /// One international's turn for one selected player (`FUN_006bd980`'s
@@ -235,12 +461,12 @@ mod tests {
         records.globals.set_week_start(70);
         let seed = (1..).map(|s| Random::from_state(s, 7)).find(|r| r.clone().below(3) != 0).unwrap();
         let (mut random, mut copy) = (seed.clone(), seed);
-        assert!(week_calls(&records, &data, &mut random).is_empty());
+        assert!(week_calls(&mut records, &data, &mut random).is_empty());
         copy.below(3);
         assert_eq!(random.below(1000), copy.below(1000));
         records.globals.set_day(71);
         let mut copy = random.clone();
-        assert!(week_calls(&records, &data, &mut random).is_empty());
+        assert!(week_calls(&mut records, &data, &mut random).is_empty());
         assert_eq!(random.below(1000), copy.below(1000));
     }
 
