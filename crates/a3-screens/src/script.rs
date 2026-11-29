@@ -3972,7 +3972,7 @@ mod tests {
         let mut game = Game::load(&root).unwrap();
         compose(&mut game);
         let play = "on 427 ok\non 218 click bar 0\non 147 click bar 18\non 302 click bar 18\n\
-                    on 384 press 4741\non 308 choose 4095 0\non 96 ok\non 93 press 1943\non 499 ok\non 332 ok\non 2 wait\non 381 wait\non 25 ok\non 161 ok\non 270 ok\nrepeat 10 days";
+                    on 384 press 4741\non 308 choose 4095 0\non 96 ok\non 93 press 1943\non 499 ok\non 332 ok\non 2 wait\non 381 wait\non 25 ok\non 161 ok\non 270 ok\non 371 ok\nrepeat 10 days";
         let Some(runner) = on_save(&game, "cup-days", play) else { return };
         let state = runner.host.state();
         let (season, records) = (state.season.as_ref().unwrap(), state.records.as_ref().unwrap());
@@ -9506,7 +9506,7 @@ mod tests {
                         on 65 click at 165 330\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 384 press 4741\non 2 wait\n\
                         on 381 wait\non 356 press 4542\non 22 press 1306\non 152 press 2594\n\
-                        on 379 ok\non 314 ok\non 50 click at 300 303; ok\n";
+                        on 379 ok\non 314 ok\non 50 click at 300 303; ok\non 371 ok\n";
         let turns = "until dialog 417\nnow press 1\n".repeat(5);
         let then = format!(
             "{handlers}now click bar 9\nuntil dialog 417\nnow click bar 18\nuntil dialog 417\n\
@@ -11306,7 +11306,7 @@ mod tests {
                         on 99 press 2\non 307 click at 320 240\non 310 click at 320 240\non 331 press 4303\n\
                         on 65 click at 165 330\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 2 wait\non 381 wait\non 270 ok\n\
-                        on 356 press 4542\non 379 ok\non 314 ok\non 50 click at 300 303; ok\n";
+                        on 356 press 4542\non 379 ok\non 314 ok\non 50 click at 300 303; ok\non 371 ok\n";
         let turns = "until dialog 417\nnow press 1\n".repeat(TURNS);
         let turns = "until dialog 417\nnow press 1\n".repeat(TURNS);
         let then = format!(

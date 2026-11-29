@@ -37,6 +37,10 @@ const SOLD: usize = 0x20;
 const EXCLUDED: usize = 1;
 const PAST_SALES: usize = 0x28;
 const PAST_WEEKS: usize = 9;
+/// Where the nine week's sales stand after they shifted on
+/// (`FUN_00611336`), and what the article sold last week (+0x48).
+const HISTORY: usize = 0x24;
+const PAST_WEEK_SOLD: usize = 0x48;
 /// Where a range marks the kinds it has given up, a byte each.
 const GIVEN_UP: usize = 0xce2;
 const TAKEN: usize = 0x4c;
@@ -72,9 +76,12 @@ pub const BUYER_WAGE: i32 = 120_000;
 pub const MARKETING_WAGE: i32 = 240_000;
 
 /// A kind of article; one of the first four, which every range keeps,
-/// is fixed (+0x10 is 1). The high bit of the word at +0x14
-/// (`DAT_00890194`) marks the kinds whose weeks never change: seven of
-/// them in the original's table, and they stand at one week.
+/// is fixed (+0x10 is 1) — and that fixed word's neighbour at +0x12 is a
+/// base popularity, read by a new article at the *place* whose table
+/// record is fixed, not by the kind's own (`FUN_00610ed0`). The high bit
+/// of the word at +0x14 (`DAT_00890194`) marks the kinds whose weeks
+/// never change: seven of them in the original's table, and they stand at
+/// one week.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Kind {
     pub name: u16,
@@ -82,6 +89,9 @@ pub struct Kind {
     pub bought_at: i32,
     pub sold_at: i32,
     pub fixed: u16,
+    /// The word at +0x12, the popularity of a new article at a fixed
+    /// record's place.
+    pub pop: u16,
     pub weeks_fixed: bool,
     /// The whole word at +0x14 (`DAT_00890194`), which also says when
     /// and for whom the kind sells ([`Range::sell_others`]).
@@ -109,6 +119,15 @@ const BY_GOAL: u32 = 0x20;
 const WINTER: u32 = 0x80;
 const SPRING: u32 = 0x100;
 const NEEDS_BITS: [(u32, u16); 5] = [(0x200, 1), (0x400, 2), (0x800, 4), (0x1000, 8), (0x2000, 0x10)];
+/// The flags that set a new article's popularity when it enters the
+/// range (`FUN_00610ed0`): fifteen for one kind, one for another over
+/// the base, then 50, 40, 50, 30 and 50 in turn for the kinds wanting a
+/// bit of the range's +0xc94, and eight a piece over twenty for the
+/// four selections the named-man kinds read of the club's country.
+const POP_FIFTEEN: u32 = 0x10;
+const POP_ONE: u32 = 0x40;
+const POP_BY_BITS: [(u32, i16); 5] = [(0x200, 0x32), (0x400, 0x28), (0x800, 0x32), (0x1000, 0x1e), (0x2000, 0x32)];
+const POP_BY_SELECTIONS: u32 = 0x4000;
 const BITS: usize = 0xc94;
 const KEEPER_MAN: u32 = 0x4000_0000;
 const OTHER_MAN: u32 = 0x1000_0000;
@@ -126,6 +145,7 @@ impl MerchandiseTables {
                 bought_at: k[2] as i32,
                 sold_at: k[3] as i32,
                 fixed: k[4] as u16,
+                pop: (k[4] >> 16) as u16,
                 weeks_fixed: k[5] & 0x8000_0000 != 0,
                 flags: k[5],
             })
@@ -211,6 +231,12 @@ impl Range {
 
     fn put_i32(&mut self, at: usize, v: i32) {
         if let Some(b) = self.0.get_mut(at..at + 4) {
+            b.copy_from_slice(&v.to_le_bytes());
+        }
+    }
+
+    fn put_i16(&mut self, at: usize, v: i16) {
+        if let Some(b) = self.0.get_mut(at..at + 2) {
             b.copy_from_slice(&v.to_le_bytes());
         }
     }
@@ -312,6 +338,90 @@ impl Range {
         }
         self.0[a.place * ARTICLE + ACTIVE] = 0;
         true
+    }
+
+    /// Takes an offered kind into the range (`FUN_00610ed0`, the
+    /// marketing window's OK): a kind already in the range changes
+    /// nothing; else the first free place gets a new article — empty
+    /// apart from its kind, at no markup, its popularity the table
+    /// record of the *place* (+0x12 where its +0x10 is 1 — the original
+    /// indexes the table by the place, not the kind) or five, with the
+    /// kind's flag's ladder over it — and the range marks the kind as
+    /// not given up. None when the kind is duplicate or no place free
+    /// (the original's 100-up and 0xffff answers, which only its
+    /// caller's alert for the fortieth article reads).
+    pub fn take(&mut self, records: &Records, tables: &MerchandiseTables, kind: usize, stock: i32) -> Option<usize> {
+        if self.place_of(i16::try_from(kind).ok()?).is_some() {
+            return None;
+        }
+        let place = (0..ARTICLES).find(|&p| self.0[p * ARTICLE + ACTIVE] == 0)?;
+        let at = place * ARTICLE;
+        self.0[at..at + ARTICLE].fill(0);
+        self.0[at + ACTIVE] = 1;
+        self.put_i16(at + KIND, i16::try_from(kind).unwrap_or(-1));
+        let base = tables.kinds.get(place).filter(|k| k.fixed == 1).map_or(5, |k| k.pop as i16);
+        let flags = tables.kinds.get(kind).map_or(0, |k| k.flags);
+        let mut pop = if flags & POP_FIFTEEN != 0 {
+            0xf
+        } else if flags & POP_ONE != 0 {
+            1
+        } else {
+            base
+        };
+        for (bit, value) in POP_BY_BITS {
+            if flags & bit != 0 {
+                pop = value;
+            }
+        }
+        if flags & POP_BY_SELECTIONS != 0 {
+            // `FUN_0063dd1c`, `FUN_00638335` and the four `FUN_0071812e`
+            // reads count the selections the club's country's teams stand
+            // for — the bits 0 to 3 of the team's word at +0x80, of the
+            // country and number the range itself keeps at +0xc80/+0xc82.
+            let country = self.i16_(0xc80) as u16;
+            let number = self.i16_(0xc82) as u16;
+            let word = records
+                .team(country, number)
+                .map_or(0, |t| i16::from_le_bytes([t.bytes()[0x60], t.bytes()[0x61]]));
+            pop = (0..4).filter(|b| word & (1 << b) != 0).count() as i16 * 8 + 0x14;
+        }
+        self.put_i16(at + POPULARITY, pop);
+        self.put_i32(at + STOCK, stock);
+        if let Some(b) = self.0.get_mut(GIVEN_UP + kind) {
+            *b = 2;
+        }
+        Some(place)
+    }
+
+    /// The week's sales of every article move on (`FUN_00611336`, in
+    /// `FUN_0064e40f` after the orders have moved): the nine weeks of
+    /// sales before shift one on, last week's stands behind them, and
+    /// the article begins the new week with nothing sold or taken.
+    pub fn clear_week(&mut self) {
+        for place in 0..ARTICLES {
+            let at = place * ARTICLE;
+            if self.0[at + ACTIVE] == 0 {
+                continue;
+            }
+            for w in 0..PAST_WEEKS {
+                self.put_i32(at + HISTORY + 4 * w, self.i32_(at + PAST_SALES + 4 * w));
+            }
+            self.put_i32(at + PAST_WEEK_SOLD, self.i32_(at + SOLD));
+            self.put_i32(at + SOLD, 0);
+            self.put_i32(at + TAKEN, 0);
+        }
+    }
+
+    /// The marketing man's offer of a new kind this week (+0xc96), at
+    /// nought or more when one stands — `FOUND_ALONE`'s bit telling the
+    /// window to say the club found it without the man.
+    pub fn offer(&self) -> i16 {
+        self.i16_(PROPOSED)
+    }
+
+    /// The window's answer, either way, ends the offer (-1).
+    pub fn end_offer(&mut self) {
+        self.put_i16(PROPOSED, -1);
     }
 
     /// The articles in the range, by their places.
@@ -878,7 +988,7 @@ pub fn sales_day(
 const PROPOSED: usize = 0xc96;
 const LAST_PROPOSED: usize = 0xcd8;
 const LAST_PROPOSALS: usize = 10;
-const FOUND_ALONE: i16 = 0x100;
+pub const FOUND_ALONE: i16 = 0x100;
 /// The kinds' flags the proposals read (`DAT_00890194`): none to
 /// propose; a rival's (club +0xf4, team +0x122) needed, and his short
 /// name; the club's own short name; and a kind's fixed word (+0x10) at 1.
@@ -974,6 +1084,9 @@ pub fn week(records: &mut Records, tables: &MerchandiseTables, (country, number)
         range.i16_(PROPOSED)
     };
     range.0[PROPOSED..PROPOSED + 2].copy_from_slice(&proposed.to_le_bytes());
+    // `FUN_0064e40f` runs right after the orders above in the week's
+    // block: every article's sales move on for the new week.
+    range.clear_week();
     range.write(records, slot);
     if let Some(team) = records.team_mut(country, number) {
         team.put::<i32>(BOUGHT_AT, team.get::<i32>(BOUGHT_AT).wrapping_add(bought));

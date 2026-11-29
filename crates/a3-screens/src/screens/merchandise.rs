@@ -17,6 +17,7 @@ use super::discipline::CAPTION_ID;
 use super::honours::market::cents;
 use super::{Args, Cx, Outcome, Reply, Screen, control, mark_inert, set};
 use a3_core::cycle::Request;
+use crate::controls::bitmap::Picture;
 use crate::pointer::Target;
 use crate::view::View;
 
@@ -28,6 +29,10 @@ const GIVE_UP_QUESTION: u16 = 3836;
 /// The range's figures (`CFanartikelInfo`), behind 56's "Details".
 const INFO: u16 = 372;
 const INFO_BUTTON: u16 = 1506;
+/// The marketing man's offer of a new kind (`CFanartikelMarketing`),
+/// which the turn opens while the week's proposal stands; its own OK
+/// takes the kind into the range.
+pub(crate) const MERCH_OFFER: u16 = 371;
 
 const LIST: u16 = 1495;
 const BUYER: u16 = 1496;
@@ -522,9 +527,71 @@ impl Screen for Info {
     }
 }
 
+/// The marketing man's offer of a new kind (dialog 371,
+/// `CFanartikelMarketing`), which a turn opens while the range's offer
+/// of the week stands: it names the kind, shows its picture, and says
+/// the club thought it up without the man when the offer carries his
+/// absence (+0x100). Its OK takes the kind into the range — which the
+/// game cycle carries out (`FUN_00610ed0`); its other button leaves it.
+#[derive(Default)]
+pub struct Offer;
+
+/// The marketing man's text, replaced by the self-found one (0xf0b)
+/// when the proposal came without him (`FUN_0049c10d`).
+const FOUND_TEXT: u16 = 0xf0b;
+const OFFER_LINE: u16 = 4669;
+const OFFER_NAME: u16 = 4672;
+const OFFER_CANCEL: u16 = 4673;
+const OFFER_PICTURE: u16 = 4671;
+
+impl Screen for Offer {
+    fn ids(&self) -> &[u16] {
+        &[MERCH_OFFER]
+    }
+
+    /// `FUN_0049c10d`: the text, the kind's name in the article's name
+    /// with the club's names filled in (`FUN_0061069a`), and the kind's
+    /// picture (`FUN_0061067c`).
+    fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
+        let (game, dialog) = (cx.game, cx.dialog);
+        set(view, dialog, CAPTION_ID, dialog.title.clone());
+        let offer = cx
+            .state
+            .records
+            .as_ref()
+            .zip(super::squad::own_team(cx))
+            .and_then(|(records, team)| Range::of(records, team))
+            .map_or(-1, |range| range.offer());
+        if offer & merchandise::FOUND_ALONE != 0 {
+            set(view, dialog, OFFER_LINE, game.text(FOUND_TEXT).to_owned());
+        }
+        let kind = usize::from(offer as u16 & 0xff);
+        let kind = game.rules.merchandise.kinds.get(kind).copied().unwrap_or_default();
+        if let (Some(records), Some(team)) = (cx.state.records.as_ref(), super::squad::own_team(cx))
+            && let Some(range) = Range::of(records, team)
+        {
+            set(view, dialog, OFFER_NAME, article_name(cx, &range, kind));
+        }
+        if let Some(c) = control(dialog, OFFER_PICTURE) {
+            view.set_picture(c, Some(Picture::graphic(kind.picture)));
+        }
+        mark_inert(view, dialog, |_| true);
+    }
+
+    fn input(&mut self, cx: &mut Cx, _: &mut View, target: Target, _: bool) -> Outcome {
+        let id = |c: usize| cx.dialog.controls[c].id;
+        match target {
+            // `OnClicked_IDOK_0049c388` and `…_IDC_FANA_MARKETING_CANCEL`.
+            Target::Button(c) if id(c) == Some(OK) => Outcome::Close(Reply::Ok),
+            Target::Button(c) if id(c) == Some(OFFER_CANCEL) => Outcome::Close(Reply::Cancel),
+            _ => Outcome::Stay,
+        }
+    }
+}
+
 /// Puts the dialogs' captions in their frames.
 pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
-    for id in [MERCHANDISE_RANGE, ARTICLE, INFO] {
+    for id in [MERCHANDISE_RANGE, ARTICLE, INFO, MERCH_OFFER] {
         let Some(dialog) = dialogs.get_mut(&id) else { continue };
         let caption = super::caption(dialog.frame, CAPTION_ID, dialog.title.clone());
         dialog.controls.insert(0, caption);

@@ -87,6 +87,10 @@ pub mod dialogs {
     /// The manager's page of notes (`CDiNotizen`); a turn opens it over
     /// its screen when the manager left a note on his page.
     pub const NOTEPAD: u16 = 397;
+    /// The marketing man's offer of a new kind of fan article
+    /// (`CFanartikelMarketing`); a turn opens it while the week's
+    /// proposal stands in the club's merchandise range.
+    pub const MERCH_OFFER: u16 = 371;
     /// The next match's announcements, a league match's
     /// (`CSpielankuendigungLiga`) and any other's (`CSpielAnkuendigung`),
     /// which a turn opens first when the match is within a week and the
@@ -1639,6 +1643,20 @@ impl Cycle {
                         self.ask(Request::with(BET_REPORT, Args::None))?;
                     }
                 }
+                // The marketing man's offer of a new kind of fan article
+                // opens with the day's news, before its sales: the
+                // week's block puts the proposal in the club's range
+                // (`FUN_0064e25b` in the state machine's week case 2) and
+                // the day's news step opens the window over it
+                // (`FUN_0064f981`'s club loop at 0x6503a3, `CMyStartDialog`
+                // and its 371) — the same day, with the human club's sales
+                // drawn right after the window closes. Its OK takes the
+                // kind into the range (`FUN_00610ed0`), and either answer
+                // ends the offer; the scarves window behind it waits.
+                if let Some(offer) = self.merch_offer() {
+                    let took = matches!(self.ask(Request::new(MERCH_OFFER))?, Reply::Ok);
+                    self.merch_answer(offer, took);
+                }
                 let mut tables = Vec::new();
                 let mut reported = Vec::new();
                 let mut controls = Vec::new();
@@ -3078,6 +3096,47 @@ impl Cycle {
                 }
             }
         }
+    }
+
+    /// The current manager's club and its merchandise range's offer of a
+    /// new kind, the week's proposal (+0xc96 at nought or more) when one
+    /// stands (`FUN_00614089` into `CMyStartDialog`'s local).
+    fn merch_offer(&self) -> Option<(usize, u16, u16, i16)> {
+        let (slot, index) = self.season(|s| s.manager().and_then(|m| m.club)).flatten()?;
+        let nation = self.data.world.country(slot)?.nation;
+        let number = u16::try_from(index).ok()?;
+        let guard = self.state();
+        let records = guard.records.as_ref()?;
+        let range = records
+            .team(nation, number)
+            .and_then(|team| crate::merchandise::Range::of(records, team))?;
+        (range.offer() >= 0).then(|| (slot, nation, number, range.offer()))
+    }
+
+    /// The window's answer: its OK takes the offered kind into the range
+    /// (`FUN_00610ed0`, stock nought — the alert for a fortieth article,
+    /// text 0xf2c, is left out with the scarves window), and either way
+    /// the offer ends and the range is written back (`FUN_00650b84`'s −1
+    /// and `FUN_0061412d`).
+    fn merch_answer(&self, (slot, nation, number, offer): (usize, u16, u16, i16), took: bool) {
+        let mut guard = self.state();
+        let Some(records) = guard.records.as_mut() else { return };
+        let Some(mut range) = records
+            .team(nation, number)
+            .and_then(|team| crate::merchandise::Range::of(records, team))
+        else {
+            return;
+        };
+        if took {
+            // The offer's own window's opening strips `FOUND_ALONE`'s
+            // bit before its OK reads the kind; a duplicate kind or a
+            // full range changes nothing (`FUN_00610ed0`'s 100-up and
+            // 0xffff answers).
+            let kind = usize::try_from(offer & 0xff).unwrap_or(0);
+            range.take(records, &self.data.rules.merchandise, kind, 0);
+        }
+        range.end_offer();
+        range.write(records, slot);
     }
 
     /// Where a manager's turn opens: the office for one who chose it — the
