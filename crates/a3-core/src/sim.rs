@@ -3700,7 +3700,7 @@ fn set_pieces(
         return true;
     }
     if clock.minute > 10 {
-        let picked = national_chooser(m, random);
+        let picked = national_chooser(m, records, random);
         if let (1 | 2, Some(records)) = (picked, records) {
             booking(m, picked as usize - 1, records, data, clock.minute, random);
         }
@@ -3784,31 +3784,68 @@ fn standing(m: &Match, which: usize) -> u8 {
 
 /// Which side has the national minute's set moment, `FUN_006f64c7`: the
 /// chance slot at +0x450 gives the header, `below(11 - slot)·5+7` the step
-/// both sides throw from. The referee's lean at +0x454 ([`Match::referee_lean`],
-/// low two bits 1 or 2) lifts the first or the second side's step 5, and the club's block
-/// flag (`FUN_0069c817`), the referee's own club level at +0x103 against
-/// the fixture's referee slot (a plain fixture carries none) and the
-/// fixture word under 63 wait with the club objects — the replica leaves
-/// them unset. The tier's multiplier times the step then throws, under 9
-/// claiming the moment — narrower than the plain chooser's ten. 1 is the
-/// first side, 2 the second, 0 nobody.
-fn national_chooser(m: &Match, random: &mut Random) -> u8 {
-    let step = random.below(0xb - u32::from(m.chance_slot)) as i32 * 5 + 7;
-    // 0x6f6553..0x6f658b: the lean's five on the first side's step or the
-    // second's
-    let mut steps = [step; 2];
+/// both sides throw from. Where the record's kind word at +0x20 stands
+/// under 63 each side's step moves before its throw ([`chooser_step`]):
+/// ten up when the side's human manager bribed the referee, ten down when
+/// the side's club number (+0x103) is the referee's byte at +0x458, never
+/// under 7. The referee's lean at +0x454 ([`Match::referee_lean`], low two
+/// bits) then lifts the first side's moved step five (1), or the second's
+/// step five before it moves (2). The tier's multiplier times the step
+/// then throws, under 9 claiming the moment — narrower than the plain
+/// chooser's ten. 1 is the first side, 2 the second, 0 nobody.
+fn national_chooser(m: &Match, records: Option<&Records>, random: &mut Random) -> u8 {
+    let header = random.below(0xb - u32::from(m.chance_slot)) as i32 * 5;
+    let moves = m.kind < 0x3f;
+    // 0x6f6500..0x6f6553: the first side's step moved, 0x6f6553..0x6f658b
+    // the lean's five on it or on the second's
+    let mut first = header + 7;
+    if moves {
+        first = chooser_step(m, 0, first, records);
+    }
+    let mut second = header + 7;
     match m.referee_lean & 3 {
-        1 => steps[0] += 5,
-        2 => steps[1] += 5,
+        1 => first += 5,
+        2 => second += 5,
         _ => {}
     }
-    for (which, side) in m.sides.iter().enumerate() {
-        let Some(mult) = tier_mult(side) else { continue };
-        if random.below((mult * steps[which]) as u32) < 9 {
-            return which as u8 + 1;
+    if let Some(mult) = tier_mult(&m.sides[0]) {
+        if random.below((mult * first) as u32) < 9 {
+            return 1;
+        }
+    }
+    // 0x6f66b3..: the second side's step moved after the first's throw
+    if moves {
+        second = chooser_step(m, 1, second, records);
+    }
+    if let Some(mult) = tier_mult(&m.sides[1]) {
+        if random.below((mult * second) as u32) < 9 {
+            return 2;
         }
     }
     0
+}
+
+/// A side's step moved for the national chooser ([`national_chooser`]):
+/// ten up when its club's human (+0x8a) manager's flags (object +0xf8,
+/// `FUN_0069c817`) carry the bribed referee ([`crate::illegal::REFEREE_BRIBED`]),
+/// ten down when the club's number byte (+0x103, a national side's 200)
+/// is the referee's byte 7 at +0x458 — a plain fixture's 0xffff matches
+/// none — and floored at 7.
+fn chooser_step(m: &Match, which: usize, step: i32, records: Option<&Records>) -> i32 {
+    let bribed = records.is_some_and(|records| {
+        club_object(m, which, records)
+            .and_then(|team| usize::from(team.human()).checked_sub(1))
+            .and_then(|slot| records.managers.get(slot))
+            .is_some_and(|manager| manager.illegal_closed() & crate::illegal::REFEREE_BRIBED != 0)
+    });
+    let mut step = step;
+    if bribed {
+        step += 10;
+    }
+    if i32::from(m.ids[which * 2 + 1] as u8) == i32::from(m.referee) {
+        step -= 10;
+    }
+    step.max(7)
 }
 
 /// Open play's minute, `FUN_006f562b`: the attack pairs scaled to 150
@@ -7087,8 +7124,48 @@ mod tests {
                 } else {
                     0
                 };
-                assert_eq!(national_chooser(&m, &mut Random::new(seed)), want, "lean {lean} seed {seed}");
+                assert_eq!(national_chooser(&m, None, &mut Random::new(seed)), want, "lean {lean} seed {seed}");
             }
+        }
+    }
+
+    #[test]
+    fn the_referees_own_club_number_takes_ten_off_its_sides_national_step() {
+        // the day-146 cup tie: the first side's number 0 is the referee's
+        // byte 7, his lean on the first side; the step 17 goes to 7, then
+        // 12 — the original's 708 below a tier of 59.
+        let mut m = fixture();
+        m.ids = [14, 0, 14, 84];
+        m.kind = 0xe;
+        m.chance_slot = 2;
+        m.referee = 0;
+        m.referee_lean = 1;
+        let mult = tier_mult(&m.sides[0]).unwrap();
+        for seed in 0u64..200 {
+            let mut r = Random::new(seed);
+            let step = r.below(0xb - 2) as i32 * 5 + 7;
+            let want = if r.below((mult * ((step - 10).max(7) + 5)) as u32) < 9 {
+                1
+            } else if r.below((mult * step) as u32) < 9 {
+                2
+            } else {
+                0
+            };
+            assert_eq!(national_chooser(&m, None, &mut Random::new(seed)), want, "seed {seed}");
+        }
+        // past the kind words under 63 nothing moves
+        m.kind = 0x4000_0000;
+        for seed in 0u64..200 {
+            let mut r = Random::new(seed);
+            let step = r.below(0xb - 2) as i32 * 5 + 7;
+            let want = if r.below((mult * (step + 5)) as u32) < 9 {
+                1
+            } else if r.below((mult * step) as u32) < 9 {
+                2
+            } else {
+                0
+            };
+            assert_eq!(national_chooser(&m, None, &mut Random::new(seed)), want, "seed {seed}");
         }
     }
 
