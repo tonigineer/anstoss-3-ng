@@ -633,12 +633,155 @@ pub fn drop_told(notes: &mut Vec<JobNote>) {
 }
 
 /// A human the other clubs weigh for a post (`FUN_0074f3da`'s list, four
-/// entries of ten bytes): his number, and the two weights by which a
-/// club may want him (+6 and +8; nought none).
+/// entries of ten bytes): his number, his standing (`FUN_006a61e5`, put
+/// twice at +2 and +4, the row of [`CHANCES`] each post's roll reads),
+/// and the two weights by which a club may want him (+6 and +8; nought
+/// none).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Sought {
     pub human: u16,
+    pub standing: i16,
     pub weights: [i16; 2],
+}
+
+/// The odds, per cent, that a club takes a manager, by his standing 0…15
+/// and the club's class 0…9 (the table at `0x8ab900`, read by
+/// `FUN_007523c9` as `[standing * 10 + class]`).
+pub const CHANCES: [[u8; 10]; 16] = [
+    [10, 10, 10, 0, 0, 0, 0, 0, 0, 0],
+    [20, 10, 10, 0, 0, 0, 0, 0, 0, 0],
+    [30, 20, 10, 0, 0, 0, 0, 0, 0, 0],
+    [40, 30, 10, 0, 0, 0, 0, 0, 0, 0],
+    [50, 40, 20, 0, 0, 0, 0, 0, 0, 0],
+    [10, 50, 30, 30, 0, 0, 0, 0, 0, 0],
+    [10, 50, 40, 40, 20, 0, 0, 0, 0, 0],
+    [0, 20, 50, 50, 50, 20, 0, 0, 0, 0],
+    [0, 0, 10, 40, 60, 50, 0, 0, 0, 0],
+    [0, 0, 0, 20, 40, 60, 20, 10, 0, 0],
+    [0, 0, 0, 10, 10, 50, 40, 20, 10, 0],
+    [0, 0, 0, 10, 10, 40, 70, 30, 20, 10],
+    [0, 0, 0, 5, 10, 30, 80, 40, 30, 20],
+    [0, 0, 0, 0, 5, 20, 90, 50, 40, 30],
+    [0, 0, 0, 0, 0, 10, 100, 60, 50, 40],
+    [0, 0, 0, 0, 0, 10, 100, 70, 60, 50],
+];
+
+/// A club's roll whether it takes a manager of `standing` (`FUN_007523c9`):
+/// a draw below 100 under the table's odds for its class.
+fn takes(random: &mut crate::random::Random, class: i8, standing: i16) -> bool {
+    let roll = random.below(100);
+    let at = i32::from(class) + i32::from(standing) * 10;
+    let chance = usize::try_from(at).ok().and_then(|at| CHANCES.as_flattened().get(at)).copied();
+    roll < u32::from(chance.unwrap_or(0))
+}
+
+/// The clubs' offers to the humans (`DAT_00a3b218`, cleared at the start
+/// of `FUN_0074f3da` by `FUN_0062457c`, filled by `FUN_006245b5`): by the
+/// human's number from 1, up to three clubs, each its country, number and
+/// kind of offer.
+pub type Offers = [Vec<(u8, u16, u16)>; 4];
+const OFFERS_MOST: usize = 3;
+/// The kind the week's offers carry (`FUN_0074f5b8`'s fourth argument).
+const OFFER_KIND: u16 = 3;
+/// The days on which clubs offer a post at once (`DAT_00b5cbd4` above
+/// 0x77 and below 0xf6).
+const OFFERS_FROM: u16 = 0x78;
+const OFFERS_TO: u16 = 0xf5;
+/// A club's byte by human (its record's +0x344 …, the club object's
+/// +0xe01 … as `(&club->f_e00)[human]`, which the offer's own dialog
+/// `FUN_0075073a` sets): while set the club offers him nothing.
+const OFFERED: usize = 0x344;
+/// The league level from which a club offers nothing (club +0x105).
+const OFFER_LEVELS: u8 = 10;
+/// The year of leaving a club within which it does not take him back,
+/// and the longer one after a sacking (reason 3) (`FUN_00750168`).
+const BACK_YEARS: i32 = 2;
+const BACK_YEARS_SACKED: i32 = 5;
+const SACKED: u8 = 3;
+
+/// Whether a human worked at the club too lately to be offered a post
+/// there (`FUN_007502ac` → `FUN_00750168`): his club stations from the
+/// last back, one at this club left in the season's year less two or
+/// later, or less five or later if he was sacked there.
+fn too_lately_at(records: &Records, human: u16, (country, number): (u8, u16)) -> bool {
+    let Some(car) = usize::from(human).checked_sub(1).and_then(|slot| records.career(slot)) else { return false };
+    let year = i32::from(records.globals.start_year());
+    let count = car.get(CLUB_STATIONS).copied().map_or(0, usize::from);
+    for k in (0..count).rev() {
+        let Some(row) = car.get(CLUBS_AT + k * STATION..CLUBS_AT + (k + 1) * STATION) else { continue };
+        if row[0] != country || i16::from_le_bytes([row[2], row[3]]) != number as i16 {
+            continue;
+        }
+        let left = i32::from(u16::from_le_bytes([row[0xa], row[0xb]]));
+        if left >= year - BACK_YEARS || (left >= year - BACK_YEARS_SACKED && row[0xc] == SACKED) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The clubs' offers at the week's turn behind the weighing
+/// (`FUN_0074f3da` from day 0x78 to 0xf5, `FUN_0074f7bc` over the main
+/// country's clubs and then each more country's, `FUN_0074f5b8` for each):
+/// a club below level ten with its trainer's post open (no human trainer,
+/// trainer nor manager-trainer, club +0x8a, +0x80, +0x7e) or its
+/// manager's (no manager-trainer, human manager nor manager, +0x7e,
+/// +0x8b, +0x82) rolls for each human on the list, in its order, whom it
+/// has not had too lately and has not offered yet, twice under the
+/// table's odds — the original sets both rolls on once either post is
+/// open — and the first human either roll takes gets its offer
+/// (`FUN_006245b5`, three at most). The offers from day 0xf5 to 0x140
+/// for next season (`FUN_0074faa9` → `FUN_0074f8eb`) are not built.
+pub fn offers(records: &Records, list: &[Sought], random: &mut crate::random::Random) -> Offers {
+    let mut offers = Offers::default();
+    let day = records.globals.day();
+    if list.is_empty() || !(OFFERS_FROM..=OFFERS_TO).contains(&day) {
+        return offers;
+    }
+    for country in crate::opponent::played_nations(records) {
+        let clubs = records.countries.team_count(usize::from(country)).max(0) as u16;
+        for number in 0..clubs {
+            let Some(team) = records.team(country, number) else { continue };
+            if team.level() >= OFFER_LEVELS {
+                continue;
+            }
+            let ([manager_trainer, trainer, manager], [human_trainer, human_manager]) = (team.staff(), team.humans());
+            let mut trainer_open = true;
+            let mut manager_open = true;
+            if human_trainer != 0 || trainer != 0 {
+                trainer_open = false;
+            } else if manager_trainer != 0 {
+                trainer_open = false;
+                manager_open = false;
+            }
+            if human_manager != 0 || manager != 0 {
+                manager_open = false;
+            }
+            if !trainer_open && !manager_open {
+                continue;
+            }
+            let club = (team.country(), u16::from(team.number()));
+            for sought in list {
+                let human = sought.human;
+                let offered = usize::from(human).checked_sub(1).map_or(0, |k| team.get::<u8>(OFFERED + k));
+                if too_lately_at(records, human, club) || offered != 0 {
+                    continue;
+                }
+                let class = team.class() as i8;
+                let first = takes(random, class, sought.standing);
+                let second = takes(random, class, sought.standing);
+                if first || second {
+                    if let Some(to) = usize::from(human).checked_sub(1).and_then(|k| offers.get_mut(k))
+                        && to.len() < OFFERS_MOST
+                    {
+                        to.push((club.0, club.1, OFFER_KIND));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    offers
 }
 
 /// His contract's years left (manager +0x172, the object's +0x66), his
@@ -663,9 +806,7 @@ const SOUGHT_POOR: i32 = 5_000_000;
 /// his club's standing against its target (`FUN_00775fa0`), its season's
 /// result (`FUN_00621f50`) and its league's size (`FUN_00635a8a`)
 /// (`FUN_0074fb09`), each part a fourth's roll at 3 or more to pass him
-/// by. The clubs' offers on the list from day 0x78 to 0xf5 and from 0xf5
-/// to 0x140 (`FUN_0074f7bc` → `FUN_0074f5b8`, `FUN_0074faa9` →
-/// `FUN_0074f8eb`) are not built; the list is returned.
+/// by. The list is returned for the clubs' offers on it ([`offers`]).
 pub fn weigh_humans(records: &Records, data: &crate::data::Data, random: &mut crate::random::Random) -> Vec<Sought> {
     let mut list = [Sought::default(); 4];
     let mut count = 0usize;
@@ -723,6 +864,7 @@ pub fn weigh_humans(records: &Records, data: &crate::data::Data, random: &mut cr
                 }
                 if weight > 0 && count < list.len() {
                     list[count].human = human as u16;
+                    list[count].standing = m.standing() as i16;
                     count += 1;
                 }
             }
@@ -746,6 +888,7 @@ pub fn weigh_humans(records: &Records, data: &crate::data::Data, random: &mut cr
                 }
                 if weight > 0 && start < list.len() {
                     list[start].human = human as u16;
+                    list[start].standing = m.standing() as i16;
                     next = start + 1;
                 }
             }
@@ -1014,6 +1157,70 @@ mod tests {
         post_vacancy(&mut notes, 0, (1, 1), 3);
         assert_eq!(notes.len(), MOST_JOB_NOTES);
         assert_eq!(notes[MOST_JOB_NOTES - 1], JobNote::default());
+    }
+
+    /// On day 126 a club with an open post rolls twice for the sought
+    /// human under its class's odds and offers on either roll; full clubs,
+    /// a club that offered him already or that he left last season, and
+    /// a day outside the window roll nothing.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn an_open_club_rolls_twice_for_the_sought_human() {
+        use a3_files::an3::Save;
+        let keeps = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"))
+            .parent()
+            .unwrap()
+            .join("saves-kept");
+        let mut records = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        records.globals.set_day(126);
+        records.career_mut(0).unwrap()[CLUB_STATIONS] = 0;
+        let nations = crate::opponent::played_nations(&records);
+        for &country in &nations {
+            for number in 0..records.countries.team_count(usize::from(country)) as u16 {
+                let team = records.team_mut(country, number).unwrap();
+                team.set_staff([0, 1, 1]);
+                team.set_level(0);
+            }
+        }
+        let club = (nations[0], 3u16);
+        let open = |records: &mut Records, class: u8| {
+            let team = records.team_mut(club.0, club.1).unwrap();
+            team.set_staff([0; 3]);
+            team.set_humans([0; 2]);
+            team.set_class(class);
+        };
+        let sought = |standing| [Sought { human: 1, standing, weights: [0, 5] }];
+        let rolled = |records: &Records, list: &[Sought], draws: usize| {
+            let mut random = crate::random::Random::new(7);
+            let mut after = random.clone();
+            for _ in 0..draws {
+                after.below(100);
+            }
+            let offers = offers(records, list, &mut random);
+            assert_eq!(random, after, "{draws} draws");
+            offers
+        };
+        assert_eq!(rolled(&records, &sought(14), 0), Offers::default());
+        open(&mut records, 6);
+        let country = records.team(club.0, club.1).unwrap().country();
+        assert_eq!(rolled(&records, &sought(14), 2)[0], [(country, club.1, OFFER_KIND)]);
+        open(&mut records, 9);
+        assert_eq!(rolled(&records, &sought(0), 2), Offers::default());
+        open(&mut records, 6);
+        records.team_mut(club.0, club.1).unwrap().put(OFFERED, 1u8);
+        assert_eq!(rolled(&records, &sought(14), 0), Offers::default());
+        records.team_mut(club.0, club.1).unwrap().put(OFFERED, 0u8);
+        let year = records.globals.start_year() - 1;
+        let car = records.career_mut(0).unwrap();
+        car[CLUB_STATIONS] = 1;
+        car[CLUBS_AT..CLUBS_AT + STATION].fill(0);
+        car[CLUBS_AT] = country;
+        car[CLUBS_AT + 2..CLUBS_AT + 4].copy_from_slice(&(club.1 as i16).to_le_bytes());
+        car[CLUBS_AT + 0xa..CLUBS_AT + 0xc].copy_from_slice(&year.to_le_bytes());
+        assert_eq!(rolled(&records, &sought(14), 0), Offers::default());
+        records.career_mut(0).unwrap()[CLUB_STATIONS] = 0;
+        records.globals.set_day(OFFERS_TO + 1);
+        assert_eq!(rolled(&records, &sought(14), 0), Offers::default());
     }
 
     /// The kept saves' own table of the human clubs comes back byte for

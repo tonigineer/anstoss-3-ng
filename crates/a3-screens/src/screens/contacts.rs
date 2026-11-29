@@ -1311,26 +1311,9 @@ const PICTURE_KEEN: u16 = 1931;
 const ALREADY_TALKING: u16 = 2452;
 const BOARD_FULL: u16 = 2453;
 const UNDER_CONTRACT: u16 = 2454;
-/// The odds of an enquiry, per cent, by the manager's standing 0…15 and
-/// the club's class 0…9 (the table at `0x8ab900`, `FUN_006a61e5`).
-const CHANCES: [[u8; 10]; 16] = [
-    [10, 10, 10, 0, 0, 0, 0, 0, 0, 0],
-    [20, 10, 10, 0, 0, 0, 0, 0, 0, 0],
-    [30, 20, 10, 0, 0, 0, 0, 0, 0, 0],
-    [40, 30, 10, 0, 0, 0, 0, 0, 0, 0],
-    [50, 40, 20, 0, 0, 0, 0, 0, 0, 0],
-    [10, 50, 30, 30, 0, 0, 0, 0, 0, 0],
-    [10, 50, 40, 40, 20, 0, 0, 0, 0, 0],
-    [0, 20, 50, 50, 50, 20, 0, 0, 0, 0],
-    [0, 0, 10, 40, 60, 50, 0, 0, 0, 0],
-    [0, 0, 0, 20, 40, 60, 20, 10, 0, 0],
-    [0, 0, 0, 10, 10, 50, 40, 20, 10, 0],
-    [0, 0, 0, 10, 10, 40, 70, 30, 20, 10],
-    [0, 0, 0, 5, 10, 30, 80, 40, 30, 20],
-    [0, 0, 0, 0, 5, 20, 90, 50, 40, 30],
-    [0, 0, 0, 0, 0, 10, 100, 60, 50, 40],
-    [0, 0, 0, 0, 0, 10, 100, 70, 60, 50],
-];
+// The odds of an enquiry, per cent, by the manager's standing 0…15 and
+// the club's class 0…9 (the table at `0x8ab900`, `FUN_006a61e5`).
+use a3_core::career::CHANCES;
 
 /// A league's clubs looking for a manager: at once, and for next season.
 fn vacancies(records: &a3_core::records::Records, g: usize) -> ([Vec<u16>; 2], [i16; 2]) {

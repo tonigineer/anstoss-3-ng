@@ -1234,7 +1234,8 @@ impl Cycle {
                         // (`FUN_00751180`).
                         if let Some(season) = guard.season.as_mut() {
                             crate::career::drop_told(&mut season.job_notes);
-                            let _ = crate::career::weigh_humans(records, &self.data, &mut season.random);
+                            let sought = crate::career::weigh_humans(records, &self.data, &mut season.random);
+                            let _ = crate::career::offers(records, &sought, &mut season.random);
                         }
                     }
                     // Last in the block the nations call their squads
@@ -2313,7 +2314,8 @@ impl Cycle {
                 // are weighed for posts (`FUN_00751180`, after
                 // `FUN_0062def0`).
                 crate::career::drop_told(&mut season.job_notes);
-                let _ = crate::career::weigh_humans(records, &self.data, &mut season.random);
+                let sought = crate::career::weigh_humans(records, &self.data, &mut season.random);
+                let _ = crate::career::offers(records, &sought, &mut season.random);
                 // The humans' players' appointments of the year
                 // (`FUN_006a8371`, last in the block).
                 crate::rollover::appointments(records, &mut season.random);
