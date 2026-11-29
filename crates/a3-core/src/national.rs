@@ -469,6 +469,44 @@ pub fn next_opponent(records: &Records, nation: i16) -> Option<(u8, i16, bool)> 
     (team.next_country() != 0).then(|| (team.next_country(), team.next_number(), team.next_venue() <= 0))
 }
 
+/// A national side lined up in the walk's fourth loop before a
+/// qualifier or a friendly (`FUN_006ef296`, 0x6eff3b..0x6f0010): the
+/// club loaded from its block (`FUN_0063dd1c` with 200), each man's ban
+/// for the match's kind set anew unless the nation is played
+/// (`FUN_0062f5d9`: `FUN_00676c03`, `FUN_0062f609` with
+/// `FUN_00630ad9`'s 12 or 13), then, with no human coaching it (club
+/// +0x8a nought), the co-trainer's eleven in a system of his choosing
+/// (`FUN_0042a702`: `FUN_0042c802` with 6), the bench "Auto." fills
+/// (`FUN_0042a828`) and what they count for (`FUN_006a18c2`), written
+/// back into the block (`FUN_0063df96`). The co-trainer asks whether a
+/// man may play by the national club's rules (`FUN_0069692b` with club
+/// +0x103 at 200, [`may_play`]): his club's absence, its mark and his
+/// contract do not count, so the national ones stand in their place. A
+/// squad short of sixteen would call men up first (`FUN_0062fdc9`),
+/// which waits; the co-trainer draws nothing.
+pub fn line_up_computer(records: &mut Records, data: &crate::data::Data, nation: i16) {
+    use crate::autolineup::{FOREIGNERS, FREE};
+    if coach_number(records, nation) != 0 {
+        return;
+    }
+    let Some(mut club) = loaded_club(records, data, nation) else { return };
+    if !crate::opponent::played_nations(records).contains(&(nation as u16)) {
+        for status in &mut club.status {
+            status.suspended = national_ban(records, status.nations[0], status.id);
+        }
+    }
+    for status in &mut club.status {
+        let Some(record) = records.player(status.id) else { continue };
+        let other_nation = status.nations[0] != nation as u8;
+        status.away = load::days_to(&records.globals, record.national_to()).max(i32::from(other_nation));
+        status.away_kind = record.get::<u8>(NATIONAL_AWAY_KIND);
+        status.contract = None;
+    }
+    crate::autolineup::co_trainer(&data.rules.pitch, &mut club, FREE | FOREIGNERS);
+    crate::autolineup::bench(&data.rules.pitch, &mut club);
+    store_line_up(records, data, nation, &club);
+}
+
 /// The national club written back as the turn ends (`FUN_0063df96`): its
 /// eleven and bench by id, where they stand, its system and what they
 /// count for.
@@ -2248,5 +2286,63 @@ mod tests {
         assert_eq!(c[0x1c0..0x1c2], d[0x1c0..0x1c2], "national jobs");
         assert_eq!(c[0x1c3], d[0x1c3], "national stations");
         assert_eq!(c[0x624..0x624 + 0x1c * 20], d[0x624..0x624 + 0x1c * 20], "the stations");
+    }
+
+    /// The oracle's season the evening before the day-143 qualifiers:
+    /// every national block keeps an empty eleven, and the walk's fourth
+    /// loop lines each computer's side up by the national rules — eleven
+    /// men of its squad who may play for it, though their clubs count
+    /// them away —, so a side of the twelfth match (62 against 61) has
+    /// men enough on the places 5 to 10 to press.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's dumps from $ANSTOSS3_ORACLE"]
+    fn a_qualifiers_day_lines_the_computers_nations_up() {
+        let (Some(game), Some(oracle)) = (std::env::var_os("ANSTOSS3_DIR"), std::env::var_os("ANSTOSS3_ORACLE")) else {
+            eprintln!("no oracle season dump among the saves: ANSTOSS3_ORACLE is not set");
+            return;
+        };
+        let path = PathBuf::from(oracle).join("runs/season/day-142.an3");
+        if !path.exists() {
+            eprintln!("no oracle season dump of day 142 among the saves");
+            return;
+        }
+        let mut records = Records::from_save(Save::read(&path).unwrap()).unwrap();
+        let data = crate::data::Data::load(&PathBuf::from(game)).unwrap();
+        let row = crate::internationals::qualifiers_row(&records, &data.calendar, 143);
+        assert_eq!(row.len(), 18);
+        let nations: Vec<i16> = row.iter().flat_map(|m| [m.ids[0] as i16, m.ids[2] as i16]).collect();
+        assert!(nations.iter().all(|&n| coach_number(&records, n) == 0 && team(&records, n).unwrap().lineup() == [0; 11]));
+        for &n in &nations {
+            line_up_computer(&mut records, &data, n);
+        }
+        let pressing = |records: &Records, n: i16| {
+            let t = team(records, n).unwrap();
+            let fit = |id: u16| {
+                let p = records.player(id).unwrap();
+                p.good() & 0x102 != 0
+                    && crate::computer_training::cond_percent(p) > 40
+                    && crate::computer_training::fresh_percent(p) > 40
+            };
+            i16::from(t.pressing()) + t.lineup()[5..11].iter().filter(|&&id| fit(id)).count() as i16
+        };
+        for &n in &nations {
+            let t = team(&records, n).unwrap();
+            let (eleven, squad) = (t.lineup(), t.players());
+            assert!(eleven.iter().all(|id| squad.contains(id)), "nation {n}: {eleven:?}");
+            let mut ids = eleven.to_vec();
+            ids.sort();
+            ids.dedup();
+            assert_eq!(ids.len(), 11, "nation {n}");
+            let club = loaded_club(&records, &data, n).unwrap();
+            for id in eleven {
+                let mut status = *club.status.iter().find(|s| s.id == id).unwrap();
+                if !crate::opponent::played_nations(&records).contains(&(n as u16)) {
+                    status.suspended = national_ban(&records, status.nations[0], id);
+                }
+                assert!(may_play(&records, &status, n as u8), "nation {n}: man {id}");
+            }
+        }
+        assert_eq!(team(&records, 62).unwrap().pressing(), 1);
+        assert!(pressing(&records, 62) > 2 || pressing(&records, 61) > 2);
     }
 }
