@@ -1317,16 +1317,30 @@ fn eleven_condition(records: &Records, team: &crate::records::Team) -> i32 {
 /// bits at +0x13c/+0x330 and the per-man match bytes the walk resets
 /// (`FUN_006f7af1`) wait; none of them draws.
 pub fn kick_off_strengths(m: &mut Match, records: &Records, data: &crate::data::Data, random: &mut Random) {
+    let teams = [0, 1].map(|which| records.team(m.ids[which * 2], m.ids[which * 2 + 1]));
+    kick_off_strengths_of(m, teams, records, data, random);
+}
+
+/// [`kick_off_strengths`] over the two club objects the caller holds —
+/// a national side's loaded from its block (`FUN_0063a88f`), whose will
+/// to win stands at [`crate::national::WILL`].
+fn kick_off_strengths_of(
+    m: &mut Match,
+    teams: [Option<&crate::records::Team>; 2],
+    records: &Records,
+    data: &crate::data::Data,
+    random: &mut Random,
+) {
     let mut wills = [0i16; 2];
     let mut conditions = [0i32; 2];
     for which in 0..2 {
-        let Some(team) = records.team(m.ids[which * 2], m.ids[which * 2 + 1]) else { continue };
+        let Some(team) = teams[which] else { continue };
         let (strengths, lines) = side_parts(data, records, team, m.bonus[which], None);
+        wills[which] = if is_national(m, which) { crate::national::WILL } else { team.will() };
         let side = &mut m.sides[which];
         side.strengths = strengths;
         side.lines = lines;
         side.style = team.tactic_flags();
-        wills[which] = team.will();
         side.nerve = wills[which].wrapping_mul(10);
         side.tilt = team.style();
         side.stance = team.effort();
@@ -1345,7 +1359,7 @@ pub fn kick_off_strengths(m: &mut Match, records: &Records, data: &crate::data::
     }
     // each club's markers mark the other's places, the second side's
     // first (`FUN_006f794a`)
-    if let (Some(a), Some(b)) = (records.team(m.ids[0], m.ids[1]), records.team(m.ids[2], m.ids[3])) {
+    if let [Some(a), Some(b)] = teams {
         let men = [m.sides[0].shooters, m.sides[1].shooters];
         m.sides[1].marked = marked_places(&a, &men[0], &b, &men[1], &mut m.sides[0].unpaired);
         m.sides[0].marked = marked_places(&b, &men[1], &a, &men[0], &mut m.sides[1].unpaired);
@@ -1540,6 +1554,51 @@ pub fn kick_off_row(row: &mut [Match], records: &mut Records, data: &crate::data
     }
 }
 
+/// The walk's fifth loop over a qualifiers' day's row (`FUN_0067d891`'s
+/// matches, both sides club 200): each side is the national club the
+/// original loads from its block (`FUN_0063a88f`, [`crate::national::team`]),
+/// and its kick-off reads that — the strengths and the favourite's throws
+/// ([`kick_off_strengths`], the will at [`crate::national::WILL`]), each
+/// side's press window (`FUN_006f9656` on the block's style word,
+/// pressing byte and eleven) and the computer's tactics with their three
+/// throws a side (`FUN_0042c1aa`), laid over the side as
+/// `FUN_006f7d4d` does. The club objects are not stored back into the
+/// blocks; the men's store-back and reset (`FUN_006f6fc7`'s loop,
+/// `FUN_006f7b67`) draw nothing and wait.
+pub fn kick_off_nations(row: &mut [Match], records: &Records, data: &crate::data::Data, random: &mut Random) {
+    for m in row.iter_mut() {
+        let mut teams = [0, 1].map(|which| crate::national::team(records, m.ids[which * 2] as i16));
+        kick_off_strengths_of(m, [teams[0].as_ref(), teams[1].as_ref()], records, data, random);
+        for which in 0..2 {
+            press_window_of(&mut m.sides[which], teams[which].as_ref(), records, KICK_OFF_PRESS_FROM, random);
+        }
+        let ahead = i32::from(m.sides[0].day[0].wrapping_sub(m.sides[1].day[0]));
+        let behind = i32::from(m.sides[1].day[0].wrapping_sub(m.sides[0].day[0]));
+        for (which, ahead) in [(0usize, ahead), (1, behind)] {
+            let Some(own) = teams[which].as_ref() else { continue };
+            let tactics = crate::exhibition::computer_tactics_of(records, own, teams[1 - which].as_ref(), which == 0, ahead, random);
+            if let (Some(tactics), Some(own)) = (tactics, teams[which].as_mut()) {
+                tactics.lay(own);
+            }
+        }
+        for which in 0..2 {
+            let side = &mut m.sides[which];
+            if let Some(team) = &teams[which] {
+                side.style = team.tactic_flags();
+                side.tilt = team.style();
+                side.stance = team.effort();
+                side.tier = team.hardness();
+            }
+            side.talk_max = TALKS;
+        }
+    }
+}
+
+/// Whether a side of the match is a national side (club 200).
+fn is_national(m: &Match, which: usize) -> bool {
+    m.ids[which * 2 + 1] == crate::national::TEAM as u16
+}
+
 /// A human club's tactics as `FUN_006f7d4d` leaves them for the minutes
 /// (`FUN_006f7c57`, club +0x8a set): its trainer's entry among the four
 /// saved objects at `DAT_01bdd6d8 + (number - 1)·0x38` takes the club's
@@ -1584,10 +1643,15 @@ const KICK_OFF_PRESS_FROM: u8 = 5;
 /// for a minute at most +0x3b and at least +0x3c, so the window the walk
 /// lays never opens.
 fn press_window(m: &mut Match, which: usize, records: &Records, from: u8, random: &mut Random) {
-    let side = &mut m.sides[which];
+    let team = records.team(m.ids[which * 2], m.ids[which * 2 + 1]);
+    press_window_of(&mut m.sides[which], team, records, from, random);
+}
+
+/// [`press_window`] over a club object the caller holds.
+fn press_window_of(side: &mut Side, team: Option<&crate::records::Team>, records: &Records, from: u8, random: &mut Random) {
     side.press_to = 0;
     side.press_from = 0;
-    let Some(team) = records.team(m.ids[which * 2], m.ids[which * 2 + 1]) else { return };
+    let Some(team) = team else { return };
     if team.tactic_flags() & PRESS_BIT == 0 {
         return;
     }

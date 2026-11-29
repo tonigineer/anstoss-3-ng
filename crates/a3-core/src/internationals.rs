@@ -586,7 +586,8 @@ mod tests {
     /// matches, and the walk reckons each one's gate at the home nation's
     /// ground: one throw under twenty a match for the visitors' share,
     /// the home side the rest, and the pitch of a played nation's first
-    /// club wears once for every game on it.
+    /// club wears once for every game on it; then the kick-off over the
+    /// national club objects draws its press windows and tactics.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn a_qualifiers_day_reckons_each_gate_at_the_home_ground() {
@@ -619,7 +620,13 @@ mod tests {
             let visitors = (size / 100) * (10 + copy.below(20) as i32);
             assert_eq!(m.fans, [size - visitors, visitors]);
         }
-        assert!(random == copy, "nothing drawn but the visitors' shares");
+        // then the kick-off over the national club objects: the press
+        // windows and three throws a side for the computer's tactics
+        let mut again = listed.clone();
+        crate::sim::kick_off_nations(&mut again, &records, &data, &mut copy);
+        assert!(random == copy, "nothing drawn but the visitors' shares and the kick-off");
+        assert!(row.iter().all(|m| m.sides.iter().all(|s| s.talk_max == 3)));
+        assert!(row.iter().any(|m| m.sides.iter().any(|s| s.tilt != 0)), "the computer's tilt laid over the sides");
         assert!(sizes.iter().any(|&s| s > 0));
         assert!(homes.iter().any(|&n| crate::stadium::subs(&records, n, 0).is_some()), "a played nation at home");
         for (k, &nation) in homes.iter().enumerate() {

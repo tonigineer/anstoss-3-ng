@@ -267,8 +267,44 @@ pub(crate) fn computer_tactics(
     random: &mut Random,
 ) {
     let Some(own) = team(records, club) else { return };
+    let Some(tactics) = computer_tactics_of(records, own, team(records, other), home, ahead, random) else { return };
+    if let Some(own) = team_mut(records, club) {
+        tactics.lay(own);
+    }
+}
+
+/// The tactics [`computer_tactics`] gives a computer club: tilt, effort,
+/// hardness and the passing word's low nine bits; none for a human's.
+pub(crate) struct ComputerTactics {
+    tilt: u8,
+    effort: u8,
+    hardness: u8,
+    passing: u16,
+}
+
+impl ComputerTactics {
+    /// Into the club's +0xa8, +0xa9, +0xaa, its flags (+0xac) cleared.
+    pub(crate) fn lay(&self, own: &mut crate::records::Team) {
+        own.set_style(self.tilt);
+        own.set_effort(self.effort);
+        own.set_hardness(self.hardness);
+        own.set_tactic_flags(0);
+        own.set_passing(own.passing() & !0x1ff | self.passing);
+    }
+}
+
+/// [`computer_tactics`] over a club object the caller holds — a national
+/// side's, which no team record keeps.
+pub(crate) fn computer_tactics_of(
+    records: &Records,
+    own: &crate::records::Team,
+    other: Option<&crate::records::Team>,
+    home: bool,
+    ahead: i32,
+    random: &mut Random,
+) -> Option<ComputerTactics> {
     if own.humans()[0] != 0 {
-        return;
+        return None;
     }
     let staff = own.staff();
     let trainer = if staff[0] != 0 { staff[0] } else { staff[1] };
@@ -276,7 +312,7 @@ pub(crate) fn computer_tactics(
         0 => 2,
         id => records.persons.get(usize::from(id)).map_or(2, |p| p.get::<i8>(PERSON_KIND)),
     };
-    let together = u32::from(own.table_place()) + team(records, other).map_or(0, |t| u32::from(t.table_place())) < 8;
+    let together = u32::from(own.table_place()) + other.map_or(0, |t| u32::from(t.table_place())) < 8;
     let mut tilt: u8 = if home { 4 } else { 3 };
     let (mut effort, mut hardness) = (4, 2);
     if !(0..=3).contains(&kind) {
@@ -294,13 +330,8 @@ pub(crate) fn computer_tactics(
             tilt = tilt.wrapping_add_signed(step);
         }
     }
-    let Some(own) = team_mut(records, club) else { return };
-    own.set_style(tilt);
-    own.set_effort(effort);
-    own.set_hardness(hardness);
-    own.set_tactic_flags(0);
-    let word = own.passing() & !0x1ff | passing[0] as u16 | (passing[1] as u16) << 3 | (passing[2] as u16) << 6;
-    own.set_passing(word);
+    let passing = passing[0] as u16 | (passing[1] as u16) << 3 | (passing[2] as u16) << 6;
+    Some(ComputerTactics { tilt, effort, hardness, passing })
 }
 
 /// What a result does to both clubs (`FUN_00714236`): a win lifts the
