@@ -10,8 +10,8 @@
 //! only from its cup's first round on (the cup's +0x26). Once every
 //! pairing of the round stands decided (0x08, `FUN_006d130a`; a round
 //! before the first counts as done), a round below the final draws the
-//! next (`FUN_006cdfb7`, the replica's draw standing in
-//! [`crate::matches`]) and notes it on the draw page (`0xa3b4c4`, one
+//! next (`FUN_006cdfb7`, the replica's [`crate::matches::round_after_day`]
+//! calling it from here) and notes it on the draw page (`0xa3b4c4`, one
 //! up). With anything noted, event 0xc9 follows from the season's 42nd
 //! day, or before it with the preparation normal (`DAT_00b5d152`, 5);
 //! `FUN_0052b2bf` copies the block into the dialog (`FUN_0062e6c5`) and
@@ -24,7 +24,10 @@
 //! event itself, so their page opens on its own, before the national
 //! cups'.
 //!
-//! Left out: the league cup (0x01), the supercup (0x30) and the
+//! Left out — but for the league cup's next round drawn by its deciding
+//! day (`0x80000` on the code, `FUN_006ceedc`, likewise drawn from
+//! [`day`]) —: the league cup's own round notes (0x01, held apart at
+//! `0xa3b49a`), the supercup (0x30) and the
 //! relegation games (0x10, `FUN_0062e9b7`; the set-up `FUN_0062e8fb`
 //! they share the row with stands for country 0x18 in [`crate::promotion`])
 //! on the same row, the European supercup's and the club world cup's days
@@ -54,6 +57,8 @@ const KIND: u32 = 0x7f00_0000;
 const ROUND: u32 = 0x3f;
 /// A pairing decided (`FUN_004197ea`).
 const DECIDED: u8 = 0x08;
+/// England's league cup day on its first row (0x01 in the top bits).
+const LEAGUE_CUP: u32 = crate::matches::LEAGUE_CUP_CODE;
 /// The cup's first round (+0x26 of the cup object).
 const FIRST_ROUND: usize = 0x26 - 0x20;
 const MODE: usize = 0x24 - 0x20;
@@ -278,39 +283,52 @@ pub fn intertoto_round(records: &Records, round: i16) -> Vec<CupPairing> {
 }
 
 /// The day's national cups as `FUN_0062eac3` notes them, once the day's
-/// games are played; `None` where the dialog does not open.
-pub fn day(records: &Records, calendar: &Calendar, day: usize) -> Option<CupDay> {
-    let globals = &records.globals;
+/// games are played — and once through, the round's next drawn at the
+/// matchday's very end ([`crate::matches::round_after_day`], the league
+/// cup's deciding day likewise); `None` where the dialog does not open.
+pub fn day(
+    records: &mut Records,
+    calendar: &Calendar,
+    day: usize,
+    random: &mut crate::random::Random,
+) -> Option<CupDay> {
     let mut noted = CupDay::default();
-    let main = globals.main_country();
-    let further = globals.more_countries();
-    let more = usize::try_from(globals.more_count()).unwrap_or(0).min(further.len());
-    let countries = std::iter::once(main).chain(further[..more].iter().copied());
+    let main = records.globals.main_country();
+    let further = records.globals.more_countries();
+    let more = usize::try_from(records.globals.more_count()).unwrap_or(0).min(further.len());
+    let countries: Vec<i16> = std::iter::once(main).chain(further[..more].iter().copied()).collect();
+    let shown = day >= SHOWN_FROM || records.globals.preparation() == NORMAL_PREPARATION;
+    let open = records.globals.game_options()[SWITCH] == 1;
     for country in countries {
         let Ok(nation) = u16::try_from(country) else { continue };
         let Some(row) = calendar.row(nation, 0) else { continue };
         let code = calendar.entry(row, day);
-        if code & KIND != CUP_CODE {
+        let kind = code & KIND;
+        if kind != CUP_CODE && kind != LEAGUE_CUP {
             continue;
         }
         let slot = usize::from(records.countries.slot(usize::from(nation)));
         if slot >= SLOTS {
             continue;
         }
-        let Some(cup) = records.block(&format!("{CUPS_AT:#x}[{slot}]")) else { continue };
         let round = (code & ROUND) as i16;
-        let first = cup.get(FIRST_ROUND..FIRST_ROUND + 2).map_or(0, |b| i16::from_le_bytes([b[0], b[1]]));
-        if country != main && round < first {
-            continue;
+        if kind == CUP_CODE {
+            let Some(cup) = records.block(&format!("{CUPS_AT:#x}[{slot}]")) else { continue };
+            let first = cup.get(FIRST_ROUND..FIRST_ROUND + 2).map_or(0, |b| i16::from_le_bytes([b[0], b[1]]));
+            if country != main && round < first {
+                continue;
+            }
+            noted.results[slot] = round;
+            if decided(cup, round, first) && round < FINAL_ROUND {
+                noted.draws[slot] = round + 1;
+            }
         }
-        noted.results[slot] = round;
-        if decided(cup, round, first) && round < FINAL_ROUND {
-            noted.draws[slot] = round + 1;
-        }
+        // The next round drawn, the national cup's round through or the
+        // league cup's code deciding (`FUN_006cdfb7` and `FUN_006ceedc`,
+        // both `FUN_006d0ed0`); its own tests inside.
+        crate::matches::round_after_day(records, calendar, nation, code, random);
     }
-    let event = (noted.any(false) || noted.any(true))
-        && (day >= SHOWN_FROM || globals.preparation() == NORMAL_PREPARATION);
-    (event && globals.game_options()[SWITCH] == 1).then_some(noted)
+    ((noted.any(false) || noted.any(true)) && shown && open).then_some(noted)
 }
 
 /// A draw the season start's overviews show (dialog 420,

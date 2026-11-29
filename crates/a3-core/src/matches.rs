@@ -651,13 +651,12 @@ pub(crate) fn score_tie(
 /// ([`settle_walked_tie`]); the walk booked the gates on the cup takings
 /// ([`crate::crowd::cup_gate`]).
 /// The rest of the round's settlement (`FUN_006ce00e`) but the premiums
-/// and the clubs' moves below waits. Once the round's last game is played its winners are shuffled
-/// and paired anew — the home side drawn too — where the next round's row
-/// says, and the block's last drawn round (the byte at +0x28) follows.
-/// The human's year calendar keeps
-/// its entries: the played round fills its score into the day's entry, the
-/// new drawing names his next tie there — and drops it once he is out.
-/// The human clubs' reports wait for the day's end in `reports`.
+/// and the clubs' moves below waits. The round's last game played draws
+/// the next and names the human's new tie on his calendar waits too,
+/// for the matchday's very end ([`round_after_day`], called from
+/// [`crate::cup_results::day`]). The human's year calendar keeps its
+/// entries: the played round fills its score into the day's entry. The
+/// human clubs' reports wait for the day's end in `reports`.
 #[allow(clippy::too_many_arguments)]
 fn cup_day(
     records: &mut Records,
@@ -680,7 +679,7 @@ fn cup_day(
         return Vec::new();
     };
     let mode = usize::from(mode).min(5);
-    let (Some((start, count)), Some(row)) = (cup_pairings(mode, round), calendar.row(nation, 0)) else {
+    let (Some((start, _)), Some(_)) = (cup_pairings(mode, round), calendar.row(nation, 0)) else {
         return Vec::new();
     };
     let u16_at = |p: &[u8], at: usize| u16::from_le_bytes([p[at], p[at + 1]]);
@@ -771,15 +770,12 @@ fn cup_day(
         }
     }
     // On the human's year calendar the round's day fills its score, the
-    // flags saying the result stands (0x20) and the tie a cup one (0x08);
-    // the calendar slots its human clubs hold are kept for the drawing.
-    let mut slots: Vec<usize> = Vec::new();
+    // flags saying the result stands (0x20) and the tie a cup one (0x08).
     for (hc, hn, ac, an, hg, ag) in &marks {
         for (country, number) in [(*hc, *hn), (*ac, *an)] {
             let Some(slot) = human_slot(records, country, number) else {
                 continue;
             };
-            slots.push(slot);
             if let Some(cal) = records.calendars.get_mut(slot) {
                 let mut e = cal.entry(day);
                 if e[0] == YEAR_MATCH
@@ -793,13 +789,54 @@ fn cup_day(
             }
         }
     }
-    slots.sort();
-    slots.dedup();
-    // The round is through when its every drawn pairing stands played; the
-    // final's winner needs no drawing on.
-    if round >= 6 {
-        return reported;
+    reported
+}
+
+/// The cup round played to its end draws its next at the matchday's very
+/// end, once the day's reports, tables and abroad games are settled —
+/// `FUN_0062eac3` runs there, after `FUN_00550f29`, `FUN_0072530e` and
+/// `FUN_0041108a`, and [`crate::cup_results::day` standing in it calls
+/// this. The national cup draws when its every drawn pairing stands
+/// decided (`FUN_006d130a` → `FUN_006cdfb7` → `FUN_006d0ed0`), the
+/// final's winner needing no drawing on; England's league cup draws on
+/// the day its code notes the round deciding (`FUN_006ceedc`, the
+/// 0x80000), the final's aside.
+///
+/// The next round's day on the country's first row then carries the
+/// human's new tie — both clubs, the home one as venue again — while the
+/// club gone from the cup sees its entry fall away to nothing. A round
+/// over two legs has two days, the second's venue turned (a replay's day
+/// stays as it is, the first game not yet played).
+pub(crate) fn round_after_day(
+    records: &mut Records,
+    calendar: &Calendar,
+    nation: u16,
+    code: u32,
+    random: &mut Random,
+) {
+    use crate::cup_draw::LEAGUE_CUP;
+    let round = usize::try_from(code & 0x3f).unwrap_or(0);
+    if code & 0x7f00_0000 == LEAGUE_CUP_CODE {
+        if code & LEAGUE_CUP_DECIDES != 0 && round < FINAL_ROUND && records.block(LEAGUE_CUP).is_some() {
+            crate::cup_draw::draw_next(records, LEAGUE_CUP, round, random);
+        }
+        return;
     }
+    // The round is through when its every drawn pairing stands played;
+    // the final's winner needs no drawing on.
+    if round >= FINAL_ROUND {
+        return;
+    }
+    let slot = records.countries.slot(usize::from(nation));
+    let name = format!("{CUPS_AT:#x}[{slot}]");
+    let Some(mode) = records.block(&name).and_then(|cup| cup.get(0x24 - 0x20)).copied() else {
+        return;
+    };
+    let mode = usize::from(mode).min(5);
+    let (Some((start, count)), Some(row)) = (cup_pairings(mode, round), calendar.row(nation, 0)) else {
+        return;
+    };
+    let u16_at = |p: &[u8], at: usize| u16::from_le_bytes([p[at], p[at + 1]]);
     let mut winners: Vec<(u8, u16)> = Vec::new();
     let drawn = records.block(&name).is_some_and(|cup| {
         for q in start..start + count {
@@ -818,24 +855,41 @@ fn cup_day(
         true
     });
     let Some((next, pairs)) = drawn.then(|| cup_pairings(mode, round + 1)).flatten() else {
-        return reported;
+        return;
     };
     if winners.len() != 2 * pairs {
-        return reported;
+        return;
     }
     // The next round drawn as the original draws it (`FUN_006d0ed0`).
     crate::cup_draw::draw_next(records, &name, round, random);
-    // The next round's day on the country's first row carries the human's
-    // new tie — both clubs, the home one as venue again — while the club
-    // gone from the cup sees its entry fall away to nothing.
-    // A round over two legs has two days, the second's venue turned (a
-    // replay's day stays as it is, the first game not yet played).
+    // The calendar slots of the round's every human club — both sides of
+    // each drawn pairing, the club gone from the cup as much as the one
+    // through — keep their next round's day.
+    let mut slots: Vec<usize> = Vec::new();
+    for q in start..start + count {
+        let Some(p) = records
+            .block(&name)
+            .and_then(|cup| cup.get(PAIRINGS + q * PAIRING..PAIRINGS + (q + 1) * PAIRING))
+        else {
+            continue;
+        };
+        if p[0] == 0 {
+            continue;
+        }
+        for (country, number) in [(p[0], u16_at(p, 2)), (p[4], u16_at(p, 6))] {
+            if let Some(held) = human_slot(records, country, number) {
+                slots.push(held);
+            }
+        }
+    }
+    slots.sort();
+    slots.dedup();
     let next_days: Vec<(usize, u32)> = (0..PLANNER_DAYS)
         .map(|d| (d, calendar.entry(row, d)))
         .filter(|&(_, entry)| entry & 0x7f00_0000 == CUP_CODE && entry & CUP_REPLAY == 0 && usize::try_from(entry & 0xffff).unwrap_or(0) == round + 1)
         .collect();
     if next_days.is_empty() {
-        return reported;
+        return;
     }
     let mut ties: Vec<(usize, (u8, u16, u8, u16))> = Vec::new();
     for j in 0..pairs {
@@ -849,17 +903,17 @@ fn cup_day(
         }
         let tie = (p[0], u16_at(p, 2), p[4], u16_at(p, 6));
         for (country, number) in [(tie.0, tie.1), (tie.2, tie.3)] {
-            if let Some(slot) = human_slot(records, country, number) {
-                ties.push((slot, tie));
+            if let Some(held) = human_slot(records, country, number) {
+                ties.push((held, tie));
             }
         }
     }
-    for slot in slots {
-        let Some(cal) = records.calendars.get_mut(slot) else {
+    for held in slots {
+        let Some(cal) = records.calendars.get_mut(held) else {
             continue;
         };
-        for &(next_day, code) in &next_days {
-            let Some((_, tie)) = ties.iter().find(|(s, _)| *s == slot) else {
+        for &(next_day, entry) in &next_days {
+            let Some((_, tie)) = ties.iter().find(|(s, _)| *s == held) else {
                 cal.set_entry(next_day, [0; PLANNER_ENTRY]);
                 continue;
             };
@@ -869,7 +923,7 @@ fn cup_day(
                 e = [0; PLANNER_ENTRY];
                 e[0] = YEAR_MATCH;
                 e[1] = 1;
-                e[4..8].copy_from_slice(&code.to_le_bytes());
+                e[4..8].copy_from_slice(&entry.to_le_bytes());
             }
             e[YEAR_HOME] = hc;
             e[YEAR_HOME + 2..YEAR_HOME + 4].copy_from_slice(&hn.to_le_bytes());
@@ -883,7 +937,6 @@ fn cup_day(
             cal.set_entry(next_day, e);
         }
     }
-    reported
 }
 
 /// The calendar slot of a cup club's human manager, if it has one.
@@ -1080,7 +1133,7 @@ fn supercup_day(records: &mut Records, nation: u16, calendar: &Calendar, day: us
 /// England's league cup days on its first league row, coded 0x01 with the
 /// round low: rounds over two legs (the second turned, the code's high
 /// bit) and single games that decide (0x80000).
-const LEAGUE_CUP_CODE: u32 = 0x0100_0000;
+pub(crate) const LEAGUE_CUP_CODE: u32 = 0x0100_0000;
 const LEAGUE_CUP_DECIDES: u32 = 0x80000;
 const ENGLAND: u16 = 0x10;
 
@@ -1089,8 +1142,9 @@ const ENGLAND: u16 = 0x10;
 /// each settled as a cup's ([`settle_walked_tie`]: the settlement,
 /// `FUN_007108d3`, walks the league cup's code 0x01 as the cup's 0x40,
 /// the same `FUN_00744a32` on both sides), the walk having booked the
-/// gates as the cup's; a round's deciding day draws the next round as
-/// the national cup's is drawn ([`crate::cup_draw::draw_next`]). It pays no premium: its call of `FUN_006ce00e` passes 1 as the
+/// gates as the cup's; a round's deciding day draws the next round at
+/// the matchday's very end ([`round_after_day`], from
+/// [`crate::cup_results::day`]). It pays no premium: its call of `FUN_006ce00e` passes 1 as the
 /// last argument, which skips the block of the trainer's premium, the
 /// sponsor's extras and the titles (`FUN_006cebcd`, `FUN_006cec7f`,
 /// `FUN_006b50a4`) the cup's 0 runs.
@@ -1104,18 +1158,11 @@ fn league_cup_day(records: &mut Records, data: &crate::data::Data, nation: u16, 
     if code & 0x7f00_0000 != LEAGUE_CUP_CODE {
         return;
     }
-    let round = (code & 0x3f) as usize;
     if records.block(LEAGUE_CUP).is_none() || walked.is_empty() {
         return;
     }
     for m in walked {
         settle_walked_tie(records, data, day, LEAGUE_CUP, LEAGUE_CUP_CODE, m, random);
-    }
-    // The round's deciding day, the final's aside, draws the next round
-    // as the national cup's does (`FUN_0062eac3` at 0x62f04f: the code's
-    // 0x80000 and a round under 6, `FUN_006ceedc` -> `FUN_006d0ed0`).
-    if code & LEAGUE_CUP_DECIDES != 0 && round < 6 {
-        crate::cup_draw::draw_next(records, LEAGUE_CUP, round, random);
     }
 }
 
@@ -1290,7 +1337,8 @@ fn settle_tie(tie: &mut [u8; PAIRING], m: &sim::Match) {
 
 /// The day's cups walked and played as [`play_day`] plays them, no
 /// league listed beside them: each country's national cup and England's
-/// league cup settled from the row.
+/// league cup settled from the row, and — as the matchday's end has it —
+/// the rounds through drawing their next after.
 #[cfg(test)]
 fn play_cups(records: &mut Records, data: &crate::data::Data, day: usize, random: &mut Random) {
     let (row, _, cups, _) = walk_day(records, data, day, &[], random);
@@ -1300,6 +1348,12 @@ fn play_cups(records: &mut Records, data: &crate::data::Data, day: usize, random
         } else {
             league_cup_day(records, data, nation, day, &row[at.clone()], random);
         }
+    }
+    for &((nation, _), _) in &cups {
+        let Some(first) = data.calendar.row(nation, 0) else {
+            continue;
+        };
+        round_after_day(records, &data.calendar, nation, data.calendar.entry(first, day), random);
     }
 }
 

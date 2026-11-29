@@ -1787,7 +1787,7 @@ impl Cycle {
                         // (`FUN_0062dfa3`, its own event 0xc9), then the
                         // national cups' (`FUN_0062eac3`).
                         european_cups = crate::cup_results::europe(records, &self.data.calendar, season.day);
-                        cups = crate::cup_results::day(records, &self.data.calendar, season.day);
+                        cups = crate::cup_results::day(records, &self.data.calendar, season.day, &mut season.random);
                         // The play-offs of the relegation stand up on
                         // a league's last matchday (the same
                         // `FUN_0062eac3`'s `FUN_0062e8fb`), before the
