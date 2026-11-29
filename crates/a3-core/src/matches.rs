@@ -146,8 +146,9 @@ pub(crate) fn walk_day(
     // reckon each gate at the home nation's ground, the fourth lines the
     // computer's nations up, the kick-off reads each national side's club
     // object and the sixth enters their men (`FUN_00658cfb` over the
-    // blocks) with the half's added time, and the celebrity tips; their
-    // minutes wait.
+    // blocks) with the half's added time, and the celebrity tips; then
+    // the row plays its minutes as the clubs' rows do (`FUN_006f352e`).
+    // The minutes' fouls and books still find no national club object.
     let nations = crate::internationals::qualifiers_row(records, &data.calendar, day);
     if row.is_empty() && !nations.is_empty() {
         row = nations;
@@ -161,6 +162,7 @@ pub(crate) fn walk_day(
         sim::kick_off_nations(&mut row, records, data, random);
         posted = sim::ready_row(&mut row, records, data, random);
         let _tip = sim::celebrity_tip(&row, records, random);
+        sim::play_matches(&mut row, true, Some(records), None, Some(data), random);
         return (row, spans, cups, posted);
     }
     if !row.is_empty() {

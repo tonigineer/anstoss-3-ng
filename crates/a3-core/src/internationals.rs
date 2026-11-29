@@ -588,7 +588,8 @@ mod tests {
     /// the home side the rest, and the pitch of a played nation's first
     /// club wears once for every game on it; then the kick-off over the
     /// national club objects draws its press windows and tactics, and the
-    /// sixth loop enters the men the blocks list.
+    /// sixth loop enters the men the blocks list, and then the row plays
+    /// its minutes.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn a_qualifiers_day_reckons_each_gate_at_the_home_ground() {
@@ -602,6 +603,9 @@ mod tests {
         let data = crate::data::Data::load(&dir).unwrap();
         let wednesday = (3..365).find(|&d| data.calendar.entry(0, d) & 0x7f00_0000 == QUALIFIERS).unwrap();
         records.globals.set_day(wednesday as _);
+        // the same save untouched by the walk, for the copy's minutes
+        let mut twin = Records::from_save(a3_files::an3::Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        twin.globals.set_day(wednesday as _);
         let listed = qualifiers_row(&records, &data.calendar, wednesday);
         assert!(listed.len() > 6, "{} pairings", listed.len());
         assert!(listed.iter().all(|m| m.ids[1] == 200 && m.ids[3] == 200 && m.home_nation as u16 == m.ids[0] && m.home_id == 0));
@@ -629,16 +633,33 @@ mod tests {
         // listed man, the half's added time, then the celebrity's tip
         crate::sim::ready_row(&mut again, &mut records, &data, &mut copy);
         let _tip = crate::sim::celebrity_tip(&again, &records, &mut copy);
-        assert!(random == copy, "nothing drawn but the visitors' shares, the kick-off and the men");
-        for m in &row {
+        // and the minutes: the walk up to the tip on the untouched twin
+        // draws what the copy drew, and the minutes after it the rest
+        let mut early = Random::from_state(7, 7);
+        let mut walked = qualifiers_row(&twin, &data.calendar, wednesday);
+        crate::sim::pre_match(&mut walked, Some(&mut twin), &mut early);
+        crate::sim::crowd_row(&mut walked, &mut twin, &data, &mut early);
+        for m in &walked {
+            for which in 0..2 {
+                crate::national::line_up_computer(&mut twin, &data, m.ids[which * 2] as i16);
+            }
+        }
+        crate::sim::kick_off_nations(&mut walked, &twin, &data, &mut early);
+        crate::sim::ready_row(&mut walked, &mut twin, &data, &mut early);
+        let _tip = crate::sim::celebrity_tip(&walked, &twin, &mut early);
+        assert!(early == copy, "nothing drawn but the visitors' shares, the kick-off and the men up to the tip");
+        crate::sim::play_matches(&mut walked, true, Some(&mut twin), None, Some(&data), &mut early);
+        assert!(random == early, "then the minutes, the nations' row walked as the clubs' rows are");
+        assert_eq!(row.iter().map(|m| m.goals).collect::<Vec<_>>(), walked.iter().map(|m| m.goals).collect::<Vec<_>>());
+        for m in &again {
             for which in 0..2 {
                 let team = crate::national::team(&records, m.ids[which * 2] as i16).unwrap();
                 assert_eq!(m.sides[which].entries[..11], team.lineup()[..], "nation {}", m.ids[which * 2]);
             }
         }
-        assert!(row.iter().all(|m| m.sides.iter().all(|s| s.entries[0] != 0 && s.parts[0] > 0)));
-        assert!(row.iter().all(|m| m.sides.iter().all(|s| s.talk_max == 3)));
-        assert!(row.iter().any(|m| m.sides.iter().any(|s| s.tilt != 0)), "the computer's tilt laid over the sides");
+        assert!(again.iter().all(|m| m.sides.iter().all(|s| s.entries[0] != 0 && s.parts[0] > 0)));
+        assert!(again.iter().all(|m| m.sides.iter().all(|s| s.talk_max == 3)));
+        assert!(again.iter().any(|m| m.sides.iter().any(|s| s.tilt != 0)), "the computer's tilt laid over the sides");
         assert!(sizes.iter().any(|&s| s > 0));
         assert!(homes.iter().any(|&n| crate::stadium::subs(&records, n, 0).is_some()), "a played nation at home");
         for (k, &nation) in homes.iter().enumerate() {
