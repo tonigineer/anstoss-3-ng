@@ -1677,6 +1677,7 @@ impl Cycle {
                 let mut news_controls = Vec::new();
                 let mut fine_questions = Vec::new();
                 let mut walk = None;
+                let mut day_after = false;
                 {
                     let mut guard = self.state();
                     let state = &mut *guard;
@@ -1822,20 +1823,20 @@ impl Cycle {
                         // `FUN_0062eac3`'s `FUN_0062e8fb`), before the
                         // clubs note those days as their next matches.
                         crate::promotion::set_up(records, &self.data.calendar, season.day, &mut season.random);
-                        // The countries of eight clubs not played draw
-                        // their matchday by lots (`FUN_0062ea8b`).
-                        crate::abroad_day::lots(records, &self.data.calendar, season.day, &mut season.random);
-                        // The clubs note their next matches anew
-                        // (`FUN_0062c74b`'s `FUN_0062bfc9`), a cup tie
-                        // among them opening its sales record.
-                        crate::year::note_next_matches(records, &self.data, season.day, &mut season.random);
+                        // The lots of the countries of eight clubs and
+                        // the clubs' next matches wait behind the cup
+                        // pages: each page's event (`FUN_006505fb(0xc9)`
+                        // at the end of `FUN_0062dfa3` and of
+                        // `FUN_0062eac3`) is dispatched and waited on
+                        // there (`FUN_006c03ba` → `FUN_006c0b0a`), so
+                        // its draw window rolls its order before
+                        // `FUN_0062ea8b` and `FUN_0062c74b` draw.
+                        day_after = true;
                         // The interview after a human's match
                         // (`FUN_007108d3`'s tail): its fixtures stand
                         // here, but whether one of them is due is only
-                        // asked behind the day's flushed displays
-                        // (`FUN_0072f6f3` before `FUN_00660a72`) — the
-                        // cup draw window that flush opens rolls its
-                        // order before the interview's question does.
+                        // asked behind the day's windows and the clubs'
+                        // next matches (`FUN_00660a72` last).
                         let mut fixtures = crate::interview::fixtures(records, &played.leagues);
                         for f in &mut fixtures {
                             f.engine = played.walked.contains(&f.sides);
@@ -1951,9 +1952,22 @@ impl Cycle {
                 if let Some(cups) = cups {
                     self.ask(Request::with(CUP_RESULTS, Args::CupResults(cups)))?;
                 }
+                // Behind the pages (`FUN_007108d3` after `FUN_0062eac3`
+                // and `FUN_0062f34f`): the countries of eight clubs not
+                // played draw their matchday by lots (`FUN_0062ea8b`),
+                // then the clubs note their next matches anew
+                // (`FUN_0062c74b`'s `FUN_0062bfc9`), a cup tie among
+                // them opening its sales record.
+                if day_after {
+                    let mut guard = self.state();
+                    let state = &mut *guard;
+                    if let (Some(season), Some(records)) = (state.season.as_mut(), state.records.as_mut()) {
+                        crate::abroad_day::lots(records, &self.data.calendar, season.day, &mut season.random);
+                        crate::year::note_next_matches(records, &self.data, season.day, &mut season.random);
+                    }
+                }
                 // Only behind those windows — the cup draw window they
-                // opened rolled its order there (`FUN_007108d3`'s
-                // `FUN_0072f6f3`) — is an interview due (`FUN_00660a72`):
+                // opened rolled its order there — is an interview due (`FUN_00660a72`):
                 // the first match that draws one, its questions read anew
                 // from the file.
                 {

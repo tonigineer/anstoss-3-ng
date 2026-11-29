@@ -14967,6 +14967,30 @@ mod tests {
         assert_eq!(runner.dialog(), Some(161));
     }
 
+    /// Day 146 of save A's walk draws a cup round and is a matchday of the
+    /// countries of eight clubs: their lots (`FUN_0062ea8b`) wait behind
+    /// the cup page and its draw window (`FUN_0062eac3` posts it and
+    /// waits on it), and come only once the window and the page close.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_lots_of_the_small_countries_wait_behind_the_cup_draw_window() {
+        let game = game();
+        let walk: String = include_str!("../../../tools/oracle/scripts/season.txt")
+            .lines()
+            .filter(|line| !line.starts_with("until") && !line.starts_with("once 9") && !line.starts_with("on 424"))
+            .filter(|line| *line != "on 338 ok")
+            .map(|line| line.to_owned() + "\n")
+            .collect();
+        let Some(mut runner) = on_save(&game, "A", &format!("{walk}until day 146")) else { return };
+        let lots = |runner: &Runner| runner.host.state().records.as_ref().unwrap().block("0xb9f8f8").unwrap().to_vec();
+        let before = lots(&runner);
+        runner.run(&Script::parse("until dialog 338").unwrap()).unwrap();
+        assert_eq!(runner.host.state().season.as_ref().unwrap().day, 146);
+        assert!(lots(&runner) == before, "the lots drawn before the draw window");
+        runner.run(&Script::parse("now ok; ok\nuntil day 147").unwrap()).unwrap();
+        assert!(lots(&runner) != before, "no lots on day 146");
+    }
+
     /// Save A's year calendar holds the club party ("Vereinsfest") on day
     /// 70: that day's walk brings it up in the picture window, Union's
     /// squad left with less freshness, and the week's message names it.
