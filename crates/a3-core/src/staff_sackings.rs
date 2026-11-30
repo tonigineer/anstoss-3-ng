@@ -453,8 +453,8 @@ fn leave(records: &mut Records, club: Club, slot: usize, sacked: bool, f: &mut F
 ///   dialog to show;
 /// - his last station closes for reason 3 ([`crate::career::left_club`]);
 /// - it costs him 50 standing marks, 80 with the club in the relegation
-///   places, and 15 of his nerves (`FUN_005dff2f`; its `FUN_0070ddbf`, a
-///   player-manager out of the squad, as in
+///   places, and 15 of his nerves, and his playing self leaves the squad
+///   (`FUN_005dff2f`, its `FUN_0070ddbf` as in
 ///   [`crate::career::leaving_costs`]);
 /// - the players who think him a great trainer would follow him
 ///   ([`followers`]), and the club and its players are let go
@@ -479,6 +479,7 @@ pub fn dismissed(records: &mut Records, f: &mut Farewell, slot: usize, club: (u8
         m.set_standing_marks(m.standing_marks().wrapping_sub(lost));
         m.set_nerves((m.nerves() - NERVES_LOST).clamp(0, 100));
     }
+    crate::career::player_manager_leaves(records, slot, club);
     followers(records, slot, club);
     crate::career::release_club(records, f.clubs, f.world, club);
     if let Some(m) = records.managers.get_mut(slot) {

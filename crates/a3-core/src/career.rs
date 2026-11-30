@@ -302,14 +302,48 @@ pub(crate) fn going_down(records: &Records, club: (u8, u16)) -> bool {
 /// `FUN_006da0fe` after his last station is closed): 40 of his standing
 /// marks (the manager object's +0xd8, `FUN_006dd8f3`) when the club stands
 /// in the relegation places, else 10, and 8 of his nerves (`FUN_006be82b`,
-/// clamped to 0..100 by `FUN_006be903`). `FUN_0070ddbf` then takes a
-/// player-manager out of the club's squad and clears his +0x26; the
-/// replica keeps no player-manager in a squad, so that part is not built.
+/// clamped to 0..100 by `FUN_006be903`), then his playing self leaves the
+/// squad ([`player_manager_leaves`]).
 pub fn leaving_costs(records: &mut Records, slot: usize, club: (u8, u16)) {
     let by = if going_down(records, club) { 40 } else { 10 };
     let Some(m) = records.managers.get_mut(slot) else { return };
     m.set_standing_marks(m.standing_marks().wrapping_sub(by));
     m.set_nerves((m.nerves() - 8).clamp(0, 100));
+    player_manager_leaves(records, slot, club);
+}
+
+/// The human's own player record: 17000 past his number, his slot's
+/// (`FUN_006363d7` on the manager object's +0x1a, which `FUN_006a426b`
+/// fills with the slot it is built for, not from the record).
+const PLAYER_MANAGERS: u16 = 17_000;
+
+/// The human in `slot` leaving `club` takes his playing self out of its
+/// squad (`FUN_0070ddbf`, the end of `FUN_006d9f70` and of the
+/// dismissal's `FUN_005dff2f`): when player 17000 + his number stands in
+/// it (`FUN_00677f9f`), he leaves the squad, the line-up and the bench
+/// (`FUN_0070e01a`, `FUN_0070d9c5`), his club's bytes kept, and he plays
+/// no more (the object's +0x26, the record's +0x2e8). The computer's week
+/// then trains the club without him (`FUN_0074c3f5` walks the squad).
+pub(crate) fn player_manager_leaves(records: &mut Records, slot: usize, club: (u8, u16)) {
+    if slot >= records.managers.len() {
+        return;
+    }
+    let id = PLAYER_MANAGERS + slot as u16 + 1;
+    let Some(team) = records.team_mut(u16::from(club.0), club.1) else { return };
+    let squad = team.players();
+    if !squad.contains(&id) {
+        return;
+    }
+    let squad: Vec<u16> = squad.into_iter().filter(|&q| q != id).collect();
+    team.set_players(&squad);
+    let clear = |slots: &mut [u16]| slots.iter_mut().filter(|s| **s == id).for_each(|s| *s = 0);
+    let mut lineup = team.lineup();
+    clear(&mut lineup);
+    team.set_lineup(lineup);
+    let mut bench = team.bench();
+    clear(&mut bench);
+    team.set_bench(bench);
+    records.managers[slot].set_playing(0);
 }
 
 /// The human managers' nerves after the walk (`FUN_006bdf80`, which
@@ -2087,6 +2121,42 @@ mod tests {
         ours.managers[slot].set_nerves(5);
         leaving_costs(&mut ours, slot, club);
         assert_eq!((ours.managers[slot].standing_marks(), ours.managers[slot].nerves()), (marks - 50, 0));
+    }
+
+    /// The kept save A's human plays in his own squad (player 17001, his
+    /// slot's): leaving the club takes him out of the squad, the line-up
+    /// and the bench, his club's bytes kept, and he plays no more; the
+    /// others stay in their order.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn leaving_the_club_takes_the_player_manager_out_of_its_squad() {
+        use a3_files::an3::Save;
+        let keeps = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"))
+            .parent()
+            .unwrap()
+            .join("saves-kept");
+        let mut ours = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let slot = ours.globals.slots().iter().position(|&s| s > 0).unwrap();
+        let m = &ours.managers[slot];
+        let club = (m.country() as u8, m.team() as u16);
+        let own = PLAYER_MANAGERS + slot as u16 + 1;
+        let team = ours.team_mut(club.0.into(), club.1).unwrap();
+        let before = team.players();
+        assert!(before.contains(&own), "A's human plays in his squad");
+        let mut lineup = team.lineup();
+        lineup[10] = own;
+        team.set_lineup(lineup);
+        let mut bench = team.bench();
+        bench[0] = own;
+        team.set_bench(bench);
+        ours.managers[slot].set_playing(1);
+        leaving_costs(&mut ours, slot, club);
+        let team = ours.team(club.0.into(), club.1).unwrap();
+        let rest: Vec<u16> = before.iter().copied().filter(|&id| id != own).collect();
+        assert_eq!(team.players(), rest);
+        assert!(!team.lineup().contains(&own) && !team.bench().contains(&own));
+        assert_eq!(ours.player(own).unwrap().club(), [club.0, club.1 as u8]);
+        assert_eq!(ours.managers[slot].playing(), 0);
     }
 
     /// The kept save A's human ends his career: his club has no human left
