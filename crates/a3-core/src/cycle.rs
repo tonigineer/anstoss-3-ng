@@ -1339,13 +1339,20 @@ impl Cycle {
                             &mut season.random,
                         );
                         let ahead = crate::matches::listed_row(records, &self.data.calendar, season.day + 6, &listed);
+                        // In the 64th half week the clubs renew their
+                        // staff's contracts and a human trainer's runs on
+                        // or out (`FUN_00751c5c`), its news before the
+                        // trials' ends.
+                        if records.globals.half_weeks() == crate::staff_renewals::HALF_WEEK {
+                            trials = crate::staff_renewals::renew(records, &self.data, &mut season.random);
+                        }
                         // The clubs' week on the transfer market comes
                         // first (`FUN_0042958d`): last years weighed,
                         // retirements announced.
                         // Its youths poached from a human club are told
                         // (`FUN_006c41b1`'s `FUN_005f0556`), with the
                         // trials' ends below.
-                        trials = crate::transfer_week::week(records, &self.data.rules, &mut season.random);
+                        trials.extend(crate::transfer_week::week(records, &self.data.rules, &mut season.random));
                         // The human clubs' trials go on a week, or end
                         // (`FUN_0064e25b`), each man gone back told to
                         // his club below.

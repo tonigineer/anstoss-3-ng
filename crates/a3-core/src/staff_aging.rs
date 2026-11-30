@@ -70,7 +70,7 @@ pub fn close_season(records: &mut Records, random: &mut Random) {
 
 /// `FUN_0067582a` on a block's birthday: full years to today, one more
 /// once his day of the year is reached, none below nought.
-fn age(records: &Records, b: &[u8]) -> i32 {
+pub(crate) fn age(records: &Records, b: &[u8]) -> i32 {
     let [day, month, year] = records.globals.date().map(|w| i32::from(w as i16));
     let born = i32::from(i16::from_le_bytes([b[BORN + 2], b[BORN + 3]]));
     let years = year - born - 1;
