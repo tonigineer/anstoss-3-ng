@@ -5760,11 +5760,9 @@ pub fn post_match_wear(m: &Match, records: &mut Records) {
         let started = kick_off_eleven(m, which, records);
         let stood = stood_men(m, which, records);
         if is_national(m, which) {
-            let squad = club_object(m, which, records).map(|t| t.players()).unwrap_or_default();
+            let (squad, human) = club_object(m, which, records).map_or((Vec::new(), 0), |t| (t.players(), t.human()));
             for id in squad.into_iter().filter(|&id| id != 0 && !stood.iter().any(|s| s.0 == id)) {
-                if let Some(p) = records.player_mut(id) {
-                    sat_out(p);
-                }
+                sat_out_man(records, human, id);
             }
         }
         for (id, minutes) in stood {
@@ -6361,19 +6359,18 @@ const SMOKER: u32 = 0x800;
 /// nought.
 pub fn competition_wear(records: &mut Records, (country, number): (u8, u16), played: &[(u16, i32)], extra: bool) {
     let Some(team) = records.team(country.into(), number) else { return };
-    let squad = team.players();
+    let (squad, human) = (team.players(), team.human());
     let full = if extra { 120 } else { 90 };
     let pct = MINUTE_PCT.get(usize::from(team.effort())).copied().unwrap_or(100);
     let mult = WEAR_MULT[wear_band((pct * full) as i16, extra)];
-    for id in squad {
-        let Some(p) = records.player_mut(id).filter(|_| id != 0) else { continue };
-        match played.iter().find(|(man, _)| *man == id) {
-            Some(&(_, minutes)) => {
-                let mult = if p.positions()[0] == world::GOALKEEPER { mult / 2 } else { mult };
-                wear_by_rows(p, minutes, mult, &WEAR_ROWS);
-            }
-            None => sat_out(p),
-        }
+    for id in squad.into_iter().filter(|&id| id != 0) {
+        let Some(&(_, minutes)) = played.iter().find(|(man, _)| *man == id) else {
+            sat_out_man(records, human, id);
+            continue;
+        };
+        let Some(p) = records.player_mut(id) else { continue };
+        let mult = if p.positions()[0] == world::GOALKEEPER { mult / 2 } else { mult };
+        wear_by_rows(p, minutes, mult, &WEAR_ROWS);
     }
 }
 
@@ -6382,24 +6379,45 @@ pub fn competition_wear(records: &mut Records, (country, number): (u8, u16), pla
 /// ([`post_match_wear`]).
 pub fn sat_out_rest(records: &mut Records, (country, number): (u8, u16), stood: &[u16]) {
     let Some(team) = records.team(country.into(), number) else { return };
+    let human = team.human();
     for id in team.players() {
         if id == 0 || stood.contains(&id) {
             continue;
         }
-        if let Some(p) = records.player_mut(id) {
-            sat_out(p);
-        }
+        sat_out_man(records, human, id);
+    }
+}
+
+/// The intensity (R+0x34c, the runtime man's +0xb5) at which a man who
+/// sat a match out keeps his condition step: he trains hard.
+const STEP_KEPT: u8 = crate::individual::HARD as u8;
+
+/// A man who sat a competition match out, of a club whose human slot
+/// (club +0x11de, the team's +0xb5) is `human`: his condition step
+/// ([`sat_out`]) unless `FUN_00747998` keeps it — he trains hard
+/// ([`STEP_KEPT`]), or his human club's individual plan (`FUN_00746ddf`
+/// on the slot's store, `DAT_00a50028`) holds his entry with the youth
+/// round or the extra shift (+0x14, +0x16) set.
+fn sat_out_man(records: &mut Records, human: u8, id: u16) {
+    let Some(p) = records.player(id) else { return };
+    let planned = || {
+        let store = usize::from(human).checked_sub(1).filter(|&slot| slot < crate::human_day::HUMANS);
+        let entry = store.and_then(|slot| records.individual.get(slot)?.entries().into_iter().find(|e| e.id == id));
+        entry.is_some_and(|e| e.youth || e.extra)
+    };
+    if p.intensity() == STEP_KEPT || planned() {
+        return;
+    }
+    if let Some(p) = records.player_mut(id) {
+        sat_out(p);
     }
 }
 
 /// A competition match's man who sat it out (`FUN_006f8d88`, the record's
 /// +0x24 nought): one condition step down (`FUN_00411130(-1)`, kept at
 /// 0..10000) while his steps (`FUN_00457e00`, the condition by the
-/// hundred, a smoker's five less) stand above nought. The original asks
-/// `FUN_00747998` first: no step for a man whose runtime byte +0xb5 is 4,
-/// and at a human club none for one its manager's individual plan
-/// (`FUN_00746ddf`, `DAT_00a50028`) holds with a task; neither has a save
-/// copy found, so every man takes the step.
+/// hundred, a smoker's five less) stand above nought, once
+/// [`sat_out_man`] has let him take it (`FUN_00747998`).
 fn sat_out(p: &mut Player) {
     let steps = i32::from(p.condition()) / 100;
     let steps = if p.shown() & SMOKER != 0 { if steps < 5 { 0 } else { steps - 5 } } else { steps };
@@ -7972,6 +7990,39 @@ mod tests {
         p.set_condition(600);
         sat_out(&mut p);
         assert_eq!(p.condition(), 500);
+    }
+
+    /// On A, the human club's men who sat a match out: one training hard
+    /// keeps his condition step, as does one its individual plan holds in
+    /// the youth round or on the extra shift; the others take theirs.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_man_training_hard_or_planned_keeps_his_sat_out_step() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let club = statistics::human_clubs(&records)[0];
+        let team = records.team(u16::from(club.0), club.1 as u16).unwrap();
+        let (squad, human) = (team.players(), team.human());
+        let men: Vec<u16> = squad.into_iter().filter(|&id| id != 0).take(5).collect();
+        let slot = usize::from(human) - 1;
+        let mut entries = records.individual[slot].entries();
+        for (k, &id) in men.iter().enumerate() {
+            let p = records.player_mut(id).unwrap();
+            p.set_condition(5000);
+            p.set_intensity(if k == 0 { STEP_KEPT } else { crate::individual::NORMAL as u8 });
+            let mut entry = entries.iter().find(|e| e.id == id).copied().unwrap_or_default();
+            (entry.id, entry.youth, entry.extra) = (id, k == 1, k == 2);
+            crate::individual::keep(&mut entries, entry);
+        }
+        records.individual[slot].set_entries(&entries);
+        sat_out_rest(&mut records, (club.0, club.1 as u16), &men[4..]);
+        let left: Vec<i16> = men.iter().map(|&id| records.player(id).unwrap().condition()).collect();
+        assert_eq!(left, [5000, 5000, 5000, 4900, 5000]);
+        // a computer club's man keeps it only training hard
+        sat_out_man(&mut records, 0, men[1]);
+        sat_out_man(&mut records, 0, men[0]);
+        assert_eq!((records.player(men[0]).unwrap().condition(), records.player(men[1]).unwrap().condition()), (5000, 4900));
     }
 
     #[test]
