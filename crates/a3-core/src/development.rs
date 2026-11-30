@@ -575,6 +575,11 @@ pub fn half_week(records: &mut Records, today: i32, random: &mut Random) -> Opti
     if (crate::honours::AUTUMN_FIRST..=crate::honours::AUTUMN_LAST).contains(&count) {
         crate::honours::autumn_day(records, count);
     }
+    // The 62nd closes the transfer list for loans, before the day's
+    // market bids ([`crate::transfer_week::close_loans`]).
+    if count == crate::transfer_week::LOANS_CLOSE {
+        crate::transfer_week::close_loans(records);
+    }
     developed
 }
 

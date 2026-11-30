@@ -160,6 +160,27 @@ fn restock_abroad(records: &mut Records, rules: &crate::season::Rules, random: &
     }
 }
 
+/// The half week the transfer list closes for loans (`DAT_00b5cbd2 ==
+/// 0x3e`, day 217, `FUN_006da3a9`'s state 4).
+pub const LOANS_CLOSE: u16 = 0x3e;
+
+/// The transfer list closes for loans (`FUN_0075ac07`, on half week
+/// 0x3e, ahead of that day's market): over a copy of the list
+/// (`FUN_007589bd`), every listing for a loan, with an option or without
+/// (kind 2 or 3), comes off it with its man's listing mark
+/// (`FUN_0075a636` with no talks to ask, `FUN_00758f42`). Not here: the
+/// notice a human club gets of its man's loan withdrawn (event 0xa4 with
+/// his id, `FUN_006505fb`), and the day's text to every human that the
+/// list is closed (`FUN_005f0654`: event 0x62, game text 0xca4).
+pub(crate) fn close_loans(records: &mut Records) {
+    let loans = crate::transfers::listings(records)
+        .into_iter()
+        .filter(|l| matches!(l.kind, crate::transfers::LOAN | crate::transfers::LOAN_WITH_OPTION));
+    for l in loans.collect::<Vec<_>>() {
+        off_list(records, l.id);
+    }
+}
+
 /// A listing stands this long before its club takes it off: a kept
 /// country's, a played country's (`FUN_00428e4d`).
 const STALE_KEPT: i32 = 30;
@@ -1128,6 +1149,37 @@ mod tests {
         assert_eq!(crate::transfers::listed_terms(&records, id), Some(crate::transfers::FOR_A_FEE));
     }
 
+    /// Day 217's half week, the 62nd, closes the list for loans (save A
+    /// with two men of a computer club listed for a loan, one with an
+    /// option): both come off it, their marks gone, and every listing
+    /// for sale stays as it stood.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_62nd_half_week_takes_the_loans_off_the_list() {
+        use crate::transfers::{listings, LOAN, LOAN_WITH_OPTION};
+        let mut records = kept("A.an3");
+        let rules = rules();
+        let club = crate::opponent::played_nations(&records)
+            .into_iter()
+            .flat_map(|c| (0..records.countries.team_count(usize::from(c)).max(0) as u16).map(move |n| (c, n)))
+            .find(|&(c, n)| records.team(c, n).is_some_and(|t| t.humans() == [0, 0] && t.players().len() > 2))
+            .unwrap();
+        let squad = records.team(club.0, club.1).unwrap().players();
+        let free: Vec<u16> = squad.into_iter().filter(|&id| !listings(&records).iter().any(|l| l.id == id)).take(2).collect();
+        assert!(crate::transfers::list_for_loan(&mut records, &rules.value, free[0], false, 50_000, 0));
+        assert!(crate::transfers::list_for_loan(&mut records, &rules.value, free[1], true, 50_000, 900_000));
+        let sales: Vec<u16> = listings(&records).iter().filter(|l| !matches!(l.kind, LOAN | LOAN_WITH_OPTION)).map(|l| l.id).collect();
+        let before = listings(&records).len();
+        crate::development::half_week(&mut records, 214, &mut Random::new(3));
+        assert_eq!(listings(&records).len(), before, "the 61st closes nothing");
+        crate::development::half_week(&mut records, 217, &mut Random::new(3));
+        assert_eq!(records.globals.half_weeks(), LOANS_CLOSE);
+        let left: Vec<u16> = listings(&records).iter().map(|l| l.id).collect();
+        assert_eq!(left, sales);
+        for id in free {
+            assert_eq!(records.player(id).unwrap().retiring() & LISTED, 0, "{id} keeps his mark");
+        }
+    }
 }
 
 #[cfg(test)]
