@@ -542,6 +542,10 @@ pub struct Match {
     pub referee_lean: u32,
     /// +0x45a: the bookings both sides took in the match (`FUN_0065a6b0`).
     pub bookings: i16,
+    /// +0x462/+0x463: each side's injury window in open play, the rolls
+    /// 9000 to 9000 and this ([`injury_windows`], laid by the pre-match
+    /// walk `FUN_006ef296`).
+    pub injury_window: [u8; 2],
     /// +0x466: the match's weather, which the kick-off asks of the day
     /// (`FUN_006f6fc7`'s `FUN_00783b2a(0xe, 0)`, not ported): nought.
     pub weather: u8,
@@ -1839,10 +1843,10 @@ const FLOWN_IN: i16 = 95;
 /// human manager's flag +0xf8 bit 1 names starts at 120 (`FUN_006782aa`
 /// over `FUN_006a421a`'s list), which waits with the manager objects;
 /// the home club's gate (`FUN_00678021`), the human manager's man at
-/// +0x74/+0x268 (`FUN_0069c1a2`), the weighted lists' counts at
-/// +0x462/+0x463 (`FUN_00767686`), `FUN_006fb1d1` and a league match's
+/// +0x74/+0x268 (`FUN_0069c1a2`), `FUN_006fb1d1` and a league match's
 /// bonus at +0x244/+0x438 — club +0xb0, a word the team record does not
-/// keep — draw nothing and wait; a European tie's and a national cup
+/// keep — draw nothing and wait; the sides' injury windows stand
+/// ([`injury_windows`]); a European tie's and a national cup
 /// tie's bonus and the sides' spirit by it stand ([`european_bonus`]). What the marked matches tell
 /// the human clubs comes back.
 pub fn ready_row(
@@ -1901,10 +1905,33 @@ pub fn ready_row(
             ties += 1;
             marked_extras(m, records, data, random, &mut posted);
         }
+        injury_windows(m, records);
         m.ends_at = added_time(m, random) + 45;
         m.flags &= !MINUTE_UP;
     }
     posted
+}
+
+/// The pitch wear (the stadium's +0x68, `FUN_00638335`'s copy) past
+/// which the ground's owner is hurt more often.
+const WORN_PITCH: u8 = 0x14;
+
+/// Each side's injury window (+0x462/+0x463, `FUN_006ef296` after the
+/// foul picks): its injury candidates ([`injury_candidates`],
+/// `FUN_00767686`) in tens — eleven men unhurt stand 110, a window of
+/// eleven —, the first side's a tenth wider when it owns the ground
+/// (`FUN_006782aa` on +0x28) and its pitch is worn past twenty. A
+/// foreign club's ground (`DAT_01a3af38`'s +0x88) is not read: no lift.
+fn injury_windows(m: &mut Match, records: &Records) {
+    for which in 0..2 {
+        let candidates = injury_candidates(&pitch_eleven(m, which, records), records).len();
+        m.injury_window[which] = (candidates / 10) as u8;
+    }
+    let (country, number) = (m.ids[0], m.ids[1]);
+    let wear = crate::stadium::subs(records, country as u8, number).and_then(|subs| subs.first().map(|s| s.wear()));
+    if at_home(m, 0) && wear.is_some_and(|w| w > WORN_PITCH) {
+        m.injury_window[0] = (u32::from(m.injury_window[0]) * 11 / 10) as u8;
+    }
 }
 
 /// A club's European cup bonus a man and game (club +0x4cc), its
@@ -3869,8 +3896,8 @@ fn chooser_step(m: &Match, which: usize, step: i32, records: Option<&Records>) -
 /// ([`formation_throws`]), and each side's gate: a throw of ten thousand —
 /// doubled past six goals for the side — against its weight. A miss runs
 /// the red's window (6990..6994, `straight_red`) and the injury's
-/// (8999..9004, `injury` — the weighted lists' count at +0x462/+0x463
-/// which opens it stands at 3, as the plain frame reads); a hit draws the
+/// (9000 to 9000 and the side's [`Match::injury_window`], `injury`); a
+/// hit draws the
 /// chance's kind out of 201 and hands it to the duel engine
 /// (`FUN_0073ae43`, [`duel::duel`]) with the side as the attacker.
 fn open_play(
@@ -3966,7 +3993,7 @@ fn open_play(
             }
         }
     } else if roll < 0x1b4e || 0x1b52 < roll {
-        if (8999..=9003).contains(&i32::from(roll)) {
+        if (9000..=9000 + i32::from(m.injury_window[0])).contains(&i32::from(roll)) {
             if let Some(records) = records.as_deref_mut() {
                 injury(m, 0, clock.minute, records, random);
             }
@@ -3985,7 +4012,7 @@ fn open_play(
     }
     if weight[1] <= roll as f32 || limit <= m.goals[1] {
         if roll < 0x1b4e || 0x1b52 < roll {
-            if (8999..=9003).contains(&i32::from(roll)) {
+            if (9000..=9000 + i32::from(m.injury_window[1])).contains(&i32::from(roll)) {
                 if let Some(records) = records.as_deref_mut() {
                     injury(m, 1, clock.minute, records, random);
                 }
@@ -10199,6 +10226,36 @@ mod tests {
             chance_for(&mut m, 0, 0.0, 60, Some(&mut fresh), None, &mut random);
         }
         assert!(0 < hurt(&fresh));
+    }
+
+    /// The open play's injury window as the walk lays it (+0x462/+0x463):
+    /// a side's candidates in tens, the ground's owner a tenth wider on a
+    /// pitch worn past twenty — on A the rolls 9000 to 9011 for eleven men
+    /// unhurt, never 8999.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_walk_lays_each_sides_injury_window() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let mut m = fixture();
+        m.ids = [14, 2, 14, 3];
+        (m.home_nation, m.home_id) = (14, 2);
+        let lists = [0, 1].map(|w| injury_candidates(&pitch_eleven(&m, w, &records), &records).len());
+        let set_wear = |records: &mut Records, wear: u8| {
+            let mut subs = crate::stadium::subs(records, 14, 2).unwrap();
+            subs[0].set_wear(wear);
+            crate::stadium::store(records, 14, 2, &subs);
+        };
+        set_wear(&mut records, WORN_PITCH);
+        injury_windows(&mut m, &records);
+        assert_eq!(m.injury_window, lists.map(|n| (n / 10) as u8));
+        set_wear(&mut records, WORN_PITCH + 1);
+        injury_windows(&mut m, &records);
+        assert_eq!(m.injury_window, [(lists[0] / 10 * 11 / 10) as u8, (lists[1] / 10) as u8]);
+        (m.home_nation, m.home_id) = (14, 3);
+        injury_windows(&mut m, &records);
+        assert_eq!(m.injury_window, lists.map(|n| (n / 10) as u8), "only the ground's owner");
     }
 
     /// The kick-off's bonus against a man's salary: the row's nought
