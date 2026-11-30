@@ -1045,10 +1045,11 @@ fn play_record(rec: &mut [u8], code: u32, strength: &dyn Fn(u8, i16) -> [i16; 4]
 /// row 0 that day, the main country's leagues by level, then each
 /// further country's first, play the matchday their records hold. A
 /// club's strengths as the cup's ties take them, even where its record
-/// carries none.
-pub fn play_day(records: &mut Records, calendar: &Calendar, day: usize, random: &mut Random) {
+/// carries none. Whether the day listed any such record.
+pub fn play_day(records: &mut Records, calendar: &Calendar, day: usize, random: &mut Random) -> bool {
+    let mut listed = false;
     if calendar.entry(0, day) & DAY_KIND != 0 {
-        return;
+        return listed;
     }
     for (country, level) in leagues_listed(records) {
         let Some(row) = calendar.row(country, usize::from(level)) else { continue };
@@ -1061,6 +1062,7 @@ pub fn play_day(records: &mut Records, calendar: &Calendar, day: usize, random: 
             let Some(mut bytes) = records.block(PLAYOFFS).and_then(|b| b.get(rec..rec + PLAYOFF)).map(<[u8]>::to_vec) else {
                 continue;
             };
+            listed = true;
             let strength = |c: u8, number: i16| {
                 u16::try_from(number)
                     .ok()
@@ -1075,6 +1077,7 @@ pub fn play_day(records: &mut Records, calendar: &Calendar, day: usize, random: 
             }
         }
     }
+    listed
 }
 
 /// The main country's leagues by level, then each further country's

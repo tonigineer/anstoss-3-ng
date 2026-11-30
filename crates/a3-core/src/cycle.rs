@@ -1869,12 +1869,20 @@ impl Cycle {
                         // (`FUN_0062dfa3`, its own event 0xc9), then the
                         // national cups' (`FUN_0062eac3`).
                         european_cups = crate::cup_results::europe(records, &self.data.calendar, season.day);
-                        cups = crate::cup_results::day(records, &self.data.calendar, season.day, &mut season.random);
-                        // The play-offs of the relegation stand up on
-                        // a league's last matchday (the same
-                        // `FUN_0062eac3`'s `FUN_0062e8fb`), before the
-                        // clubs note those days as their next matches.
-                        crate::promotion::set_up(records, &self.data.calendar, season.day, &mut season.random);
+                        // Both only on a day whose list held a match:
+                        // the matchday's end runs then alone
+                        // (`FUN_006da3a9` calls `FUN_00710839` when
+                        // `FUN_0062a325` counts any), so a cup's replay
+                        // day with no replay due draws no round anew.
+                        if played.listed {
+                            cups = crate::cup_results::day(records, &self.data.calendar, season.day, &mut season.random);
+                            // The play-offs of the relegation stand up
+                            // on a league's last matchday (the same
+                            // `FUN_0062eac3`'s `FUN_0062e8fb`), before
+                            // the clubs note those days as their next
+                            // matches.
+                            crate::promotion::set_up(records, &self.data.calendar, season.day, &mut season.random);
+                        }
                         // The lots of the countries of eight clubs and
                         // the clubs' next matches wait behind the cup
                         // pages: each page's event (`FUN_006505fb(0xc9)`

@@ -95,7 +95,16 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     }
     // The relegation days' games the list holds besides the leagues'
     // (`FUN_0062a325`'s 0x10000000, [`crate::promotion::play_day`]).
-    crate::promotion::play_day(records, calendar, day, &mut season.random);
+    let relegation = crate::promotion::play_day(records, calendar, day, &mut season.random);
+    // Whether the day's list held any match (`FUN_0062a325`'s count):
+    // a European or world day's row 0 lists its own, else the leagues
+    // due, the cups' ties ([`cup_ties_listed`]) and the relegation's
+    // games. A cup's replay day with no replay due lists nothing.
+    let held = calendar.entry(0, day) & LISTING_KIND != 0
+        || !listed.is_empty()
+        || !day_row.is_empty()
+        || relegation
+        || listing_order(records).into_iter().any(|(country, level)| level == 0 && cup_ties_listed(records, calendar, country, day) > 0);
     // The European cups' games of a European day on the first row
     // (`FUN_0062a325`'s 0x50000000, [`crate::europe_day::play_day`]),
     // walked and played in their own row.
@@ -122,7 +131,7 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     crate::amateur_club::release(records);
     let reported = faced.iter().map(|f| f.club).collect();
     let walked = reports.iter().filter(|p| p.counts.is_some()).map(|p| p.sides).collect();
-    MatchDay { leagues: played, reported, faced, controls, cups, posted, walked }
+    MatchDay { leagues: played, reported, faced, controls, cups, posted, walked, listed: held }
 }
 
 /// The day's listed league matches in one row ([`walk_row`]), walked
@@ -323,6 +332,32 @@ fn cup_listing(records: &Records, calendar: &Calendar, country: u16, day: usize)
     Some((family, row))
 }
 
+/// How many ties a country's cup puts on the day's list
+/// (`FUN_006d0c6b`'s count): every pairing of the round, from the cup's
+/// first round on, drawn or not and whatever a save set back holds
+/// played — on a replay's day (0x80200000) those not decided alone.
+fn cup_ties_listed(records: &Records, calendar: &Calendar, country: u16, day: usize) -> usize {
+    let Some(row) = calendar.row(country, 0) else { return 0 };
+    let code = calendar.entry(row, day);
+    let block = match code & LISTING_KIND {
+        CUP_CODE => format!("{CUPS_AT:#x}[{}]", records.countries.slot(usize::from(country))),
+        LEAGUE_CUP_CODE => crate::cup_draw::LEAGUE_CUP.to_string(),
+        _ => return 0,
+    };
+    let Some(cup) = records.block(&block) else { return 0 };
+    let round = (code & 0x3f) as usize;
+    let word = |at: usize| cup.get(at..at + 2).map_or(0, |b| i16::from_le_bytes([b[0], b[1]]));
+    if (round as i16) < word(CUP_FIRST_ROUND) {
+        return 0;
+    }
+    let mode = usize::try_from(word(0x24 - 0x20)).unwrap_or(0);
+    let Some((start, count)) = cup_pairings(mode, round) else { return 0 };
+    let replay = code & (CUP_SECOND | CUP_REPLAY) == CUP_SECOND | CUP_REPLAY;
+    (start..start + count)
+        .filter(|&q| !replay || cup.get(PAIRINGS + q * PAIRING + 0xc).is_some_and(|f| f & CUP_PLAYED == 0))
+        .count()
+}
+
 /// The row the day's listing lays out ([`walk_row`]), as the week's start
 /// reads it for the betting shop's offer of the day six on
 /// ([`crate::betting::make_offer`]).
@@ -419,6 +454,10 @@ pub struct MatchDay {
     /// first: their reports hold the engine's record, which the
     /// interview's facts read ([`crate::interview::Fixture::engine`]).
     pub walked: Vec<[(u8, i16); 2]>,
+    /// Whether the day's list held any match (`FUN_0062a325`): only then
+    /// does the matchday's end run (`FUN_00710839` → `FUN_007108d3`),
+    /// the national cups' draws among it (`FUN_0062eac3`).
+    pub listed: bool,
 }
 
 /// A match a human's club played: the club its report is shown for, both
@@ -3183,6 +3222,41 @@ mod listing_tests {
             assert_eq!(drawn, &vec![replay.below(n)]);
         }
         assert_eq!(random, replay);
+    }
+
+    /// Only a day whose list holds a match has the matchday's end behind
+    /// it (`FUN_006da3a9` runs `FUN_00710839` when `FUN_0062a325` counts
+    /// any): on A with England's fifth round decided, its replay day, no
+    /// league playing, lists nothing, so no cup round is drawn anew; a
+    /// tie left undecided would be listed, and a league day lists its
+    /// games.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_replay_day_without_a_replay_lists_no_match() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let save = dir.parent().unwrap().join("saves-kept").join("A.an3");
+        let mut records = Records::from_save(Save::read(&save).unwrap()).unwrap();
+        let data = crate::data::Data::load(&dir).unwrap();
+        let row = data.calendar.row(ENGLAND, 0).unwrap();
+        let replay = data.calendar.entry(row, 288);
+        assert_eq!((replay & 0x7f00_0000, replay & CUP_REPLAY, replay & 0x3f), (CUP_CODE, CUP_REPLAY, 5));
+        let name = format!("{CUPS_AT:#x}[{}]", records.countries.slot(usize::from(ENGLAND)));
+        let cup = records.block_mut(&name).unwrap();
+        let (start, count) = cup_pairings(usize::from(cup[0x24 - 0x20]), 5).unwrap();
+        for q in start..start + count {
+            cup[PAIRINGS + q * PAIRING + 0xc] |= CUP_PLAYED;
+        }
+        cup[PAIRINGS + start * PAIRING + 0xc] &= !CUP_PLAYED;
+        assert_eq!(cup_ties_listed(&records, &data.calendar, ENGLAND, 288), 1, "the tie undecided");
+        records.block_mut(&name).unwrap()[PAIRINGS + start * PAIRING + 0xc] |= CUP_PLAYED;
+        assert_eq!(cup_ties_listed(&records, &data.calendar, ENGLAND, 288), 0);
+        let mut season = crate::load::season(&records, &data, Random::from_state(12345, 67890));
+        for (day, listed) in [(288, false), (69, true)] {
+            season.day = day;
+            let picks = list_day(&records, &data.calendar, day, &mut season.random);
+            assert_eq!(play_day(&mut records, &data, &mut season, &picks).listed, listed, "day {day}");
+        }
     }
 
     /// The doping control takes the pair the day's list marked: on A's
