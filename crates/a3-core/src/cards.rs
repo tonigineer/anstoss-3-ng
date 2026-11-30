@@ -131,6 +131,19 @@ pub fn next_match_mark(records: &Records, kind: u8, p: &Player) -> u8 {
     }
 }
 
+/// A club's men marked for its next match of `kind` (`FUN_0062f609`, each
+/// man of the squad by `FUN_0062f66d`): every man's suspension (R+0x229)
+/// set anew by [`next_match_mark`].
+pub fn mark_squad(records: &mut Records, (country, number): (u16, u16), kind: u8) {
+    let Some(team) = records.team(country, number) else { return };
+    for id in team.players() {
+        let Some(mark) = records.player(id).map(|p| next_match_mark(records, kind, p)) else { continue };
+        if let Some(p) = records.player_mut(id) {
+            p.set_suspension(mark);
+        }
+    }
+}
+
 /// The mark of a man without a contract, a contract term barring him
 /// from the European cups, and the league ban's straight red.
 const RUN_OUT: u8 = 0x40;

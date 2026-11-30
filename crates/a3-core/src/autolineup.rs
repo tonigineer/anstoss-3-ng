@@ -832,18 +832,46 @@ pub fn line_up_computer(records: &mut crate::records::Records, data: &crate::dat
 /// slot's flags 2 or 4) is lined up by him as [`before_match`] has it —
 /// his eleven, the bench "Auto." fills and what the eleven count for
 /// (`FUN_006a18c2`) — into the team's record, which the match then
-/// plays. Any other human's club keeps the eleven he saved.
+/// plays. Any other human's club keeps the eleven he saved. He lines up
+/// by the men's marks as they stood; only then are they marked for the
+/// club's next match by its kind (`FUN_0062f609(club, −1)` at 0x652c0a,
+/// [`crate::cards::mark_squad`] over team +0x258), and whoever may not
+/// play by them comes off the eleven and the bench
+/// ([`take_off_unavailable`], 0x652c16) — so a man a straight red banned
+/// from this league match, whose mark a match of another kind had
+/// cleared, leaves his place empty.
 pub fn line_up_human(records: &mut crate::records::Records, data: &crate::data::Data, country: u16, number: u16) {
     let Some(team) = records.team(country, number) else { return };
     if team.humans()[0] == 0 {
         return;
     }
     let mut club = crate::load::club_state_of(records, team, data);
-    if !club.co_trainer || club.line_up_flags & (AUTO_FREE | AUTO_OLD) == 0 {
-        return;
+    if club.co_trainer && club.line_up_flags & (AUTO_FREE | AUTO_OLD) != 0 {
+        before_match(&data.rules.pitch, &mut club);
+        store_line_up(records, data, country, number, &club);
     }
-    before_match(&data.rules.pitch, &mut club);
-    store_line_up(records, data, country, number, &club);
+    let kind = records.team(country, number).map_or(0, |t| t.next_kind());
+    crate::cards::mark_squad(records, (country, number), kind);
+    take_off_unavailable(records, data, country, number);
+}
+
+/// Whoever may not play the next match comes off the eleven and the bench
+/// (`FUN_00696631`): a listed man the squad does not hold (`FUN_006968c4`)
+/// or one [`may_play`] turns away (`FUN_0069692b`) leaves his place
+/// empty. Nobody takes it, and what the eleven count for stays.
+pub fn take_off_unavailable(records: &mut crate::records::Records, data: &crate::data::Data, country: u16, number: u16) {
+    let Some(team) = records.team(country, number) else { return };
+    let squad = team.players();
+    let keep = |id: u16| -> u16 {
+        let free = id != 0
+            && squad.contains(&id)
+            && records.player(id).is_some_and(|p| may_play(&crate::load::status(records, &data.rules.medical, p)));
+        if free { id } else { 0 }
+    };
+    let (lineup, bench) = (team.lineup().map(keep), team.bench().map(keep));
+    let Some(team) = records.team_mut(country, number) else { return };
+    team.set_lineup(lineup);
+    team.set_bench(bench);
 }
 
 /// A line-up the co-trainer laid written into the team's record: the
@@ -909,6 +937,36 @@ mod computer_tests {
             }
         }
         assert!(clubs > 200 && elevens * 2 > clubs && strengths * 4 > clubs, "{elevens} elevens, {strengths} strengths of {clubs}");
+    }
+
+    /// The human's club on day 279 of the oracle's season (14/84, the
+    /// co-trainer free in his system): man 3280, banned for a game by a
+    /// straight red whose mark a match of another kind had cleared, is
+    /// lined up by the stale mark at the second striker's place, then
+    /// marked for the league match and taken off it. The place stays
+    /// empty and the bench is the co-trainer's, as the original's day-280
+    /// save keeps them, and he is marked for the match.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season from $ANSTOSS3_ORACLE"]
+    fn a_banned_man_the_co_trainer_picked_leaves_his_place_empty() {
+        use a3_files::an3::Save;
+        let (Some(dir), Some(oracle)) = (std::env::var_os("ANSTOSS3_DIR"), std::env::var_os("ANSTOSS3_ORACLE")) else {
+            eprintln!("no day-279 save among the saves: ANSTOSS3_DIR or ANSTOSS3_ORACLE is not set");
+            return;
+        };
+        let run = std::path::Path::new(&oracle).join("runs/season");
+        let (Ok(before), Ok(after)) = (Save::read(&run.join("day-279.an3")), Save::read(&run.join("day-280.an3"))) else {
+            eprintln!("no day-279 save among the saves");
+            return;
+        };
+        let (mut records, theirs) = (crate::records::Records::from_save(before).unwrap(), crate::records::Records::from_save(after).unwrap());
+        let data = crate::data::Data::load(std::path::Path::new(&dir)).unwrap();
+        assert_eq!(records.player(3280).unwrap().suspension(), 0);
+        line_up_human(&mut records, &data, 14, 84);
+        let (ours, original) = (records.team(14, 84).unwrap(), theirs.team(14, 84).unwrap());
+        assert_eq!(ours.lineup(), [3257, 3261, 3260, 3265, 3268, 9853, 8378, 17001, 3277, 3283, 0]);
+        assert_eq!((ours.lineup(), ours.bench()), (original.lineup(), original.bench()));
+        assert_eq!(records.player(3280).unwrap().suspension(), 1);
     }
 
     /// A formation stood anew in a match (`FUN_0042ef3b`) over the

@@ -1150,12 +1150,7 @@ fn next_marks(records: &mut Records, calendar: &Calendar, sides: &[Side], day: u
 pub(crate) fn mark_for_next(records: &mut Records, calendar: &Calendar, (country, number): (u8, u16), day: usize) {
     let Some(team) = records.team(u16::from(country), number) else { return };
     let kind = crate::year::next_match(records, calendar, team, day).map_or(0, |m| m.kind);
-    for id in team.players() {
-        let Some(mark) = records.player(id).map(|p| crate::cards::next_match_mark(records, kind, p)) else { continue };
-        if let Some(p) = records.player_mut(id) {
-            p.set_suspension(mark);
-        }
-    }
+    crate::cards::mark_squad(records, (u16::from(country), number), kind);
 }
 
 /// A visiting side's travel (`FUN_00622472` with 1, club +0x2a8): to a
