@@ -181,6 +181,10 @@ impl Game {
         if path.to_lowercase().ends_with(".bmp") {
             return Ok(image::load_from_memory_with_format(&bytes, ImageFormat::Bmp)?.to_rgba8());
         }
+        // The exam's bullet balls (`fortbildung/Ba01.tga` …).
+        if path.to_lowercase().ends_with(".tga") {
+            return Ok(image::load_from_memory_with_format(&bytes, ImageFormat::Tga)?.to_rgba8());
+        }
         jpeg(&bytes)
     }
 
@@ -240,6 +244,10 @@ impl Game {
 
     /// A button bitmap, with its black background made transparent.
     pub fn sprite(&self, id: u16) -> Result<RgbaImage, Box<dyn Error>> {
+        // A TGA brings its own alpha.
+        if self.graphics.get(&id).is_some_and(|path| path.to_lowercase().ends_with(".tga")) {
+            return self.graphic(id);
+        }
         Ok(transparent_black(self.graphic(id)?))
     }
 

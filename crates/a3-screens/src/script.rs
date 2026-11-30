@@ -346,6 +346,8 @@ impl<'a> Runner<'a> {
 
     /// Plays until the condition is met.
     fn until(&mut self, until: Until) -> Result<(), Error> {
+        // How long the dialog on top has stood through its actions.
+        let mut stood = 0.0;
         loop {
             match self.settle() {
                 Err(Error::Ended) if until == Until::End => return Ok(()),
@@ -365,15 +367,29 @@ impl<'a> Runner<'a> {
                 Some(actions) => actions,
                 None => self.on.get(&id).cloned().ok_or(Error::NoActions(id))?,
             };
+            let mut gone = false;
             for (n, action) in actions.iter().enumerate() {
                 self.act(shown, action)?;
-                let gone = !self.host.waiting() || self.host.view().id != shown;
+                gone = !self.host.waiting() || self.host.view().id != shown;
                 if gone && actions[n + 1..].iter().any(|a| !matches!(a, Action::OkIfOpen)) {
                     return Err(Error::LeftOver(id));
                 }
                 if gone {
                     break;
                 }
+            }
+            // A dialog its actions left standing lets time pass before
+            // they come again, as on the original, where a click while a
+            // verdict stands is dropped (dialog 65).
+            if gone {
+                stood = 0.0;
+            } else {
+                if stood > MOST_SECS {
+                    return Err(Error::Stuck(id));
+                }
+                let change = self.host.tick(self.game, STEP_SECS);
+                self.change(change);
+                stood += STEP_SECS;
             }
         }
     }
@@ -471,8 +487,10 @@ impl<'a> Runner<'a> {
                 None => return Ok(()),
             },
             // The pointer goes where it clicks.
+            // A click where nothing lies falls on the dialog itself, which
+            // takes no notice.
             Action::ClickAt(at) => {
-                let target = self.click_at(shown, at)?;
+                let Ok(target) = self.click_at(shown, at) else { return Ok(()) };
                 self.host.view_mut().pointer = Some(Vec2::new(at.0.into(), at.1.into()));
                 // A map's tile is pressed and let go of again, the pointer
                 // staying on it.
@@ -8035,7 +8053,7 @@ mod tests {
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn the_ticket_office_sells_ahead_as_the_original() {
         let game = game();
-        let then = "now random 12345 67890\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\non 120 ok\non 51 ok\non 392 ok\non 435 ok\non 360 ok\non 96 ok\non 161 ok\non 422 ok\non 419 ok\non 419 ok\non 477 ok\non 380 press 4731\non 381 wait\non 2 wait\non 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 308 choose 4095 0\non 93 press 1943\non 383 click at 460 210\non 99 press 2\non 307 click at 320 240\non 310 click at 320 240\non 331 press 4303\non 65 click at 165 330\non 423 ok\non 1 click at 320 357\non 375 click at 617 182; press 4715\non 270 ok\nuntil day 64";
+        let then = "now random 12345 67890\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\non 120 ok\non 51 ok\non 392 ok\non 435 ok\non 360 ok\non 96 ok\non 161 ok\non 422 ok\non 419 ok\non 419 ok\non 477 ok\non 380 press 4731\non 381 wait\non 2 wait\non 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 308 choose 4095 0\non 93 press 1943\non 383 click at 460 210\non 99 press 2\non 307 click at 320 240\non 310 click at 320 240\non 331 press 4303\non 65 click at 165 330; press 1650\non 423 ok\non 1 click at 320 357\non 375 click at 617 182; press 4715\non 270 ok\nuntil day 64";
         let Some(runner) = on_save(&game, "A", then) else { return };
         let state = runner.host.state();
         let records = state.records.as_ref().unwrap();
@@ -8616,7 +8634,7 @@ mod tests {
                     on 380 press 4731\non 270 press 3734\non 499 ok\non 381 wait\non 2 wait\n\
                     on 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 308 choose 4095 0\n\
                     on 93 press 1943\non 383 click at 460 210\non 99 press 2\non 307 click at 320 240\n\
-                    on 310 click at 320 240\non 331 press 4303\non 65 click at 165 330\non 423 ok\n\
+                    on 310 click at 320 240\non 331 press 4303\non 65 click at 165 330; press 1650\non 423 ok\n\
                     on 1 click at 320 357\non 375 click at 617 182; press 4715";
         let book = "now click bar 6\nuntil dialog 348\nnow random 12345 67890\nnow drag at 540 403 to 180 166\n\
                     until dialog 72\nnow row 1666 0\nuntil dialog 348\nnow click bar 0\nuntil dialog 147";
@@ -8653,7 +8671,7 @@ mod tests {
                     on 380 press 4731\non 270 press 3734\non 499 ok\non 381 wait\non 2 wait\n\
                     on 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 308 choose 4095 0\non 332 ok\non 269 ok\n\
                     on 93 press 1943\non 383 click at 460 210\non 99 press 2\non 307 click at 320 240\n\
-                    on 310 click at 320 240\non 331 press 4303\non 65 click at 165 330\non 423 ok\n\
+                    on 310 click at 320 240\non 331 press 4303\non 65 click at 165 330; press 1650\non 423 ok\n\
                     on 1 click at 320 357\non 375 click at 617 182; press 4715\non 371 ok";
         let invite = "now row 1401 0\n".repeat(7);
         let then = format!(
@@ -9508,7 +9526,7 @@ mod tests {
                         on 477 ok\non 380 press 4731\non 147 click bar 18\non 302 click bar 18\n\
                         on 308 choose 4095 0\non 332 ok\non 269 ok\non 93 press 1943\non 499 ok\non 41 ok\non 383 click at 460 210\non 99 press 2\n\
                         on 307 click at 320 240\non 310 click at 320 240\non 331 press 4303\n\
-                        on 65 click at 165 330\non 423 ok\non 1 click at 320 357\n\
+                        on 65 click at 165 330; press 1650\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 384 press 4741\non 2 wait\n\
                         on 381 wait\non 356 press 4542\non 22 press 1306\non 152 press 2594\n\
                         on 379 ok\non 314 ok\non 50 click at 300 303; ok if open\non 371 ok\non 319 press 4153\n";
@@ -11309,7 +11327,7 @@ mod tests {
                         on 477 ok\non 380 press 4731\non 384 press 4741\non 218 click bar 0\non 147 click bar 18\n\
                         on 302 click bar 18\non 308 choose 4095 0\non 332 ok\non 269 ok\non 93 press 1943\non 499 ok\non 41 ok\non 383 click at 460 210\n\
                         on 99 press 2\non 307 click at 320 240\non 310 click at 320 240\non 331 press 4303\n\
-                        on 65 click at 165 330\non 423 ok\non 1 click at 320 357\n\
+                        on 65 click at 165 330; press 1650\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 2 wait\non 381 wait\non 270 ok\n\
                         on 356 press 4542\non 379 ok\non 314 ok\non 50 click at 300 303; ok\non 371 ok\non 319 press 4153\n";
         let turns = "until dialog 417\nnow press 1\n".repeat(TURNS);
@@ -11880,7 +11898,7 @@ mod tests {
                         on 477 ok\non 380 press 4731\non 384 press 4741\non 218 click bar 0\non 147 click bar 18\n\
                         on 302 click bar 18\non 308 choose 4095 0\non 332 ok\non 269 ok\non 93 press 1943\non 499 ok\n\
                         on 383 click at 460 210\non 99 press 2\non 307 click at 320 240\non 310 click at 320 240\n\
-                        on 331 press 4303\non 65 click at 165 330\non 423 ok\non 1 click at 320 357\n\
+                        on 331 press 4303\non 65 click at 165 330; press 1650\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 2 wait\non 381 wait\non 270 ok\non 417 press 1\n\
                         until dialog 41";
         let game = game();
@@ -12088,7 +12106,7 @@ mod tests {
                         on 477 ok\non 380 press 4731\non 384 press 4741\non 218 click bar 0\non 147 click bar 18\n\
                         on 302 click bar 18\non 308 choose 4095 0\non 332 ok\non 269 ok\non 93 press 1943\non 499 ok\n\
                         on 41 ok\non 383 click at 460 210\non 99 press 2\non 307 click at 320 240\non 310 click at 320 240\n\
-                        on 331 press 4303\non 65 click at 165 330\non 423 ok\non 1 click at 320 357\n\
+                        on 331 press 4303\non 65 click at 165 330; press 1650\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 2 wait\non 381 wait\non 270 ok\non 338 ok\n";
         let then = format!("now random 13683 69954\n{handlers}until dialog 51");
         let Some(runner) = on_save(&game, "A", &then) else { return };
@@ -12132,7 +12150,7 @@ mod tests {
                         on 477 ok\non 380 press 4731\non 384 press 4741\non 218 click bar 0\non 147 click bar 18\n\
                         on 302 click bar 18\non 308 choose 4095 0\non 332 ok\non 269 ok\non 93 press 1943\non 499 ok\n\
                         on 41 ok\non 383 click at 460 210\non 99 press 2\non 307 click at 320 240\non 310 click at 320 240\n\
-                        on 331 press 4303\non 65 click at 165 330\non 423 ok\non 1 click at 320 357\n\
+                        on 331 press 4303\non 65 click at 165 330; press 1650\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 2 wait\non 381 wait\non 270 ok\non 417 press 1\n\
                         until dialog 89";
         const LEITE: u16 = 3261;
@@ -12949,7 +12967,7 @@ mod tests {
                         on 477 ok\non 380 press 4731\non 384 press 4741\non 218 click bar 0\non 147 click bar 18\n\
                         on 302 click bar 18\non 308 choose 4095 0\non 332 ok\non 269 ok\non 93 press 1943\non 499 ok\n\
                         on 41 ok\non 383 click at 460 210\non 99 press 2\non 307 click at 320 240\non 310 click at 320 240\n\
-                        on 331 press 4303\non 65 click at 165 330\non 423 ok\non 1 click at 320 357\n\
+                        on 331 press 4303\non 65 click at 165 330; press 1650\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 2 wait\non 381 wait\non 270 ok\non 338 ok\n";
         let Some(mut runner) = on_save(&game, "trial-end", &format!("{handlers}until dialog 51")) else { return };
         let dialog = &game.dialogs[&51];
@@ -13557,7 +13575,7 @@ mod tests {
                         on 477 ok\non 380 press 4731\non 384 press 4741\non 218 click bar 0\non 147 click bar 18\n\
                         on 302 click bar 18\non 308 choose 4095 0\non 332 ok\non 269 ok\non 93 press 1943\non 499 ok\n\
                         on 41 ok\non 383 click at 460 210\non 99 press 2\non 307 click at 320 240\non 310 click at 320 240\n\
-                        on 331 press 4303\non 65 click at 165 330\non 423 ok\non 1 click at 320 357\n\
+                        on 331 press 4303\non 65 click at 165 330; press 1650\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 2 wait\non 381 wait\non 270 ok\n";
         let then = format!("now random 12350 67905\n{handlers}until day 66\nnow random 1754966938 1490764334\nuntil dialog 392");
         let Some(runner) = on_save(&game, "A", &then) else { return };
@@ -14761,7 +14779,7 @@ mod tests {
         let walk = "now click bar 18\non 2 wait\non 270 ok\non 381 wait\non 477 ok\non 96 ok\non 41 ok\n\
                     on 51 ok\non 93 press 1943\non 383 click at 460 210\non 308 choose 4095 0\non 384 press 4741\n\
                     on 99 press 2\non 307 click at 320 240\non 310 click at 320 240\non 331 press 4303\n\
-                    on 65 click at 165 330\non 423 ok\non 422 ok\non 420 ok\non 421 ok\non 419 ok\nuntil dialog 147";
+                    on 65 click at 165 330; press 1650\non 423 ok\non 422 ok\non 420 ok\non 421 ok\non 419 ok\nuntil dialog 147";
         let runner = on_save(&game, "nationalmatch", walk).unwrap();
         let view = runner.host.view();
         assert!(!view.controls[national_bar].hidden, "{}", runner.log.join("\n"));
@@ -15087,5 +15105,59 @@ mod tests {
         let raised = |word: u16| a3_core::salary_dispute::RAISES.iter().map(|r| (i32::from(word) * (r + 100) / 100).min(60_000) as u16).collect::<Vec<_>>();
         assert!(raised(salary).contains(&p.salary()) && p.salary() > salary, "{salary} to {}", p.salary());
         assert!(raised(bonus).contains(&p.appearance_bonus()), "{bonus} to {}", p.appearance_bonus());
+    }
+
+    /// Save A's season walked to day 210, where its human sits the exam
+    /// (dialog 65): six questions, an answer's verdict standing 2.5 s with
+    /// clicks dropped, then the sitting's verdict and the OK button, which
+    /// puts it into his record.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_day_210_exam_is_sat_and_its_verdict_kept() {
+        let game = game();
+        let Some(row) = game.save_games().iter().position(|s| s.name == "A") else {
+            eprintln!("no A among the saves; the oracle's copy has it");
+            return;
+        };
+        let script: String = include_str!("../../../tools/oracle/scripts/season.txt")
+            .lines()
+            .filter(|line| !line.starts_with("until") && !line.starts_with("on 65"))
+            .map(|line| line.replace("row 5144 0", &format!("row 5144 {row}")) + "\n")
+            .collect();
+        let (mut runner, result) = Runner::play(&game, &Script::parse(&format!("{script}until dialog 65")).unwrap());
+        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let dialog = &game.dialogs[&65];
+        let text = |runner: &Runner, id: u16| runner.host.view().text(control(dialog, id).unwrap()).to_owned();
+        let hidden = |runner: &Runner, id: u16| runner.host.view().controls[control(dialog, id).unwrap()].hidden;
+        let sitting = |runner: &Runner| {
+            runner.host.state().season.as_ref().unwrap().exam.as_ref().unwrap().sitting.clone().unwrap()
+        };
+        assert_eq!(runner.host.state().season.as_ref().unwrap().day, 210);
+        assert_eq!(text(&runner, 1651), "Frage 1 von 6");
+        assert!(hidden(&runner, 1650) && !text(&runner, 1647).is_empty() && !text(&runner, 1645).is_empty());
+        for number in 1..=6 {
+            let s = sitting(&runner);
+            assert_eq!(s.number, number);
+            runner.run(&Script::parse("now click at 165 330").unwrap()).unwrap();
+            let said = text(&runner, 1646);
+            assert!(said == game.text(0xa3d) || said == format!("{} {}", game.text(0xa3c), s.right), "{said}");
+            // A click while the verdict stands is dropped.
+            let points = sitting(&runner).points;
+            runner.run(&Script::parse("now click at 165 330").unwrap()).unwrap();
+            assert_eq!((sitting(&runner).number, sitting(&runner).points), (number, points));
+            let _ = runner.host.tick(&game, 2.6);
+        }
+        let s = sitting(&runner);
+        let passed = s.points <= s.allowed;
+        assert_eq!(s.passed, Some(passed));
+        assert_eq!(text(&runner, 1645), game.text(if passed { 0xa3e } else { 0xa3f }));
+        assert!(!hidden(&runner, 1650) && hidden(&runner, 6316) && text(&runner, 1647).is_empty());
+        runner.run(&Script::parse("now press 1650").unwrap()).unwrap();
+        runner.run(&Script::parse("until day 211").unwrap()).unwrap();
+        let state = runner.host.state();
+        let manager = &state.records.as_ref().unwrap().managers[0];
+        let verdict = if !passed { 0 } else if s.points == 0 { 2 } else { 1 };
+        assert_eq!(manager.get::<u8>(0x19bf), verdict);
+        assert_eq!(manager.get::<u16>(0x19b4) & 0x80 != 0, passed);
     }
 }

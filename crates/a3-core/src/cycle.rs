@@ -234,6 +234,9 @@ pub mod dialogs {
     /// The interview after the match, `CInterviewDialog`
     /// (`IDD_INTERVIEW`).
     pub const INTERVIEW: u16 = 383;
+    /// The trainer's and manager's further training, the day-210 exam,
+    /// `CFortbildungTrainerManager` (`IDD_FORTBILDUNG_TRAINER_UND_MANAGER`).
+    pub const EXAM: u16 = 65;
     /// The match report after the match, `CSpielberichtStandard`
     /// (`IDD_SPIELBERICHT_STANDARD`).
     pub const MATCH_REPORT: u16 = 332;
@@ -2092,6 +2095,38 @@ impl Cycle {
                         start.then_some(season.day / WEEK_DAYS)
                     })
                 };
+                // The exam the half week drew comes up as the start
+                // dialog takes its message 0xd2 (`FUN_004a5fc7`): every
+                // human in turn sits dialog 65, his verdict going into his
+                // record as he clicks OK.
+                let humans = self.season(|s| s.exam.as_ref().map(|e| e.questions.clone())).flatten();
+                for (human, picks) in humans.unwrap_or_default() {
+                    let begun = {
+                        let mut guard = self.state();
+                        let state = &mut *guard;
+                        match (state.season.as_mut(), state.records.as_ref(), a3_files::fort::load(&self.data.dir)) {
+                            (Some(season), Some(records), Some(file)) => {
+                                let sitting = crate::exam::Sitting::begin(records, human, picks, file, &mut season.random);
+                                season.exam.as_mut().map(|e| e.sitting = sitting).is_some()
+                            }
+                            _ => false,
+                        }
+                    };
+                    if !begun {
+                        continue;
+                    }
+                    let reply = self.ask(Request::new(EXAM))?;
+                    let mut guard = self.state();
+                    let state = &mut *guard;
+                    if let (Some(season), Some(records)) = (state.season.as_mut(), state.records.as_mut())
+                        && let Some(sitting) = season.exam.as_mut().and_then(|e| e.sitting.take())
+                        && reply == Reply::Ok
+                        && sitting.passed.is_some()
+                    {
+                        sitting.finish(records);
+                    }
+                }
+                self.season(|s| s.exam = None);
                 if let Some(Some(_)) = week_start
                     && let Some(records) = self.state().records.as_mut()
                 {

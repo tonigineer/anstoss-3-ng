@@ -24,6 +24,7 @@ pub mod european_ranking;
 pub mod trophy_hall;
 pub mod event_text;
 pub mod event_question;
+pub mod exam;
 pub mod development;
 pub mod farewells;
 pub mod finances;
@@ -316,6 +317,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(tactics::TacticsScreen::default()),
         Box::new(tables_after::TablesAfter::default()),
         Box::new(interview::InterviewScreen::default()),
+        Box::new(exam::ExamScreen::default()),
         Box::new(match_report::MatchReport::default()),
         Box::new(doping_control::DopingControl),
         Box::new(farewells::Farewells::default()),
@@ -416,6 +418,7 @@ pub fn compose(game: &mut Game) {
     development::compose(&mut game.dialogs);
     european_ranking::compose(&mut game.dialogs);
     trophy_hall::compose(&mut game.dialogs);
+    exam::compose(&mut game.dialogs);
     court::compose(&mut game.dialogs);
     season_terms::compose(&mut game.dialogs);
     national_offer::compose(&mut game.dialogs);
