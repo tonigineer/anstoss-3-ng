@@ -1669,16 +1669,16 @@ impl Luck {
 
 /// The block of tables by country (`0xae5b18`, its data from `0xae5b38`).
 /// The transfers agreed for the season's end (`0x1be0b40`, `FUN_0070ffef`):
-/// a u16 count and a u16 last page, then pages of 4000 bytes, each its own
+/// a u16 count and a u16 last page, then pages of 4004 bytes, each its own
 /// count and two bytes before its 100 entries of 0x28 bytes
-/// (`FUN_0070f77a`, `FUN_0070f410`).
+/// (`FUN_0070f77a`, `FUN_0070f410`); a save keeps 4000 of each.
 const AGREED_AT: u32 = 0x1be0b40;
 /// A club abroad's squad in its block (from the record's +0x20): the
 /// count (+0x36), the ids (+0x38) up to its line-up (+0x92).
 const ABROAD_SQUAD_COUNT: usize = 0x36 - 0x20;
 const ABROAD_SQUAD: usize = 0x38 - 0x20;
 const ABROAD_LINEUP: usize = 0x92 - 0x20;
-const AGREED_PAGE: usize = 4000;
+const AGREED_PAGE: usize = a3_files::an3::LIST_PAGE;
 const AGREED_PAGE_ENTRIES: usize = 100;
 const AGREED_PAGE_HEAD: usize = 4;
 const AGREED_ENTRY: usize = 0x28;
@@ -2200,6 +2200,12 @@ impl Records {
     /// The same, to change.
     pub fn block_mut(&mut self, name: &str) -> Option<&mut [u8]> {
         self.save.blocks.iter_mut().find(|b| b.name == name).map(|b| b.data.as_mut_slice())
+    }
+
+    /// A block to grow or cut: a list that takes its pages as it fills
+    /// (`0x1be0b40`).
+    pub fn block_vec_mut(&mut self, name: &str) -> Option<&mut Vec<u8>> {
+        self.save.blocks.iter_mut().find(|b| b.name == name).map(|b| &mut b.data)
     }
 
     /// A person's name: both names, or the one he has (`FUN_00637cbb`).

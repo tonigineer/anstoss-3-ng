@@ -20,8 +20,8 @@
 //!   buffer of 0x354 bytes a record that the writer packs them into without
 //!   their headers, 0x334 bytes apart (`FUN_007cfff4`);
 //! - the pool of names: a count, a size, the strings;
-//! - two lists with a u16 count: entries of 4000 bytes as they are, and
-//!   blocks of 0x324;
+//! - two lists with a u16 count: pages of 4000 bytes as they are (held as
+//!   the whole page of 4004 bytes each begins), and blocks of 0x324;
 //! - up to ten blocks, one for each flag set in the block before them.
 //!
 //! Blocks are named after the address the loader reads them to, with the
@@ -325,7 +325,8 @@ enum Step {
     /// The pool of names: their count and size, then the strings.
     Names,
     /// `FUN_0070fe5b` into the object at `at`: a u16 count and a u16 last
-    /// index; with a count, last + 1 entries of 4000 bytes as they are.
+    /// index; with a count, last + 1 pages of [`LIST_SAVED`] bytes as they
+    /// are, each held as the whole page of [`LIST_PAGE`] it begins.
     List {
         at: u32,
     },
@@ -601,6 +602,11 @@ const OBJECT_SIZES: &[(u32, usize)] = &[
 ];
 
 /// The players: 17000 and 6 records of 0x354 bytes.
+/// A list's page (`FUN_0070f1f0`, 0xfa4 bytes: its count, two bytes, a
+/// hundred entries of 0x28) and the part of it a save keeps: the last
+/// entry loses its last four bytes.
+pub const LIST_PAGE: usize = 4004;
+const LIST_SAVED: usize = 4000;
 const PLAYERS: usize = 17006;
 const PLAYER: usize = 0x354;
 const PLAYERS_PER_BLOCK: usize = 1000;
@@ -722,9 +728,18 @@ impl Reader<'_> {
                     let offset = self.pos;
                     let count = self.u16()?;
                     let last = self.u16()?;
-                    let entries = if count == 0 { 0 } else { usize::from(last) + 1 };
+                    let pages = if count == 0 { 0 } else { usize::from(last) + 1 };
                     self.pos = offset;
-                    self.raw(format!("{at:#x}"), 4 + entries * 4000)?;
+                    self.raw(format!("{at:#x}"), 4 + pages * LIST_SAVED)?;
+                    // The loader zeroes each page before it reads the first
+                    // 4000 bytes into it (`FUN_0070f1f0`).
+                    let block = self.blocks.last_mut().unwrap();
+                    let mut data = block.data[..4].to_vec();
+                    for page in block.data[4..].chunks(LIST_SAVED) {
+                        data.extend(page);
+                        data.resize(data.len() + LIST_PAGE - page.len(), 0);
+                    }
+                    block.data = data;
                 }
                 PtrList { at } => {
                     let count = self.u16()?;
@@ -833,6 +848,20 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    /// A list's count and last index and, with a count, the first
+    /// [`LIST_SAVED`] bytes of each page up to the last (`FUN_0070ff60`).
+    fn list(&mut self, name: &str) -> io::Result<()> {
+        let data = &self.block(name)?.data;
+        let head: [u8; 4] = data.get(..4).and_then(|h| h.try_into().ok()).ok_or_else(|| invalid("a list without its count"))?;
+        self.out.extend(head);
+        let pages = if u16::from_le_bytes([head[0], head[1]]) == 0 { 0 } else { usize::from(u16::from_le_bytes([head[2], head[3]])) + 1 };
+        for page in 0..pages {
+            let start = 4 + page * LIST_PAGE;
+            self.out.extend((start..start + LIST_SAVED).map(|at| data.get(at).copied().unwrap_or(0)));
+        }
+        Ok(())
+    }
+
     fn packed(&mut self, name: &str) -> io::Result<()> {
         let block = self.block(name)?;
         let read = &self.save.source.0[block.offset..block.offset + block.size];
@@ -874,7 +903,7 @@ impl<'a> Writer<'a> {
                         self.packed(name)?;
                     }
                 }
-                List { at } => self.raw(&format!("{at:#x}"))?,
+                List { at } => self.list(&format!("{at:#x}"))?,
                 PtrList { at } => {
                     let mut count = 0u16;
                     while self.peek(&format!("{at:#x}[{count}]")) {

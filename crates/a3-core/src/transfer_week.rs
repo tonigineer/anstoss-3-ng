@@ -83,10 +83,11 @@ const BEFORE_MONTH: u16 = 7;
 /// tells the human clubs (their youths poached).
 pub fn week(records: &mut Records, rules: &crate::season::Rules, random: &mut Random) -> Vec<crate::event_text::Posted> {
     let mut posted = Vec::new();
+    // After day 216 the original also clears the terms of every listing
+    // whose man has under two years left (`FUN_0075926f`), but over a list
+    // it has just made, empty (`FUN_00759230` in `FUN_0042958d`): the
+    // listings keep their terms.
     let today = i32::from(records.globals.day());
-    if today > LATE {
-        crate::transfers::fix_late_terms(records);
-    }
     let kept: Vec<u16> = (1..COUNTRIES).filter(|&c| records.countries.kind(c) == KEPT).map(|c| c as u16).collect();
     let played = crate::opponent::played_nations(records);
     let countries = kept.iter().map(|&c| (c, false)).chain(played.iter().map(|&c| (c, true)));
@@ -901,7 +902,8 @@ mod tests {
         let mut records = kept("A.an3");
         on_day(&mut records, 336);
         let before = last_years(&records);
-        let listed_before = crate::transfers::listings(&records).len();
+        let terms_before: Vec<(u16, u8)> = crate::transfers::listings(&records).iter().map(|l| (l.id, l.terms)).collect();
+        let listed_before = terms_before.len();
         week(&mut records, &rules(), &mut Random::new(5));
         let listed: Vec<u16> = crate::transfers::listings(&records).iter().map(|l| l.id).collect();
         let (mut onto, mut retiring, mut left) = (0, 0, 0);
@@ -926,11 +928,16 @@ mod tests {
         let new = crate::transfers::listings(&records).iter().filter(|l| l.day == today).count();
         assert!(left == 0 || listed_before + new >= 400, "{left} left, {new} new onto {listed_before}");
         assert!(listed.len() > listed_before);
+        // Late in the season the listings keep their terms: the original
+        // clears those of men with under two years left over a list it has
+        // just made, empty (`FUN_0075926f`).
         let start = i32::from(records.globals.start_year());
-        for l in crate::transfers::listings(&records) {
-            let years = i32::from(records.player(l.id).unwrap().contract() & 0xfff) - start;
-            assert!(years >= 2 || l.terms == 0, "{} at terms {} with {years} years", l.id, l.terms);
-        }
+        let short = |id: u16| i32::from(records.player(id).unwrap().contract() & 0xfff) - start < 2;
+        let kept = crate::transfers::listings(&records)
+            .iter()
+            .filter(|l| terms_before.contains(&(l.id, l.terms)) && l.terms != 0 && short(l.id))
+            .count();
+        assert!(kept > 0, "no short contract's listing kept its terms");
     }
 
     /// The weeks from save A's day 63 to the season's end announce as

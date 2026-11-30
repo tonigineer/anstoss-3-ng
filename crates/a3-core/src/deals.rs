@@ -40,9 +40,12 @@ use crate::random::Random;
 use crate::records::{Player, Records, Team};
 
 const AGREED: &str = "0x1be0b40";
-const PAGE: usize = 4000;
+/// The list's pages (`FUN_0070f1f0`, 0xfa4 bytes): their count and two
+/// bytes, a hundred deals; the last page the list makes (`FUN_0070f5db`).
+const PAGE: usize = a3_files::an3::LIST_PAGE;
 const PAGE_ENTRIES: usize = 100;
 const PAGE_HEAD: usize = 4;
+const LAST_PAGE: i16 = 0xaa;
 const ENTRY: usize = 0x28;
 /// A deal's fields.
 const PLAYER: usize = 2;
@@ -784,8 +787,8 @@ fn carry_out(
 /// A transfer agreed for the season's end (`FUN_0070ca69`, its last
 /// argument nought): the deal joins the list (`FUN_0070f717`,
 /// `FUN_0070f25a`: the player, the clubs, the fee, the contract, the
-/// buyer's league less the seller's, each the third at most; the list's
-/// first page of a hundred only), what the seller owed him is paid, the
+/// buyer's league less the seller's, each the third at most; a page of a
+/// hundred at a time), what the seller owed him is paid, the
 /// buyer is his next club, he leaves the transfer list and plays on
 /// (R+0x26f bit 7 cleared). Left out as at once, and the paper's line
 /// for a free man of strength 11 up (ereignis 0x683) and the share
@@ -815,38 +818,54 @@ pub(crate) fn agree(
 
 /// A deal into the agreed list (`FUN_0070f717`, `FUN_0070f25a`): the
 /// player, the clubs, the fee, the contract, the buyer's league less the
-/// seller's, each the third at most, and whether it is a loan's return;
-/// the list's first page of a hundred only.
+/// seller's, each the third at most, and whether it is a loan's return.
+/// It goes onto the last page (`FUN_0070f5db`), made when the list has
+/// none; a full page of a hundred is followed by a new one, up to the
+/// 171st.
 fn enter(records: &mut Records, id: u16, seller: (u8, i16), buyer: (u8, i16), fee: u32, terms: &[u8; 0x14], loan: bool) -> bool {
     let level = |c: (u8, i16)| {
         u16::try_from(c.1).ok().and_then(|n| records.team(u16::from(c.0), n)).map_or(0, |t| t.level().min(2))
     };
     let step = level(buyer).wrapping_sub(level(seller));
-    let mut booked = false;
-    if let Some(b) = records.block_mut(AGREED)
-        && b.len() >= 4 + PAGE_HEAD
-    {
-        let word = |b: &[u8], at: usize| i16::from_le_bytes([b[at], b[at + 1]]);
-        let (total, page, n) = (word(b, 0), word(b, 2), word(b, 4));
-        let at = 4 + PAGE_HEAD + usize::try_from(n).unwrap_or(PAGE_ENTRIES) * ENTRY;
-        if total >= 0 && page == 0 && (0..PAGE_ENTRIES as i16).contains(&n) && at + ENTRY <= b.len() {
-            let e = &mut b[at..at + ENTRY];
-            e[0..2].copy_from_slice(&1i16.to_le_bytes());
-            e[PLAYER..PLAYER + 2].copy_from_slice(&id.to_le_bytes());
-            e[SELLER] = seller.0;
-            e[SELLER + 2..SELLER + 4].copy_from_slice(&seller.1.to_le_bytes());
-            e[BUYER] = buyer.0;
-            e[BUYER + 2..BUYER + 4].copy_from_slice(&buyer.1.to_le_bytes());
-            e[FEE..FEE + 4].copy_from_slice(&fee.to_le_bytes());
-            e[TERMS..TERMS + 0x14].copy_from_slice(terms);
-            e[0x24] = step;
-            e[LOAN] = u8::from(loan);
-            b[4..6].copy_from_slice(&(n + 1).to_le_bytes());
-            b[0..2].copy_from_slice(&(total + 1).to_le_bytes());
-            booked = true;
-        }
+    let Some(b) = records.block_vec_mut(AGREED) else { return false };
+    if b.len() < 4 {
+        return false;
     }
-    booked
+    let word = |b: &[u8], at: usize| i16::from_le_bytes([b[at], b[at + 1]]);
+    let start = |page: i16| 4 + usize::try_from(page).unwrap_or(0) * PAGE;
+    let mut last = word(b, 2).max(0);
+    if b.len() < start(last) + PAGE {
+        b.resize(start(last) + PAGE, 0);
+    } else if word(b, start(last)) == PAGE_ENTRIES as i16 {
+        if last == LAST_PAGE {
+            return false;
+        }
+        last += 1;
+        b[2..4].copy_from_slice(&last.to_le_bytes());
+        b.resize(start(last) + PAGE, 0);
+        b[start(last)..].fill(0);
+    }
+    let page = start(last);
+    let n = word(b, page);
+    if !(0..PAGE_ENTRIES as i16).contains(&n) {
+        return false;
+    }
+    let at = page + PAGE_HEAD + n as usize * ENTRY;
+    let e = &mut b[at..at + ENTRY];
+    e[0..2].copy_from_slice(&1i16.to_le_bytes());
+    e[PLAYER..PLAYER + 2].copy_from_slice(&id.to_le_bytes());
+    e[SELLER] = seller.0;
+    e[SELLER + 2..SELLER + 4].copy_from_slice(&seller.1.to_le_bytes());
+    e[BUYER] = buyer.0;
+    e[BUYER + 2..BUYER + 4].copy_from_slice(&buyer.1.to_le_bytes());
+    e[FEE..FEE + 4].copy_from_slice(&fee.to_le_bytes());
+    e[TERMS..TERMS + 0x14].copy_from_slice(terms);
+    e[0x24] = step;
+    e[LOAN] = u8::from(loan);
+    b[page..page + 2].copy_from_slice(&(n + 1).to_le_bytes());
+    let total = word(b, 0).wrapping_add(1);
+    b[0..2].copy_from_slice(&total.to_le_bytes());
+    true
 }
 
 /// History kinds of a loan: lent out, come on loan.
@@ -1067,9 +1086,10 @@ pub fn execute_with(records: &mut Records, random: &mut Random, agents: &mut Vec
         note(records, buyer, id, CAME, seller, fee);
         supertransfer(records, id, seller, buyer, fee);
     }
-    // The list stands empty (`FUN_0070f564`).
-    if let Some(block) = records.block_mut(AGREED) {
-        block[0..2].copy_from_slice(&0i16.to_le_bytes());
+    // The list stands empty, its pages gone (`FUN_0070f564`).
+    if let Some(block) = records.block_vec_mut(AGREED) {
+        block.truncate(4);
+        block.fill(0);
     }
 }
 
@@ -1267,5 +1287,42 @@ mod tests {
         assert_eq!(p.club(), [14, 43]);
         assert!(records.team(14, 43).unwrap().players().contains(&YOUNG));
         assert!(!crate::transfers::listings(&records).iter().any(|l| l.id == YOUNG));
+    }
+
+    /// The list past a page (save A holds three deals): the hundredth
+    /// fills the first page with all its bytes, a loan's flag too, the
+    /// next opens a second; a save keeps 4000 bytes of each page, so the
+    /// hundredth comes back without its flag, as the original's loader
+    /// leaves it.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_agreed_list_takes_a_page_past_a_hundred_deals() {
+        use a3_files::an3::Save;
+        let keeps = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"))
+            .parent()
+            .unwrap()
+            .join("saves-kept");
+        let mut records = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let held = read(&records).len();
+        let terms = [0u8; 0x14];
+        for k in held..PAGE_ENTRIES + 1 {
+            let loan = k == PAGE_ENTRIES - 1;
+            assert!(enter(&mut records, 1000 + k as u16, (14, 1), (14, 2), 0, &terms, loan), "deal {k}");
+        }
+        let deals = read(&records);
+        assert_eq!(deals.len(), PAGE_ENTRIES + 1);
+        assert!(deals[PAGE_ENTRIES - 1].loan() && !deals[PAGE_ENTRIES].loan());
+        assert_eq!(deals[PAGE_ENTRIES].player(), 1000 + PAGE_ENTRIES as u16);
+        let block = records.block(AGREED).unwrap();
+        assert_eq!(&block[..4], &[101, 0, 1, 0]);
+        assert_eq!(block.len(), 4 + 2 * PAGE);
+        let path = std::env::temp_dir().join(format!("agreed-pages-{}.an3", std::process::id()));
+        records.to_save().write(&path).unwrap();
+        let again = Records::from_save(Save::read(&path).unwrap()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let back = read(&again);
+        assert_eq!(back.len(), PAGE_ENTRIES + 1);
+        assert!(!back[PAGE_ENTRIES - 1].loan());
+        assert_eq!(back[PAGE_ENTRIES].bytes, deals[PAGE_ENTRIES].bytes);
     }
 }

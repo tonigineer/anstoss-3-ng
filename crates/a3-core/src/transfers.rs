@@ -643,24 +643,6 @@ pub(crate) fn shift_days(records: &mut Records, days: i16) {
     }
 }
 
-/// Late in the season (`FUN_0075926f`, at each week's market after day
-/// 216): a listing whose player has under two years left loses its terms,
-/// so his club cannot take him off any more.
-pub(crate) fn fix_late_terms(records: &mut Records) {
-    let start = i32::from(records.globals.start_year());
-    let short: Vec<bool> = listings(records)
-        .iter()
-        .map(|l| records.player(l.id).is_some_and(|p| i32::from(p.contract() & 0xfff) - start < 2))
-        .collect();
-    let Some(b) = records.block_mut(&list_name()) else { return };
-    for (k, short) in short.into_iter().enumerate() {
-        let at = LIST_FIRST + k * LIST_ENTRY + 0xd;
-        if short && b.get(at).is_some_and(|&t| t != 0) {
-            b[at] = 0;
-        }
-    }
-}
-
 /// Him onto the transfer list for a loan (`FUN_0075b0da` →
 /// `FUN_00758b34`): kind 2 for a fee, 3 with an option to buy at
 /// `option`, terms 1; as `list_for_sale` otherwise. The entry's +0x18,
