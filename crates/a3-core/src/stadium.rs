@@ -186,7 +186,7 @@ impl Sub {
         self.u16_(COMFORT) & comfort.bit() != 0
     }
 
-    fn add(&mut self, comfort: Comfort) {
+    pub(crate) fn add(&mut self, comfort: Comfort) {
         let bits = self.u16_(COMFORT) | comfort.bit();
         self.put_u16(COMFORT, bits);
     }
@@ -197,6 +197,10 @@ impl Sub {
 
     pub fn wear(&self) -> u8 {
         self.0[WEAR]
+    }
+
+    pub fn set_wear(&mut self, wear: u8) {
+        self.0[WEAR] = wear;
     }
 
     /// Whether its view is the large one (249) or the small (510).

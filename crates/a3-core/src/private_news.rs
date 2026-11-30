@@ -358,6 +358,70 @@ const DELAY_REASONS: [u16; 10] = [0x36e, 0x36f, 0x370, 0x371, 0x372, 0x373, 0x37
 /// The sub-record the stadium is stored back to (team +0x879).
 const STORED_SUB: usize = 0x879;
 
+/// The stadium's family (12, `FUN_006018ce`, logged "EreignisStadion"):
+/// its twenty happenings by weight, the entries at `0x88ec30` that
+/// `FUN_006017e3` registers at `DAT_00a326f0` with a cap of 0xffffffff,
+/// raised to their sum of 221; met lately by the code + 15000, two draws
+/// at most.
+const STADIUM_FAMILY: u16 = 12;
+const STADIUM: [(u32, u16); 20] = [
+    (10, 1),
+    (10, 2),
+    (10, 3),
+    (10, 4),
+    (10, 5),
+    (10, 6),
+    (10, 7),
+    (40, 8),
+    (10, 9),
+    (10, 10),
+    (10, 11),
+    (10, 12),
+    (10, 13),
+    (10, 14),
+    (10, 15),
+    (10, 16),
+    (10, 17),
+    (10, 18),
+    (10, 19),
+    (1, 20),
+];
+const STADIUM_MET: i32 = 15_000;
+const STADIUM_DRAWS: usize = 2;
+/// The pitch's wear (stadium +0x68): the football department's game
+/// tears it up by 5 (0x23a), the fans mend 5 of 20 or more (0x23b), the
+/// botched sowing of 11 or more tears it up by 10 (0x249, told after the
+/// floodlights' 0x245, as the original does).
+const FOOTBALL_WEAR: u8 = 5;
+const MENDED_FROM: u8 = 0x14;
+const MENDED: u8 = 5;
+const SOWN_FROM: u8 = 0xb;
+const SOWN_WEAR: u8 = 10;
+/// The council's goodwill (club +0x500): a fan elected raises it by
+/// 250 000 a class (`DAT_00a3b364` times club +0x11e0 + 1, team +0x875),
+/// a friend not re-elected halves it when it stands over 50 000
+/// (`DAT_00a3b38c`); over 500 000 (`DAT_00a3b348`) the city pays for an
+/// under-soil heating (0x244) or floodlights (0x245) the stadium lacks,
+/// at that price.
+const GOODWILL: usize = 0x500 + crate::finances::CLUB_TO_TEAM;
+const CLASS_AT: usize = 0x875;
+const ELECTED_PER_CLASS: i32 = 250_000;
+const HALVED_OVER: i32 = 50_000;
+const GIFT_OVER: i32 = 500_000;
+/// The stadium's costs (club +0x2d8, i64): the city's works on a
+/// scoreboard from the second kind and the standing places (0x246), the
+/// lawn carried out under four roofs of a stadium over 100 000 without a
+/// movable pitch (0x7a7), each 50 000 (`DAT_00a3b38c`); new seats (0x72e)
+/// at 10 000 for each full 5 000 seats and one more, a cleaning (0x72f)
+/// at 10 000 for each full 5 000 places, rusty fences (0x730) at 10 000
+/// for each full 10 000 places and one more (each times 1.0 at
+/// `0x8913a4`, truncated).
+const STADIUM_COSTS: usize = 0x2d8 + crate::finances::CLUB_TO_TEAM;
+const WORKS_COST: i32 = 50_000;
+const WORKS_SCOREBOARD_FROM: usize = 2;
+const LAWN_OUT_OVER: i32 = 100_000;
+const STEP: i32 = 10_000;
+
 /// The fans' family (7, `FUN_005f72f0`), drawn as the trainer's: one of
 /// six alike, met lately as its code + 20000, drawn again when it was,
 /// twice met none; one not met takes the day, told or not.
@@ -596,7 +660,7 @@ const PROTEST_TEXT: u16 = 0x71f;
 /// goes to `posted`; the family drawn last is handed back, 0 for none or
 /// for a day ended before the draw. Of the families' happenings the
 /// training's ([`training`]), the trainer's ([`trainer`]), the fans' ([`fans`]), the ground's
-/// ([`ground`]), the board's ([`boardroom`]), the law's ([`law`]) and the
+/// ([`ground`]), the stadium's ([`stadium`]), the board's ([`boardroom`]), the law's ([`law`]) and the
 /// media's ([`media`])
 /// are built, and of the
 /// team-mates' ([`teammates`]) a player-manager's friendships; the
@@ -641,6 +705,8 @@ pub fn day(
         fans(records, club, recent, posted, random);
     } else if family == GROUND_FAMILY {
         ground(records, club, posted, random);
+    } else if family == STADIUM_FAMILY {
+        stadium(records, club, recent, posted, random);
     } else if family == BOARDROOM_FAMILY {
         boardroom(records, (slot, club), league, recent, posted, random);
     } else if family == MEDIA_FAMILY {
@@ -1649,6 +1715,145 @@ pub fn ground(records: &mut Records, club: (u16, u16), posted: &mut Vec<Posted>,
     true
 }
 
+/// The stadium's family (12, `FUN_006018ce`): a happening drawn, and
+/// drawn again when it was met lately or told nothing; one that told
+/// goes among the recent ones. Whether one told.
+pub fn stadium(records: &mut Records, club: (u16, u16), recent: &mut Vec<i32>, posted: &mut Vec<Posted>, random: &mut Random) -> bool {
+    for _ in 0..STADIUM_DRAWS {
+        let code = crate::news::weighed_within(&STADIUM, 0, random);
+        if code == 0 {
+            return false;
+        }
+        let key = i32::from(code) + STADIUM_MET;
+        if !recent.contains(&key) && stadium_happening(records, club, code, posted, random) {
+            crate::news::add_recent(recent, key);
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a text is one the stadium's family tells.
+pub fn stadium_text(text: u16) -> bool {
+    [0x23a, 0x23b, 0x23f, 0x240, 0x244, 0x245, 0x246, 0x249, 0x72e, 0x72f, 0x730, 0x7a7].contains(&text)
+}
+
+/// One of the stadium's happenings by its code (`FUN_00601965`), over
+/// the stadium played in (`FUN_00638335` with -1), stored back as the
+/// ground's family stores it (`FUN_0063865c`); told under 0x5d. Whether
+/// it told: 8, 12, 13 and 15 tell nothing and count as told, 3 to 5 never
+/// do (a club's +0xb44 against `DAT_00b5cbd4` and +0xb4c, nothing after),
+/// 19 counts as told on a coin's 0 and 20 draws one in five.
+fn stadium_happening(records: &mut Records, club: (u16, u16), code: u16, posted: &mut Vec<Posted>, random: &mut Random) -> bool {
+    use crate::stadium::Comfort;
+    let Ok(country) = u8::try_from(club.0) else { return false };
+    let Some(mut subs) = crate::stadium::subs(records, country, club.1) else { return false };
+    let Some(mut sub) = subs.first().cloned() else { return false };
+    let Some(team) = records.team(club.0, club.1) else { return false };
+    let goodwill = team.get::<i32>(GOODWILL);
+    let class = i32::from(team.get::<u8>(CLASS_AT));
+    let plain = |posted: &mut Vec<Posted>, text: u16| posted.push(Posted::plain(club, OWN_EVENT, text));
+    let set_goodwill = |records: &mut Records, to: i32| {
+        if let Some(t) = records.team_mut(club.0, club.1) {
+            t.put::<i32>(GOODWILL, to);
+        }
+    };
+    let mut store = |records: &mut Records, sub: crate::stadium::Sub| {
+        let stored = records.team(club.0, club.1).map_or(0, |t| usize::from(t.get::<u8>(STORED_SUB)));
+        if let Some(at) = subs.get_mut(stored) {
+            *at = sub;
+            crate::stadium::store(records, country, club.1, &subs);
+        }
+    };
+    let mut cost = None;
+    match code {
+        1 => {
+            plain(posted, 0x23a);
+            sub.set_wear(sub.wear().wrapping_add(FOOTBALL_WEAR));
+            store(records, sub);
+        }
+        2 => {
+            if sub.wear() < MENDED_FROM {
+                return false;
+            }
+            sub.set_wear(sub.wear() - MENDED);
+            store(records, sub);
+            plain(posted, 0x23b);
+        }
+        6 => {
+            plain(posted, 0x23f);
+            set_goodwill(records, goodwill.wrapping_add(ELECTED_PER_CLASS.wrapping_mul(class + 1)));
+        }
+        7 => {
+            if goodwill <= HALVED_OVER {
+                return false;
+            }
+            plain(posted, 0x240);
+            set_goodwill(records, goodwill / 2);
+        }
+        9 | 10 => {
+            let (comfort, text) = if code == 9 { (Comfort::UnderSoilHeating, 0x244) } else { (Comfort::Floodlights, 0x245) };
+            if goodwill <= GIFT_OVER || sub.has(comfort) {
+                return false;
+            }
+            sub.add(comfort);
+            store(records, sub);
+            set_goodwill(records, goodwill.wrapping_sub(GIFT_OVER));
+            plain(posted, text);
+        }
+        11 => {
+            let standing: i32 = (0..crate::stadium::STANDS).map(|s| i32::from(sub.standing(s))).sum();
+            if sub.scoreboard() < WORKS_SCOREBOARD_FROM || standing == 0 {
+                return false;
+            }
+            cost = Some((0x246, WORKS_COST));
+        }
+        14 => {
+            if sub.wear() < SOWN_FROM {
+                return false;
+            }
+            plain(posted, 0x245);
+            sub.set_wear(sub.wear().wrapping_add(SOWN_WEAR));
+            store(records, sub);
+            plain(posted, 0x249);
+        }
+        16 => {
+            let seats: i32 = (0..crate::stadium::STANDS).map(|s| i32::from(sub.seats(s))).sum();
+            if seats == 0 {
+                return false;
+            }
+            cost = Some((0x72e, (seats * 2 / STEP + 1) * STEP));
+        }
+        17 => {
+            let amount = sub.capacity().wrapping_mul(2) / STEP * STEP;
+            if amount == 0 {
+                return false;
+            }
+            cost = Some((0x72f, amount));
+        }
+        18 => cost = Some((0x730, sub.capacity().wrapping_add(STEP) / STEP * STEP)),
+        19 => return random.below(2) == 0,
+        20 => {
+            if random.below(5) != 0 {
+                return false;
+            }
+            if sub.capacity() <= LAWN_OUT_OVER || !(0..crate::stadium::STANDS).all(|s| sub.roof(s)) || sub.has(Comfort::Pitch) {
+                return true;
+            }
+            cost = Some((0x7a7, WORKS_COST));
+        }
+        8 | 12 | 13 | 15 => {}
+        _ => return false,
+    }
+    if let Some((text, amount)) = cost {
+        posted.push(Posted { club, code: OWN_EVENT, text, fill: Fill::Money(amount, 0) });
+        if let Some(t) = records.team_mut(club.0, club.1) {
+            t.put::<i64>(STADIUM_COSTS, t.get::<i64>(STADIUM_COSTS).wrapping_add(i64::from(amount)));
+        }
+    }
+    true
+}
+
 /// The fans' family (7, `FUN_005f72f0`): a happening drawn, and drawn
 /// again when it was met lately; one not met has its turn
 /// ([`fan_happening`]) and goes among the recent ones when it told.
@@ -2610,6 +2815,59 @@ mod tests {
             let words = if reason == 9 { "eines Bombenfundes" } else { "Krankheit des Architekten" };
             assert!(shown.contains(letter) && shown.contains(words), "{shown}");
         }
+    }
+
+    /// A's stadium on the stadium's family, the replay's day 206: the
+    /// fans' mending (11 of 221) passed over with the pitch worn 15, the
+    /// botched sowing (161) tells the floodlights and the acre, the wear
+    /// 25 and the sowing met; drawn again the fans mend it to 20. The
+    /// council's 600 000 buy an under-soil heating, 100 000 left; the
+    /// rusty fences of A's stadium are booked by its places.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_stadium_family_wears_mends_and_books_the_stadium() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut r = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let (hc, hn) = crate::statistics::human_clubs(&r)[0];
+        let club = (u16::from(hc), hn as u16);
+        let played_in = |r: &Records| crate::stadium::subs(r, hc, club.1).unwrap()[0].clone();
+        let mut subs = crate::stadium::subs(&r, hc, club.1).unwrap();
+        subs[0].set_wear(15);
+        crate::stadium::store(&mut r, hc, club.1, &subs);
+        assert_eq!(r.team(club.0, club.1).unwrap().get::<u8>(STORED_SUB), 0);
+        let seed = |keep: &dyn Fn(&mut Random) -> bool| (0..100_000u64).find(|&s| keep(&mut Random::new(s))).unwrap();
+        let plain = |text: u16| Posted::plain(club, OWN_EVENT, text);
+
+        let s = seed(&|random| (10..20).contains(&random.below(221)) && (160..170).contains(&random.below(221)));
+        let (mut recent, mut posted) = (Vec::new(), Vec::new());
+        assert!(stadium(&mut r, club, &mut recent, &mut posted, &mut Random::new(s)));
+        assert_eq!(posted, [plain(0x245), plain(0x249)]);
+        assert_eq!((played_in(&r).wear(), recent.clone()), (25, vec![15_014]));
+        let mut posted = Vec::new();
+        assert!(stadium(&mut r, club, &mut recent, &mut posted, &mut Random::new(s)));
+        assert_eq!((posted, played_in(&r).wear()), (vec![plain(0x23b)], 20));
+
+        let heating = crate::stadium::Comfort::UnderSoilHeating;
+        let mut subs = crate::stadium::subs(&r, hc, club.1).unwrap();
+        subs[0].0[0x64] &= !(heating.bit() as u8);
+        crate::stadium::store(&mut r, hc, club.1, &subs);
+        r.team_mut(club.0, club.1).unwrap().put::<i32>(GOODWILL, 600_000);
+        let s = seed(&|random| (110..120).contains(&random.below(221)));
+        let mut posted = Vec::new();
+        assert!(stadium(&mut r, club, &mut Vec::new(), &mut posted, &mut Random::new(s)));
+        assert_eq!(posted, [plain(0x244)]);
+        assert!(played_in(&r).has(heating));
+        assert_eq!(r.team(club.0, club.1).unwrap().get::<i32>(GOODWILL), 100_000);
+
+        let costs = r.team(club.0, club.1).unwrap().get::<i64>(STADIUM_COSTS);
+        let fences = (played_in(&r).capacity() + 10_000) / 10_000 * 10_000;
+        let s = seed(&|random| (200..210).contains(&random.below(221)));
+        let mut posted = Vec::new();
+        assert!(stadium(&mut r, club, &mut Vec::new(), &mut posted, &mut Random::new(s)));
+        assert_eq!(posted, [Posted { club, code: OWN_EVENT, text: 0x730, fill: Fill::Money(fences, 0) }]);
+        assert_eq!(r.team(club.0, club.1).unwrap().get::<i64>(STADIUM_COSTS), costs + i64::from(fences));
     }
 
     /// A's human manager on the fans' family (cumulative 1300 to 1329 of
