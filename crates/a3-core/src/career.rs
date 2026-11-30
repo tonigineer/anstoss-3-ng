@@ -1058,18 +1058,132 @@ const NEXT_CLUB: usize = 0x130;
 /// The offers a human is shown at most from the week's list.
 const OFFERS_SHOWN: usize = 2;
 
+/// A club open to a clubless human (`DAT_01c482b0`'s entries of 8 bytes,
+/// `FUN_00752462`): its country (+0) and number (+2), its class (+5, club
+/// +0x13c, the object's +0x113) and whether a roll took it already (+6).
+/// The roles byte (+4) is always 3 once a post is open, so the pick's roll
+/// below 10 for an entry of neither role (`FUN_00756264`) never comes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OpenPost {
+    club: (u8, u16),
+    class: u8,
+    taken: bool,
+}
+
+/// A person's job's safety (`FUN_006317c6`'s +0xf, the record's +0x2d):
+/// past this a club's man counts its post as open to a clubless human.
+const OPEN_JOB: usize = 0x2d;
+const OPEN_JOB_OVER: u8 = 2;
+/// A human's byte (+0x26) set where he is sacked or his move is agreed
+/// (`FUN_006a6370`, asked by `FUN_006a63cb`): a reserve team whose first
+/// club's human trainer has it is not open.
+const LEAVING: usize = 0x26;
+
+/// The clubs open to the clubless humans (`FUN_00752747`): the main
+/// country's and then each more country's (`FUN_007527b0`), each club
+/// below level ten (`FUN_0063e2df`) in its order (`FUN_00752462`) — but a
+/// reserve team whose first club's human trainer has his byte +0x26 set
+/// (`FUN_0063e793`, `FUN_006a63cb`) — with its trainer's post free of a
+/// human and of a trainer, or held by one whose job's safety is past 2
+/// (club +0x8a, +0x80), or the same of its manager's (+0x8b, +0x82); the
+/// manager-trainer (+0x7e) is not looked at.
+fn open_posts(records: &Records) -> Vec<OpenPost> {
+    let past = |id: u16| {
+        (1..=PERSON_LAST).contains(&id)
+            && records.persons.get(usize::from(id)).is_some_and(|p| p.get::<u8>(OPEN_JOB) > OPEN_JOB_OVER)
+    };
+    let mut pool = Vec::new();
+    for country in crate::opponent::played_nations(records) {
+        let clubs = records.countries.team_count(usize::from(country)).max(0) as u16;
+        for number in 0..clubs {
+            let Some(team) = records.team(country, number) else { continue };
+            if team.level() >= OFFER_LEVELS {
+                continue;
+            }
+            if let Ok(first) = u16::try_from(team.linked()[0])
+                && let Some(first) = records.team(country, first)
+                && first.humans()[0] != 0
+                && records.managers.get(usize::from(first.humans()[0]) - 1).is_some_and(|m| m.get::<u8>(LEAVING) == 1)
+            {
+                continue;
+            }
+            let ([_, trainer, manager], [human_trainer, human_manager]) = (team.staff(), team.humans());
+            let open = (human_trainer == 0 && (trainer == 0 || past(trainer)))
+                || (human_manager == 0 && (manager == 0 || past(manager)));
+            if open {
+                pool.push(OpenPost { club: (country as u8, number), class: team.class(), taken: false });
+            }
+        }
+    }
+    pool
+}
+
+/// The odds by which a clubless human's roll picks a club's class: by his
+/// level, ten bounds the roll below the last word must stay under, the
+/// first it does giving the class (`0x8ab9a0`, rows of 0x16 bytes).
+const OPEN_ODDS: [[u16; 11]; 16] = [
+    [10, 20, 30, 0, 0, 0, 0, 0, 0, 0, 100],
+    [20, 30, 40, 0, 0, 0, 0, 0, 0, 0, 100],
+    [30, 50, 60, 0, 0, 0, 0, 0, 0, 0, 100],
+    [40, 70, 80, 0, 0, 0, 0, 0, 0, 0, 100],
+    [50, 90, 110, 0, 0, 0, 0, 0, 0, 0, 110],
+    [10, 60, 90, 120, 0, 0, 0, 0, 0, 0, 130],
+    [10, 60, 100, 140, 160, 0, 0, 0, 0, 0, 160],
+    [10, 30, 80, 130, 180, 200, 0, 0, 0, 0, 200],
+    [10, 20, 30, 70, 130, 180, 0, 0, 0, 0, 180],
+    [0, 10, 20, 40, 80, 140, 160, 170, 0, 0, 170],
+    [0, 0, 10, 20, 30, 80, 120, 140, 150, 0, 150],
+    [0, 0, 0, 10, 20, 60, 130, 160, 180, 190, 190],
+    [0, 0, 0, 5, 15, 45, 125, 165, 195, 215, 215],
+    [0, 0, 0, 0, 5, 25, 115, 165, 205, 235, 235],
+    [0, 0, 0, 0, 0, 10, 110, 170, 220, 260, 260],
+    [0, 0, 0, 0, 0, 10, 110, 170, 230, 280, 280],
+];
+/// Below this many leagues in the main country a human's level counts at
+/// least as `OPEN_LEAST`; the level that picks class nought outright.
+const OPEN_FEW_LEAGUES: i16 = 3;
+const OPEN_LEAST: u8 = 5;
+const OPEN_ANY: u8 = 99;
+/// The rolls a clubless human gets, and the offers he is shown at most:
+/// a draw below 2 and 2 more.
+const OPEN_ROLLS: usize = 4;
+const OPEN_SHOWN_LEAST: u32 = 2;
+
+/// A club for a clubless human of `level` (`FUN_00756264` with roles 3):
+/// the class his roll picks, then the first club of it in the pool no
+/// roll took yet, which this one takes.
+fn pick_open(records: &Records, pool: &mut [OpenPost], level: u8, random: &mut crate::random::Random) -> Option<usize> {
+    let main = records.globals.main_country().max(0) as usize;
+    let level = if records.countries.leagues(main) < OPEN_FEW_LEAGUES && level < OPEN_LEAST { OPEN_LEAST } else { level };
+    let class = if level == OPEN_ANY {
+        0
+    } else {
+        let row = OPEN_ODDS.get(usize::from(level))?;
+        let roll = random.below(u32::from(row[10])) as u16;
+        row[..10].iter().take_while(|&&bound| bound <= roll).count()
+    };
+    let at = pool.iter().position(|p| usize::from(p.class) == class && !p.taken)?;
+    pool[at].taken = true;
+    Some(at)
+}
+
 /// The week's offers put to the humans (`FUN_007553a0`, behind
-/// `FUN_00751180` in the week's turn): in their order, each human at a
-/// club — no talk with his board this week (`FUN_006a8a4b`), no club
-/// signed for next season — whom clubs offered a post at once
-/// ([`offers`]) gets the terms of the first two (`FUN_00750330` →
-/// [`post_offer`]). Not built: the offers to the clubless (the pool of
-/// `FUN_00752747`), a partner club's (team +0x872) offer to its own
-/// club's man, his own club's extension (`FUN_007564bd` →
-/// `FUN_00757631`), the offers for next season (`FUN_00750528` →
-/// `FUN_00750582`), and the dialog the offers are shown in (step 0x7a,
-/// `FUN_006c0102`) with its answer (`FUN_00751075`); a human whose
-/// partner club has its posts open is passed by.
+/// `FUN_00751180` in the week's turn). First the humans without a club
+/// (state +0x22 and next club +0x130 nought), in their order, from the
+/// clubs open to them ([`open_posts`]): each takes a draw below 2 and 2
+/// more as the most he is shown and four rolls for a club
+/// ([`pick_open`]); a club he worked at too lately (`FUN_00750168`)
+/// passes, any other makes its offer ([`post_offer`], kind nought, roles
+/// asked 3). Then each human at a club — no talk with his board this
+/// week (`FUN_006a8a4b`), no club signed for next season — whom clubs
+/// offered a post at once ([`offers`]) gets the terms of the first two
+/// (`FUN_00750330` → [`post_offer`]). Not built: a partner club's (team
+/// +0x872) offer to its own club's man, his own club's extension
+/// (`FUN_007564bd` → `FUN_00757631`), the offers for next season
+/// (`FUN_00750528` → `FUN_00750582`), and the dialog the offers are
+/// shown in (step 0x7a, `FUN_006c0102`) with its answer
+/// (`FUN_00751075`); a human whose partner club has its posts open is
+/// passed by.
 pub fn put_offers(
     records: &Records,
     rules: &crate::season::Rules,
@@ -1079,6 +1193,35 @@ pub fn put_offers(
     let mut put = Vec::new();
     let order = records.globals.order();
     let humans = usize::from(records.globals.humans()).min(order.len());
+    let clubless: Vec<usize> = order[..humans]
+        .iter()
+        .filter_map(|&human| usize::try_from(human - 1).ok())
+        .filter(|&slot| records.managers.get(slot).is_some_and(|m| m.get::<u8>(MANAGER_STATE) == 0 && m.get::<u8>(NEXT_CLUB) == 0))
+        .collect();
+    if !clubless.is_empty() {
+        let mut pool = open_posts(records);
+        for &slot in &clubless {
+            let level = records.managers[slot].level();
+            let most = random.below(OPEN_SHOWN_LEAST) as usize + OPEN_SHOWN_LEAST as usize;
+            let mut made = Vec::new();
+            let mut count = 0;
+            for _ in 0..OPEN_ROLLS {
+                let Some(at) = pick_open(records, &mut pool, level, random) else { continue };
+                let club = pool[at].club;
+                if too_lately_at(records, slot as u16 + 1, club) || club.0 == 0 {
+                    continue;
+                }
+                made.extend(post_offer(records, rules, slot, club, 0, random));
+                count += 1;
+                if count >= most {
+                    break;
+                }
+            }
+            if count > 0 {
+                put.push((slot, made));
+            }
+        }
+    }
     let played = crate::opponent::played_nations(records);
     for &human in &order[..humans] {
         let Some(slot) = usize::try_from(human - 1).ok() else { continue };
@@ -1669,6 +1812,55 @@ mod tests {
         records.managers[slot].put(NEXT_CLUB, 0u8);
         offers[slot].clear();
         assert!(expect(&records, &offers, 0).is_empty());
+    }
+
+    /// A human without a club takes a draw below 2 for the most he is
+    /// shown and is offered the posts of the clubs of the class his level
+    /// picks (99: class nought, no roll), in their order; a club whose
+    /// trainer and manager stand safe in their jobs is not open to him.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_clubless_human_is_put_the_open_posts() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let rules = crate::season::Rules::load(&a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap();
+        let mut records = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let slot = records.globals.order()[0] as usize - 1;
+        let human = slot as u16 + 1;
+        let own = (records.managers[slot].country(), records.managers[slot].team());
+        records.managers[slot].put(MANAGER_STATE, 0u8);
+        records.managers[slot].put(NEXT_CLUB, 0u8);
+        records.managers[slot].set_level(OPEN_ANY);
+        let country = crate::opponent::played_nations(&records)[0];
+        let count = records.countries.team_count(usize::from(country)) as u16;
+        for number in 0..count {
+            records.team_mut(country, number).unwrap().set_class(1);
+        }
+        let mut picked = (0..count).filter(|&n| {
+            let team = records.team(country, n).unwrap();
+            (country, n) != own && team.level() < OFFER_LEVELS && team.linked()[0] < 0 && !too_lately_at(&records, human, (country as u8, n))
+        });
+        let (safe, a, b) = (picked.next().unwrap(), picked.next().unwrap(), picked.next().unwrap());
+        for (n, staff) in [(safe, [0, 1, 2]), (a, [0, 0, 0]), (b, [0, 0, 0])] {
+            let team = records.team_mut(country, n).unwrap();
+            team.set_class(0);
+            team.set_staff(staff);
+            team.set_humans([0, 0]);
+        }
+        for id in [1, 2] {
+            records.persons[id].put::<u8>(OPEN_JOB, OPEN_JOB_OVER);
+        }
+        let mut random = crate::random::Random::new(11);
+        let mut after = random.clone();
+        after.below(2);
+        for n in [a, b] {
+            post_offer(&records, &rules, slot, (country as u8, n), 0, &mut after);
+        }
+        let put = put_offers(&records, &rules, &Offers::default(), &mut random);
+        assert_eq!(random, after);
+        let clubs: Vec<_> = put[0].1.iter().map(|o| o.club).collect();
+        assert_eq!((put.len(), put[0].0, clubs), (1, slot, vec![(country as u8, a), (country as u8, b)]));
     }
 
     /// The kept saves' own table of the human clubs comes back byte for
