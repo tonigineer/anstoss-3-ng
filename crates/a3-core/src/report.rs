@@ -87,6 +87,11 @@ pub struct Played {
     /// What the walk counted of a match it walked, on the record's own
     /// offsets ([`Counts`]); none for a match it did not.
     pub counts: Option<Counts>,
+    /// The TV money each side's club took (+0x140, +0x334) and the share
+    /// the TV took (+0x60e), both laid by the walk before the match
+    /// (`FUN_006fb1d1`); nought for a match it did not walk.
+    pub tv: [i32; 2],
+    pub tv_share: u8,
 }
 
 /// A walked match's figures the marks read off its record, each side's
@@ -290,6 +295,9 @@ fn lay_record(r: &mut [u8], p: &Played) {
     r[0x2a..0x2c].copy_from_slice(&hn.to_le_bytes());
     r[0x34..0x38].copy_from_slice(&p.attendance.to_le_bytes());
     r[0x3c..0x40].copy_from_slice(&p.gate.to_le_bytes());
+    r[0x140..0x144].copy_from_slice(&p.tv[0].to_le_bytes());
+    r[0x140 + SIDE..0x144 + SIDE].copy_from_slice(&p.tv[1].to_le_bytes());
+    r[TV_SHARE] = p.tv_share;
     if let Some(c) = p.counts {
         for side in 0..2 {
             let at = side * SIDE;

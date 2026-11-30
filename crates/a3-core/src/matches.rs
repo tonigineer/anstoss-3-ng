@@ -749,6 +749,8 @@ fn cup_day(
                 stations: m.stations,
                 referee,
                 counts: Some(report::Counts::of(m)),
+                tv: m.tv,
+                tv_share: m.tv_share,
             };
             cups.push(crate::interview::Fixture {
                 sides: played.sides,
@@ -1859,6 +1861,8 @@ fn settle(
                 stations: worn.and_then(|m| m.stations),
                 referee,
                 counts: worn.map(report::Counts::of),
+                tv: worn.map_or([0; 2], |m| m.tv),
+                tv_share: worn.map_or(0, |m| m.tv_share),
                 ..Default::default()
             });
             reported.push(Faced { club, sides, attendance, fans: Some(fans), half: [result[2], result[3]] });

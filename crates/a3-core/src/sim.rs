@@ -607,6 +607,11 @@ pub struct Match {
     /// the friendly rows ([`FRIENDLY_WEAR_ROWS`]), no graded pass follows
     /// and the scorers' books stand off ([`post_match_books`]).
     pub exhibition: bool,
+    /// +0x140, +0x334: the TV money each side's club took for the game,
+    /// and the share the TV took, which the human clubs' reports keep
+    /// (+0x60e) — both laid by the walk ([`tv_money`]).
+    pub tv: [i32; 2],
+    pub tv_share: u8,
 }
 
 impl Match {
@@ -1883,6 +1888,7 @@ pub fn ready_row(
                 *s = (i32::from(*s) * i32::from(FLOWN_IN) / 100) as i16;
             }
         }
+        tv_money(m, records);
         if m.kind & 0x7f00_0000 == EUROPEAN_KIND {
             for which in 0..2 {
                 european_bonus(m, which, records, false);
@@ -1910,6 +1916,124 @@ pub fn ready_row(
         m.flags &= !MINUTE_UP;
     }
     posted
+}
+
+/// The clubs' TV money of the season (club +0x240), and what a game
+/// brings: a league game of the first or the second level
+/// (`DAT_00a3b350`, `DAT_00a3b380`), a national cup tie from its stage
+/// four on by the row its clubs' levels pick (`DAT_008a6fc0`, thousands;
+/// the row before the first is the table's head, never read).
+const TELEVISION: usize = 0x240 + crate::finances::CLUB_TO_TEAM;
+const TV_FIRST: i32 = 400_000;
+const TV_SECOND: i32 = 80_000;
+const CUP_TV: [[i16; 4]; 4] = [[125, 450, 750, 1250], [150, 500, 800, 1250], [175, 550, 850, 1250], [250, 650, 1000, 1250]];
+const CUP_TV_FROM: i16 = 4;
+/// The clubs' fans' class and table place (club +0xec, +0x109).
+const FANS_CLASS: usize = 0x11c;
+const TABLE_PLACE: usize = 0x132;
+/// Below this sum of places a game counts as one at the table's head.
+const TOP_PLACES: u32 = 7;
+/// A league that played more matchdays than this is shown.
+const TV_FROM_MATCHDAY: i16 = 5;
+/// The share the TV takes (+0x60e of the human clubs' reports) is
+/// capped here.
+const TV_SHARE_MOST: i16 = 0x50;
+
+/// The matchdays a league played (`FUN_006927b3`): the league object's
+/// +0x66 below the sixth level of a country played, nought for one not
+/// played, eighteen from the sixth level on.
+fn league_matchdays(records: &Records, country: u16, level: u8) -> i16 {
+    if level >= 6 {
+        return 0x12;
+    }
+    if !records.globals.played(country as i16) {
+        return 0;
+    }
+    crate::opponent::League::of(records, country, level).map_or(0, |l| l.played() as i16)
+}
+
+/// A game's TV money (`FUN_006fb1d1`, the walk's sixth loop after the
+/// human managers' men), for a game not of the day's own list (+0x24).
+/// For a league game, a European, national cup, supercup or club world
+/// cup tie the share the TV takes: each side's eight less its fans'
+/// class and its table place — three and three for a country not
+/// played (`FUN_00675590`) —, the first two summed thrice and ten more,
+/// the places' shortfall from forty halved on top, eighty at most. A
+/// league game after the league's fifth matchday where the places sum
+/// under seven brings both clubs the first level's or the second's sum
+/// by the first club's level. A national cup tie at the table's head
+/// brings both the first level's sum when the first club plays there;
+/// from stage four the row of its levels (each at most two) decides
+/// instead — two apart, or one apart with the first club at two, the
+/// first row; level with each other the fourth, third or first by that
+/// level; else the fourth. The sums stand on the match (+0x140, +0x334)
+/// and the share in the human clubs' reports.
+fn tv_money(m: &mut Match, records: &mut Records) {
+    if m.exhibition {
+        return;
+    }
+    let kind = m.kind & 0x7f00_0000;
+    let (league, cup) = (kind == 0, kind == CUP_KIND);
+    let mut paid = [0i32; 2];
+    let mut share = 0i16;
+    if league || cup || [EUROPEAN_KIND, 0x3000_0000, 0x6000_0000].contains(&kind) {
+        let side = |w: usize| {
+            let (country, number) = (m.ids[w * 2], m.ids[w * 2 + 1]);
+            let team = records.team(country, number);
+            let byte = |at: usize| team.map_or(0, |t| t.get::<u8>(at));
+            let (level, place) = (team.map_or(0, |t| t.level()), byte(TABLE_PLACE));
+            let shown = if records.globals.played(country as i16) {
+                (8 - i16::from(byte(FANS_CLASS)), i16::from(place))
+            } else {
+                (3, 3)
+            };
+            (country, level, u32::from(place), shown)
+        };
+        let (home, away) = (side(0), side(1));
+        share = ((home.3.0 + away.3.0) * 3 + 10 + (0x28 - home.3.1 - away.3.1) / 2).min(TV_SHARE_MOST);
+        let top = home.2 + away.2 < TOP_PLACES;
+        if league {
+            if league_matchdays(records, home.0, home.1) > TV_FROM_MATCHDAY && top {
+                let sum = match home.1 {
+                    0 => TV_FIRST,
+                    1 => TV_SECOND,
+                    _ => 0,
+                };
+                paid = [sum; 2];
+                book_tv(records, m, paid);
+            }
+        } else if cup {
+            let (a, b) = (i16::from(home.1.min(2)), i16::from(away.1.min(2)));
+            let mut row = 0;
+            if top {
+                if home.1 == 0 {
+                    paid = [TV_FIRST; 2];
+                }
+            } else {
+                row = match (a - b).abs() {
+                    2 => 1,
+                    1 if a == 2 => 1,
+                    0 => [3, 2, 1][a as usize],
+                    _ => 3,
+                };
+            }
+            if m.stage >= CUP_TV_FROM {
+                let sum = i32::from(CUP_TV[row][(m.stage - CUP_TV_FROM) as usize % 4]) * 1000;
+                paid = [sum; 2];
+            }
+            book_tv(records, m, paid);
+        }
+    }
+    m.tv = paid;
+    m.tv_share = share as u8;
+}
+
+fn book_tv(records: &mut Records, m: &Match, paid: [i32; 2]) {
+    for w in 0..2 {
+        if let Some(t) = records.team_mut(m.ids[w * 2], m.ids[w * 2 + 1]) {
+            t.put::<i32>(TELEVISION, t.get::<i32>(TELEVISION).wrapping_add(paid[w]));
+        }
+    }
 }
 
 /// The pitch wear (the stadium's +0x68, `FUN_00638335`'s copy) past
@@ -7995,6 +8119,43 @@ mod tests {
     /// On A, the human club's men who sat a match out: one training hard
     /// keeps his condition step, as does one its individual plan holds in
     /// the youth round or on the extra shift; the others take theirs.
+    /// The walk's TV money (`FUN_006fb1d1`): a league game at the table's
+    /// head past the fifth matchday brings both first-level clubs 400 000,
+    /// a national cup tie from stage four its levels' row — one level
+    /// apart with the first club on top the fourth —, at the head before
+    /// it the first level's sum; a friendly nothing. The share sums the
+    /// fans' classes' shortfalls from eight thrice, ten, and half the
+    /// places' from forty.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_walk_books_the_games_tv_money() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let kept = game.parent().unwrap().join("saves-kept/S2late3.an3");
+        let mut records = Records::from_save(Save::read(&kept).unwrap()).unwrap();
+        assert!(league_matchdays(&records, 14, 0) > TV_FROM_MATCHDAY);
+        for (number, level, place, fans) in [(0u16, 0u8, 1u8, 6u8), (1, 0, 2, 5), (40, 1, 9, 5)] {
+            let t = records.team_mut(14, number).unwrap();
+            (t.set_level(level), t.put::<u8>(TABLE_PLACE, place), t.put::<u8>(FANS_CLASS, fans));
+        }
+        let tv = |records: &Records, number: u16| records.team(14, number).unwrap().get::<i32>(TELEVISION);
+        let before = [tv(&records, 0), tv(&records, 1), tv(&records, 40)];
+        let mut m = Match { ids: [14, 0, 14, 1], ..Default::default() };
+        tv_money(&mut m, &mut records);
+        assert_eq!((m.tv, m.tv_share), ([TV_FIRST; 2], 43));
+        assert_eq!([tv(&records, 0), tv(&records, 1)], [before[0] + TV_FIRST, before[1] + TV_FIRST]);
+        let mut m = Match { ids: [14, 0, 14, 40], kind: CUP_KIND, stage: 5, ..Default::default() };
+        tv_money(&mut m, &mut records);
+        assert_eq!(m.tv, [650_000; 2]);
+        assert_eq!(tv(&records, 40), before[2] + 650_000);
+        let mut m = Match { ids: [14, 0, 14, 1], kind: CUP_KIND, stage: 2, ..Default::default() };
+        tv_money(&mut m, &mut records);
+        assert_eq!(m.tv, [TV_FIRST; 2]);
+        let mut m = Match { ids: [14, 0, 14, 1], exhibition: true, ..Default::default() };
+        tv_money(&mut m, &mut records);
+        assert_eq!((m.tv, m.tv_share), ([0; 2], 0));
+    }
+
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn a_man_training_hard_or_planned_keeps_his_sat_out_step() {
