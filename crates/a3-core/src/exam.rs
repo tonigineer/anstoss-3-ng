@@ -126,14 +126,8 @@ impl Sitting {
             return Some(sitting);
         }
         let kind = random.below(CLUB_TEXTS.len() as u32) as usize;
-        // Kind 0 asks the first match's result (`FUN_004a829d`); the
-        // other kinds (`FUN_004a8491` … `FUN_004a8fc7`) are not built and
-        // ask the file's question in their place, as a kind does that
-        // finds nothing to ask.
-        let answers = match kind {
-            0 => first_match(records, (manager.country(), manager.team()), random),
-            _ => None,
-        };
+        // A kind that finds nothing to ask leaves the file's question.
+        let answers = club_answers(records, kind, (manager.country(), manager.team()), random);
         match answers {
             Some([right, first, second]) => {
                 sitting.asked = Asked::Club(CLUB_TEXTS[kind]);
@@ -229,6 +223,140 @@ impl Sitting {
             m.put::<u16>(FLAGS, flags | PASSED_FLAG);
         }
     }
+}
+
+/// The first question's answers of `kind` on the human's club
+/// (`FUN_004a70dd`'s switch): the right one first, none where the kind
+/// finds nothing to ask.
+fn club_answers(records: &Records, kind: usize, club: (u16, u16), random: &mut Random) -> Option<[String; 3]> {
+    match kind {
+        0 => first_match(records, club, random),
+        1 => first_round_goals(records, club, false, random),
+        2 => first_round_goals(records, club, true, random),
+        3 => forwards(records, club),
+        4 => goals_extreme(records, club, true),
+        5 => goals_extreme(records, club, false),
+        6 => table_end(records, club, true),
+        7 => table_end(records, club, false),
+        _ => None,
+    }
+}
+
+/// Kinds 1 and 2 (`FUN_004a8491` the goals conceded, `FUN_004a867b` those
+/// scored): the club's goals over the first round's played matchdays,
+/// 1 to the teams less one (the copy's +2, `FUN_006907da`), at home its
+/// own the first figure of the result (`FUN_0068ff59`, `FUN_0040dd10`);
+/// two wrong counts drawn about it, none below nought nor twice — the
+/// first up to five off (below 10), the second up to seven (below 15).
+fn first_round_goals(records: &Records, (country, number): (u16, u16), scored: bool, random: &mut Random) -> Option<[String; 3]> {
+    let team = records.team(country, number)?;
+    let league = crate::opponent::League::of(records, team.country().into(), team.level())?;
+    let place = usize::from(team.league_place());
+    let mut goals: i16 = 0;
+    for matchday in 1..league.teams() {
+        let Some((home, _, Some((h, a)))) = league.result(matchday, place) else { continue };
+        let own = if (home == place) == scored { h } else { a };
+        goals = goals.wrapping_add(i16::from(own));
+    }
+    let first = loop {
+        let g = goals - 5 + random.below(10) as i16;
+        if g != goals && g >= 0 {
+            break g;
+        }
+    };
+    let second = loop {
+        let g = goals - 7 + random.below(15) as i16;
+        if g != goals && g != first && g >= 0 {
+            break g;
+        }
+    };
+    Some([goals.to_string(), first.to_string(), second.to_string()])
+}
+
+/// The forwards' position, the first of a man's (the handle's +3).
+const FORWARD: u8 = 10;
+
+/// Kind 3 (`FUN_004a8865`): the forwards of the club's squad (+0xb50,
+/// +0xe2), one more, and one less — two more where that is not above
+/// nought.
+fn forwards(records: &Records, (country, number): (u16, u16)) -> Option<[String; 3]> {
+    let team = records.team(country, number)?;
+    let count = team
+        .players()
+        .into_iter()
+        .filter_map(|id| records.player(id))
+        .filter(|p| p.positions()[0] == FORWARD)
+        .count() as i16;
+    let fewer = if count - 1 > 0 { count - 1 } else { count + 2 };
+    Some([count.to_string(), (count + 1).to_string(), fewer.to_string()])
+}
+
+/// The club's league table as the exam reads it (`FUN_00692045`,
+/// `FUN_007293ea(0, played, 0)`): the penalties counted only once the
+/// season is over.
+fn league_table(records: &Records, (country, number): (u16, u16)) -> Option<Vec<crate::statistics::Row>> {
+    use crate::statistics::{ALL, table, unpenalised_table};
+    let team = records.team(country, number)?;
+    let league = crate::opponent::League::of(records, team.country().into(), team.level())?;
+    Some(if league.played() == league.matchdays() {
+        table(records, &league, ALL)
+    } else {
+        unpenalised_table(records, &league, ALL)
+    })
+}
+
+/// A table row's club by name (`FUN_0063e52f` with the club's +0x104).
+fn row_name(records: &Records, country: u16, rows: &[crate::statistics::Row], at: usize) -> String {
+    rows.get(at)
+        .and_then(|r| records.team(country, u16::try_from(r.team).ok()?))
+        .map_or_else(String::new, |t| t.name())
+}
+
+/// Kinds 4 and 5 (`FUN_004a8944` the most goals scored, `FUN_004a8bcf`
+/// the fewest, from 200 down): the one club with them, none where two
+/// share them; the wrong ones the top two of the table not it, or the
+/// bottom two.
+fn goals_extreme(records: &Records, club: (u16, u16), most: bool) -> Option<[String; 3]> {
+    let rows = league_table(records, club)?;
+    let mut best: i32 = if most { -1 } else { 200 };
+    let (mut at, mut shared) = (0, true);
+    for (i, row) in rows.iter().enumerate() {
+        if (most && row.goals_for > best) || (!most && row.goals_for < best) {
+            (best, at, shared) = (row.goals_for, i, false);
+        } else if row.goals_for == best {
+            shared = true;
+        }
+    }
+    if shared {
+        return None;
+    }
+    let n = rows.len();
+    let (first, second) = if most {
+        match at {
+            0 => (1, 2),
+            1 => (0, 2),
+            _ => (0, 1),
+        }
+    } else if at == n - 1 {
+        (n.wrapping_sub(2), n.wrapping_sub(3))
+    } else if at == n.wrapping_sub(2) {
+        (n - 1, n.wrapping_sub(3))
+    } else {
+        (n - 1, n.wrapping_sub(2))
+    };
+    let name = |k| row_name(records, club.0, &rows, k);
+    Some([name(at), name(first), name(second)])
+}
+
+/// Kinds 6 and 7 (`FUN_004a8eb6` the leader, `FUN_004a8fc7` the last):
+/// the table's first, the second and third wrong; or its last, the two
+/// above wrong.
+fn table_end(records: &Records, club: (u16, u16), top: bool) -> Option<[String; 3]> {
+    let rows = league_table(records, club)?;
+    let n = rows.len();
+    let at = |k: usize| if top { k } else { n.wrapping_sub(1 + k) };
+    let name = |k| row_name(records, club.0, &rows, at(k));
+    Some([name(0), name(1), name(2)])
 }
 
 /// The first question's kind 0 (`FUN_004a829d`): how the club's first
@@ -335,6 +463,61 @@ mod tests {
         records.globals.set_game_options(options);
         assert_eq!(half_week(&mut records, Some([3, 4, 2]), &mut random), None);
         assert_eq!(records.managers[0].get::<u8>(VERDICT), PASSED);
+    }
+
+    /// On the kept saves: each club kind asks three answers, none twice —
+    /// the leader and the last the table's ends, the goals of the first
+    /// round as its results add up, the forwards those of the squad.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_club_questions_ask_the_club_and_its_league() {
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let path = dir.parent().unwrap().join("saves-kept").join("S2late.an3");
+        if !path.exists() {
+            eprintln!("no S2late.an3 among the kept saves");
+            return;
+        }
+        let records = Records::from_save(a3_files::an3::Save::read(&path).unwrap()).unwrap();
+        let human = records.globals.order()[0];
+        let m = &records.managers[usize::try_from(human - 1).unwrap()];
+        let club = (m.country(), m.team());
+        let mut random = Random::from_state(12345, 67890);
+        let rows = league_table(&records, club).unwrap();
+        let team = records.team(club.0, club.1).unwrap();
+        let league = crate::opponent::League::of(&records, team.country().into(), team.level()).unwrap();
+        assert!(league.played() >= league.teams(), "{} of {}", league.played(), league.teams());
+        for kind in 1..8 {
+            let answers = club_answers(&records, kind, club, &mut random);
+            eprintln!("kind {kind}: {answers:?}");
+            let Some([right, first, second]) = answers else {
+                assert!(kind == 4 || kind == 5, "kind {kind} asks nothing");
+                continue;
+            };
+            assert!(!right.is_empty() && right != first && right != second && first != second, "{kind}");
+            let name = |k: usize| records.team(club.0, rows[k].team as u16).unwrap().name();
+            match kind {
+                1 | 2 => {
+                    let place = usize::from(team.league_place());
+                    let (mut scored, mut conceded) = (0, 0);
+                    for (home, away, result) in (1..league.teams()).filter_map(|d| league.result(d, place)) {
+                        let (h, a) = result.unwrap();
+                        let (own, other) = if home == place { (h, a) } else { (a, h) };
+                        assert!(home == place || away == place);
+                        scored += i32::from(own);
+                        conceded += i32::from(other);
+                    }
+                    assert_eq!(right, if kind == 1 { conceded } else { scored }.to_string());
+                }
+                3 => {
+                    let n = team.players().iter().filter(|&&id| records.player(id).unwrap().positions()[0] == FORWARD).count();
+                    assert_eq!((right, first), (n.to_string(), (n + 1).to_string()));
+                }
+                4 => assert!(rows.iter().filter(|r| r.goals_for >= rows.iter().map(|r| r.goals_for).max().unwrap()).count() == 1),
+                6 => assert_eq!([right, first, second], [name(0), name(1), name(2)]),
+                7 => assert_eq!(right, name(rows.len() - 1)),
+                _ => {}
+            }
+        }
     }
 
     /// A human without a club sits six of the file's questions: each the
