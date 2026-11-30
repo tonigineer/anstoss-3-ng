@@ -2053,12 +2053,25 @@ impl Cycle {
                         // shop redrawing on every second; the winter
                         // break develops the players at its 56th, whose
                         // report comes up in that day's morning.
-                        if let Some(records) = state.records.as_mut()
-                            && let Some(report) =
+                        if let Some(records) = state.records.as_mut() {
+                            let before = records.globals.half_weeks();
+                            if let Some(report) =
                                 crate::development::half_week(records, season.day as i32, &mut season.random)
-                        {
-                            season.winter_due = !report.is_empty();
-                            season.development = report;
+                            {
+                                season.winter_due = !report.is_empty();
+                                season.development = report;
+                            }
+                            // The exam's half week, behind the betting
+                            // shop's redraw and the steps before it in
+                            // `FUN_006da3a9` (none else on 0x3c draws):
+                            // the file is read as it comes, like the
+                            // original's `fopen` in `FUN_004a5fc7`.
+                            if before < crate::exam::HALF_WEEK
+                                && records.globals.half_weeks() == crate::exam::HALF_WEEK
+                            {
+                                let counts = a3_files::fort::load(&self.data.dir).map(|f| f.counts);
+                                season.exam = crate::exam::half_week(records, counts, &mut season.random);
+                            }
                         }
                         // The day's match clears the load's hold
                         // (`DAT_00b5cc04 = 0` in `FUN_006da3a9`'s case

@@ -8,6 +8,7 @@ pub mod avi;
 pub mod bitmap_font;
 pub mod cpr;
 pub mod exe;
+pub mod fort;
 pub mod help;
 pub mod interview;
 pub mod iv32;

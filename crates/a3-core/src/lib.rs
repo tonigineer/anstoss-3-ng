@@ -39,6 +39,7 @@ pub mod discipline;
 pub mod duties;
 pub mod evaluation;
 pub mod event_text;
+pub mod exam;
 pub mod exhibition;
 pub mod fee_talk;
 pub mod finances;

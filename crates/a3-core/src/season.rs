@@ -512,6 +512,9 @@ pub struct Season {
     /// The winter break's development waits for its day's morning, the
     /// half week's tick having run at the end of the day before.
     pub winter_due: bool,
+    /// The questions the half week's exam drew for the humans
+    /// ([`crate::exam`]), waiting for dialog 65, which sits it.
+    pub exam: Option<crate::exam::Exam>,
     /// Whether the season's statement — dialog 417 as the season end
     /// posts it — has come up in this game.
     pub statement: bool,
