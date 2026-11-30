@@ -233,8 +233,11 @@ fn club_state_with(records: &Records, team: &Team, data: &Data, resume: bool) ->
 /// ([`crate::marking::lay_by_tactics`]), and every absence is a date the
 /// screens count the days to from the date the day just stepped. So each
 /// player the club follows by id stands again as a load reads him, its
-/// tickets and marking as the team has them; the line-up and the other
-/// plans the screens set stay.
+/// tickets and marking as the team has them, and a human's training plan
+/// as his club's records hold it (the club object's +0xc0a, the extra
+/// data's [`records::Extra::plan`]: a day's news may free tomorrow's
+/// units there, `FUN_0074d5a6`, and `FUN_00749508` trains what it finds);
+/// the line-up and the other plans the screens set stay.
 pub fn follow(records: &Records, data: &Data, (slot, index): (usize, usize), club: &mut ClubState) {
     let medical = &data.rules.medical;
     for (p, kept) in club.status.iter_mut().enumerate() {
@@ -252,6 +255,22 @@ pub fn follow(records: &Records, data: &Data, (slot, index): (usize, usize), clu
     if let Some(team) = team {
         club.tickets = team.tickets().into();
         club.marking = Marking::of(team);
+        if let Some(extra) = usize::from(team.human()).checked_sub(1).and_then(|h| records.extras.get(h)) {
+            club.training = Training::new(extra.plan(), club.training.flags);
+        }
+    }
+}
+
+/// A followed club's training plan into its human's records, where the
+/// original keeps it (the club object's +0xc0a): the week's start writes
+/// the week's template there (`FUN_0074e870`).
+pub fn store_plan(records: &mut Records, data: &Data, (slot, index): (usize, usize), club: &ClubState) {
+    let Some(nation) = data.world.country(slot).map(|c| c.nation) else { return };
+    let Some(team) = u16::try_from(index).ok().and_then(|number| records.team(nation, number)) else { return };
+    if let Some(h) = usize::from(team.human()).checked_sub(1)
+        && let Some(extra) = records.extras.get_mut(h)
+    {
+        extra.set_plan(club.training.plan());
     }
 }
 

@@ -365,6 +365,9 @@ pub fn day(
                 state.training.set_unit(1, k, FREE);
             }
             plan = state.training.plan();
+            if let Some(extra) = records.extras.get_mut(slot) {
+                extra.set_plan(plan);
+            }
         }
         // The day's three planned units (the club object's +0xc0a, the
         // week's row of its plan): event 26 asks the first two of them.

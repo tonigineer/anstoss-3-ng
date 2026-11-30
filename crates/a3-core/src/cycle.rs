@@ -2068,6 +2068,13 @@ impl Cycle {
                         let start = season.day % WEEK_DAYS == 0;
                         if start {
                             season.begin_week();
+                            // The week's plan stands in the club's
+                            // records, which the day's training reads.
+                            if let Some(records) = state.records.as_mut() {
+                                for (&key, club) in &season.clubs {
+                                    crate::load::store_plan(records, &self.data, key, club);
+                                }
+                            }
                         }
                         start.then_some(season.day / WEEK_DAYS)
                     })

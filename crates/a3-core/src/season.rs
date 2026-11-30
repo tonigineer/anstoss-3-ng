@@ -1333,6 +1333,36 @@ mod form_tests {
         }
         assert!(followed >= 3 && healing > 0, "{followed} clubs followed, {healing} injured");
     }
+
+    /// A day's news frees tomorrow's units in the club's records
+    /// (`FUN_0074d5a6`); the followed club takes its plan from there, so
+    /// the next day's training finds them free, and the week's start
+    /// writes the club's plan back.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_followed_clubs_training_plan_is_the_one_its_records_hold() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let path = dir.parent().unwrap().join("saves-kept").join("A.an3");
+        let data = crate::data::Data::load(&dir).unwrap();
+        let mut records = crate::records::Records::from_save(Save::read(&path).unwrap()).unwrap();
+        let mut season = crate::load::season(&records, &data, Random::from_state(12345, 67890));
+        let human = |records: &crate::records::Records, (slot, index): (usize, usize)| {
+            let nation = data.world.country(slot)?.nation;
+            usize::from(records.team(nation, u16::try_from(index).ok()?)?.human()).checked_sub(1)
+        };
+        let key = *season.clubs.keys().find(|&&key| human(&records, key).is_some()).expect("a human club");
+        let h = human(&records, key).unwrap();
+        let mut plan = records.extras[h].plan();
+        plan[4 * crate::training::SESSIONS..5 * crate::training::SESSIONS].fill(crate::training::FREE);
+        plan[0] = 16;
+        records.extras[h].set_plan(plan);
+        season.follow_records(&records, &data);
+        assert_eq!(season.clubs[&key].training.plan(), plan);
+        season.clubs.get_mut(&key).unwrap().training.set_unit(4, 0, 6);
+        crate::load::store_plan(&mut records, &data, key, &season.clubs[&key]);
+        assert_eq!(records.extras[h].plan()[4 * crate::training::SESSIONS], 6);
+    }
 }
 
 #[cfg(test)]
