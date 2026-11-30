@@ -157,6 +157,41 @@ const MONEY: [(u32, u16); 112] = [
     (1, 101), (1, 102), (1, 103), (1, 104), (1, 105), (1, 106), (1, 107), (1, 108), (1, 109), (1, 110),
     (1, 111), (1, 112),
 ];
+/// The standard family (4, `FUN_006024fd`) and its happenings by weight:
+/// the 151 entries at `0x88ece0` that `FUN_006024e2` registers with a cap
+/// of 0xffffffff, which the picker raises to the weights' sum of 310.
+/// Codes 1 to 146 and 200 to 204, had their turn by `FUN_00602594`; met
+/// lately by the code + 10000.
+const STANDARD_FAMILY: u16 = 4;
+const STANDARD_MET: i32 = 10_000;
+const STANDARD_TRIES: usize = 2;
+#[rustfmt::skip]
+const STANDARD: [(u32, u16); 151] = [
+    (1, 1), (3, 2), (1, 3), (1, 4), (2, 5), (1, 6), (2, 7), (1, 8), (1, 9), (1, 10),
+    (2, 11), (2, 12), (1, 13), (2, 14), (1, 15), (1, 16), (1, 17), (1, 18), (4, 19), (3, 20),
+    (2, 21), (2, 22), (1, 23), (1, 24), (2, 25), (1, 26), (2, 27), (1, 28), (2, 29), (1, 30),
+    (2, 31), (1, 32), (2, 33), (1, 34), (1, 35), (7, 36), (1, 37), (1, 38), (3, 39), (2, 40),
+    (2, 41), (2, 42), (2, 43), (1, 44), (1, 45), (3, 46), (7, 47), (2, 48), (1, 49), (1, 50),
+    (2, 51), (2, 52), (1, 53), (2, 54), (2, 55), (5, 56), (2, 57), (2, 58), (1, 59), (1, 60),
+    (2, 61), (4, 62), (2, 63), (1, 64), (1, 65), (2, 66), (5, 67), (1, 68), (3, 69), (4, 70),
+    (3, 71), (2, 72), (1, 73), (2, 74), (3, 75), (6, 76), (3, 77), (2, 78), (1, 79), (3, 80),
+    (2, 81), (6, 82), (2, 83), (3, 84), (1, 85), (1, 86), (8, 87), (1, 88), (7, 89), (15, 90),
+    (5, 91), (3, 92), (5, 93), (5, 94), (2, 95), (10, 96), (10, 97), (1, 98), (1, 99), (1, 100),
+    (1, 101), (1, 102), (1, 103), (1, 104), (1, 105), (10, 106), (1, 107), (1, 108), (1, 109), (1, 110),
+    (1, 111), (1, 112), (1, 113), (1, 114), (1, 115), (1, 116), (1, 117), (1, 118), (1, 119), (1, 120),
+    (1, 121), (1, 122), (1, 123), (1, 124), (1, 125), (1, 126), (1, 127), (1, 128), (1, 129), (1, 130),
+    (1, 131), (1, 132), (1, 133), (1, 134), (1, 135), (1, 136), (1, 137), (1, 138), (1, 139), (1, 140),
+    (1, 141), (1, 142), (1, 143), (1, 144), (1, 145), (1, 146), (1, 200), (1, 201), (1, 202), (1, 203),
+    (1, 204),
+];
+/// The codes whose turn tells nothing yet counts as told: `FUN_00602594`
+/// closes their cases (and 1, 2 and those without a case, through its
+/// default) with 1 alone.
+#[rustfmt::skip]
+const STANDARD_SILENT: [u16; 36] = [
+    1, 2, 4, 7, 8, 9, 14, 15, 17, 22, 23, 32, 33, 44, 45, 50, 53, 61, 63, 65,
+    75, 78, 82, 83, 84, 89, 90, 95, 96, 132, 136, 137, 138, 139, 140, 141,
+];
 /// Code 51: in December (`_DAT_00b5cbdc` 12) a club whose money stands
 /// under minus a million (`FUN_00621eac` against `DAT_00a3b348`) is told
 /// 0xaa and books 7500 (`DAT_00a3b3c4`) on club +0x2c4.
@@ -713,6 +748,8 @@ pub fn day(
         media(records, club, today, (medical, calendar), posted, random);
     } else if family == MONEY_FAMILY {
         money(records, club, recent, posted, random);
+    } else if family == STANDARD_FAMILY {
+        standard(recent, random);
     } else if family == LAW_FAMILY {
         law(records, club, posted, random);
     } else if family == crate::salary_dispute::FAMILY {
@@ -765,6 +802,29 @@ fn money_happening(records: &mut Records, club: (u16, u16), code: u16, posted: &
         }
         _ => false,
     }
+}
+
+/// The standard family (4, `FUN_006024fd`): a happening drawn, and drawn
+/// once more when it was met lately; one not met has its turn and goes
+/// among the recent ones when it told. Of `FUN_00602594`'s happenings
+/// those that tell nothing ([`STANDARD_SILENT`]) are built; the others
+/// tell nothing here yet. Whether one had its turn.
+pub fn standard(recent: &mut Vec<i32>, random: &mut Random) -> bool {
+    for _ in 0..STANDARD_TRIES {
+        let code = crate::news::weighed_within(&STANDARD, 0, random);
+        if code == 0 {
+            return false;
+        }
+        let key = i32::from(code) + STANDARD_MET;
+        if recent.contains(&key) {
+            continue;
+        }
+        if STANDARD_SILENT.contains(&code) {
+            crate::news::add_recent(recent, key);
+        }
+        return true;
+    }
+    false
 }
 
 /// The board's family (16, `FUN_00610192`): a happening drawn once; one
@@ -2521,6 +2581,27 @@ mod tests {
         assert_eq!(posted.len(), usize::from(debt));
         assert_eq!(team.get::<i32>(YEAR_END_AT), if debt { YEAR_END_SUM } else { 0 });
         assert_eq!(recent.contains(&(i32::from(YEAR_END_DEBT) + MONEY_MET)), debt);
+    }
+
+    /// The standard family's 151 happenings weigh 310; a silent one had
+    /// its turn and is met, met again it is drawn once more, two met end
+    /// the family without a turn.
+    #[test]
+    fn the_standard_family_draws_twice_and_meets_its_silent_happenings() {
+        assert_eq!(STANDARD.iter().map(|&(w, _)| w).sum::<u32>(), 310);
+        assert!(STANDARD_SILENT.iter().all(|c| STANDARD.iter().any(|&(_, code)| code == *c)));
+        let first = |s: u64| crate::news::weighed_within(&STANDARD, 0, &mut Random::new(s));
+        let s = (0..100_000u64).find(|&s| first(s) == 96).unwrap();
+        let mut recent = Vec::new();
+        assert!(standard(&mut recent, &mut Random::new(s)));
+        assert_eq!(recent, [96 + STANDARD_MET]);
+        let mut random = Random::new(s);
+        let mut expected = Random::new(s);
+        crate::news::weighed_within(&STANDARD, 0, &mut expected);
+        let again = crate::news::weighed_within(&STANDARD, 0, &mut expected);
+        recent.push(i32::from(again) + STANDARD_MET);
+        assert!(!standard(&mut recent, &mut random));
+        assert!(random == expected, "two met draw nothing more");
     }
 
     #[test]
