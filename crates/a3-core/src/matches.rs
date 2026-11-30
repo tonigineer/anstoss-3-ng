@@ -782,9 +782,13 @@ fn cup_day(
     // (`FUN_006cec7f`, the round `FUN_006d12a8` names the cup's last).
     // The tie decided then moves both clubs (`FUN_006ce00e`): before the
     // final the winner up and the loser down, the final's winner alone
-    // ([`crate::club_moves::tie`]).
+    // ([`crate::club_moves::tie`]). All of it only on a day whose code
+    // says it decides (0x80000, `FUN_006ce00e` at 0x6ce27f): England's
+    // first games, which a replay follows when level (0x100000), pay
+    // nothing even to a club that wins outright; only the replays do.
     let mood = Some(&data.rules.discipline.mood);
-    for ((country, number), (bc, bn)) in through.into_iter().zip(beaten) {
+    let decides = entry & CUP_DECIDES != 0;
+    for ((country, number), (bc, bn)) in through.into_iter().zip(beaten).filter(|_| decides) {
         settlement::cup_premium(records, u16::from(country), number, round >= FINAL_ROUND);
         crate::standing::board(records, (country, number as i16), 1);
         if round >= FINAL_ROUND {
@@ -3055,6 +3059,40 @@ mod board_tests {
         play_cups(&mut records, &data, day, &mut Random::new(3));
         let after = records.managers[0].confidence_swings();
         assert_eq!((after[0], after[1]), (before[0] + 1, before[1]));
+    }
+
+    /// England's first cup games, which a replay follows when level
+    /// (0x100000), lack the code's "decides" (0x80000), so a club that
+    /// wins one outright gets none of the round's pay (`FUN_006ce00e` at
+    /// 0x6ce27f): its human trainer's standing stays, and so does the
+    /// main sponsor's money, which no cup round extra joins.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn an_english_first_game_won_pays_nothing() {
+        use a3_files::an3::Save;
+        const SPONSOR_MONEY: usize = 0x2f4 + CLUB_TO_TEAM;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut records = Records::from_save(Save::read(&keeps.join("NewSeason000.an3")).unwrap()).unwrap();
+        let data = crate::data::Data::load(&dir).unwrap();
+        let row = data.calendar.row(ENGLAND, 0).unwrap();
+        let day = (0..364).find(|&d| data.calendar.entry(row, d) & 0x7f30_0000 == CUP_CODE | CUP_REPLAYABLE).unwrap();
+        assert_eq!(data.calendar.entry(row, day) & CUP_DECIDES, 0);
+        let (_, listed) = cup_listing(&records, &data.calendar, ENGLAND, day).unwrap();
+        let clubs: Vec<(u16, u16)> = listed.iter().flat_map(|m| [(m.ids[0], m.ids[1]), (m.ids[2], m.ids[3])]).collect();
+        for &(country, number) in &clubs {
+            let team = records.team_mut(country, number).unwrap();
+            let [_, manager] = team.humans();
+            team.set_humans([1, manager]);
+        }
+        let money = |r: &Records| -> Vec<i32> { clubs.iter().map(|&(c, n)| r.team(c, n).unwrap().get::<i32>(SPONSOR_MONEY)).collect() };
+        let (before, swings) = (money(&records), records.managers[0].confidence_swings());
+        play_cups(&mut records, &data, day, &mut Random::new(3));
+        let slot = records.countries.slot(usize::from(ENGLAND));
+        let b = records.block(&format!("{CUPS_AT:#x}[{slot}]")).unwrap();
+        assert!((0..0x80).any(|q| b.get(PAIRINGS + q * PAIRING + 0xc).is_some_and(|f| f & CUP_PLAYED != 0)), "a first game won outright");
+        assert_eq!(money(&records), before, "no sponsor's extra");
+        assert_eq!(records.managers[0].confidence_swings(), swings, "no standing with the board");
     }
 }
 
