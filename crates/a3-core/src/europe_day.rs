@@ -70,6 +70,12 @@ const EUROPEAN: u32 = 0x5000_0000;
 const INTERTOTO: u32 = 0x2000_0000;
 const INTERTOTO_ROUNDS: [(usize, usize); 3] = [(0, 12), (12, 12), (24, 6)];
 const INTERTOTO_LEGS: u32 = 6;
+/// The first row's European supercup day (`FUN_004217fc`): its one game,
+/// the entrants' tie at 0x8e83a2 (the block's +0x6fa) with its first
+/// side at home and on its ground, coded 0x60080000.
+const SUPERCUP: u32 = 0x6000_0000;
+const SUPERCUP_GAME: u32 = 0x6008_0000;
+const SUPERCUP_TIE: usize = 0x6fa;
 const KIND: u32 = 0x7f00_0000;
 /// A code's second leg.
 const SECOND_LEG: u32 = 0x8000_0000;
@@ -149,6 +155,19 @@ fn runs(records: &Records, code: u32) -> Vec<Run> {
                 stage: 0,
             });
         }
+        return runs;
+    }
+    if code & KIND == SUPERCUP {
+        runs.push(Run {
+            block: ENTRANTS,
+            base: SUPERCUP_TIE,
+            first: 0,
+            count: 1,
+            code: SUPERCUP_GAME,
+            or: SUPERCUP_GAME,
+            listed: 0,
+            stage: 0,
+        });
         return runs;
     }
     if code & KIND != EUROPEAN {
@@ -314,7 +333,9 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, random: &mut Ran
         // The game's straight reds with the kinds they were given for
         // (`FUN_00674e74` → `FUN_00674a06` at the sending-off).
         let reds: Vec<(u16, i16)> = m.sides.iter().flat_map(|s| s.red_kinds).filter(|r| r.0 != 0).collect();
-        if run.block == ENTRANTS {
+        if run.code == SUPERCUP_GAME {
+            supercup(records, calendar, (&tie, m), day, &reds);
+        } else if run.block == ENTRANTS {
             intertoto_records(records, sides, goals, &reds);
             let played: Vec<Side> = sides.into_iter().filter(|s| records.globals.played(i16::from(s.0))).collect();
             next_marks(records, calendar, &played, day);
@@ -785,10 +806,16 @@ fn board(records: &mut Records, side: Side, by: i8) {
 /// (club +0xe2) the club's special bonus for the game ([`special_bonus`])
 /// and its European cup bonus into its bonuses paid.
 fn bonuses(records: &mut Records, side: Side) {
-    let Some((country, number)) = club(side) else { return };
     let special = special_bonus(records, side);
+    pay_squad(records, side, |t| special.wrapping_add(t.get::<i32>(CUP_BONUS)));
+}
+
+/// `FUN_00713f1c` itself: the sum a man the club's record gives, times
+/// its squad (club +0xe2), into its bonuses paid.
+fn pay_squad(records: &mut Records, side: Side, per_man: impl Fn(&crate::records::Team) -> i32) {
+    let Some((country, number)) = club(side) else { return };
     if let Some(t) = records.team_mut(u16::from(country), number as u16) {
-        let paid = i32::from(t.player_count() as i16).wrapping_mul(special.wrapping_add(t.get::<i32>(CUP_BONUS)));
+        let paid = i32::from(t.player_count() as i16).wrapping_mul(per_man(t));
         t.put::<i32>(BONUSES_PAID, t.get::<i32>(BONUSES_PAID).wrapping_add(paid));
     }
 }
@@ -917,6 +944,66 @@ fn after_honours(records: &mut Records, ground: (u8, i16), sides: [Side; 2], [h,
         if let Some(x) = extra_slot(records, side).and_then(|x| records.extras.get_mut(x)) {
             x.set_special_bonus(0);
         }
+    }
+}
+
+/// What the European supercup's winner and loser take: the prize
+/// (`DAT_00a3b330`), the standing with the public, the fans and the
+/// media and the board's confidence (`FUN_00418065`), the winner's
+/// trainer's marks (`FUN_006dd987`) and the title's kind
+/// (`FUN_006b50a4`).
+const SUPERCUP_PRIZE: i32 = 1_000_000;
+const SUPERCUP_WON: ([i32; 3], i32) = ([2, 2, 1], 2);
+const SUPERCUP_LOST: ([i32; 3], i32) = ([-2, -2, -1], -2);
+const SUPERCUP_MARKS: i32 = 15;
+const SUPERCUP_TITLE: u8 = 9;
+/// The bonus a man the club offers for the supercup (club +0x4d0), the
+/// only sum its winner's squad is paid (`FUN_00713f1c`).
+const SUPERCUP_BONUS: usize = 0x4d0 + CLUB_TO_TEAM;
+
+/// The European supercup's game at the matchday's end (`FUN_007108d3`'s
+/// branch for 0x60000000, the pairing written before): `FUN_0042190a`
+/// gives both clubs `DAT_00a3b314` of TV money, the winner (+0xd, 0 the
+/// first side) the prize into its prizes (club +0x24c), its squad its
+/// supercup bonus ([`pay_squad`]) and its standing, the loser as much off, the
+/// winner's trainer his marks, the title, its human's premium
+/// ([`crate::settlement::title_premium`]) and the title in its history.
+/// Then both teams' runs (`FUN_0069e937` with 0: the visitor's against
+/// its own goals, the original passing the match's +0x10 twice), half
+/// the gate (+0x38) on each club's European gates (club +0x238), both
+/// squads' men booked ([`bans_served`], `FUN_00744fe1`) and marked for
+/// their next match (`FUN_00710893`), and the visitor's travel to the
+/// ground (`FUN_00622472` with 1). Left out: the game's line in the
+/// supercups' list (`FUN_00424329`, `DAT_00b1a708`) and the title's
+/// news (`FUN_006e32f7`, event 0x131).
+fn supercup(records: &mut Records, calendar: &Calendar, (tie, m): (&[u8; PAIRING], &sim::Match), day: usize, reds: &[(u16, i16)]) {
+    let (sides, _) = game(tie, SUPERCUP_GAME);
+    for side in sides {
+        add(records, side, TELEVISION, CENTRAL_TV_MONEY);
+    }
+    let (winner, loser) = if tie[0xd] == 0 { (sides[0], sides[1]) } else { (sides[1], sides[0]) };
+    add(records, winner, CL_PRIZES, SUPERCUP_PRIZE);
+    pay_squad(records, winner, |t| t.get::<i32>(SUPERCUP_BONUS));
+    standing(records, winner, SUPERCUP_WON.0, SUPERCUP_WON.1);
+    standing(records, loser, SUPERCUP_LOST.0, SUPERCUP_LOST.1);
+    marks(records, winner, SUPERCUP_MARKS);
+    if let (country, Some(number)) = winner {
+        crate::honours::title(records, u16::from(country), number, SUPERCUP_TITLE);
+        crate::settlement::title_premium(records, u16::from(country), number);
+        crate::honours::history_title(records, u16::from(country), number, crate::honours::HISTORY_EUROPEAN_SUPERCUP);
+    }
+    let [h, a] = m.goals.map(|g| g as u8);
+    streaks(records, sides[0], h, a);
+    streaks(records, sides[1], a, a);
+    for side in sides {
+        add(records, side, BOOKED_EUROPE, m.gate / 2);
+    }
+    for side in sides {
+        bans_served(records, side, reds);
+    }
+    next_marks(records, calendar, &sides, day);
+    if let Some(ground) = club(sides[0]) {
+        travel(records, sides[1], ground);
     }
 }
 
@@ -1710,5 +1797,42 @@ mod tests {
         ours.player_mut(men[5]).unwrap().set_banned_weeks(3);
         let p = ours.player(men[5]).unwrap();
         assert_eq!(crate::cards::next_match_mark(&ours, 5, p), 3, "a ban of weeks stands for any match");
+    }
+
+    /// The European supercup's day plays the entrants' tie, its first
+    /// side at home: the pairing takes the game's goals and its winner,
+    /// both clubs the supercup's TV money and half the gate each, the
+    /// winner the prize.
+    #[test]
+    #[ignore]
+    fn the_european_supercup_plays_its_tie_and_books_its_money() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&dir).unwrap();
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut ours = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let day = (0..364).find(|&d| data.calendar.entry(0, d) & KIND == SUPERCUP).unwrap();
+        let tie = |r: &Records| -> [u8; PAIRING] { r.block(ENTRANTS).unwrap()[SUPERCUP_TIE..SUPERCUP_TIE + PAIRING].try_into().unwrap() };
+        let before = tie(&ours);
+        assert!(before[0] != 0 && before[4] != 0 && before[0xc] == 0, "A holds the supercup's sides, unplayed");
+        let (sides, _) = game(&before, SUPERCUP_GAME);
+        let money = |r: &Records| sides.map(|s| {
+            let t = r.team(u16::from(s.0), s.1.unwrap()).unwrap();
+            [TELEVISION, CL_PRIZES, BOOKED_EUROPE].map(|at| t.get::<i32>(at))
+        });
+        let was = money(&ours);
+        play_on(&mut ours, &data, day, &mut Random::new(7));
+        let after = tie(&ours);
+        assert_eq!(after[..8], before[..8]);
+        assert_eq!(after[0xc] & FIRST_PLAYED, FIRST_PLAYED, "the game written as a deciding one");
+        let winner = usize::from(after[0xd]);
+        assert!(winner < 2 && (winner == 1) == (after[8] < after[9]) || after[0xc] & OVERTIME != 0);
+        let now = money(&ours);
+        for k in 0..2 {
+            assert_eq!(now[k][0] - was[k][0], CENTRAL_TV_MONEY, "the TV money");
+            assert_eq!(now[k][1] - was[k][1], if k == winner { SUPERCUP_PRIZE } else { 0 }, "the prize");
+        }
+        let half = now[0][2] - was[0][2];
+        assert!(half > 0 && now[1][2] - was[1][2] == half, "half the gate each");
     }
 }

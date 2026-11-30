@@ -960,8 +960,9 @@ fn marked_referee(m: &mut Match, records: &mut Records, random: &mut Random) {
 /// the pitch it wears (the tail's throw at 0x78c97a, the league
 /// ground being the home club's own: [`crate::crowd::wear`]) and the
 /// lean it leaves at +0x446 ([`crowd_lean`]). A European tie's or an
-/// Intertoto game's (the branch for the kinds the others leave,
-/// 0x50000000 and 0x20000000 among them) takes the international tie's
+/// Intertoto game's or the European supercup's (the branch for the
+/// kinds the others leave, 0x50000000, 0x20000000 and 0x60000000 among
+/// them) takes the international tie's
 /// demand ([`crate::presale::european_crowd`]) and books its gate at
 /// +0x38 ([`crate::crowd::european_gate`]); its pitch wears at the
 /// match's ground (+0x28), its lean as the league's. A national cup's
@@ -986,7 +987,7 @@ pub fn crowd_row(row: &mut [Match], records: &mut Records, data: &crate::data::D
         if national_side(m.ids[1]) || national_side(m.ids[3]) {
             continue;
         }
-        if kind == EUROPEAN_KIND || kind == INTERTOTO_KIND {
+        if kind == EUROPEAN_KIND || kind == INTERTOTO_KIND || kind == SUPERCUP_KIND {
             let ground = (m.home_nation, m.home_id as i16);
             if let Some(((home, away), prices)) =
                 crate::presale::european_crowd(records, side(0), side(1), ground, m.stage, today, &data.presale)
@@ -1038,6 +1039,8 @@ const NATIONS_KINDS: [u32; 3] = [0x0800_0000, 0x0400_0000, TOURNAMENT_KIND];
 /// cup's tie (+0x20's top bits).
 const EUROPEAN_KIND: u32 = 0x5000_0000;
 const INTERTOTO_KIND: u32 = 0x2000_0000;
+/// The European supercup's game (`FUN_004217fc`'s 0x60080000).
+const SUPERCUP_KIND: u32 = 0x6000_0000;
 pub const CUP_KIND: u32 = 0x4000_0000;
 /// England's league cup's tie, whose crowd is the cup's.
 const LEAGUE_CUP_KIND: u32 = 0x0100_0000;

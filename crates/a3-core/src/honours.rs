@@ -154,6 +154,8 @@ pub fn european_title(records: &mut Records, country: u16, number: u16) {
 pub const HISTORY_CHAMPIONSHIP: usize = 0;
 pub const HISTORY_CHAMPIONS_LEAGUE: usize = 0x44;
 pub const HISTORY_UEFA_CUP: usize = 0x2c;
+/// The European supercup at +0x50 (kind 3, `FUN_006410ab`).
+pub const HISTORY_EUROPEAN_SUPERCUP: usize = 0x50;
 
 /// Where a club's history counts its European games won, drawn and lost,
 /// a word each (`FUN_006412b6`).

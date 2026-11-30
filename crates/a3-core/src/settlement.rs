@@ -300,6 +300,17 @@ pub fn europe_title(records: &mut Records, country: u16, number: u16) {
     pay_premium(team, manager);
 }
 
+/// A title with no sponsor's extra (the European supercup's,
+/// `FUN_0042190a`): only the human running the club takes his premium
+/// (`FUN_006228c0`).
+pub fn title_premium(records: &mut Records, country: u16, number: u16) {
+    let Some(i) = records.team_index(country, number).filter(|&i| i < records.teams.len()) else {
+        return;
+    };
+    let manager = manager_of(records, i).map(|m| &mut records.managers[m]);
+    pay_premium(&mut records.teams[i], manager);
+}
+
 /// What a title or a promotion pays the human running the club, on top of
 /// what his players get (`FUN_006228c0`): his premium joins his own money
 /// and the bonuses the club has paid. The club's second human byte names
