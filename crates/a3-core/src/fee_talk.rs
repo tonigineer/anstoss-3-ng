@@ -42,7 +42,7 @@ pub fn agrees(asking: i32, offer: i32) -> bool {
 
 /// The fee's unit (`DAT_00a3b294`) and the release fee's (`DAT_00a3b3bc`).
 const UNIT: i64 = 1000;
-const RELEASE_UNIT: i64 = 50_000;
+const RELEASE_UNIT: i64 = 10_000;
 /// The value's cap (`DAT_00a3b29c`), the value above which the asking
 /// stands at that cap (`DAT_00a3b2b0`), the asking for a man of no value
 /// (`DAT_00a3b330`).
@@ -626,5 +626,34 @@ mod tests {
         fee.patience[0] = 1;
         fee.computer_seller_turn(&mut random);
         assert!(fee.out[0]);
+    }
+    /// A release fee counts in ten thousands (`DAT_00a3b3bc`): FC Nantes
+    /// sold player 5696 (release fee 145) to Auxerre for 1.45 Mio on day
+    /// 219 of save A's season, the release fee standing under the
+    /// seller's least; a man of Nantes with that release fee has the
+    /// bidder's most capped at 1 450 thousands.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR and save A beside it"]
+    fn a_release_fee_counts_in_ten_thousands() {
+        let Some(dir) = std::env::var_os("ANSTOSS3_DIR").map(std::path::PathBuf::from) else {
+            eprintln!("no save A among the saves: ANSTOSS3_DIR is not set");
+            return;
+        };
+        let Ok(save) = a3_files::an3::Save::read(&dir.parent().unwrap().join("saves-kept").join("A.an3")) else {
+            eprintln!("no save A among the saves");
+            return;
+        };
+        let mut records = Records::from_save(save).unwrap();
+        let exe = a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap();
+        let contract = crate::contract::ContractTables::load(&exe).unwrap();
+        let value = crate::value::ValueTables::load(&exe).unwrap();
+        let medical = crate::medical::MedicalTables::load(&exe).unwrap();
+        let (seller, buyer) = ((20, 23), (20, 14));
+        let id = records.team(20, 23).unwrap().players()[0];
+        records.player_mut(id).unwrap().set_fixed_fee(145);
+        let mut random = crate::random::Random::from_state(1, 1);
+        let fee = FeeTalk::open(&records, &mut random, (&contract, &value), &medical, id, seller, buyer, [0, 0]).unwrap();
+        assert_eq!(fee.fixed, Some(1_450_000));
+        assert!(fee.most <= 1_450 && fee.offer <= fee.most);
     }
 }

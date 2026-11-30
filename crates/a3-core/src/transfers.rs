@@ -1615,8 +1615,9 @@ pub fn purchase_opening(
     Some(Opening { stance, flags, remark, share, released })
 }
 
-/// The release fee's unit (`DAT_00a3b3bc`).
-const RELEASE_UNIT: i64 = 50_000;
+/// The release fee's unit (`DAT_00a3b3bc`, 10 000 from `FUN_00627bd0`:
+/// a release fee of 145 is 1.45 Mio).
+const RELEASE_UNIT: i64 = 10_000;
 /// Past this day of the season a release fee bars no bidder
 /// (`FUN_0075827a`: `DAT_00b5cbd4` > 0xd8).
 const LATE_SEASON: i16 = 0xd8;
