@@ -1006,6 +1006,24 @@ impl Season {
         }
     }
 
+    /// The men a deal took from a followed club leave its state as they
+    /// left its records ([`ClubState::leave`]): the original keeps no club
+    /// state apart, its club objects load from the records
+    /// (`FUN_0063dd1c`). Nothing is drawn.
+    pub fn drop_departed(&mut self, records: &crate::records::Records, data: &crate::data::Data) {
+        for (&key, state) in &mut self.clubs {
+            let team = data
+                .world
+                .country(key.0)
+                .zip(u16::try_from(key.1).ok())
+                .and_then(|(country, number)| records.team(country.nation, number));
+            let Some(squad) = team.map(|t| t.players()) else { continue };
+            while let Some(at) = state.status.iter().position(|s| s.id != 0 && !squad.contains(&s.id)) {
+                state.leave(key, at);
+            }
+        }
+    }
+
     /// A new week starts the panels' records afresh.
     pub fn start_week(&mut self) {
         for state in self.clubs.values_mut() {

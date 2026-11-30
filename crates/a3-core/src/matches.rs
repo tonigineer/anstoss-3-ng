@@ -163,6 +163,13 @@ pub(crate) fn walk_day(
         posted = sim::ready_row(&mut row, records, data, random);
         let _tip = sim::celebrity_tip(&row, records, random);
         sim::play_matches(&mut row, true, Some(records), None, Some(data), random);
+        // The matchday's end (`FUN_007108d3`, `FUN_0067dd06` a match):
+        // both nations' bans and caps.
+        for m in &row {
+            for which in 0..2 {
+                crate::national::book_qualifier(records, m.ids[which * 2] as u8, &m.sides[which].red_kinds);
+            }
+        }
         return (row, spans, cups, posted);
     }
     if !row.is_empty() {

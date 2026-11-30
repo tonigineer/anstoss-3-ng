@@ -286,6 +286,11 @@ record! {
     0x234 => cup_ban, set_cup_ban: u8;
     0x235 => europe_cards, set_europe_cards: [u8; 3];
     0x238 => europe_ban, set_europe_ban: u8;
+    /// The national matches' yellows this season, and the matches a
+    /// straight red in one bans him (the object's +0x3c and +0x3d), both
+    /// booked at the qualifier's end (`FUN_006b8521`).
+    0x23a => national_yellows, set_national_yellows: u8;
+    0x23b => national_red_ban, set_national_red_ban: u8;
     /// Goals this season: in the league, the cup, the European cups; and in
     /// all his career in the cup and the European cups.
     0x23c => goals, set_goals: [u8; 3];

@@ -2828,8 +2828,15 @@ impl Cycle {
                 }
             }
             let mut guard = self.state();
-            if let Some(records) = guard.records.as_mut() {
+            let state = &mut *guard;
+            if let Some(records) = state.records.as_mut() {
                 crate::transfers::close_purchase_talk(records, player);
+                // A human's man the talk sold (his release fee, or the
+                // fee talk agreed) is gone from the club the season
+                // follows too.
+                if let Some(season) = state.season.as_mut() {
+                    season.drop_departed(records, &self.data);
+                }
             }
         }
     }

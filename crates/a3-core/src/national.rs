@@ -391,6 +391,85 @@ pub fn national_ban(records: &Records, nation: u8, id: u16) -> u8 {
         .map_or(0, |e| e[2])
 }
 
+/// The kinds a ban list's entry keeps at +3 (`FUN_006b8521`): a second
+/// yellow's, the yellows', a straight red's.
+const BAN_SECOND_YELLOW: u8 = 0x40;
+const BAN_YELLOWS: u8 = 0x20;
+const BAN_RED: u8 = 0x80;
+/// The live +0x57 bits (R+0x25b) the qualifier's end reads: played, a
+/// yellow, a second yellow, a straight red.
+const PLAYED: u8 = 1;
+const CAUTIONED: u8 = 8;
+const SECOND_YELLOW: u8 = 0x10;
+const STRAIGHT_RED: u8 = 0x20;
+/// A qualifier's straight red bans at most this many matches.
+const RED_MOST: u8 = 10;
+
+/// A nation after its qualifier (`FUN_006b8521` on its ban list, which
+/// the matchday's end `FUN_007108d3` calls for both sides through
+/// `FUN_0067dd06`, its second argument nought): every ban of the list
+/// runs a match shorter, one of a match or less leaving the list
+/// (`FUN_006b83a1`); then each man of the squad who played counts a cap
+/// (L+0x61, R+0x266), and his card books a ban into the list's first
+/// free entry (`FUN_006b83f7`): a second yellow one match, a straight red
+/// the matches its kind gave at the sending-off (`FUN_00674a06` for a
+/// qualifier: a third of [`crate::matches::RED_BANS`] and one, ten at
+/// most), a yellow lifts his national yellows (R+0x23a) and at each
+/// second bans him one match; his red's matches (R+0x23b) go back to
+/// nought. The next qualifier's line-up reads the list ([`national_ban`])
+/// and leaves the banned man out. `red_kinds` are the side's straight
+/// reds and their kinds ([`crate::sim::Side::red_kinds`]). Seams: the
+/// group's table (`FUN_006b81fd`) and the nation's list of its most
+/// capped men (`FUN_005dc461`).
+pub fn book_qualifier(records: &mut Records, nation: u8, red_kinds: &[(u16, i16)]) {
+    let squad = team(records, i16::from(nation)).map(|t| t.players()).unwrap_or_default();
+    let list = BAN_LISTS + usize::from(nation) * BAN_LIST;
+    let Some(block) = records.block_mut(&format!("{DATE_ENTRIES:#x}")) else { return };
+    let Some(entries) = block.get_mut(list..list + BAN_ENTRIES * BAN_ENTRY) else { return };
+    for e in entries.chunks_exact_mut(BAN_ENTRY) {
+        if u16::from_le_bytes([e[0], e[1]]) == 0 {
+            continue;
+        }
+        if e[2] < 2 {
+            e.fill(0);
+        } else {
+            e[2] -= 1;
+        }
+    }
+    let mut bans: Vec<(u16, u8, u8)> = Vec::new();
+    for id in squad {
+        let Some(p) = records.player_mut(id) else { continue };
+        let bits = p.match_bits();
+        if bits & PLAYED == 0 {
+            continue;
+        }
+        p.set_kind_12_matches(p.kind_12_matches().wrapping_add(1));
+        if bits & SECOND_YELLOW != 0 {
+            bans.push((id, 1, BAN_SECOND_YELLOW));
+        } else if bits & STRAIGHT_RED != 0 {
+            let games = red_kinds.iter().find(|r| r.0 == id).map_or(p.national_red_ban(), |r| {
+                (crate::matches::RED_BANS[(r.1 & 0x1f) as usize] / 3 + 1).min(RED_MOST)
+            });
+            bans.push((id, games, BAN_RED));
+        } else if bits & CAUTIONED != 0 {
+            let yellows = p.national_yellows().wrapping_add(1);
+            p.set_national_yellows(yellows);
+            if yellows & 1 == 0 {
+                bans.push((id, 1, BAN_YELLOWS));
+            }
+        }
+        p.set_national_red_ban(0);
+    }
+    let Some(entries) = records.block_mut(&format!("{DATE_ENTRIES:#x}")).and_then(|b| b.get_mut(list..list + BAN_ENTRIES * BAN_ENTRY)) else {
+        return;
+    };
+    for (id, games, kind) in bans {
+        if let Some(e) = entries.chunks_exact_mut(BAN_ENTRY).find(|e| u16::from_le_bytes([e[0], e[1]]) == 0) {
+            e.copy_from_slice(&[id as u8, (id >> 8) as u8, games, kind]);
+        }
+    }
+}
+
 /// A record's byte beside the away kind (L+0x66, R+0x26b) that marks a
 /// man away from his national team (L+0x67).
 const NATIONAL_AWAY_KIND: usize = 0x26c;
@@ -2362,5 +2441,54 @@ mod tests {
         }
         assert_eq!(team(&records, 62).unwrap().pressing(), 1);
         assert!(pressing(&records, 62) > 2 || pressing(&records, 61) > 2);
+    }
+
+    /// A qualifier's end on save A: the list's ban of one match leaves it
+    /// and one of three runs to two; of the nation's men who played, the
+    /// second yellow is banned a match, the straight red of kind 10 (ten
+    /// in the table) four, the yellow on one national yellow one more;
+    /// the yellow on none only counts it, and every one of them a cap.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_qualifiers_end_books_the_nations_bans_and_caps() {
+        let game = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let (nation, squad) = (1..NATIONS as i16)
+            .find_map(|n| team(&records, n).map(|t| t.players()).filter(|s| s.len() >= 6).map(|s| (n as u8, s)))
+            .expect("a nation with a squad");
+        let list = BAN_LISTS + usize::from(nation) * BAN_LIST;
+        let block = records.block_mut(&format!("{DATE_ENTRIES:#x}")).unwrap();
+        block[list..list + BAN_ENTRIES * BAN_ENTRY].fill(0);
+        block[list..list + 8].copy_from_slice(&[0x34, 0x12, 1, BAN_RED, 0x78, 0x56, 3, BAN_RED]);
+        let [second, red, yellow, first, idle] = [squad[0], squad[1], squad[2], squad[3], squad[4]];
+        for (id, bits, yellows) in [(second, 0x11, 0), (red, 0x21, 0), (yellow, 0x09, 1), (first, 0x09, 0), (idle, 0x08, 0)] {
+            let p = records.player_mut(id).unwrap();
+            p.set_match_bits(bits);
+            p.set_national_yellows(yellows);
+        }
+        for &id in &squad[5..] {
+            records.player_mut(id).unwrap().set_match_bits(0);
+        }
+        let caps: Vec<u8> = squad.iter().map(|&id| records.player(id).unwrap().kind_12_matches()).collect();
+        book_qualifier(&mut records, nation, &[(red, 10)]);
+        assert_eq!(national_ban(&records, nation, 0x1234), 0);
+        assert_eq!(national_ban(&records, nation, 0x5678), 2);
+        assert_eq!(
+            [second, red, yellow, first, idle].map(|id| national_ban(&records, nation, id)),
+            [1, 4, 1, 0, 0]
+        );
+        let block = records.block(&format!("{DATE_ENTRIES:#x}")).unwrap();
+        // the first free entries in the squad's order, each with its kind:
+        // the one left behind first, past the one still standing
+        let kinds = [3, 7, 11, 15].map(|at| block[list + at]);
+        assert_eq!(kinds, [BAN_SECOND_YELLOW, BAN_RED, BAN_RED, BAN_YELLOWS]);
+        assert_eq!(
+            [yellow, first, idle].map(|id| records.player(id).unwrap().national_yellows()),
+            [2, 1, 0]
+        );
+        for (k, &id) in squad.iter().enumerate() {
+            let played = k < 4;
+            assert_eq!(records.player(id).unwrap().kind_12_matches(), caps[k].wrapping_add(u8::from(played)), "man {id}");
+        }
     }
 }
