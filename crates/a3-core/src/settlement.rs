@@ -10,9 +10,8 @@
 //!
 //! The cup's rounds pay from here too: every tie's winner gets
 //! [`cup_premium`] where the round is played (`FUN_006cebcd`, and for the
-//! final `FUN_006cec7f`); the counter of cup rounds the original raises
-//! beside it (`FUN_006cdb29` into the manager object's +0xa0) the replica
-//! reads from the cup block instead.
+//! final `FUN_006cec7f`); the board's swing the original raises beside
+//! it (`FUN_006cdb29`) is [`crate::standing::board`]'s.
 //!
 //! Each human club also keeps its season in the archive: the balance row,
 //! the transfer net and the sponsor's money of the season that just closed

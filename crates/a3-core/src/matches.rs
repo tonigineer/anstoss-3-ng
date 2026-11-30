@@ -774,8 +774,8 @@ fn cup_day(
     }
     // Every club that came through its tie gets what the round pays: the
     // trainer's premium for reaching the round and the main sponsor's cup
-    // extra (`FUN_006cebcd`; its counter of cup rounds `FUN_006cdb29` the
-    // replica reads off the block instead). The final won adds the
+    // extra (`FUN_006cebcd`), and beside it its human trainer's standing
+    // with the board one up (`FUN_006cdb29`). The final won adds the
     // manager's premium for a title and the sponsor's second extra
     // (`FUN_006cec7f`, the round `FUN_006d12a8` names the cup's last).
     // The tie decided then moves both clubs (`FUN_006ce00e`): before the
@@ -784,6 +784,7 @@ fn cup_day(
     let mood = Some(&data.rules.discipline.mood);
     for ((country, number), (bc, bn)) in through.into_iter().zip(beaten) {
         settlement::cup_premium(records, u16::from(country), number, round >= FINAL_ROUND);
+        crate::standing::board(records, (country, number as i16), 1);
         if round >= FINAL_ROUND {
             crate::club_moves::tie(records, mood, (u16::from(country), number), crate::club_moves::FINAL_WON);
         } else {
@@ -3013,6 +3014,41 @@ mod walked_cup_tests {
         for q in start..start + count {
             assert_ne!(b[PAIRINGS + q * PAIRING + 0xc] & CUP_PLAYED, 0, "tie {q} decided");
         }
+    }
+}
+
+#[cfg(test)]
+mod board_tests {
+    use super::*;
+
+    /// A cup tie won stands its human trainer one up with the board
+    /// (`FUN_006cdb29` beside `FUN_006cebcd` in `FUN_006ce00e`): both
+    /// clubs of Germany's first tie of the new season given the first
+    /// manager as their trainer and the other ties' clubs none, the one
+    /// that comes through raises his first swing of confidence by one.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_cup_tie_won_raises_the_trainers_standing() {
+        use a3_files::an3::Save;
+        const GERMANY: u16 = 14;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut records = Records::from_save(Save::read(&keeps.join("NewSeason000.an3")).unwrap()).unwrap();
+        let data = crate::data::Data::load(&dir).unwrap();
+        let row = data.calendar.row(GERMANY, 0).unwrap();
+        let day = (0..364).find(|&d| data.calendar.entry(row, d) & 0x7f00_00ff == CUP_CODE | 1).unwrap();
+        let (_, listed) = cup_listing(&records, &data.calendar, GERMANY, day).unwrap();
+        for (t, m) in listed.iter().enumerate() {
+            for k in 0..2 {
+                let team = records.team_mut(m.ids[k * 2], m.ids[k * 2 + 1]).unwrap();
+                let [_, manager] = team.humans();
+                team.set_humans([u8::from(t == 0), manager]);
+            }
+        }
+        let before = records.managers[0].confidence_swings();
+        play_cups(&mut records, &data, day, &mut Random::new(3));
+        let after = records.managers[0].confidence_swings();
+        assert_eq!((after[0], after[1]), (before[0] + 1, before[1]));
     }
 }
 

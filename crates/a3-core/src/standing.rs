@@ -41,6 +41,20 @@ pub(crate) fn marks(records: &mut Records, club: (u8, i16), by: i32) {
     }
 }
 
+/// A human trainer's standing with the board by a game (`FUN_006cdb29`):
+/// the manager of the club's first human byte (club +0x8a) his first
+/// swing of confidence (record +0x188, the manager object's +0xa0) up by
+/// `by`, for a European game won or drawn and a cup tie won.
+pub(crate) fn board(records: &mut Records, club: (u8, i16), by: i8) {
+    let Some(t) = u16::try_from(club.1).ok().and_then(|n| records.team(club.0.into(), n)) else { return };
+    let trainer = t.humans()[0];
+    if let Some(m) = usize::from(trainer).checked_sub(1).and_then(|i| records.managers.get_mut(i)) {
+        let mut w = m.confidence_swings();
+        w[0] = w[0].wrapping_add(by);
+        m.set_confidence_swings(w);
+    }
+}
+
 /// The champions' day's walk (`FUN_0041773c`).
 pub fn champions_day(records: &mut Records) {
     for (country, number, level, place) in clubs(records) {

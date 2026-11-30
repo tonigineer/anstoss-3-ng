@@ -789,16 +789,10 @@ fn upset(records: &mut Records, winner: Side, loser: Side) {
     }
 }
 
-/// A human trainer's standing with the board by a game (`FUN_006cdb29`):
-/// the manager of the club's first human byte (club +0x8a) his first
-/// swing of confidence (record +0x188, the manager object's +0xa0) up.
+/// A human trainer's standing with the board by a game (`FUN_006cdb29`).
 fn board(records: &mut Records, side: Side, by: i8) {
-    let Some((country, number)) = club(side) else { return };
-    let Some(trainer) = records.team(u16::from(country), number as u16).map(|t| t.humans()[0]) else { return };
-    if let Some(m) = usize::from(trainer).checked_sub(1).and_then(|i| records.managers.get_mut(i)) {
-        let mut w = m.confidence_swings();
-        w[0] = w[0].wrapping_add(by);
-        m.set_confidence_swings(w);
+    if let Some(c) = club(side) {
+        crate::standing::board(records, c, by);
     }
 }
 
