@@ -1030,6 +1030,29 @@ impl Cycle {
         if turns.is_empty() && !s.managers.is_empty() { vec![Turn::Club(0)] } else { turns }
     }
 
+    /// The week's turns, one after the other; false when one ended the
+    /// cycle.
+    fn play_turns(&mut self) -> Result<bool, Gone> {
+        for turn in self.turns() {
+            match turn {
+                Turn::Club(manager) => {
+                    self.season(|s| s.current = manager);
+                    self.week_abilities()?;
+                    if !self.turn()? {
+                        return Ok(false);
+                    }
+                    self.turn_played(manager, national::CLUB_TURN_DONE);
+                }
+                Turn::National(manager, nation) => {
+                    if !self.national_week_turn(manager, nation)? {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// A turn played: its word in the records (`DAT_00b5cba4`).
     fn turn_played(&self, manager: usize, word: u16) {
         let mut guard = self.state();
@@ -1286,23 +1309,14 @@ impl Cycle {
             if wait && let Some(records) = self.state().records.as_mut() {
                 national::clear_turn_words(records);
             }
+            // A week walked to its boundary plays its turns inside the
+            // week's end, below; a game just loaded plays them first, as
+            // the original's cycle does (its case 2 under the load's hold
+            // skips the market's block and goes straight to them).
+            let walked_week = wait && self.season(|s| s.day % WEEK_DAYS == 0).unwrap_or(true);
             wait = true;
-            for turn in self.turns() {
-                match turn {
-                    Turn::Club(manager) => {
-                        self.season(|s| s.current = manager);
-                        self.week_abilities()?;
-                        if !self.turn()? {
-                            return Ok(());
-                        }
-                        self.turn_played(manager, national::CLUB_TURN_DONE);
-                    }
-                    Turn::National(manager, nation) => {
-                        if !self.national_week_turn(manager, nation)? {
-                            return Ok(());
-                        }
-                    }
-                }
+            if !walked_week && !self.play_turns()? {
+                return Ok(());
             }
             // The week's end stands at the week's boundary, not behind
             // the turn: the original's cycle gates the blocks on
@@ -1410,6 +1424,35 @@ impl Cycle {
             // random` was here — one far match's percent, `FUN_0078ab55`
             // drawing below(2) and giving 1, one percent of a demand of
             // 18.8 thousand sold right away.
+            let mut held = false;
+            if at_week_start {
+                let mut guard = self.state();
+                let state = &mut *guard;
+                if let (Some(season), Some(records)) =
+                    (state.season.as_mut(), state.records.as_mut())
+                {
+                    held = season.week_hold;
+                    // The rolling autosaves: the week's end writes them
+                    // right before it clears the load's hold, so the week
+                    // a game was loaded in keeps none (`FUN_0064e40f` →
+                    // `FUN_006ecfeb`).
+                    if !held {
+                        self.autosave(records, season.day / WEEK_DAYS);
+                    }
+                    season.week_hold = false;
+                }
+            }
+            // Then it posts the humans' turns (`FUN_006c0102` with 100,
+            // 0x65 and 0xc1) and waits for each to end (`FUN_006c0b0a`,
+            // the turn setting its request's +0x14): behind the market's
+            // roll and the week's sales, so a turn sees the new week's
+            // prices, and before the forms are kept. The dressing room a
+            // manager without a club opens his turn in draws as it opens
+            // (`CUmkleide::FUN_005b0c12`), between the week's sales and
+            // the clubs' staff hires below.
+            if walked_week && !self.play_turns()? {
+                return Ok(());
+            }
             if at_week_start {
                 let mut guard = self.state();
                 let state = &mut *guard;
@@ -1417,15 +1460,6 @@ impl Cycle {
                     (state.season.as_mut(), state.records.as_mut())
                 {
                     let today = season.day as i32;
-                    let held = season.week_hold;
-                    // The rolling autosaves, after the turns: the week's
-                    // end writes them right before it clears the load's
-                    // hold, so the week a game was loaded in keeps none
-                    // (`FUN_0064e40f` → `FUN_006ecfeb`).
-                    if !held {
-                        self.autosave(records, season.day / WEEK_DAYS);
-                    }
-                    season.week_hold = false;
                     // The human clubs' players keep their forms for the
                     // trend (`FUN_007863d0`), and each human manager a
                     // copy of his club's money (`FUN_0078605e`), as the

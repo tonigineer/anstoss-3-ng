@@ -15160,4 +15160,24 @@ mod tests {
         assert_eq!(manager.get::<u8>(0x19bf), verdict);
         assert_eq!(manager.get::<u16>(0x19b4) & 0x80 != 0, passed);
     }
+
+    /// The dressing room draws below 100 each time it is built
+    /// (`CUmkleide::FUN_005b0c12`): A's manager goes from his line-up to
+    /// the dressing room, to the statistics and back, two draws in all.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_dressing_room_draws_as_it_opens() {
+        let game = game();
+        let statistics = a3_core::cycle::dialogs::STATISTICS;
+        let then = format!(
+            "now random 12345 67890\nnow click bar 17\nuntil dialog 302\nnow click bar 14\n\
+             until dialog {statistics}\nnow click bar 17\nuntil dialog 302"
+        );
+        let Some(runner) = on_save(&game, "A", &then) else { return };
+        let mut expected = a3_core::random::Random::from_state(12345, 67890);
+        expected.below(100);
+        expected.below(100);
+        assert_eq!(runner.host.view().id, 302);
+        assert_eq!(runner.host.state().season.as_ref().unwrap().random, expected);
+    }
 }

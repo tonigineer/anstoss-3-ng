@@ -349,6 +349,21 @@ const NUTZUNG_ITEM: usize = 8;
 const SAVE_ITEM: usize = 2;
 const SAVE_LATER: u16 = 4594;
 
+/// The picture the dressing room shows one time in a hundred instead of
+/// its own (`FUN_007a12fc(0xd3e)`).
+const DRESSING_RARE_PICTURE: u16 = 0xd3e;
+
+/// The dressing room draws as it opens, every time it is built
+/// (`CUmkleide::FUN_005b0c12`, its `OnInitDialog`): `FUN_0078a810(100)`,
+/// and on 0 another picture. That picture is not shown yet: the remastered
+/// look's masks take a bitmap over the whole screen for repainting.
+fn dressing_room_draw(cx: &mut Cx) {
+    let Some(season) = cx.state.season.as_mut() else { return };
+    if season.random.below(100) == 0 {
+        info!("the dressing room's picture {DRESSING_RARE_PICTURE:#x}: not shown yet");
+    }
+}
+
 /// Lights a game option under its question, as the original's pressed
 /// button stays lit until the question is answered; `None` puts it out.
 fn light_option(dialog: &Dialog, view: &mut View, item: Option<usize>) {
@@ -702,6 +717,9 @@ impl Screen for MenuBar {
     }
 
     fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
+        if view.id == DRESSING_ROOM {
+            dressing_room_draw(cx);
+        }
         let (game, dialog) = (cx.game, cx.dialog);
         let Some(season) = &cx.state.season else { return };
         if season.manager().is_none() {
