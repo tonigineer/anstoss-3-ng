@@ -28,8 +28,12 @@
 //! `FUN_0041e4cd`, `FUN_00424298` from `FUN_0042079d`: 0xae6dd4's +0 and
 //! +8), the day kept beside them (0xb5df94, 0xb5df98).
 //!
-//! Left out: the ranking points and the money of the drawn
-//! (`FUN_00423f47`, `FUN_0069e453`, `FUN_0040b5a9`), the human's notices
+//! Every club drawn into the quarter-finals, the semi-finals and the final
+//! brings its trainers two points toward the trainer of the month
+//! (`FUN_0040b5a9` with 2, as a won game does).
+//!
+//! Left out: the ranking points of the drawn (`FUN_00423f47`,
+//! `FUN_0069e453`, the quarter-finals' only), the human's notices
 //! (`FUN_0075473f`), the squads unloaded (`FUN_00630044`), the finals'
 //! list of twenty the save does not keep (0xb1a348, 0xb1a5c8) and the
 //! honours of the final's clubs (`FUN_0062bfc9`, `FUN_006bcd93`).
@@ -226,12 +230,22 @@ fn draw_quarters(records: &mut Records, random: &mut Random) {
     }
     for (country, n) in drawn {
         clear_drawn(records, country, n);
+        month_points(records, country, n);
     }
     records.globals.set_europe_stage(STAGE_QUARTERS);
 }
 
+/// A club drawn into the next round: two points toward the trainer of
+/// the month for its trainers (`FUN_0041c6a9` with 2, 5 and 6: each new
+/// tie's first and second side `FUN_0063dd1c` → `FUN_0040b5a9(club, 2)`,
+/// 0x41ce37/0x41cec1, 0x41d263/0x41d2d9, 0x41d4b5/0x41d51f).
+fn month_points(records: &mut Records, country: u8, n: i16) {
+    crate::europe_day::month_points(records, (country, u16::try_from(n).ok()));
+}
+
 /// The winners of `from`'s ties two by two into `to`'s, each drawn club's
-/// +0x744 cleared (`FUN_00422a7c`, `FUN_0063f74a`).
+/// +0x744 cleared (`FUN_00422a7c`, `FUN_0063f74a`) and its trainers'
+/// points of the month raised.
 fn advance(records: &mut Records, from: usize, to: usize, ties: usize) {
     let Some(b) = records.block_mut(CHAMPIONS) else { return };
     let (from, to) = (long(b, from), long(b, to));
@@ -243,6 +257,7 @@ fn advance(records: &mut Records, from: usize, to: usize, ties: usize) {
     }
     for w in drawn {
         clear_drawn(records, w[0], number(w));
+        month_points(records, w[0], number(w));
     }
 }
 
@@ -560,5 +575,52 @@ mod kept {
             seen += 1;
         }
         assert!(seen > 0, "no kept save among the saves past the quarter-finals' draw");
+    }
+
+    /// Each club drawn into the quarter-finals, the semi-finals and the
+    /// final raises its trainers' points of the month by two
+    /// (`FUN_0041c6a9` → `FUN_0040b5a9` with 2): eight clubs, then four,
+    /// then two, each counted for its human, its trainer and its
+    /// manager-trainer.
+    #[test]
+    #[ignore = "reads the kept saves from $ANSTOSS3_DIR"]
+    fn the_drawn_clubs_bring_their_trainers_points_of_the_month() {
+        use crate::europe_day::{MONTH_POINTS_HUMAN, MONTH_POINTS_PERSON};
+        let Some(dir) = std::env::var_os("ANSTOSS3_DIR") else {
+            eprintln!("no SeasonEnd364 among the saves: ANSTOSS3_DIR is not set");
+            return;
+        };
+        let keeps = std::path::PathBuf::from(dir).parent().unwrap().join("saves-kept");
+        let Some(mut r) = Save::read(&keeps.join("SeasonEnd364.an3")).ok().and_then(|s| Records::from_save(s).ok()) else {
+            eprintln!("no SeasonEnd364 among the saves");
+            return;
+        };
+        let held = |r: &Records| -> i32 {
+            r.persons.iter().map(|p| i32::from(p.get::<i16>(MONTH_POINTS_PERSON))).sum::<i32>()
+                + r.managers.iter().map(|m| i32::from(m.get::<i16>(MONTH_POINTS_HUMAN))).sum::<i32>()
+        };
+        let trainers = |r: &Records, w: [u8; 4]| -> i32 {
+            r.team(u16::from(w[0]), number(w) as u16).map_or(0, |t| {
+                let [manager_trainer, trainer, _] = t.staff();
+                [t.humans()[0] != 0, trainer != 0, manager_trainer != 0].iter().filter(|&&b| b).count() as i32
+            })
+        };
+        let drawn = |r: &Records, first: usize, ties: usize| -> i32 {
+            let b = r.block(CHAMPIONS).unwrap();
+            let first = long(b, first);
+            (0..ties).flat_map(|k| [id(b, (first + k) * PAIRING), id(b, (first + k) * PAIRING + 4)]).map(|w| trainers(r, w)).sum()
+        };
+        let mut random = Random::new(3);
+        for (stage, first, ties) in [(STAGE_QUARTERS, QUARTERS, 4), (STAGE_SEMIS, SEMIS, 2), (STAGE_FINAL, FINAL, 1)] {
+            let before = held(&r);
+            match stage {
+                STAGE_QUARTERS => draw_quarters(&mut r, &mut random),
+                STAGE_SEMIS => draw_semis(&mut r, &mut random),
+                _ => draw_final(&mut r),
+            }
+            let expected = 2 * drawn(&r, first, ties);
+            assert!(expected > 0, "stage {stage}: the drawn clubs have trainers");
+            assert_eq!(held(&r) - before, expected, "stage {stage}");
+        }
     }
 }

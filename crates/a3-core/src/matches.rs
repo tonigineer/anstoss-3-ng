@@ -1308,17 +1308,19 @@ fn settle_walked_tie(
 }
 
 /// A cup tie's points toward the trainer of the month (`FUN_006ce00e` ->
-/// `FUN_0040b67b` with 2, both cups alike): on the home club's ground
-/// (`FUN_006782aa`) its winner's, a draw none; elsewhere the home side's
-/// when it lost and else the visitor's, as the original has it.
+/// `FUN_0040b67b` with 2, both cups alike): its winner's, a draw none.
+/// `FUN_006782aa` asks whether the club handed first is the record's first
+/// side (+0x00/+0x02 against the club's +0x104/+0x103), not the ground's
+/// owner, and `FUN_006ce00e` hands the first side's club first (its +0x5c),
+/// so the other branch (which reads the goals the other way round) is
+/// never taken here.
 fn tie_month_points(records: &mut Records, m: &sim::Match) {
     let side = |k: usize| (m.ids[2 * k] as u8, Some(m.ids[2 * k + 1]));
     let [h, a] = m.goals;
-    let at_home = (m.home_nation, m.home_id) == (m.ids[0] as u8, m.ids[1]);
-    let winner = match (at_home, h.cmp(&a)) {
-        (true, std::cmp::Ordering::Greater) | (false, std::cmp::Ordering::Less) => Some(0),
-        (true, std::cmp::Ordering::Equal) => None,
-        _ => Some(1),
+    let winner = match h.cmp(&a) {
+        std::cmp::Ordering::Greater => Some(0),
+        std::cmp::Ordering::Less => Some(1),
+        std::cmp::Ordering::Equal => None,
     };
     if let Some(k) = winner {
         crate::europe_day::month_points(records, side(k));
