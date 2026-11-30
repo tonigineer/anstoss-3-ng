@@ -1566,8 +1566,12 @@ pub fn kick_off_row(row: &mut [Match], records: &mut Records, data: &crate::data
 /// side's press window (`FUN_006f9656` on the block's style word,
 /// pressing byte and eleven) and the computer's tactics with their three
 /// throws a side (`FUN_0042c1aa`), laid over the side as
-/// `FUN_006f7d4d` does. The club objects are not stored back into the
-/// blocks. After the strengths the men of both squads are reset and the
+/// `FUN_006f7d4d` does. The loop's end releases both club objects into
+/// their blocks (`FUN_0063df96` → `FUN_0063adba`, the tactics at club
+/// +0xa8 to +0xac to the block's +0xcc to +0xd0; the passing the throws
+/// set goes there at once, `FUN_0069ba78`): a nation the computer sent
+/// out without its pressing word plays its next match without the press
+/// window too. After the strengths the men of both squads are reset and the
 /// elevens stored back as a club's are (`FUN_006f7b67`'s loop over the
 /// club object's +0xb50, [`kick_off_reset`], not a friendly's; then
 /// `FUN_006f6fc7`'s, [`store_back_elevens`]): a man the international
@@ -1599,6 +1603,9 @@ pub fn kick_off_nations(row: &mut [Match], records: &mut Records, data: &crate::
                 side.tier = team.hardness();
             }
             side.talk_max = TALKS;
+            if let Some(team) = &teams[which] {
+                crate::national::store_team(records, m.ids[which * 2] as i16, team);
+            }
         }
     }
 }
@@ -8820,6 +8827,40 @@ mod tests {
         m.nat_bits = 2 | (3 << 8) | (2 << 12);
         national_tactics(&mut m, Some(&records));
         assert_eq!([m.sides[0].tilt, m.sides[1].tilt], [0x7f, saved[1]]);
+    }
+
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_nations_kick_off_leaves_the_computers_tactics_in_its_block() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&game).unwrap();
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let computer = |records: &Records, n: i16| {
+            crate::national::team(records, n).is_some_and(|t| t.players().len() >= 18 && t.humans()[0] == 0)
+        };
+        let nations: Vec<i16> = (0..200i16).filter(|&n| computer(&records, n)).take(2).collect();
+        assert_eq!(nations.len(), 2, "two computer nations");
+        for &n in &nations {
+            crate::national::line_up_computer(&mut records, &data, n);
+            let mut team = crate::national::team(&records, n).unwrap();
+            team.set_tactic_flags(PRESS_BIT);
+            crate::national::store_team(&mut records, n, &team);
+        }
+        let mut m = fixture();
+        m.ids = [nations[0] as u16, crate::national::TEAM as u16, nations[1] as u16, crate::national::TEAM as u16];
+        let mut row = vec![m];
+        kick_off_nations(&mut row, &mut records, &data, &mut Random::new(5));
+        // FUN_0042c1aa cleared the style word in the club object, and the
+        // loop's release (FUN_0063df96) put it into the block
+        for (which, &n) in nations.iter().enumerate() {
+            let team = crate::national::team(&records, n).unwrap();
+            assert_eq!(team.tactic_flags(), 0, "nation {n}");
+            assert_eq!(
+                (team.style(), team.effort(), team.hardness()),
+                (row[0].sides[which].tilt, row[0].sides[which].stance, row[0].sides[which].tier)
+            );
+        }
     }
 
     #[test]
