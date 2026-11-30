@@ -336,7 +336,9 @@ impl FeeTalk {
         if out > 0x23 {
             g = plus(g, -OUT_LONG);
         }
-        if out > 0 && p.injury_kind() != 0 && medical.base_days(p.injury_kind()) > LONG_INJURY_DAYS {
+        // 0x76ddb2: the injury's kind alone (+0x2e), healed or not — a man
+        // keeps the kind of his last injury after its days ran out.
+        if p.injury_kind() != 0 && medical.base_days(p.injury_kind()) > LONG_INJURY_DAYS {
             g = plus(g, -LONG_INJURY);
         }
         if crate::load::days_to(&records.globals, p.long_to()) != 0 {
@@ -655,5 +657,33 @@ mod tests {
         let fee = FeeTalk::open(&records, &mut random, (&contract, &value), &medical, id, seller, buyer, [0, 0]).unwrap();
         assert_eq!(fee.fixed, Some(1_450_000));
         assert!(fee.most <= 1_450 && fee.offer <= fee.most);
+    }
+
+    /// Day 186 of the recorded season: the computer-only talk over 3083,
+    /// healed but keeping the kind of a 112-day injury, bounds the bidder's
+    /// most by 0.66 (1.1 less 15 men over 18, by its money 1.2, less 0.3)
+    /// over 1.2 of his value 1 108 800 — 878 thousands, as the original.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season from $ANSTOSS3_ORACLE"]
+    fn a_healed_mans_old_long_injury_lowers_the_bid() {
+        let (Some(dir), Some(oracle)) = (std::env::var_os("ANSTOSS3_DIR"), std::env::var_os("ANSTOSS3_ORACLE")) else {
+            eprintln!("no day-185 save among the saves: ANSTOSS3_DIR or ANSTOSS3_ORACLE is not set");
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        let Ok(save) = a3_files::an3::Save::read(&std::path::Path::new(&oracle).join("runs/season/day-185.an3")) else {
+            eprintln!("no day-185 save among the saves");
+            return;
+        };
+        let records = Records::from_save(save).unwrap();
+        let exe = a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap();
+        let contract = crate::contract::ContractTables::load(&exe).unwrap();
+        let value = crate::value::ValueTables::load(&exe).unwrap();
+        let medical = crate::medical::MedicalTables::load(&exe).unwrap();
+        let player = records.player(3083).unwrap();
+        assert_eq!((player.injured_to(), player.injury_kind()), ([0, 0], 37));
+        let mut random = crate::random::Random::from_state(1, 1);
+        let fee = FeeTalk::open(&records, &mut random, (&contract, &value), &medical, 3083, (14, 77), (14, 77), [0, 0]).unwrap();
+        assert_eq!((fee.value, fee.most), (1_108_800, 878));
     }
 }
