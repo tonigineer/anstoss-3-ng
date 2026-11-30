@@ -1239,6 +1239,10 @@ impl Cycle {
                             crate::career::drop_told(&mut season.job_notes);
                             let sought = crate::career::weigh_humans(records, &self.data, &mut season.random);
                             let offers = crate::career::offers(records, &sought, &mut season.random);
+                            // and for next season into their own list,
+                            // which its dialog (`FUN_00750528`) would
+                            // read; not built.
+                            let _ = crate::career::next_season_offers(records, &sought, &mut season.random);
                             // and the offers are put to the humans at a club
                             // (`FUN_007553a0`); the dialog that shows them
                             // is not built.
@@ -2406,6 +2410,7 @@ impl Cycle {
                 crate::career::drop_told(&mut season.job_notes);
                 let sought = crate::career::weigh_humans(records, &self.data, &mut season.random);
                 let _ = crate::career::offers(records, &sought, &mut season.random);
+                let _ = crate::career::next_season_offers(records, &sought, &mut season.random);
                 // The humans' players' appointments of the year
                 // (`FUN_006a8371`, last in the block).
                 crate::rollover::appointments(records, &mut season.random);

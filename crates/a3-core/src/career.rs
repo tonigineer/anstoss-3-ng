@@ -731,7 +731,7 @@ fn too_lately_at(records: &Records, human: u16, (country, number): (u8, u16)) ->
 /// table's odds — the original sets both rolls on once either post is
 /// open — and the first human either roll takes gets its offer
 /// (`FUN_006245b5`, three at most). The offers from day 0xf5 to 0x140
-/// for next season (`FUN_0074faa9` → `FUN_0074f8eb`) are not built.
+/// for next season are [`next_season_offers`].
 pub fn offers(records: &Records, list: &[Sought], random: &mut crate::random::Random) -> Offers {
     let mut offers = Offers::default();
     let day = records.globals.day();
@@ -770,6 +770,110 @@ pub fn offers(records: &Records, list: &[Sought], random: &mut crate::random::Ra
                 let class = team.class() as i8;
                 let first = takes(random, class, sought.standing);
                 let second = takes(random, class, sought.standing);
+                if first || second {
+                    if let Some(to) = usize::from(human).checked_sub(1).and_then(|k| offers.get_mut(k))
+                        && to.len() < OFFERS_MOST
+                    {
+                        to.push((club.0, club.1, OFFER_KIND));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    offers
+}
+
+/// The days on which clubs offer a post for next season (`DAT_00b5cbd4`
+/// above 0xf4 and below 0x141).
+const NEXT_FROM: u16 = 0xf5;
+const NEXT_TO: u16 = 0x140;
+/// The league levels that offer for next season (club +0x105 below 2).
+const NEXT_LEVELS: u8 = 2;
+/// The human signed to come as trainer, as manager (team +0xae, +0xb0;
+/// the club object's +0x8c, +0x8e).
+const SIGNED_TRAINER: usize = 0xae;
+const SIGNED_MANAGER: usize = 0xb0;
+/// A human's word (+0x1f2, the object's +0xbc) that keeps his club from
+/// offering while above nought.
+const SOUGHT_HELD: usize = 0x1f2;
+/// A person's contract years (the pool's +0x2c, `FUN_006317c6`'s +0xe)
+/// and the last id it copies; past it the copy is noughts.
+const PERSON_YEARS: usize = 0x2c;
+const PERSON_LAST: u16 = 0x5db;
+/// The post's years at which it is offered for next season.
+const LAST_YEAR: i32 = 1;
+
+/// A post's contract years (`FUN_0040a8fe` the trainer's, `FUN_0040a9a0`
+/// the manager's): its human's (club +0x8a, +0x8b; his +0x172), else
+/// the manager-trainer's, else the post's own man's (+0x7e, then +0x80
+/// or +0x82; the person's years), else nought.
+fn post_years(records: &Records, human: u8, staff: [u16; 2]) -> i32 {
+    if human != 0 {
+        return records.managers.get(usize::from(human) - 1).map_or(0, |m| i32::from(m.get::<i16>(SOUGHT_YEARS)));
+    }
+    let Some(id) = staff.into_iter().find(|&id| id != 0) else { return 0 };
+    records
+        .persons
+        .get(usize::from(id))
+        .filter(|_| (1..=PERSON_LAST).contains(&id))
+        .map_or(0, |p| i32::from(p.get::<u8>(PERSON_YEARS)))
+}
+
+/// Whether a club offers for next season at all (`FUN_0074f81c`): of
+/// the top two levels, with no human signed to come (+0xae, +0xb0) and,
+/// with a human trainer, not one of more years who is not kept out
+/// (his +0x172 above 1, +0x130 nought) nor one whose +0x1f2 is above
+/// nought.
+fn offers_next(records: &Records, team: &crate::records::Team) -> bool {
+    if team.level() >= NEXT_LEVELS || team.get::<i16>(SIGNED_MANAGER) != 0 || team.get::<i16>(SIGNED_TRAINER) != 0 {
+        return false;
+    }
+    let human = team.humans()[0];
+    if human == 0 {
+        return true;
+    }
+    let Some(m) = records.managers.get(usize::from(human) - 1) else { return true };
+    !(m.get::<i16>(SOUGHT_YEARS) > 1 && m.get::<u8>(SOUGHT_OFF) == 0) && m.get::<i16>(SOUGHT_HELD) <= 0
+}
+
+/// The clubs' offers for next season at the week's turn behind the
+/// at-once ones (`FUN_0074f3da` from day 0xf5 to 0x140, `FUN_0074faa9`
+/// over the main country's clubs and then each more country's,
+/// `FUN_0074f8eb` for each, into its own list `DAT_00a3b1c8`): a club
+/// that offers at all draws below 100 for each human on the list, in its
+/// order, and one drawn under his weight for next season (+8) whom it
+/// has not had too lately and has not offered yet is rolled for under
+/// the table's odds by each post whose contract runs out with the
+/// season (one year left) — the trainer's first —; the first human a
+/// roll takes gets its offer (three at most).
+pub fn next_season_offers(records: &Records, list: &[Sought], random: &mut crate::random::Random) -> Offers {
+    let mut offers = Offers::default();
+    let day = records.globals.day();
+    if list.is_empty() || !(NEXT_FROM..=NEXT_TO).contains(&day) {
+        return offers;
+    }
+    for country in crate::opponent::played_nations(records) {
+        let clubs = records.countries.team_count(usize::from(country)).max(0) as u16;
+        for number in 0..clubs {
+            let Some(team) = records.team(country, number) else { continue };
+            if !offers_next(records, team) {
+                continue;
+            }
+            let club = (team.country(), u16::from(team.number()));
+            for sought in list {
+                let roll = random.below(100) as i16;
+                let human = sought.human;
+                let offered = usize::from(human).checked_sub(1).map_or(0, |k| team.get::<u8>(OFFERED + k));
+                if roll >= sought.weights[1] || too_lately_at(records, human, club) || offered != 0 {
+                    continue;
+                }
+                let ([manager_trainer, trainer, manager], [human_trainer, human_manager]) = (team.staff(), team.humans());
+                let class = team.class() as i8;
+                let trainer_ends = post_years(records, human_trainer, [manager_trainer, trainer]) == LAST_YEAR;
+                let manager_ends = post_years(records, human_manager, [manager_trainer, manager]) == LAST_YEAR;
+                let first = trainer_ends && takes(random, class, sought.standing);
+                let second = manager_ends && takes(random, class, sought.standing);
                 if first || second {
                     if let Some(to) = usize::from(human).checked_sub(1).and_then(|k| offers.get_mut(k))
                         && to.len() < OFFERS_MOST
@@ -1446,6 +1550,63 @@ mod tests {
         records.career_mut(0).unwrap()[CLUB_STATIONS] = 0;
         records.globals.set_day(OFFERS_TO + 1);
         assert_eq!(rolled(&records, &sought(14), 0), Offers::default());
+    }
+
+    /// On day 250 a club of the top two levels whose trainer's contract
+    /// runs out with the season draws below 100 for the sought human and,
+    /// under his weight for next season, rolls for the trainer's post
+    /// alone; one lower down, one with a man signed to come, a day before
+    /// the window draw nothing, an offered human or no weight draws once.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_club_whose_trainer_leaves_offers_for_next_season() {
+        use a3_files::an3::Save;
+        let keeps = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"))
+            .parent()
+            .unwrap()
+            .join("saves-kept");
+        let mut records = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        records.globals.set_day(250);
+        records.career_mut(0).unwrap()[CLUB_STATIONS] = 0;
+        let nations = crate::opponent::played_nations(&records);
+        for &country in &nations {
+            for number in 0..records.countries.team_count(usize::from(country)) as u16 {
+                records.team_mut(country, number).unwrap().set_level(5);
+            }
+        }
+        records.persons.get_mut(1).unwrap().put::<u8>(PERSON_YEARS, 1);
+        let club = (nations[0], 3u16);
+        let team = records.team_mut(club.0, club.1).unwrap();
+        team.set_level(1);
+        team.set_staff([0, 1, 0]);
+        team.set_humans([0; 2]);
+        team.set_class(6);
+        team.put::<u8>(OFFERED, 0);
+        let country = team.country();
+        let sought = |weight| [Sought { human: 1, standing: 14, weights: [0, weight] }];
+        let rolled = |records: &Records, list: &[Sought], draws: usize| {
+            let mut random = crate::random::Random::new(7);
+            let mut after = random.clone();
+            for _ in 0..draws {
+                after.below(100);
+            }
+            let offers = next_season_offers(records, list, &mut random);
+            assert_eq!(random, after, "{draws} draws");
+            offers
+        };
+        assert_eq!(rolled(&records, &sought(100), 2)[0], [(country, club.1, OFFER_KIND)]);
+        assert_eq!(rolled(&records, &sought(0), 1), Offers::default());
+        records.team_mut(club.0, club.1).unwrap().put::<u8>(OFFERED, 1);
+        assert_eq!(rolled(&records, &sought(100), 1), Offers::default());
+        records.team_mut(club.0, club.1).unwrap().put::<u8>(OFFERED, 0);
+        records.team_mut(club.0, club.1).unwrap().put::<i16>(SIGNED_TRAINER, -2);
+        assert_eq!(rolled(&records, &sought(100), 0), Offers::default());
+        records.team_mut(club.0, club.1).unwrap().put::<i16>(SIGNED_TRAINER, 0);
+        records.team_mut(club.0, club.1).unwrap().set_level(2);
+        assert_eq!(rolled(&records, &sought(100), 0), Offers::default());
+        records.team_mut(club.0, club.1).unwrap().set_level(1);
+        records.globals.set_day(NEXT_FROM - 1);
+        assert_eq!(rolled(&records, &sought(100), 0), Offers::default());
     }
 
     /// A human at his club whom a club of the second level offered a post
