@@ -9626,9 +9626,13 @@ mod tests {
         let (id, strength, year) = before.unwrap();
         let mut game = Game::load(&root).unwrap();
         compose(&mut game);
+        // The nations' offers (dialog 356, turned down) come before the
+        // managers' year and the cup's draw (`FUN_006b9c81` before
+        // `FUN_00775219`).
         let then = "on 384 press 4741\non 2 wait\non 381 wait\n\
                     now click bar 9\nuntil dialog 417\nnow click bar 18\n\
-                    until dialog 417\nnow press 1\nuntil dialog 301\nnow ok";
+                    until dialog 417\nnow press 1\nuntil dialog 301\nnow ok\n\
+                    until dialog 356\nnow press 4542";
         let Some(mut runner) = on_save(&game, "season-kept", then) else { return };
         let _ = runner.settle();
         let log = runner.log.join("\n");

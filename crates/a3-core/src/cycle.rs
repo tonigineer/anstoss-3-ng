@@ -2424,9 +2424,10 @@ impl Cycle {
                 (state.season.as_mut(), state.records.as_mut())
             {
                 let rules = &self.data.rules;
-                crate::settlement::open_season_with(records, &mut season.random, Some(rules));
+                crate::settlement::open_season_head(records, &mut season.random, Some(rules));
                 // An even year's national coaches leave their teams and
-                // hear the nations' offers (`FUN_006b9c81`).
+                // hear the nations' offers (`FUN_006b9c81`), right behind
+                // the lottery and before the managers' year.
                 offers = crate::national::draw_offers(records, &mut season.random);
             }
         }
@@ -2475,6 +2476,9 @@ impl Cycle {
                 // The human coaches' friendlies are offered anew out of
                 // the nations no human coaches (`FUN_006b9929`).
                 crate::national::draw_friendlies(records, &mut season.random);
+                // Then the managers' year and the rest of the new
+                // season's block (`FUN_00775219` on, 0x6da57f).
+                crate::settlement::open_season_tail(records, &mut season.random);
                 // The season's grounds are drawn: the supercups', the
                 // Ligapokal's, the cup and European finals' (`FUN_0078fc80`).
                 crate::year::draw_grounds(records, &mut season.random);

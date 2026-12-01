@@ -2550,6 +2550,16 @@ pub fn open_season(records: &mut Records, random: &mut Random) {
 /// first season the played clubs open by
 /// [`crate::first_season::open_country`] instead, goals and all.
 pub fn open_season_with(records: &mut Records, random: &mut Random, rules: Option<&crate::season::Rules>) {
+    open_season_head(records, random, rules);
+    open_season_tail(records, random);
+}
+
+/// The new season's block up to `FUN_0065e659`'s close, the lottery
+/// (0x65eb36) its last draw: what [`open_season_with`] does before the
+/// national coaches' turn (`FUN_006b9c81`), the qualifiers' and the
+/// friendlies' draws (`FUN_0067c02f`, `FUN_006b9929`), which the game's
+/// turn runs between it and [`open_season_tail`] (`FUN_006da3a9`).
+pub fn open_season_head(records: &mut Records, random: &mut Random, rules: Option<&crate::season::Rules>) {
     let tables = rules.map(|r| (&r.contract, &r.value));
     roll_globals(&mut records.globals);
     // Every played club's youth counts its classes by the new year
@@ -2634,6 +2644,12 @@ pub fn open_season_with(records: &mut Records, random: &mut Random, rules: Optio
     // (`FUN_0077841a`, [`crate::stars::pick`], drawing nothing), the
     // lottery (0x65eb36), all before the managers' year (`FUN_00775219`).
     draw_lottery(&mut records.globals, random);
+}
+
+/// The new season's block from the managers' year (`FUN_00775219` at
+/// 0x6da57f, behind `FUN_006b9929`) on, as [`open_season_with`] ends it.
+pub fn open_season_tail(records: &mut Records, random: &mut Random) {
+    let first = records.globals.seasons() == 1;
     open_managers(records, random);
     crate::europe_entry::open_season(records, random);
     crate::cup_draw::draw(records, random);
@@ -3700,6 +3716,26 @@ mod club_season_tests {
         crate::random::record(false);
         let end = (62..draws.len()).find(|&k| draws[k - 62..k].iter().all(|d| d.range == 4)).expect("the weeks' run");
         assert_eq!((draws[end].range, draws[end].result as u16), (1000, ours.globals.lottery()));
+    }
+
+    /// The new season's block as the turn runs it in two (`FUN_006da3a9`):
+    /// the head ends on the lottery below 1000 (0x65eb36), so the nations'
+    /// offers (`FUN_006b9c81`) draw right behind it, and the managers' year
+    /// (`FUN_00775219`) opens the tail.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_head_of_the_new_season_ends_on_the_lottery() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut ours = Records::from_save(Save::read(&keeps.join("SeasonEnd364.an3")).unwrap()).unwrap();
+        let data = crate::data::Data::load(&dir).unwrap();
+        crate::random::record(true);
+        open_season_head(&mut ours, &mut Random::new(7), Some(&data.rules));
+        let draws = crate::random::recorded();
+        crate::random::record(false);
+        let last = draws.last().expect("the head draws");
+        assert_eq!((last.range, last.result as u16), (1000, ours.globals.lottery()));
     }
 
     /// Past the first season the clubs of the countries not played open
