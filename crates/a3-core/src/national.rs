@@ -611,12 +611,24 @@ pub fn next_opponent(records: &Records, nation: i16) -> Option<(u8, i16, bool)> 
 /// men (R+0x229): a man serving a club suspension comes back from the
 /// international free of it.
 pub fn line_up_computer(records: &mut Records, data: &crate::data::Data, nation: i16) {
+    line_up_for_match(records, data, nation, QUALIFIER_FLAG, false);
+}
+
+/// [`line_up_computer`] before a match of the row's `kind`, `marked` when
+/// the walk's first loop marked it for a human (+0x474): the bans are set
+/// anew from the nation's list only for a marked match, a qualifier or a
+/// friendly (`FUN_006ef296` 0x6efb8e..0x6efcc3, the kinds 0x08000000 and
+/// 0x04000000); before a tournament's match (0x02000000) each man keeps
+/// the ban his record holds (R+0x229, the load's object +0x30), so a man
+/// still serving one sits out the group's first day.
+pub fn line_up_for_match(records: &mut Records, data: &crate::data::Data, nation: i16, kind: u32, marked: bool) {
     use crate::autolineup::{FOREIGNERS, FREE};
     if coach_number(records, nation) != 0 {
         return;
     }
     let Some(mut club) = loaded_club(records, data, nation) else { return };
-    if !crate::opponent::played_nations(records).contains(&(nation as u16)) {
+    let refresh = marked || matches!(kind & 0x7f00_0000, QUALIFIER_FLAG | FRIENDLY_FLAG);
+    if refresh && !crate::opponent::played_nations(records).contains(&(nation as u16)) {
         // Into each man's object +0x30, which the kick-off's reset reads
         // and the store-back writes into R+0x229 (`FUN_006364e7`): the
         // nation's ban stands in place of his club's.
@@ -3157,5 +3169,37 @@ mod tests {
             assert_eq!(before[at..at + 4], [0xff; 4], "match {:#x} unplayed before", m.kind);
             assert_eq!(after[at..at + 4], [m.goals[0] as u8, m.goals[1] as u8, 0, 0], "match {:#x}", m.kind);
         }
+    }
+
+    /// The oracle's season on the tournament's first group day (342):
+    /// nation 65's man 15117 still serves a ban his record holds (R+0x229)
+    /// that the nation's list no longer names. Before the group match the
+    /// walk's fourth loop leaves the bans standing (`FUN_006ef296` sets
+    /// them anew only for a marked match, a qualifier or a friendly), so
+    /// the co-trainer's eleven goes without him; before a qualifier the
+    /// list frees him and he plays.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's dumps from $ANSTOSS3_ORACLE"]
+    fn a_tournament_match_keeps_the_bans_the_men_serve() {
+        let (Some(game), Some(oracle)) = (std::env::var_os("ANSTOSS3_DIR"), std::env::var_os("ANSTOSS3_ORACLE")) else {
+            eprintln!("no oracle season dump among the saves: ANSTOSS3_ORACLE is not set");
+            return;
+        };
+        let path = PathBuf::from(oracle).join("runs/season/day-342.an3");
+        let Ok(save) = Save::read(&path) else {
+            eprintln!("no oracle season dump of day 342 among the saves");
+            return;
+        };
+        let mut cup = Records::from_save(save).unwrap();
+        let data = crate::data::Data::load(&PathBuf::from(game)).unwrap();
+        let (nation, man) = (65, 15117);
+        assert_eq!((cup.player(man).unwrap().suspension(), national_ban(&cup, nation as u8, man)), (1, 0));
+        line_up_for_match(&mut cup, &data, nation, TOURNAMENT_FLAG, false);
+        assert!(!team(&cup, nation).unwrap().lineup().contains(&man));
+        assert_eq!(cup.player(man).unwrap().suspension(), 1);
+        let mut qualifier = Records::from_save(Save::read(&path).unwrap()).unwrap();
+        line_up_computer(&mut qualifier, &data, nation);
+        assert!(team(&qualifier, nation).unwrap().lineup().contains(&man));
+        assert_eq!(qualifier.player(man).unwrap().suspension(), 0);
     }
 }

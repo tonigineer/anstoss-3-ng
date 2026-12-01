@@ -172,7 +172,7 @@ pub(crate) fn walk_day(
         sim::crowd_row(&mut row, records, data, random);
         for m in &row {
             for which in 0..2 {
-                crate::national::line_up_computer(records, data, m.ids[which * 2] as i16);
+                crate::national::line_up_for_match(records, data, m.ids[which * 2] as i16, m.kind, m.nat_bits != 0);
             }
         }
         sim::kick_off_nations(&mut row, records, data, random);
