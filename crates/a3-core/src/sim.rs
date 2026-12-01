@@ -851,7 +851,26 @@ fn abroad_side(records: &Records, country: u16, number: u16) -> bool {
 /// with a team record or a national side draws nothing. What each club
 /// abroad drew.
 fn load_sides(m: &Match, records: &Records, random: &mut Random) -> [Option<u8>; 2] {
-    [0, 1].map(|which| abroad_side(records, m.ids[which * 2], m.ids[which * 2 + 1]).then(|| crate::transfer_week::load_abroad(random)))
+    [0, 1].map(|which| load_side(m, which, records, random))
+}
+
+/// One side's club loaded for a moment of the minute (`FUN_0063dd1c`,
+/// given back after: `FUN_0063df96` or `FUN_0063a317`): a club abroad
+/// draws its +0x9e afresh ([`crate::transfer_week::load_abroad`]), any
+/// other club nothing. What it drew.
+fn load_side(m: &Match, which: usize, records: &Records, random: &mut Random) -> Option<u8> {
+    abroad_side(records, m.ids[which * 2], m.ids[which * 2 + 1]).then(|| crate::transfer_week::load_abroad(random))
+}
+
+/// The two clubs a chance event loads before its first throw: the
+/// attacking side's, then its opponent's (`FUN_00659d2b`, `FUN_00659b85`,
+/// `FUN_00659945`, side two's `FUN_0065a3e1`, `FUN_0065a23a`,
+/// `FUN_00659ff9`).
+fn load_event_sides(m: &Match, which: usize, records: Option<&Records>, random: &mut Random) {
+    if let Some(records) = records {
+        load_side(m, which, records, random);
+        load_side(m, 1 - which, records, random);
+    }
 }
 
 /// The club object `FUN_0063d5fa` fills for a club abroad (its record at
@@ -3002,6 +3021,11 @@ fn booking(m: &mut Match, which: usize, records: &Records, data: Option<&crate::
         foul_kind(table, random.below(width), 1)
     };
     let booked = cautioned(&m.sides[which], p);
+    // FUN_0065a6b0 (side two's FUN_0065ab3a) loads the other side's club
+    // once the man stands among the formation's eleven.
+    if eleven.iter().take(11).any(|&x| x == p.id()) {
+        load_side(m, 1 - which, records, random);
+    }
     book_card(m, which, p.id(), &eleven, kind, booked, minute);
     if other && which == 1 && eleven.iter().take(11).any(|&x| x == p.id()) {
         m.sides[1].other_reds += 1;
@@ -3065,6 +3089,9 @@ fn straight_red(
         return None;
     }
     let slot = list[random.below(list.len() as u32) as usize] as usize;
+    // The other side's club loads before the place is read (FUN_0065b894
+    // at 0x65b926, side two's FUN_0065bf36 at 0x65bfc7).
+    load_side(m, 1 - which, records, random);
     let p = eleven.get(slot).filter(|&&id| id != 0).and_then(|&id| records.player(id))?;
     m.bookings += 1;
     let other = (random.below(400) as i32) < 100 - 6 * m.added_draw as i32;
@@ -3570,6 +3597,7 @@ fn chance_minute(
     // is no club to book.
     let picked = chance_chooser(m, random);
     if let (1 | 2, Some(records)) = (picked, records.as_deref()) {
+        load_side(m, picked as usize - 1, records, random);
         booking(m, picked as usize - 1, records, data, clock.minute, random);
     }
     // The four chance weights: support and attack per side, as floats.
@@ -3856,11 +3884,15 @@ fn chance_for(
         // roll 699: FUN_0065b894 (side two's FUN_0065bf36), each through
         // the club slot FUN_0063dd1c — without the save no club to book;
         // 899 < roll < 904: FUN_0065cd8a / FUN_0065ce98, the injury.
+        // Each through the side's own club, loaded first (0x6f62b6 …
+        // 0x6f6488): a club abroad draws there.
         match (roll, records) {
             (699, Some(records)) => {
+                load_side(m, which, records, random);
                 straight_red(m, which, records, data, minute, random);
             }
             (900..=903, Some(records)) => {
+                load_side(m, which, records, random);
                 injury(m, which, minute, records, random);
             }
             _ => {}
@@ -3874,6 +3906,7 @@ fn chance_for(
             // The shot event raises the byte itself; the frame raises once
             // more, so a quality-one chance costs the side two counts.
             let men = records.as_deref().map(|r| (standing_shooters(m, which, r), standing_shooters(m, 1 - which, r)));
+            load_event_sides(m, which, records.as_deref(), random);
             shot_event(
                 m,
                 which,
@@ -3885,8 +3918,10 @@ fn chance_for(
             m.sides[which].chances += 1;
         }
     } else if kind < 98 {
+        load_event_sides(m, which, records.as_deref(), random);
         set_piece(m, which, quality, records.and_then(|r| set_taker(m, which, r)));
     } else {
+        load_event_sides(m, which, records.as_deref(), random);
         big_chance(m, which, records.and_then(|r| big_taker(m, which, r)), random);
     }
 }
@@ -10228,6 +10263,32 @@ mod tests {
             chance_for(&mut first, 0, 0.0, 60, Some(&mut records), None, &mut random);
         }
         assert!(on_pitch(&first, 0, &records) < 7, "{} left", on_pitch(&first, 0, &records));
+    }
+
+    /// Roll 699 runs through the side's own club, loaded first
+    /// (`FUN_006f6007` at 0x6f642f): a club abroad comes into a fresh slot
+    /// and draws its +0x9e there, below 30, before its empty squad finds
+    /// nobody to send off.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn roll_699_loads_a_club_abroad_first() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let country = (0..0x50u16)
+            .find(|&c| records.countries.abroad(usize::from(c)) != 0 && !matches!(records.countries.kind(usize::from(c)), 1 | 2))
+            .expect("a country with clubs abroad");
+        let mut m = fixture();
+        m.ids = [0, 0, country, 3];
+        m.sides[1].men = 11;
+        let seed = (0..100_000).find(|&s| Random::new(s).below(1000) == 699).unwrap();
+        let mut random = Random::new(seed);
+        chance_for(&mut m, 1, 0.0, 60, Some(&mut records), None, &mut random);
+        let mut expected = Random::new(seed);
+        expected.below(1000);
+        expected.below(30);
+        assert_eq!(random, expected, "the roll, then the club abroad's +0x9e");
+        assert_eq!((m.sides[1].men, m.bookings), (11, 0), "nobody to send off");
     }
 
     /// A man sent off leaves his place in the formation empty, and the
