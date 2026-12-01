@@ -27,6 +27,7 @@ pub mod event_question;
 pub mod exam;
 pub mod development;
 pub mod farewells;
+pub mod kits;
 pub mod shirts;
 pub mod finances;
 pub mod formations;
@@ -324,6 +325,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(farewells::Farewells::default()),
         Box::new(shirts::ShirtNumbers::default()),
         Box::new(shirts::NewShirt::default()),
+        Box::new(kits::KitEditor::default()),
         Box::new(development::Development::default()),
         Box::new(european_ranking::EuropeanRanking),
         Box::new(trophy_hall::TrophyHall),
@@ -419,6 +421,7 @@ pub fn compose(game: &mut Game) {
     doping_control::compose(&mut game.dialogs);
     farewells::compose(&mut game.dialogs);
     shirts::compose(&mut game.dialogs);
+    kits::compose(&mut game.dialogs);
     development::compose(&mut game.dialogs);
     european_ranking::compose(&mut game.dialogs);
     trophy_hall::compose(&mut game.dialogs);

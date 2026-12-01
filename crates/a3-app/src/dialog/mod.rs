@@ -557,6 +557,12 @@ fn press(
             Target::Button(button) if is_stepping(&game, view.id, button) => {
                 Some(Grip::Control(button))
             }
+            // A drawn picture is told where on it the pointer pressed.
+            Target::Point { control, .. } => {
+                let hit = press.hit.position.map_or(Vec2::splat(0.5), |p| Vec2::new(p.x, p.y) + 0.5);
+                let at = hit * classic.size();
+                Some(Grip::Point { control, x: at.x as i16, y: at.y as i16 })
+            }
             _ => None,
         });
         if let Some(grip) = grip {

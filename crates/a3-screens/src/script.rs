@@ -22,7 +22,8 @@
 //! <value>`, `rclick <control>`, `drag <box or row> <box or row>|off` (a
 //! box or row is `<control>` or `<list> row <row>`), and `wait` until the
 //! screen moves on by itself; or on the dialog's pixels: `click at <x>
-//! <y>`, `drag at <x> <y> to <x> <y>`; and `random <s1> <s2>`, which sets
+//! <y>`, `rclick at <x> <y>`, `drag at <x> <y> to <x> <y>`; and `random
+//! <s1> <s2>`, which sets
 //! the game's random numbers to that state. A dialog the script has no actions
 //! for stops it, as does an action for a control the dialog does not have.
 //!
@@ -102,6 +103,9 @@ pub(crate) enum Action {
     PointAt((i16, i16)),
     /// A right click on a control or a list's row.
     RightClick(Spot),
+    /// A right click at a point of the dialog: on a drawn picture, the
+    /// spot it fell on (the kit editor's parts).
+    RightClickAt((i16, i16)),
     /// A second click on what another action clicked: the double click of
     /// a list's row, which the game takes for a choice.
     Dbl(Box<Action>),
@@ -264,6 +268,7 @@ fn parse_action(action: &str) -> Option<Action> {
         ["spin", spinner, "up"] => Action::Spin(id(spinner)?, true),
         ["spin", spinner, "down"] => Action::Spin(id(spinner)?, false),
         ["slide", slider, value] => Action::Slide(id(slider)?, value.parse().ok()?),
+        ["rclick", "at", x, y] => Action::RightClickAt((x.parse().ok()?, y.parse().ok()?)),
         ["rclick", ref rest @ ..] => match spot(rest)? {
             (spot, []) => Action::RightClick(spot),
             _ => return None,
@@ -492,6 +497,18 @@ impl<'a> Runner<'a> {
                 Some(target) => target,
                 None => return Ok(()),
             },
+            // A right click at a spot: the menu of what lies there, a drawn
+            // picture told the spot; where nothing lies, nothing happens.
+            Action::RightClickAt(at) => {
+                let Ok(target) = self.click_at(shown, at) else { return Ok(()) };
+                self.host.view_mut().pointer = Some(Vec2::new(at.0.into(), at.1.into()));
+                let grip = match target {
+                    Target::Point { control, x, y } => Some(Grip::Point { control, x, y }),
+                    t => Grip::of(t),
+                };
+                let Some(grip) = grip else { return Ok(()) };
+                Target::Menu(grip)
+            }
             // The pointer goes where it clicks.
             // A click where nothing lies falls on the dialog itself, which
             // takes no notice.
@@ -647,7 +664,7 @@ pub(crate) fn target_of(controls: &Dialog, dialog: u16, action: &Action) -> Resu
         Action::Random(..) => return Err(Error::Unsupported(dialog, "random numbers".into())),
         // A double click acts twice; the runner does that, not this.
         Action::Dbl(_) => return Err(Error::Unsupported(dialog, "a double click".into())),
-        Action::DragAt(..) | Action::ClickAt(_) | Action::PointAt(_) => {
+        Action::DragAt(..) | Action::ClickAt(_) | Action::RightClickAt(_) | Action::PointAt(_) => {
             return Err(Error::Unsupported(dialog, "an action by pixels".into()));
         }
     })
@@ -15584,6 +15601,71 @@ mod tests {
         let Some(mut runner) = on_save(&game, "shirts-by-hand", &summary) else { return };
         let after: Vec<u8> = squad_of(&runner).iter().map(|&(_, n)| n).collect();
         assert_eq!(after, want);
+        let _ = runner.settle();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The preparation's "Trikots" (dialog 495, `CTrikotsatzEditorDlg`):
+    /// the club's two kits with each pattern chosen and each box ticked as
+    /// the club has them, drawn into the editor's picture. A click on the
+    /// home shirt steps its colour on, a right click on its shorts back,
+    /// a pattern and the ringed socks change the shirt's second colour and
+    /// the socks as the original's rules have it ([`a3_core::kits`]); OK
+    /// writes both kits into the club and the preparation draws the home
+    /// kit anew.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_preparation_edits_the_kits() {
+        use crate::screens::kits::KIT_EDITOR;
+        use crate::screens::season_start::PREPARATION;
+        use a3_core::kits::{Editor, kits};
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        let root = patched(&dir, "A", "kit-editor", |records| {
+            records.globals.set_day(362);
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let to = format!(
+            "on 384 press 4741\non 2 wait\non 381 wait\non 379 ok\non 314 ok\non 356 press 4542\n\
+             now click bar 9\nuntil dialog 417\nnow click bar 18\n\
+             until dialog 417\nnow press 1\nuntil dialog {PREPARATION}\nnow press 5051\nuntil dialog {KIT_EDITOR}"
+        );
+        let team_kits = |runner: &Runner| {
+            let state = runner.host.state();
+            let (slot, number) = state.season.as_ref().unwrap().manager().unwrap().club.unwrap();
+            let nation = game.world.country(slot).unwrap().nation;
+            kits(state.records.as_ref().unwrap().team(nation, number as u16).unwrap())
+        };
+        let Some(mut runner) = on_save(&game, "kit-editor", &to) else {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        };
+        assert_eq!(runner.host.view().id, KIT_EDITOR, "{}", runner.log.join("\n"));
+        let dialog = &game.dialogs[&KIT_EDITOR];
+        let before = team_kits(&runner);
+        {
+            let view = runner.host.view();
+            for (k, (group, rings)) in [(4585, 6226), (4592, 6227)].into_iter().enumerate() {
+                assert_eq!(view.options(control(dialog, group).unwrap()).unwrap().chosen, usize::from(before[k].pattern));
+                assert_eq!(view.check(control(dialog, rings).unwrap()).unwrap().checked, before[k].ringed);
+            }
+            assert!(view.bitmap(control(dialog, 0xfe95).unwrap()).unwrap().picture.is_some());
+        }
+        // The dialog's client area starts at (51, 56).
+        let mut want = Editor::open(before);
+        assert!(want.click(80, 100, false));
+        assert!(want.click(100, 170, true));
+        want.choose(0, Some(1), before[0].ringed);
+        want.choose(0, Some(1), !before[0].ringed);
+        let script = format!("now click at 131 156\nnow rclick at 151 226\nnow choose 4585 1\nnow click 6226\nnow press 1\nuntil dialog {PREPARATION}");
+        runner.run(&Script::parse(&script).unwrap()).unwrap();
+        let after = team_kits(&runner);
+        assert_eq!(after, want.kits);
+        assert_ne!(after, before);
+        assert_eq!(after[0].pattern, 1);
+        let preparation = &game.dialogs[&PREPARATION];
+        let picture = runner.host.view().bitmap(control(preparation, 0xfe96).unwrap()).unwrap().picture.clone();
+        assert!(picture.is_some());
         let _ = runner.settle();
         let _ = std::fs::remove_dir_all(&root);
     }

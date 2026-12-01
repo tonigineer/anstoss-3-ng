@@ -31,8 +31,9 @@
 //! as `CKalkulationGuV`), and the preparation's figures anew behind it;
 //! "Rückennummern verteilen" opens their giving out by hand (dialog 170,
 //! [`super::shirts`]) and turns their way to "selbst bestimmt" behind
-//! it; its buttons to the kit and the staff, and its two boxes, are
-//! inert.
+//! it; "Trikots" opens the kit editor (dialog 495, [`super::kits`]), and
+//! the home kit stands drawn beside it; its button to the staff and its
+//! two boxes are inert.
 //! The overviews' six items open their page and fall back unchosen: the
 //! national cups, the Intertoto (dimmed in the first season) and the
 //! Champions League's qualifiers open the cup results' draw page at
@@ -56,7 +57,9 @@ use a3_core::finances::{CLUB_TO_TEAM, season_talks};
 use a3_core::preparation::{self, Done, Preparation};
 use a3_core::records::Records;
 use a3_core::settlement::{TV_PATIENCE, TvBid, sign_tv_bid, tv_bargain, tv_bids, tv_terms};
-use a3_files::rch::Dialog;
+use a3_files::rch::{Align, Control, Dialog, Kind};
+use bevy_math::{Rect, Vec2};
+use image::{RgbaImage, imageops};
 
 use super::discipline::CAPTION_ID;
 use super::squad::{own_team, own_team_mut};
@@ -153,6 +156,16 @@ const SHIRT_WAYS: [u16; 4] = [4085, 4080, 4081, 4082];
 /// "Rückennummern verteilen" (`OnClicked_IDC_SAISONS_EINST_RUECKENNR`),
 /// and the way it leaves behind: as given out by hand (+0x2a72 nought).
 const GIVE_SHIRTS: u16 = 5119;
+/// "Trikots" (`OnClicked_IDC_SAISONS_EINST_TRIKOTS`): the kit editor.
+const KITS: u16 = 5051;
+/// The home kit beside it, a bitmap of the replica's own: drawn as the
+/// editor draws it into a picture 320 by 300 (`FUN_0075b90e`), its 300
+/// by 300 at the left shrunk to 142 by 145 at (224, 50) of the client
+/// area (`FUN_005c8bcc`).
+const KIT_PICTURE: u16 = 0xfe96;
+const KIT_CANVAS: (u32, u32) = (320, 300);
+const KIT_SHOWN: (u32, u32) = (300, 300);
+const KIT_AT: Rect = Rect { min: Vec2::new(224.0, 50.0), max: Vec2::new(224.0 + 142.0, 50.0 + 145.0) };
 const BY_HAND: u8 = 0;
 const CAPTAIN: u16 = 5816;
 const CAPTAIN_WAYS: [u16; 2] = [4083, 4084];
@@ -227,6 +240,18 @@ pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
             dialog.controls.insert(0, super::caption(dialog.frame, CAPTION_ID, dialog.title.clone()));
         }
     }
+    if let Some(dialog) = dialogs.get_mut(&PREPARATION) {
+        let origin = dialog.frame.map_or(Vec2::ZERO, |f| f.min);
+        dialog.controls.push(Control {
+            kind: Kind::Bitmap,
+            rect: Rect::from_corners(KIT_AT.min + origin, KIT_AT.max + origin),
+            align: Align::Left,
+            text: String::new(),
+            id: Some(KIT_PICTURE),
+            font: a3_files::rch::PLAIN_FONT,
+            ink: [0; 3],
+        });
+    }
     for id in [TALKS, PREPARATION, SUMMARY, OVERVIEWS, EURO_TV] {
         let Some(dialog) = dialogs.get_mut(&id) else { continue };
         for c in &mut dialog.controls {
@@ -278,6 +303,8 @@ enum Pending {
     Calculation,
     /// The shirt numbers given out by hand.
     Shirts,
+    /// The kit editor.
+    Kits,
 }
 
 impl Screen for SeasonStart {
@@ -329,7 +356,7 @@ impl Screen for SeasonStart {
         }
         let id = |c: usize| dialog.controls[c].id.unwrap_or(0);
         mark_inert(view, dialog, |t| match t {
-            Target::Button(c) => id(c) == OK || id(c) == CALCULATION || id(c) == GIVE_SHIRTS,
+            Target::Button(c) => matches!(id(c), OK | CALCULATION | GIVE_SHIRTS | KITS),
             Target::Check(c) => TALK_BOXES.contains(&id(c)),
             Target::Option { control: c, item } if id(c) == OVERVIEW_ITEMS => {
                 OVERVIEW_DRAWS.iter().any(|&(k, _)| k == item)
@@ -386,6 +413,11 @@ impl Screen for SeasonStart {
                 self.pending = Pending::Shirts;
                 Outcome::Popup(Request::new(dialogs::SHIRT_NUMBERS))
             }
+            // The kits: their editor on the club as it stands.
+            Target::Button(c) if control(cx.dialog, KITS) == Some(c) && view.id == PREPARATION => {
+                self.pending = Pending::Kits;
+                Outcome::Popup(Request::new(dialogs::KIT_EDITOR))
+            }
             _ if view.id == PREPARATION => {
                 self.preparation_input(cx, view, target);
                 Outcome::Stay
@@ -440,6 +472,14 @@ impl Screen for SeasonStart {
             Pending::Shirts => {
                 self.preparation.shirts = BY_HAND;
                 self.show_preparation(cx, view);
+                Outcome::Stay
+            }
+            // Its OK wrote the kits; the preparation draws the home kit
+            // anew (`FUN_005c84d2`).
+            Pending::Kits => {
+                if reply == Reply::Ok {
+                    show_kit(cx, view);
+                }
                 Outcome::Stay
             }
             Pending::Leave if reply == Reply::Ok => Outcome::Close(Reply::Ok),
@@ -537,6 +577,7 @@ impl SeasonStart {
         }
         box_label(cx, view, COMPUTERS_BOX, COMPUTERS_PRICE);
         label_insurance(cx, view);
+        show_kit(cx, view);
         for id in [SHIRTS, CAPTAIN] {
             if let Some(c) = control(dialog, id) {
                 view.set_clickable(c, true);
@@ -820,6 +861,21 @@ fn label_insurance(cx: &Cx, view: &mut View) {
     let (Some(team), Some(records)) = (own_team(cx), cx.state.records.as_ref()) else { return };
     let price = i64::from(a3_core::finances::full_insurance(records, team));
     box_label(cx, view, INSURANCE_BOX, price);
+}
+
+/// The club's home kit beside the "Trikots" button (`FUN_005c84d2`).
+fn show_kit(cx: &Cx, view: &mut View) {
+    let Some(team) = own_team(cx) else { return };
+    let kit = a3_core::kits::kits(team)[0];
+    let mut canvas = RgbaImage::new(KIT_CANVAS.0, KIT_CANVAS.1);
+    super::kits::paint_kit(cx.game, &mut canvas, kit, super::kits::HOME_AT);
+    let part = imageops::crop_imm(&canvas, 0, 0, KIT_SHOWN.0, KIT_SHOWN.1).to_image();
+    let (w, h) = (KIT_AT.width() as u32, KIT_AT.height() as u32);
+    let shrunk = imageops::resize(&part, w, h, imageops::FilterType::Nearest);
+    let picture = Picture::drawn(super::kits::picture_id("preparation", &[kit]), shrunk);
+    if let Some(c) = control(cx.dialog, KIT_PICTURE) {
+        view.controls[c].state = ControlState::Bitmap(BitmapState { picture: Some(picture), ..BitmapState::default() });
+    }
 }
 
 /// A station's face at the frame its strain puts it on: the left one an

@@ -98,6 +98,9 @@ pub mod dialogs {
     /// The shirt numbers given out by hand (`CRueckennummernZuweisen`),
     /// from the season's preparation.
     pub const SHIRT_NUMBERS: u16 = 170;
+    /// The kit editor (`CTrikotsatzEditorDlg`), from the season's
+    /// preparation.
+    pub const KIT_EDITOR: u16 = 495;
     /// The next match's announcements, a league match's
     /// (`CSpielankuendigungLiga`) and any other's (`CSpielAnkuendigung`),
     /// which a turn opens first when the match is within a week and the

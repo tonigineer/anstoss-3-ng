@@ -874,7 +874,7 @@ pub fn start_human_season(records: &mut Records, i: usize, random: &mut Random) 
 /// colours the comparisons read (`FUN_0075b5aa`). The preparation's
 /// Trikots button alone writes them (`CVorbereitung::
 /// OnClicked_IDC_SAISONS_EINST_TRIKOTS`).
-const KITS_AT: usize = 0x114;
+pub(crate) const KITS_AT: usize = 0x114;
 
 /// Which of the other kit's two colours each of a kit's two colours is
 /// held against, a bit each, by the pattern (`DAT_008abd50`, laid out

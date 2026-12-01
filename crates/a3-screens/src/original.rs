@@ -350,6 +350,11 @@ impl<'a> Original<'a> {
             rest();
             return Ok(());
         }
+        if let Action::RightClickAt((x, y)) = *action {
+            self.probe.ask(format!("rclick {x} {y}").as_bytes())?;
+            rest();
+            return Ok(());
+        }
         if let Action::DragAt((x0, y0), (x1, y1)) = *action {
             self.probe.ask(format!("drag {x0} {y0} {x1} {y1}").as_bytes())?;
             rest();
