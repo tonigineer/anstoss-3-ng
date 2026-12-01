@@ -15824,4 +15824,97 @@ mod tests {
         assert_eq!(text(&runner, 125, 5784), money(&game, 340_000));
         assert!(disabled(&runner, 125, 5732));
     }
+
+    /// The sponsor search's "Angebote vergleichen" (247) past
+    /// SeasonEnd364's turn: two offers with years side by side under
+    /// their names, each sum rounded onto the comparison's steps, the
+    /// third column empty; the attendance's button names the first
+    /// offer's gate; the title's button greys its sums and drops them
+    /// from the most, the spinner counts a cup round more; the search
+    /// keeps both for the next comparison.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_sponsor_search_compares_the_offers() {
+        use a3_core::finances::CLUB_TO_TEAM;
+        use a3_core::start_offers::{Comparison, SponsorOffer, compared_most, compared_sums};
+        use crate::screens::playerinfo::money;
+        use crate::screens::season_start::{PREPARATION, TALKS};
+        let game = game();
+        let turn = format!(
+            "on 152 press 2594\non 417 ok\non 301 ok\non 22 ok\non 89 press 1875\non 287 ok\non 321 ok\non 25 ok\n\
+             on 341 ok\non 364 ok\non 120 ok\non 51 ok\non 392 ok\non 435 ok\non 360 ok\non 96 ok\non 161 ok\nuntil dialog {TALKS}"
+        );
+        let Some(row) = game.save_games().iter().position(|s| s.name == "SeasonEnd364") else {
+            eprintln!("no SeasonEnd364 among the saves; the oracle's copy has it");
+            return;
+        };
+        let load = LOAD.replace("row 5144 0", &format!("row 5144 {row}")).replace("until dialog 147", &turn);
+        let (mut runner, result) = Runner::play(&game, &Script::parse(&load).unwrap());
+        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        };
+        let text = |runner: &Runner, id: u16| runner.host.view().text(control(&game.dialogs[&247], id).unwrap()).to_owned();
+        run(&mut runner, &format!("now ok\nuntil dialog {PREPARATION}\nnow press 5052\nuntil dialog 417"));
+        let offers = [
+            SponsorOffer {
+                number: 41,
+                years: 2,
+                cut: 20,
+                sums: [1_234_567, 2_750_000, 1_250_000, 1_400_000, 123_456, 3_499_999, 151_234],
+                gate: 25_000,
+                ..Default::default()
+            },
+            SponsorOffer { number: 42, years: 0, ..Default::default() },
+            SponsorOffer {
+                number: 43,
+                years: 3,
+                cut: 30,
+                sums: [2_000_000, 1_000_000, 1_500_000, 1_200_000, 100_000, 0, 200_000],
+                gate: 30_000,
+                ..Default::default()
+            },
+        ];
+        let names = {
+            let mut state = runner.host.state();
+            let records = state.records.as_mut().unwrap();
+            let manager = records.humans().next().unwrap();
+            let index = records.team_index(manager.country(), manager.team()).unwrap();
+            records.teams[index].put::<u8>(0x509 + CLUB_TO_TEAM, 0);
+            assert!(records.teams[index].linked()[0] < 0, "a first team");
+            records.start_offers.sponsors = offers.to_vec();
+            [records.sponsor_name(41).unwrap(), records.sponsor_name(43).unwrap()]
+        };
+        run(&mut runner, "now press 5770\nuntil dialog 124\nnow press 2332\nuntil dialog 247");
+        assert_eq!([text(&runner, 3435), text(&runner, 3436), text(&runner, 3437)], [names[0].clone(), names[1].clone(), String::new()]);
+        let (first, second) = (compared_sums(&offers[0]), compared_sums(&offers[2]));
+        assert_eq!(first[0], 1_200_000);
+        assert_eq!(text(&runner, 3439), money(&game, 1_200_000));
+        assert_eq!(text(&runner, 3459), money(&game, 120_000), "a cup round in hundreds");
+        assert_eq!(text(&runner, 3443), money(&game, 150_000), "the attendance bonus");
+        assert_eq!((text(&runner, 3455), text(&runner, 3469)), ("20 %".to_owned(), "2".to_owned()));
+        assert_eq!((text(&runner, 3457), text(&runner, 3441)), (String::new(), String::new()));
+        assert_eq!(text(&runner, 3431), "3");
+        let all = Comparison::default();
+        assert_eq!(text(&runner, 3473), money(&game, compared_most(&first, &all, false).into()));
+        assert_eq!(text(&runner, 3474), money(&game, compared_most(&second, &all, false).into()));
+        let attendance = control(&game.dialogs[&247], 3427).unwrap();
+        let label = runner.host.view().options(attendance).unwrap().labels[0].clone();
+        assert!(label.contains("25000") || label.contains("25.000"), "{label}");
+        // The title not counted, a cup round more.
+        run(&mut runner, "now choose 3428 0\nnow spin 3480 up");
+        let counted = Comparison { rounds: 4, counted: [true, false, true, true, true, true, true] };
+        assert_eq!(runner.host.state().sponsor_comparison, Some(counted));
+        assert_eq!(text(&runner, 3431), "4");
+        assert_eq!(text(&runner, 3473), money(&game, compared_most(&first, &counted, false).into()));
+        assert_eq!(text(&runner, 3474), money(&game, compared_most(&second, &counted, false).into()));
+        let title = control(&game.dialogs[&247], 3447).unwrap();
+        assert_eq!(runner.host.view().static_text(title).unwrap().ink, Some([0x50, 0x50, 0x50]));
+        // Kept by the search for the next comparison.
+        run(&mut runner, "now ok\nuntil dialog 124\nnow press 2332\nuntil dialog 247");
+        assert_eq!(text(&runner, 3431), "4");
+        let title_button = control(&game.dialogs[&247], 3428).unwrap();
+        assert_eq!(runner.host.view().chosen(title_button), crate::controls::options::NONE);
+        run(&mut runner, "now ok\nuntil dialog 124\nnow spin 5671 up\nuntil dialog 115\nnow press 2214\nuntil dialog 417");
+    }
 }

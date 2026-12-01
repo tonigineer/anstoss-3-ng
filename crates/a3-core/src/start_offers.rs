@@ -283,9 +283,98 @@ pub fn a_board_offered(records: &Records) -> bool {
     records.start_offers.boards.iter().any(|b| b.years != 0)
 }
 
+/// What the comparison of the main sponsors' offers (dialog 247,
+/// `CSponsorVergleich`) counts towards each offer's most: the cup rounds
+/// won (dialog 124's +0x1a18, three as the sponsor search opens) and
+/// which of the seven sums (the preparation's calculation's +0x1536,
+/// eight words, all set as it opens; the eighth is never read).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Comparison {
+    pub rounds: i16,
+    pub counted: [bool; 7],
+}
+
+impl Default for Comparison {
+    fn default() -> Self {
+        Self { rounds: 3, counted: [true; 7] }
+    }
+}
+
+/// The comparison's sums: the money, the title, a European place, the
+/// cup won, a cup round, the European cup won, the attendance bonus.
+pub const TITLE_SUM: usize = 1;
+pub const EUROPEAN_PLACE_SUM: usize = 2;
+pub const CUP_ROUND_SUM: usize = 4;
+
+/// The units the comparison rounds each sum in (`DAT_00a3b3e4`, the cup
+/// round's `DAT_00a3b3fc`; the constructor 0x573310 sets them) and its
+/// steps (0x8899d8).
+const COMPARED_UNITS: [i64; 7] = [1000, 1000, 1000, 1000, 100, 1000, 1000];
+const COMPARED_STEPS: [(i64, i64); 7] =
+    [(100, 1), (300, 5), (1000, 10), (3000, 50), (6000, 100), (10_000, 500), (crate::finances::ON, 1000)];
+
+/// An offer's seven sums as the comparison shows them (`FUN_00574212`):
+/// each in its unit, rounded down onto the steps.
+pub fn compared_sums(offer: &SponsorOffer) -> [i32; 7] {
+    use crate::finances::{amount_at, step_of};
+    std::array::from_fn(|k| {
+        let unit = COMPARED_UNITS[k];
+        let at = step_of(&COMPARED_STEPS, i64::from(offer.sums[k]) / unit);
+        (amount_at(&COMPARED_STEPS, at) * unit) as i32
+    })
+}
+
+/// The most an offer pays a year as the comparison counts it
+/// (`FUN_00574326`): the sums counted, a cup round times the rounds
+/// won; with both the title and a European place counted only the
+/// larger, the title where it is larger. An amateur side counts
+/// neither of those two.
+pub fn compared_most(sums: &[i32; 7], comparison: &Comparison, amateurs: bool) -> i32 {
+    let counted = &comparison.counted;
+    let either = if counted[TITLE_SUM] && counted[EUROPEAN_PLACE_SUM] {
+        Some(if sums[EUROPEAN_PLACE_SUM] < sums[TITLE_SUM] { TITLE_SUM } else { EUROPEAN_PLACE_SUM })
+    } else {
+        None
+    };
+    (0..7).fold(0i32, |most, k| {
+        let title_or_place = k == TITLE_SUM || k == EUROPEAN_PLACE_SUM;
+        if (amateurs && title_or_place) || !counted[k] {
+            return most;
+        }
+        if k == CUP_ROUND_SUM {
+            return most.wrapping_add(sums[k].wrapping_mul(i32::from(comparison.rounds)));
+        }
+        if title_or_place && either.is_some_and(|e| e != k) {
+            return most;
+        }
+        most.wrapping_add(sums[k])
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The comparison rounds each sum onto its steps in its unit and
+    /// counts the larger of the title and a European place, a cup round
+    /// for each round won.
+    #[test]
+    fn the_comparison_rounds_and_counts_the_offers() {
+        let offer = SponsorOffer {
+            sums: [1_234_567, 2_750_000, 1_250_000, 1_400_000, 123_456, 3_499_999, 151_234],
+            ..Default::default()
+        };
+        let sums = compared_sums(&offer);
+        assert_eq!(sums, [1_200_000, 2_750_000, 1_250_000, 1_400_000, 120_000, 3_400_000, 150_000]);
+        let all = Comparison::default();
+        let most = 1_200_000 + 2_750_000 + 1_400_000 + 3 * 120_000 + 3_400_000 + 150_000;
+        assert_eq!(compared_most(&sums, &all, false), most);
+        let mut no_title = all;
+        no_title.counted[TITLE_SUM] = false;
+        no_title.rounds = 5;
+        assert_eq!(compared_most(&sums, &no_title, false), most - 2_750_000 + 1_250_000 + 2 * 120_000);
+        assert_eq!(compared_most(&sums, &all, true), most - 2_750_000);
+    }
 
     /// On SeasonEnd364's human club, its main sponsor's years cleared:
     /// the sponsors' offers apart among the system's forty, each with its

@@ -75,7 +75,16 @@ const CLUB_TO_TEAM: usize = 0x278;
 pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
     let more =
         [STAFF, PLAYERS, AMATEUR_PLAYERS, RUNNING, OTHER_COSTS, MERCHANDISE, PLAN_TICKETS, SPONSOR_SEARCH, AGENCY_TALKS];
-    let titled = [TICKETS, SPONSORS, AGENCY_ENGAGED, SPONSOR_CONTRACT, AGENCY_SIGNED, BOARDS_CALC, OUTFITTER_CALC];
+    let titled = [
+        TICKETS,
+        SPONSORS,
+        AGENCY_ENGAGED,
+        SPONSOR_CONTRACT,
+        AGENCY_SIGNED,
+        BOARDS_CALC,
+        OUTFITTER_CALC,
+        SPONSOR_COMPARISON,
+    ];
     for id in FIGURE_DIALOGS.into_iter().chain(more).chain(titled) {
         if let Some(dialog) = dialogs.get_mut(&id) {
             let text = if titled.contains(&id) { dialog.title.clone() } else { String::new() };
@@ -2255,8 +2264,8 @@ impl Sponsors {
 /// [`a3_core::start_offers`]), those with years closed up each by its
 /// logo (`FUN_004efed4`, `FUN_006960ed`), the sponsor pool, whose
 /// spinners set the club's fee and members at once, the boards and the
-/// outfitter, whose details open their calculations (111, 490). The
-/// offers' talks and comparing them (247) are not built.
+/// outfitter, whose details open their calculations (111, 490), and
+/// comparing the offers (247). The offers' talks (248) are not built.
 #[derive(Default)]
 pub struct SponsorSearch;
 
@@ -2305,9 +2314,10 @@ impl Screen for SponsorSearch {
         plan_control(view, dialog, SEARCH_MEMBERS_SPIN, (0, MEMBERS_MOST), members.into());
         self.show(cx, view);
         boards_and_outfitter(cx, view, true, false);
-        let mut unbuilt = vec![COMPARE_OFFERS];
-        unbuilt.extend(OFFER_LOGOS);
-        mark_unbuilt(view, dialog, &unbuilt);
+        mark_unbuilt(view, dialog, &OFFER_LOGOS);
+        // The comparison's cup rounds start at three with each search
+        // (the constructor 0x4eed7f's +0x1a18).
+        cx.state.sponsor_comparison.get_or_insert_default().rounds = 3;
     }
 
     /// The boards' or the outfitter's calculation shut: both anew.
@@ -2320,6 +2330,11 @@ impl Screen for SponsorSearch {
         let dialog = cx.dialog;
         if let Some(open) = calculation_of(cx, target, true) {
             return open;
+        }
+        // `0x4effdb`: the comparison, handed what it counts and handing
+        // it back.
+        if is_button(dialog, target, COMPARE_OFFERS) {
+            return Outcome::Popup(a3_core::cycle::Request::new(SPONSOR_COMPARISON));
         }
         // The spinners write the club at once (`0x4efa25`, `0x4efad2`).
         if let Target::Spin { control: c, .. } = target {
@@ -2360,6 +2375,167 @@ impl SponsorSearch {
         ];
         for (id, text) in SEARCH_FIGURES.into_iter().zip(texts) {
             set(view, dialog, id, text);
+        }
+    }
+}
+
+/// The comparison of the main sponsors' offers (dialog 247,
+/// `CSponsorVergleich`, from the search's 2332; OnInitDialog `0x573e40`):
+/// the offers with years side by side under their sponsors' names, each
+/// sum rounded onto the comparison's steps, the cut, the years and the
+/// most a year. The seven sums' buttons count a sum or not (its figures
+/// black or grey), the spinner the cup rounds won; the most follows
+/// ([`a3_core::start_offers::compared_most`]). The attendance's button
+/// names the first offer's gate. An amateur side has neither the title
+/// nor a European place. It writes nothing but what it counts.
+#[derive(Default)]
+pub struct SponsorComparison {
+    /// The offers as shown (+0x4074, `FUN_00574212`), empty slots last.
+    offers: [Option<a3_core::start_offers::SponsorOffer>; 4],
+    /// The club an amateur side (+0x406e, `FUN_0063e793`).
+    amateurs: bool,
+}
+
+pub(crate) const SPONSOR_COMPARISON: u16 = 247;
+const COMPARED_NAMES: [u16; 4] = [3435, 3436, 3437, 3438];
+/// The seven sums' buttons (0x889838): the money, the title, a European
+/// place, the cup won, a cup round, the European cup won, the
+/// attendance bonus.
+const COMPARED_BUTTONS: [u16; 7] = [3426, 3428, 3429, 3432, 3430, 3433, 3427];
+/// Each offer's column (0x889854, 0x88987c, 0x8898a4, 0x8898cc): the
+/// seven sums, the cut, the years, the most.
+const COMPARED_COLUMNS: [[u16; 10]; 4] = [
+    [3439, 3447, 3451, 3462, 3459, 3465, 3443, 3455, 3469, 3473],
+    [3440, 3448, 3452, 3463, 3460, 3466, 3444, 3456, 3470, 3474],
+    [3441, 3449, 3453, 3464, 3461, 3467, 3445, 3457, 3471, 3475],
+    [3442, 3450, 3454, 3478, 3477, 3468, 3446, 3458, 3472, 3476],
+];
+const ATTENDANCE_BUTTON: u16 = 3427;
+/// The cup rounds won and their spinner, 0 to 5 (`FUN_007ad9f3`).
+const ROUNDS_FIGURE: u16 = 3431;
+const ROUNDS_SPIN: u16 = 3480;
+const ROUNDS_MOST: i32 = 5;
+/// A sum counted in black, else grey (0x505050); one an amateur side
+/// has not (0x8898fc).
+const COUNTED_INK: [u8; 3] = [0, 0, 0];
+const UNCOUNTED_INK: [u8; 3] = [0x50, 0x50, 0x50];
+const NOT_HAD: &str = "---";
+
+impl Screen for SponsorComparison {
+    fn ids(&self) -> &[u16] {
+        &[SPONSOR_COMPARISON]
+    }
+
+    fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
+        let dialog = cx.dialog;
+        // The offers closed up as the search left them (`FUN_004efed4`).
+        let offers: Vec<_> = cx
+            .state
+            .records
+            .as_ref()
+            .map(|r| r.start_offers.sponsors.iter().filter(|o| o.years != 0).copied().collect())
+            .unwrap_or_default();
+        self.offers = std::array::from_fn(|k| {
+            offers.get(k).map(|o| a3_core::start_offers::SponsorOffer { sums: a3_core::start_offers::compared_sums(o), ..*o })
+        });
+        self.amateurs = own_team(cx).is_some_and(|t| t.linked()[0] >= 0);
+        let names: Vec<String> = self
+            .offers
+            .iter()
+            .map(|o| {
+                let name = o.and_then(|o| cx.state.records.as_ref()?.sponsor_name(o.number));
+                name.unwrap_or_default()
+            })
+            .collect();
+        for (id, name) in COMPARED_NAMES.into_iter().zip(names) {
+            set(view, dialog, id, name);
+        }
+        // The attendance's label names the first slot's gate.
+        let gate = self.offers[0].map_or(0, |o| o.gate);
+        if let Some(c) = control(dialog, ATTENDANCE_BUTTON)
+            && let a3_files::rch::Kind::Options { items, .. } = &dialog.controls[c].kind
+            && let Some(item) = items.first()
+        {
+            let label = super::finances::printf(&item.text.replace("\\n", "\n"), &[&gate]);
+            if let Some(options) = view.options_mut(c) {
+                options.labels[0] = label;
+            }
+        }
+        let comparison = *cx.state.sponsor_comparison.get_or_insert_default();
+        set(view, dialog, ROUNDS_FIGURE, comparison.rounds.to_string());
+        plan_control(view, dialog, ROUNDS_SPIN, (0, ROUNDS_MOST), comparison.rounds.into());
+        for (k, id) in COMPARED_BUTTONS.into_iter().enumerate() {
+            if let Some(c) = control(dialog, id) {
+                view.set_chosen(c, if comparison.counted[k] { 0 } else { crate::controls::options::NONE });
+            }
+        }
+        // An amateur side's title and European place: "---", disabled.
+        if self.amateurs {
+            for id in [COMPARED_BUTTONS[1], COMPARED_BUTTONS[2]] {
+                if let Some(options) = control(dialog, id).and_then(|c| view.options_mut(c)) {
+                    options.labels[0] = NOT_HAD.to_owned();
+                    options.dimmed = vec![true];
+                }
+            }
+        }
+        self.show(cx, view);
+    }
+
+    fn input(&mut self, cx: &mut Cx, view: &mut View, target: Target, _: bool) -> Outcome {
+        let dialog = cx.dialog;
+        match target {
+            // `OnClicked_IDC_SPON_VGL_BUT_*`: counted while its option is
+            // chosen.
+            Target::Option { control: c, .. } => {
+                let Some(k) = COMPARED_BUTTONS.iter().position(|&id| dialog.controls[c].id == Some(id)) else {
+                    return Outcome::Stay;
+                };
+                let chosen = view.chosen(c) == 0;
+                cx.state.sponsor_comparison.get_or_insert_default().counted[k] = chosen;
+                self.show(cx, view);
+                Outcome::Stay
+            }
+            // `FUN_005747af`: the rounds won.
+            Target::Spin { control: c, .. } if dialog.controls[c].id == Some(ROUNDS_SPIN) => {
+                let at = view.value(c).map_or(0, |v| v.value);
+                cx.state.sponsor_comparison.get_or_insert_default().rounds = at as i16;
+                set(view, dialog, ROUNDS_FIGURE, at.to_string());
+                self.show(cx, view);
+                Outcome::Stay
+            }
+            Target::Button(c) if crate::controls::button::is_ok(&dialog.controls[c]) => Outcome::Close(Reply::Ok),
+            _ => Outcome::Stay,
+        }
+    }
+}
+
+impl SponsorComparison {
+    /// The four columns (`FUN_00574298`, `FUN_00574326`).
+    fn show(&self, cx: &Cx, view: &mut View) {
+        let (game, dialog) = (cx.game, cx.dialog);
+        let comparison = cx.state.sponsor_comparison.unwrap_or_default();
+        for (offer, ids) in self.offers.iter().zip(COMPARED_COLUMNS) {
+            let Some(offer) = offer else {
+                for id in ids {
+                    set(view, dialog, id, String::new());
+                }
+                continue;
+            };
+            for (k, &id) in ids[..7].iter().enumerate() {
+                let title_or_place = k == a3_core::start_offers::TITLE_SUM || k == a3_core::start_offers::EUROPEAN_PLACE_SUM;
+                if self.amateurs && title_or_place {
+                    set(view, dialog, id, NOT_HAD.to_owned());
+                    continue;
+                }
+                set(view, dialog, id, money(game, offer.sums[k].into()));
+                if let Some(text) = control(dialog, id).and_then(|c| view.static_mut(c)) {
+                    text.ink = Some(if comparison.counted[k] { COUNTED_INK } else { UNCOUNTED_INK });
+                }
+            }
+            let most = a3_core::start_offers::compared_most(&offer.sums, &comparison, self.amateurs);
+            set(view, dialog, ids[7], format!("{} %", offer.cut));
+            set(view, dialog, ids[8], offer.years.to_string());
+            set(view, dialog, ids[9], money(game, most.into()));
         }
     }
 }

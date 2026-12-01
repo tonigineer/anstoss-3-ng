@@ -338,6 +338,9 @@ impl Screen for Finances {
         self.plan = matches!(args, Args::Plan);
         open_screen(cx, view, FINANCES_SYMBOL);
         if self.plan {
+            // `CKalkulationGuV`'s constructor counts every sum in the
+            // sponsors' comparison anew (+0x1536).
+            cx.state.sponsor_comparison = None;
             self.open_plan(cx, view);
             return;
         }

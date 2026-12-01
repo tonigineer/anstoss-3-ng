@@ -65,6 +65,10 @@ pub struct GameState {
     pub joining: Vec<crate::newgame::Trainer>,
     /// How long and how often the game is played (`zeit.saq`).
     pub play: crate::playtime::PlayTime,
+    /// What the comparison of the main sponsors' offers (247) counts, as
+    /// the sponsor search hands it in and takes it back; none while the
+    /// preparation's calculation that keeps it is not open.
+    pub sponsor_comparison: Option<crate::start_offers::Comparison>,
 }
 
 impl GameState {
