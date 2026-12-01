@@ -275,8 +275,18 @@ fn cup_round(team: &mut Team, mut manager: Option<&mut Manager>, won_the_final: 
 }
 
 /// The same, looked up by club: nothing for a club the game runs and no
-/// cup of its own.
+/// cup of its own. An amateur club past its country's teams (England's
+/// lower clubs in its cup, [`crate::amateur_club`]) keeps no team: the
+/// original pays the blank club object the cache fills for it
+/// (`FUN_0063d949`), with no human and no sponsor, so the round leaves it
+/// nothing; its number must not point past into the next country's team.
 pub fn cup_premium(records: &mut Records, country: u16, number: u16, won_the_final: bool) {
+    if crate::amateur_club::view_at(records, country, number).is_some() {
+        if let Some(team) = records.team_mut(country, number) {
+            cup_round(team, None, won_the_final);
+        }
+        return;
+    }
     let Some(i) = records.team_index(country, number) else {
         return;
     };
@@ -3811,6 +3821,27 @@ mod tests {
         cup_round(&mut t, None, true);
         assert_eq!(club::<i32>(&t, BONUSES_PAID), 0);
         assert_eq!(club::<i32>(&t, SPONSOR_MONEY), 95_000 + 560_000);
+    }
+
+    /// England's 47th club, an amateur one past its 26 teams, coming
+    /// through a cup round is paid as its blank club object: the team its
+    /// number points to past England's keeps its sponsor's money.
+    #[test]
+    #[ignore = "reads the kept saves beside $ANSTOSS3_DIR"]
+    fn an_amateur_club_through_a_cup_round_pays_no_team_past_its_country() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut records = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let past = records.team_index(16, 47).unwrap();
+        let team = &mut records.teams[past];
+        put::<u8>(team, SPONSOR, 1);
+        team.put::<u8>(SPONSOR_FLAGS, 0);
+        put::<i32>(team, CUP_ROUND_EXTRA, 690_000);
+        let before = records.teams[past].clone();
+        cup_premium(&mut records, 16, 47, false);
+        assert!(records.teams[past] == before, "the next country's team untouched");
+        assert_eq!(club::<i32>(records.team(16, 47).unwrap(), SPONSOR_MONEY), 0);
     }
 
     /// The row the archive keeps of a season, measured on the original:
