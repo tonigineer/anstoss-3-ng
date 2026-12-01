@@ -2277,8 +2277,8 @@ pub fn cup_winners(records: &Records, country: u16) -> Vec<(i16, CupPairing)> {
 /// and `DAT_00b1e650` in the lists block; written by `FUN_0067d229`): a
 /// count, then twenty of 0x18 bytes — the year, the host, the final's
 /// pairing and the top scorer's names, nation and goals.
-const EUROS: usize = 0x1317a;
-const WORLD_CUPS: usize = 0x12f98;
+pub(crate) const EUROS: usize = 0x1317a;
+pub(crate) const WORLD_CUPS: usize = 0x12f98;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tournament {

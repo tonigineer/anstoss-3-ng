@@ -513,7 +513,8 @@ pub fn book_group_result(records: &mut Records, kind: u32, home: u8, away: u8, g
 /// hundred or a world cup's five hundred. The record of the round each
 /// loser reached (`FUN_006414a9`, the table at `0xa7c260`, which no save
 /// keeps), the human coaches' flags (`FUN_0067e660`) and the final's
-/// titles (`FUN_006b50a4`, `FUN_0067d2ac`/`FUN_0067d3c3`) are not built.
+/// titles (`FUN_006b50a4`) are not built; the final then closes the
+/// tournament ([`close_final`]).
 pub fn book_knockout(records: &mut Records, m: &crate::sim::Match) {
     let tie = (m.kind & 0x3f) as usize;
     let at = KNOCKOUT_TIES + tie * KNOCKOUT_TIE;
@@ -1907,6 +1908,77 @@ fn close_quarter_finals(records: &mut Records, calendar: &Calendar, day: usize, 
 fn close_semi_finals(records: &mut Records, calendar: &Calendar, day: usize, random: &mut crate::random::Random) {
     close_knockout_ties(records, calendar, day, 12, &FINAL_PLACES, random);
     records.globals.put::<u16>(KNOCKOUT_ROUND, FINAL_ROUND);
+}
+
+/// The final's tie among the knockout ties (`0x1ba1490`).
+pub const FINAL_TIE: u32 = 14;
+/// A world champion's man counts the title in his titles' high four bits
+/// (`FUN_00704ad1`), a European champion's in the low four
+/// (`FUN_00704a7b`).
+const WORLD_TITLE: u8 = 0x10;
+const EURO_TITLE: u8 = 1;
+/// The tournaments' records keep twenty of 0x18 bytes behind their count
+/// (`0xb1e650`, `0xb1e832`).
+const TOURNAMENTS_KEPT: usize = 20;
+const TOURNAMENT_RECORD: usize = 0x18;
+
+/// A tournament's final decided (`FUN_0067e911` on tie 0xe, after both
+/// nations' [`book_qualifier`]: `FUN_0067d2ac` in a world cup's year,
+/// `FUN_0067d3c3` in a European championship's). Every man of the
+/// winner's squad (+0xd nought the home side, `FUN_00419808`) counts the
+/// title in his titles (player +0x2a7, `FUN_006bd119`/`FUN_006bd184` over
+/// the national club's men); the tournaments' record (the lists block's
+/// `0xb1e650` or `0xb1e832`), holding twenty, drops its oldest and
+/// takes the year after the start year, next year's host
+/// (`DAT_00ae6298`), the final's pairing and the tournament's top scorer
+/// — the first of the list at `0xb1ea14`: his names (player +0x1be,
+/// +0x1c0), his nation and his goals (`FUN_0067d229`); then both nations
+/// go home ([`out_of_tournament`], the home side first). The news
+/// (`FUN_006e3530`, event 0x131), the champion's word (`0x1c68592`,
+/// `0x1c68590`, which the season's last dump holds nought), the
+/// finalists' coaches' titles (`FUN_006b50a4` with 0xb and 0x11, 0xc and
+/// 0x10), the human coaches' flags (`FUN_0067e660`) and the mark a
+/// human's nation beating Germany in a world cup's final leaves
+/// (`FUN_006cbce1`) are not built.
+pub fn close_final(records: &mut Records, random: &mut crate::random::Random) {
+    use crate::statistics::{EUROS, LISTS, LISTS_AT, WORLD_CUPS};
+    let world = matches!(records.globals.start_year() % 4, 0 | 1);
+    let at = KNOCKOUT_TIES + FINAL_TIE as usize * KNOCKOUT_TIE;
+    let Some(tie) = records.block(&format!("{DATE_ENTRIES:#x}")).and_then(|b| b.get(at..at + KNOCKOUT_TIE)).map(<[u8]>::to_vec) else {
+        return;
+    };
+    let winner = if tie[0xd] == 0 { tie[0] } else { tie[4] };
+    for id in squad_ids(records, i16::from(winner)) {
+        if let Some(p) = records.player_mut(id) {
+            p.set_titles(p.titles().wrapping_add(if world { WORLD_TITLE } else { EURO_TITLE }));
+        }
+    }
+    let year = i32::from(records.globals.start_year());
+    let host = records.countries.get::<u8>(HOSTS_AT + usize::try_from((year + 1) % 100 / 2).unwrap_or(0));
+    let scorers = TOURNAMENT_LIST.0 - LISTS_AT;
+    let (scorer, nation, goals) =
+        records.block(LISTS).and_then(|b| b.get(scorers..scorers + 4)).map_or((0, 0, 0), |e| (u16::from_le_bytes([e[0], e[1]]), e[2], e[3]));
+    let names = records.player(scorer).map_or([0, 0], |p| [p.first_name(), p.last_name()]);
+    let from = if world { WORLD_CUPS } else { EUROS };
+    let Some(list) = records.block_mut(LISTS).and_then(|b| b.get_mut(from..from + 2 + TOURNAMENTS_KEPT * TOURNAMENT_RECORD)) else {
+        return;
+    };
+    let mut count = usize::try_from(i16::from_le_bytes([list[0], list[1]])).unwrap_or(0);
+    if count >= TOURNAMENTS_KEPT {
+        list.copy_within(2 + TOURNAMENT_RECORD.., 2);
+        count = TOURNAMENTS_KEPT - 1;
+    }
+    let e = &mut list[2 + count * TOURNAMENT_RECORD..2 + (count + 1) * TOURNAMENT_RECORD];
+    e[0..2].copy_from_slice(&((year + 1) as i16).to_le_bytes());
+    e[2..4].copy_from_slice(&u16::from(host).to_le_bytes());
+    e[4..0x12].copy_from_slice(&tie);
+    e[0x12..0x14].copy_from_slice(&names[0].to_le_bytes());
+    e[0x14..0x16].copy_from_slice(&names[1].to_le_bytes());
+    e[0x16] = nation;
+    e[0x17] = goals;
+    list[0..2].copy_from_slice(&((count + 1) as i16).to_le_bytes());
+    out_of_tournament(records, i16::from(tie[0]), random);
+    out_of_tournament(records, i16::from(tie[4]), random);
 }
 
 /// A knockout round's ties from `first` closed, one per place in `places`
@@ -3613,6 +3685,47 @@ mod tests {
             for id in squad_ids(&ours, n) {
                 let (a, b) = (ours.player(id).unwrap(), theirs.player(id).unwrap());
                 assert_eq!((a.away_to(), a.national_to()), (b.away_to(), b.national_to()), "man {id}");
+            }
+        }
+    }
+
+    /// The season's world cup final on day 363, 1:2 after extra time
+    /// between nations 14 and 74 (the dumps of days 361 and 364): the
+    /// winner's men count a world cup, the record takes the final with
+    /// its top scorer, and both squads lose their made-up men.
+    #[test]
+    #[ignore = "reads the oracle's dumps from $ANSTOSS3_ORACLE"]
+    fn the_world_cups_final_closes_as_the_original() {
+        use crate::random::Random;
+        let Some(oracle) = std::env::var_os("ANSTOSS3_ORACLE") else {
+            eprintln!("no oracle dump of the season's day 364 among the saves: ANSTOSS3_ORACLE is not set");
+            return;
+        };
+        let run = std::path::PathBuf::from(oracle).join("runs/season");
+        let (before, after) = (run.join("day-361.an3"), run.join("day-364.an3"));
+        if !before.exists() || !after.exists() {
+            eprintln!("no oracle dumps of the season's days 361 and 364 among the saves");
+            return;
+        }
+        let mut ours = Records::from_save(a3_files::an3::Save::read(&before).unwrap()).unwrap();
+        let theirs = Records::from_save(a3_files::an3::Save::read(&after).unwrap()).unwrap();
+        let name = format!("{DATE_ENTRIES:#x}");
+        let last = KNOCKOUT_TIES + 14 * KNOCKOUT_TIE..KNOCKOUT_TIES + 15 * KNOCKOUT_TIE;
+        let played = theirs.block(&name).unwrap()[last.clone()].to_vec();
+        ours.block_mut(&name).unwrap()[last].copy_from_slice(&played);
+        let squads: Vec<Vec<u16>> = [played[0], played[4]].iter().map(|&n| squad_ids(&ours, i16::from(n))).collect();
+        close_final(&mut ours, &mut Random::from_state(7, 7));
+        let lists = crate::statistics::LISTS;
+        let record = crate::statistics::WORLD_CUPS..crate::statistics::WORLD_CUPS + 2 + 20 * 0x18;
+        assert_eq!(ours.block(lists).unwrap()[record.clone()], theirs.block(lists).unwrap()[record], "the world cups' record");
+        for (k, &n) in [played[0], played[4]].iter().enumerate() {
+            let n = i16::from(n);
+            assert_eq!(squad_ids(&ours, n), squad_ids(&theirs, n), "nation {n}'s squad");
+            assert!(squad_ids(&ours, n).len() < squads[k].len(), "nation {n}'s made-up men go");
+            for id in squad_ids(&ours, n) {
+                let (a, b) = (ours.player(id).unwrap(), theirs.player(id).unwrap());
+                assert_eq!((a.away_to(), a.national_to()), (b.away_to(), b.national_to()), "man {id}");
+                assert_eq!(a.titles(), b.titles(), "man {id}'s titles");
             }
         }
     }

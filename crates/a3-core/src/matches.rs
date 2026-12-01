@@ -191,6 +191,11 @@ pub(crate) fn walk_day(
             for which in 0..2 {
                 crate::national::book_qualifier(records, m.ids[which * 2] as u8, m.kind, &m.sides[which].red_kinds);
             }
+            // The final's tie closes the tournament (`FUN_0067e911` →
+            // `FUN_0067d2ac`/`FUN_0067d3c3`).
+            if m.kind & 0x7f08_0000 == crate::internationals::KNOCKOUT && m.kind & 0x3f == crate::national::FINAL_TIE {
+                crate::national::close_final(records, random);
+            }
         }
         return (row, spans, cups, posted);
     }
