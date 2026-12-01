@@ -134,8 +134,8 @@ const ABROAD_THIN: usize = 3;
 /// A club abroad loaded afresh (`FUN_0063d5fa` with 0x100, its slot new):
 /// it draws club +0x9e, 100 to 129, which only the loaded object holds
 /// and its write-back (`FUN_0063d860`) never keeps.
-pub(crate) fn load_abroad(random: &mut Random) {
-    random.below(30);
+pub(crate) fn load_abroad(random: &mut Random) -> u8 {
+    100 + random.below(30) as u8
 }
 
 /// The closing pass (`FUN_004290b3`): one week in three, a club abroad

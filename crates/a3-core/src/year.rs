@@ -1094,6 +1094,13 @@ pub(crate) fn european_final_ground(records: &Records, champions: bool) -> (u8, 
     records.block(FINALS_BLOCK).and_then(|b| b.get(at..at + 4)).map_or((0, 0), |g| (g[0], i16::from_le_bytes([g[2], g[3]])))
 }
 
+/// The world cup's ground, which its list writes into the match's +0x28
+/// (`FUN_00421bb7` → `FUN_00790258`, `DAT_00b21ac4`): the one the
+/// season's turn fixed at land 30's national stadium.
+pub(crate) fn world_cup_ground(records: &Records) -> (u8, i16) {
+    records.block(FINALS_BLOCK).and_then(|b| b.get(FIXED_FINAL_GROUND..FIXED_FINAL_GROUND + 4)).map_or((0, 0), |g| (g[0], i16::from_le_bytes([g[2], g[3]])))
+}
+
 /// The German league's country, whose supercup the finder grounds apart.
 const GERMANY: u8 = 0x0e;
 /// The champion's cup's days whose tie the list builder `FUN_0062cf7f`
@@ -1706,7 +1713,7 @@ mod tests {
             // the league's levels, which is why they count many to a tie.
             for country in 0..=255u16 {
                 for t in 0..n.countries.team_count(usize::from(country)).max(0) as u16 {
-                    let team = n.team(country, t).unwrap();
+                    let Some(team) = n.team(country, t) else { continue };
                     if team.next_kind() != NEXT_UEFA {
                         continue;
                     }

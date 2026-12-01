@@ -76,6 +76,13 @@ const INTERTOTO_LEGS: u32 = 6;
 const SUPERCUP: u32 = 0x6000_0000;
 const SUPERCUP_GAME: u32 = 0x6008_0000;
 const SUPERCUP_TIE: usize = 0x6fa;
+/// The first row's world cup day (`FUN_00421bb7`): its one game, the
+/// entrants' tie at 0x8e83b0 (the block's +0x708) — the champion's cup's
+/// winner at home against South America's champion — coded 0x70080000,
+/// on the ground the season's turn fixed (`FUN_00790258`, `DAT_00b21ac4`).
+const WORLD_CUP: u32 = 0x7000_0000;
+const WORLD_CUP_GAME: u32 = 0x7008_0000;
+const WORLD_CUP_TIE: usize = 0x708;
 const KIND: u32 = 0x7f00_0000;
 /// A code's second leg.
 const SECOND_LEG: u32 = 0x8000_0000;
@@ -157,18 +164,20 @@ fn runs(records: &Records, code: u32) -> Vec<Run> {
         }
         return runs;
     }
-    if code & KIND == SUPERCUP {
-        runs.push(Run {
-            block: ENTRANTS,
-            base: SUPERCUP_TIE,
-            first: 0,
-            count: 1,
-            code: SUPERCUP_GAME,
-            or: SUPERCUP_GAME,
-            listed: 0,
-            stage: 0,
-        });
-        return runs;
+    for (day, base, game) in [(SUPERCUP, SUPERCUP_TIE, SUPERCUP_GAME), (WORLD_CUP, WORLD_CUP_TIE, WORLD_CUP_GAME)] {
+        if code & KIND == day {
+            runs.push(Run {
+                block: ENTRANTS,
+                base,
+                first: 0,
+                count: 1,
+                code: game,
+                or: game,
+                listed: 0,
+                stage: 0,
+            });
+            return runs;
+        }
     }
     if code & KIND != EUROPEAN {
         return runs;
@@ -286,6 +295,7 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, sides: &mut Vec<
             let final_ground = match run.code {
                 CL_FINAL => Some(crate::year::european_final_ground(records, true)),
                 UEFA_FINAL => Some(crate::year::european_final_ground(records, false)),
+                WORLD_CUP_GAME => Some(crate::year::world_cup_ground(records)),
                 _ => None,
             };
             row.push(listing(run, k, &tie, final_ground));
@@ -338,6 +348,8 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, sides: &mut Vec<
         let reds: Vec<(u16, i16)> = m.sides.iter().flat_map(|s| s.red_kinds).filter(|r| r.0 != 0).collect();
         if run.code == SUPERCUP_GAME {
             supercup(records, calendar, (&tie, m), day, &reds);
+        } else if run.code == WORLD_CUP_GAME {
+            world_cup(records, (&tie, m));
         } else if run.block == ENTRANTS {
             intertoto_records(records, sides, goals, &reds);
             let played: Vec<Side> = sides.into_iter().filter(|s| records.globals.played(i16::from(s.0))).collect();
@@ -1002,6 +1014,42 @@ fn supercup(records: &mut Records, calendar: &Calendar, (tie, m): (&[u8; PAIRING
     if let Some(ground) = club(sides[0]) {
         travel(records, sides[1], ground);
     }
+}
+
+/// What the world cup brings the champion's cup's winner, its first
+/// side (`FUN_00421bfa`): the TV money (`DAT_00a3b308`), and should it
+/// win (the pairing's +0xd nought) the prize (`FUN_0042183e` with 1,
+/// `DAT_00a3b330`), the standing as the supercup's winner's, its
+/// trainer's marks, the title's kind, its human's premium and the title
+/// in its history (kind 4, +0x5c). The club abroad it meets is given
+/// nothing.
+const WORLD_CUP_TV: i32 = 3_000_000;
+const WORLD_CUP_TITLE: u8 = 10;
+/// What the trip costs the first side (`DAT_00a3b37c` on club +0x2a8).
+const WORLD_CUP_TRIP: i32 = 100_000;
+
+/// The world cup's game at the matchday's end (`FUN_007108d3`'s branch
+/// for 0x70000000, the pairing written before): the first side's runs
+/// (`FUN_0069e937` with 0, the match's goals +0xe/+0x10), its money and
+/// title (`FUN_00421bfa`, [`WORLD_CUP_TV`]) and its trip
+/// ([`WORLD_CUP_TRIP`]). Left out: the game's line in the world cups'
+/// list (`FUN_00424398`).
+fn world_cup(records: &mut Records, (tie, m): (&[u8; PAIRING], &sim::Match)) {
+    let ([home, _], _) = game(tie, WORLD_CUP_GAME);
+    let [h, a] = m.goals.map(|g| g as u8);
+    streaks(records, home, h, a);
+    add(records, home, TELEVISION, WORLD_CUP_TV);
+    if tie[0xd] == 0 {
+        add(records, home, CL_PRIZES, SUPERCUP_PRIZE);
+        standing(records, home, SUPERCUP_WON.0, SUPERCUP_WON.1);
+        marks(records, home, SUPERCUP_MARKS);
+        if let (country, Some(number)) = home {
+            crate::honours::title(records, u16::from(country), number, WORLD_CUP_TITLE);
+            crate::settlement::title_premium(records, u16::from(country), number);
+            crate::honours::history_title(records, u16::from(country), number, crate::honours::HISTORY_WORLD_CUP);
+        }
+    }
+    add(records, home, TRAVEL, WORLD_CUP_TRIP);
 }
 
 /// An Intertoto game's (`FUN_00422775`): each side of a played country
@@ -1826,5 +1874,44 @@ mod tests {
         }
         let half = now[0][2] - was[0][2];
         assert!(half > 0 && now[1][2] - was[1][2] == half, "half the gate each");
+    }
+
+    /// The world cup's day plays the entrants' tie, the champion's cup's
+    /// winner at home against South America's champion, a club abroad
+    /// that keeps no team: the pairing takes the game, the first side its
+    /// runs, the TV money, its trip and, should it win, the prize. The
+    /// tie of `SeasonEnd364` (Juventus against FC Santos) is set back
+    /// unplayed first.
+    #[test]
+    #[ignore]
+    fn the_world_cup_plays_its_tie_against_the_club_abroad() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&dir).unwrap();
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut ours = Records::from_save(Save::read(&keeps.join("SeasonEnd364.an3")).unwrap()).unwrap();
+        let day = (0..364).find(|&d| data.calendar.entry(0, d) & KIND == WORLD_CUP).unwrap();
+        let tie = |r: &Records| -> [u8; PAIRING] { r.block(ENTRANTS).unwrap()[WORLD_CUP_TIE..WORLD_CUP_TIE + PAIRING].try_into().unwrap() };
+        ours.block_mut(ENTRANTS).unwrap()[WORLD_CUP_TIE + 8..WORLD_CUP_TIE + PAIRING].fill(0);
+        let before = tie(&ours);
+        let ([home, abroad], _) = game(&before, WORLD_CUP_GAME);
+        assert!(home.0 != 0 && abroad.0 != 0, "the world cup's sides");
+        assert!(ours.team(u16::from(abroad.0), abroad.1.unwrap()).is_none(), "a club abroad keeps no team");
+        let money = |r: &Records| {
+            let t = r.team(u16::from(home.0), home.1.unwrap()).unwrap();
+            [TELEVISION, CL_PRIZES, TRAVEL].map(|at| t.get::<i32>(at))
+        };
+        let was = money(&ours);
+        let runs = runs(&ours, data.calendar.entry(0, day));
+        assert_eq!((runs.len(), runs[0].code, runs[0].base), (1, WORLD_CUP_GAME, WORLD_CUP_TIE), "the one game listed");
+        play_on(&mut ours, &data, day, &mut Random::new(7));
+        let after = tie(&ours);
+        assert_eq!(after[..8], before[..8]);
+        assert_eq!(after[0xc] & FIRST_PLAYED, FIRST_PLAYED, "the game written as a deciding one");
+        let winner = after[0xd];
+        let now = money(&ours);
+        assert_eq!(now[0] - was[0], WORLD_CUP_TV, "the TV money");
+        assert_eq!(now[1] - was[1], if winner == 0 { SUPERCUP_PRIZE } else { 0 }, "the prize");
+        assert_eq!(now[2] - was[2], WORLD_CUP_TRIP, "the trip");
     }
 }

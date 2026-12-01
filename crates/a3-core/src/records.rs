@@ -2286,8 +2286,15 @@ impl Records {
         self.teams.get(self.team_index(country, number)?)
     }
 
-    /// Where a country's club's team stands among the teams.
+    /// Where a country's club's team stands among the teams; none for a
+    /// country whose clubs are kept abroad (`FUN_0063dd1c`: a country of
+    /// neither kind 1 nor 2 with clubs abroad loads them by
+    /// `FUN_0063d5fa`), whose first team the table leaves at nought.
     pub fn team_index(&self, country: u16, number: u16) -> Option<usize> {
+        let c = usize::from(country);
+        if !matches!(self.countries.kind(c), 1 | 2) && self.countries.abroad(c) != 0 {
+            return None;
+        }
         let first = usize::try_from(self.countries.first_team(country.into())).ok()?;
         Some(first + usize::from(number))
     }
@@ -2300,8 +2307,8 @@ impl Records {
             }
             return self.amateurs[at].get_mut().and_then(Option::as_mut);
         }
-        let first = usize::try_from(self.countries.first_team(country.into())).ok()?;
-        self.teams.get_mut(first + usize::from(number))
+        let at = self.team_index(country, number)?;
+        self.teams.get_mut(at)
     }
 
     pub fn player(&self, id: u16) -> Option<&Player> {

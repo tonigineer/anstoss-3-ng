@@ -836,6 +836,86 @@ fn national_side(id: u16) -> bool {
     id == NATIONAL_SIDE
 }
 
+/// Whether a side is a club abroad (`FUN_0063dd1c` on a country with
+/// clubs abroad, of neither of the kinds 1 and 2 that keep their teams),
+/// as the world cup's South American champion.
+fn abroad_side(records: &Records, country: u16, number: u16) -> bool {
+    let c = usize::from(country);
+    !national_side(number) && !matches!(records.countries.kind(c), 1 | 2) && records.countries.abroad(c) != 0
+}
+
+/// Both sides loaded for one of the walk's loops (`FUN_0063dd1c`, the
+/// first side first, given back at the loop's end): a club abroad comes
+/// into a fresh slot of the club cache every time and draws its +0x9e
+/// there ([`crate::transfer_week::load_abroad`], `FUN_0063d5fa`); a club
+/// with a team record or a national side draws nothing. What each club
+/// abroad drew.
+fn load_sides(m: &Match, records: &Records, random: &mut Random) -> [Option<u8>; 2] {
+    [0, 1].map(|which| abroad_side(records, m.ids[which * 2], m.ids[which * 2 + 1]).then(|| crate::transfer_week::load_abroad(random)))
+}
+
+/// The club object `FUN_0063d5fa` fills for a club abroad (its record at
+/// `0x1a28df8 + k·0x13c`, the save's block from its +0x20), as a team of
+/// the records' shape: its name, country and number, place 0; level 0
+/// and respect 0x82 (+0x105, +0x92), or 1 and 0x50 for a country marked
+/// at 0x89dfc8; its line-up's 0xaa bytes (record +0x72) with the 5-3-2's
+/// spots (`FUN_00696e3a(0)`), the formation 0, the cohesion -0x38, the
+/// tactics 3, 3 and 3 (+0xa8 …), the +0x9e it drew (`mood`), the fans'
+/// class 3, the offside trap and +0xa4 at -0x60, the pressing, the
+/// anti-offside and +0xa5 at 4, the set pieces 0x5b6d (0x4924 marked),
+/// its squad (record +0x16, +0x18) and the will of 150 a club word with
+/// 0x4000 gives it (`FUN_0069ee6d`). Everything else is nought, as the
+/// cache's blank slot.
+fn abroad_object(records: &Records, data: &crate::data::Data, country: u16, number: u16, mood: u8) -> Option<crate::records::Team> {
+    const TEAM_NAME: usize = 0x20;
+    const NAME_LEN: usize = 0x40;
+    const LINEUP: usize = 0x72;
+    const TEAM_LINEUP: usize = 0x148;
+    const LINEUP_LEN: usize = 0xaa;
+    const TEAM_A4: usize = 0xca;
+    const TACTIC: u8 = 3;
+    const COHESION: u8 = 0xc8;
+    const FANS_CLASS: u8 = 3;
+    const TRAP: u8 = 0xa0;
+    const FOUR: u8 = 4;
+    const WILL: i16 = 150;
+    let c = u8::try_from(country).ok()?;
+    let first = usize::from(records.countries.abroad(usize::from(country))).checked_sub(1)?;
+    let block = records.block(&format!("0x1a28dd8[{}]", first + usize::from(number)))?;
+    let mut team = crate::records::Team::new(&vec![0u8; crate::records::Team::SIZE]).ok()?;
+    for (i, &b) in block.iter().take(NAME_LEN).take_while(|&&b| b != 0).enumerate() {
+        team.put::<u8>(TEAM_NAME + i, b);
+    }
+    let marked = data.rules.contract.marked_country(c);
+    team.set_country(c);
+    team.set_number(number as u8);
+    team.set_league_place(0);
+    team.set_level(u8::from(marked));
+    team.set_respect(if marked { 0x50 } else { 0x82 });
+    for (i, &b) in block.get(LINEUP..LINEUP + LINEUP_LEN)?.iter().enumerate() {
+        team.put::<u8>(TEAM_LINEUP + i, b);
+    }
+    if let Some((_, spots)) = data.rules.pitch.formations.first() {
+        team.set_spots(spots.map(|(x, y)| [x, y]));
+    }
+    team.set_formation(0);
+    team.set_cohesion(COHESION);
+    team.set_style(TACTIC);
+    team.set_effort(TACTIC);
+    team.set_hardness(TACTIC);
+    team.set_mood(mood);
+    team.set_credit_class(FANS_CLASS);
+    team.set_offside(TRAP);
+    team.put::<u8>(TEAM_A4, TRAP);
+    team.set_pressing(FOUR);
+    team.set_anti_offside(FOUR);
+    team.set_tactic_extra(FOUR);
+    team.set_set_pieces(if marked { 0x4924 } else { 0x5b6d });
+    team.set_will_base(WILL);
+    team.set_players(&records.abroad_squad(c, number).unwrap_or_default());
+    Some(team)
+}
+
 /// Where a side stands in the humans' lists: the list of the national
 /// teams for id 200, of the clubs otherwise, the entry whose country
 /// byte and number match. `FUN_00677428` asks only that it stands; for a
@@ -910,6 +990,9 @@ pub fn pre_match(row: &mut [Match], mut records: Option<&mut Records>, random: &
         m.nat_bits = records.as_deref().map_or(0, |r| human_marks(r, m.ids));
     }
     for m in row.iter_mut() {
+        if let Some(records) = records.as_deref() {
+            load_sides(m, records, random);
+        }
         m.sides[0].assistant = 1;
         m.sides[1].assistant = 1;
         // the squad walk stood the eleven: each side's pitch holds eleven
@@ -971,7 +1054,7 @@ fn marked_referee(m: &mut Match, records: &mut Records, random: &mut Random) {
 /// lean it leaves at +0x446 ([`crowd_lean`]). A European tie's or an
 /// Intertoto game's or the European supercup's (the branch for the
 /// kinds the others leave, 0x50000000, 0x20000000 and 0x60000000 among
-/// them) takes the international tie's
+/// them, and the world cup's 0x70000000) takes the international tie's
 /// demand ([`crate::presale::european_crowd`]) and books its gate at
 /// +0x38 ([`crate::crowd::european_gate`]); its pitch wears at the
 /// match's ground (+0x28), its lean as the league's. A national cup's
@@ -984,6 +1067,7 @@ fn marked_referee(m: &mut Match, records: &mut Records, random: &mut Random) {
 pub fn crowd_row(row: &mut [Match], records: &mut Records, data: &crate::data::Data, random: &mut Random) {
     let today = records.globals.day() as i16;
     for m in row.iter_mut() {
+        load_sides(m, records, random);
         let side = |which: usize| (m.ids[which * 2] as u8, m.ids[which * 2 + 1] as i16);
         let kind = m.kind & 0x7f00_0000;
         if NATIONS_KINDS.contains(&kind) {
@@ -996,7 +1080,7 @@ pub fn crowd_row(row: &mut [Match], records: &mut Records, data: &crate::data::D
         if national_side(m.ids[1]) || national_side(m.ids[3]) {
             continue;
         }
-        if kind == EUROPEAN_KIND || kind == INTERTOTO_KIND || kind == SUPERCUP_KIND {
+        if kind == EUROPEAN_KIND || kind == INTERTOTO_KIND || kind == SUPERCUP_KIND || kind == WORLD_CUP_KIND {
             let ground = (m.home_nation, m.home_id as i16);
             if let Some(((home, away), prices)) =
                 crate::presale::european_crowd(records, side(0), side(1), ground, m.stage, today, &data.presale)
@@ -1048,8 +1132,10 @@ const NATIONS_KINDS: [u32; 3] = [0x0800_0000, 0x0400_0000, TOURNAMENT_KIND];
 /// cup's tie (+0x20's top bits).
 const EUROPEAN_KIND: u32 = 0x5000_0000;
 const INTERTOTO_KIND: u32 = 0x2000_0000;
-/// The European supercup's game (`FUN_004217fc`'s 0x60080000).
+/// The European supercup's game (`FUN_004217fc`'s 0x60080000) and the
+/// world cup's (`FUN_00421bb7`'s 0x70080000).
 const SUPERCUP_KIND: u32 = 0x6000_0000;
+const WORLD_CUP_KIND: u32 = 0x7000_0000;
 pub const CUP_KIND: u32 = 0x4000_0000;
 /// England's league cup's tie, whose crowd is the cup's.
 const LEAGUE_CUP_KIND: u32 = 0x0100_0000;
@@ -1545,7 +1631,12 @@ fn shot_strength(data: &crate::data::Data, records: &Records, team: &crate::reco
 /// at `DAT_01bdd6d8` ([`keep_human_tactics`]).
 pub fn kick_off_row(row: &mut [Match], records: &mut Records, data: &crate::data::Data, random: &mut Random) {
     for m in row.iter_mut() {
-        kick_off_strengths(m, records, data, random);
+        // a club abroad is the object its load fills ([`abroad_object`]),
+        // lost when the loop gives it back
+        let moods = load_sides(m, records, random);
+        let mut abroad = [0, 1].map(|w| moods[w].and_then(|mood| abroad_object(records, data, m.ids[w * 2], m.ids[w * 2 + 1], mood)));
+        let teams = [0, 1].map(|w| abroad[w].as_ref().or_else(|| records.team(m.ids[w * 2], m.ids[w * 2 + 1])));
+        kick_off_strengths_of(m, teams, records, data, random);
         kick_off_reset(m, records, false);
         store_back_elevens(m, records, data);
         for which in 0..2 {
@@ -1554,11 +1645,20 @@ pub fn kick_off_row(row: &mut [Match], records: &mut Records, data: &crate::data
         let clubs = [0, 1].map(|w| (m.ids[w * 2] as u8, m.ids[w * 2 + 1] as i16));
         let ahead = i32::from(m.sides[0].day[0].wrapping_sub(m.sides[1].day[0]));
         let behind = i32::from(m.sides[1].day[0].wrapping_sub(m.sides[0].day[0]));
-        crate::exhibition::computer_tactics(records, clubs[0], clubs[1], true, ahead, random);
-        crate::exhibition::computer_tactics(records, clubs[1], clubs[0], false, behind, random);
+        for (which, ahead) in [(0usize, ahead), (1, behind)] {
+            if abroad[which].is_some() {
+                let other = records.team(m.ids[2 - which * 2], m.ids[3 - which * 2]).cloned();
+                let own = abroad[which].as_mut().unwrap();
+                if let Some(tactics) = crate::exhibition::computer_tactics_of(records, own, other.as_ref(), which == 0, ahead, random) {
+                    tactics.lay(own);
+                }
+            } else {
+                crate::exhibition::computer_tactics(records, clubs[which], clubs[1 - which], which == 0, ahead, random);
+            }
+        }
         for which in 0..2 {
             let side = &mut m.sides[which];
-            if let Some(team) = records.team(m.ids[which * 2], m.ids[which * 2 + 1]) {
+            if let Some(team) = abroad[which].as_ref().or_else(|| records.team(m.ids[which * 2], m.ids[which * 2 + 1])) {
                 side.style = team.tactic_flags();
                 side.tilt = team.style();
                 side.stance = team.effort();
@@ -1864,6 +1964,7 @@ pub fn ready_row(
     // the marked matches so far (`local_108`)
     let mut ties = 0u16;
     for m in row.iter_mut() {
+        load_sides(m, records, random);
         if m.nat_bits != 0 {
             let sides = [0, 1].map(|w| (m.ids[w * 2] as u8, m.ids[w * 2 + 1] as i16));
             let drawn = [m.nat_bits & 1 != 0, m.nat_bits & 2 != 0];
