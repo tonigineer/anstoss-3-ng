@@ -458,8 +458,8 @@ pub struct Side {
     /// ([`enter_sides`]), shifted by the open play's formation throws
     /// ([`formation_throws`]) and by the duel's blocks ([`shift_grades`]),
     /// read by a marked match's graded pass ([`marked_grade`]). The byte
-    /// at +0x1d2 beside it, the minute the man came on, stands nought for
-    /// the eleven; the substitution that writes it waits.
+    /// at +0x1d2 beside it, the minute the man came on (`came_at`), stands
+    /// nought for the eleven.
     pub grades: [u8; LEDGER_SLOTS],
     /// +0x1ee (+0x24a/+0x43e): the man of the other side the human
     /// manager bribed (his +0x1b2, with +0x1a8's bit 4), laid by the
@@ -720,6 +720,7 @@ pub fn play_matches(
     for m in matches.iter_mut() {
         m.tilts[0] = [m.sides[0].tilt, m.sides[1].tilt];
         crate::live::post(m, 0, crate::live::Post::Called(crate::live::KICK_OFF));
+        show_line_up(m, &clock, records.as_deref());
     }
     let mut minute = 1;
     while minute < 0x31 && tick(matches, live, minute, &mut clock, records.as_deref_mut(), data, random)
@@ -742,6 +743,10 @@ pub fn play_matches(
         for m in matches.iter_mut().filter(|m| live || m.nat_bits == 0) {
             half_time_break(m, records, data, random);
         }
+    }
+    // The break lays the human matches' elevens anew (`FUN_0064987a`).
+    for m in matches.iter() {
+        show_line_up(m, &clock, records.as_deref());
     }
     for m in matches.iter_mut() {
         m.ends_at = added_time(m, random) + 90;
@@ -3669,6 +3674,8 @@ pub(crate) fn stood_minutes(side: &Side, started: &[u16], id: u16, full: u8) -> 
 /// its colour ([`crate::live::in_red`]) and the reason of the foul's
 /// `kind`. The goal boxes' notices (0x22) are the 3D view's.
 fn card_notice(m: &Match, clock: &Clock, records: &Records, card: crate::live::Card, which: usize, man: u16, kind: i16) {
+    // The card lays the live display's elevens anew (`FUN_0070c0da`).
+    show_line_up(m, clock, Some(records));
     if !clock.live_text || records.globals.told_scenes() & card.told_bit() == 0 {
         return;
     }
@@ -3778,8 +3785,8 @@ fn chance_minute(
 /// saying a man went off) — a human's club without a co-trainer (side
 /// +0xf4) opens his dialog, which waits; any other side takes the
 /// computer's replacement ([`replace_gone`], `FUN_004145c7`) and its
-/// shooting anew (`FUN_006fae69`). Then both marks clear;
-/// `FUN_0070c1a9` keeps the live clocks — not ported.
+/// shooting anew (`FUN_006fae69`). Then both marks clear and the live
+/// display's elevens are laid anew (`FUN_0070c1a9`, [`show_line_up`]).
 fn pass_on_marks(m: &mut Match, clock: &Clock, mut records: Option<&mut Records>, data: Option<&crate::data::Data>, random: &mut Random) {
     for which in 0..2 {
         let mark = m.cards[which];
@@ -3798,6 +3805,7 @@ fn pass_on_marks(m: &mut Match, clock: &Clock, mut records: Option<&mut Records>
         }
     }
     m.cards = [0, 0];
+    show_line_up(m, clock, records.as_deref());
 }
 
 /// The computer's replacement (`FUN_004145c7`): with substitutions left
@@ -4613,6 +4621,59 @@ fn grade_now(m: &Match, id: u16, minute: i16) -> u8 {
     GRADE_ENTERED
 }
 
+/// A man's grade as the live display takes it (`FUN_006581cd`): as
+/// [`grade_now`] over the minutes he stood, its marks kept.
+fn shown_grade(m: &Match, id: u16, stood: i16) -> u8 {
+    let over = (stood + 30).clamp(30, 90);
+    for k in 0..LEDGER_SLOTS {
+        for side in &m.sides {
+            if side.entries[k] == id {
+                let grade = side.grades[k];
+                return if grade & GRADE_MARKS == GRADE_MARKS { grade } else { grade_over(grade, over) | grade & GRADE_MARKS };
+            }
+        }
+    }
+    GRADE_ENTERED
+}
+
+/// The live display's elevens of a marked match (`FUN_0070c334`): each
+/// place of the side's formation +0xa9a — a man sent or hurt off leaving
+/// his empty ([`pitch_eleven`]) — with the man's grade as it stands over
+/// the minutes he stood ([`shown_grade`] over `FUN_00705e67`: the
+/// clock's minute less his +0x58, the minute he came on, nought for the
+/// eleven), his goals of the match (his live +0xc3, one a goal of his
+/// side's book) and his live +0x57 bits under 0x38, 8 the caution.
+pub(crate) fn show_line_up(m: &Match, clock: &Clock, records: Option<&Records>) {
+    let Some(records) = records else { return };
+    if !crate::live::logs(m) {
+        return;
+    }
+    let elevens = [0, 1].map(|which| {
+        let side = &m.sides[which];
+        let mut places = [crate::live::Shown::default(); 11];
+        for (place, id) in places.iter_mut().zip(pitch_eleven(m, which, records)) {
+            if id == 0 || records.player(id).is_none() {
+                continue;
+            }
+            let entry = side.stood.iter().find(|e| e.0 == id);
+            let stood = match entry {
+                Some(e) if e.1 & SWAPPED_OFF != 0 => i16::from(e.2),
+                Some(e) => clock.minute - i16::from(e.2),
+                None => clock.minute,
+            };
+            let bits = entry.map_or(0, |e| e.1) | if side.booked.contains(&id) { CAUTIONED } else { 0 };
+            *place = crate::live::Shown {
+                id,
+                grade: shown_grade(m, id, stood),
+                goals: side.goal_book.iter().filter(|g| g.0 == id).count() as u8,
+                bits: bits & crate::live::SHOWN_BITS,
+            };
+        }
+        places
+    });
+    crate::live::line_up(m, shown_at(clock), elevens);
+}
+
 /// A grade's tenths drawn toward three over `over` minutes against
 /// ninety, held to one to six in halves (`FUN_0065803c`).
 fn grade_over(grade: u8, over: i16) -> u8 {
@@ -4636,7 +4697,7 @@ fn formation_throws(m: &mut Match, which: usize, minute: i16, records: Option<&R
         if let Some(&by) = FORM_SHIFTS.get(random.below(0x4b) as usize) {
             shift_grade(&mut side.grades[i], by);
         }
-        let came_on = 0;
+        let came_on = i16::from(side.came_at[i]);
         if side.grades[i] & GRADE_MARKS == 0 && came_on + GRADE_AFTER < minute {
             side.grades[i] |= GRADE_STOOD;
         }
@@ -5293,6 +5354,8 @@ fn minute_logged(
     let before = m.goals;
     minute_play(m, clock, records, data, random);
     log_goals(m, before, shown_at(clock));
+    // `FUN_006fa448` copies the chances into the live blocks each minute.
+    crate::live::chances(m, shown_at(clock));
 }
 
 /// The minute the match screen shows what the clock's minute did: a
@@ -10644,7 +10707,7 @@ mod tests {
         };
         let notes = |m: &mut Match, which: usize, records: &Records, clock: &Clock, seed: u64| {
             let (_, posts) = crate::live::recording(|| bench_notes(m, which, clock, Some(records), &mut Random::new(seed)));
-            posts.into_iter().map(|(_, p)| p.post).collect::<Vec<_>>()
+            posts.posts.into_iter().map(|(_, p)| p.post).collect::<Vec<_>>()
         };
         let told = Clock { minute: 50, live_text: true, ..Clock::default() };
         // a spent man of the human's side, noted once
@@ -10666,7 +10729,7 @@ mod tests {
         assert!((0..500).all(|seed| notes(&mut fresh(&records, 10), 1, &records, &told, seed).is_empty()));
         let mut random = Random::new(seed);
         let (_, quiet) = crate::live::recording(|| bench_notes(&mut fresh(&records, 10), 0, &Clock { live_text: false, ..told }, Some(&records), &mut random));
-        assert!(quiet.is_empty());
+        assert!(quiet.posts.is_empty());
         assert_eq!(random, Random::new(seed), "a day not told throws nothing for a man not fouled");
         // a man fouled three times asks off: his part sinks, the second side's rises
         let asker = saved_eleven(&fresh(&records, 100), 1, &records)[5];
@@ -10716,7 +10779,7 @@ mod tests {
             m.ids = [0, 0, 0, 1];
             m.sides[0].men = 11;
             let (_, posts) = crate::live::recording(|| booking(m, 0, records, None, clock, &mut Random::new(seed)));
-            posts.into_iter().map(|(_, p)| p.post).collect::<Vec<_>>()
+            posts.posts.into_iter().map(|(_, p)| p.post).collect::<Vec<_>>()
         };
         let book = |m: &mut Match, records: &Records, clock: &Clock| book_seeded(m, records, clock, 3);
         let mut m = Match { nat_bits: 1, ..fixture() };

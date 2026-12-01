@@ -605,6 +605,7 @@ pub(super) fn duel(
         }
     }
     tail::names(m, records.as_deref());
+    super::show_line_up(m, clock, records.as_deref());
     d
 }
 

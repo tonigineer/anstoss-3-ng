@@ -16,7 +16,9 @@
 //!
 //! Under the elevens its commentary (6066, [`super::commentary`]): what
 //! the walk posted as the minutes pass — the kick-offs, half time and the
-//! end called out, each minute, each goal with its scorer.
+//! end called out, each minute, each goal with its scorer. The elevens
+//! show each man's grade and goals as the walk last laid them, the
+//! plain chances under the score (6482).
 //!
 //! The screen stands from the kick-off to the 45th minute, where the
 //! breaks at half time come up, and is asked for again for the second
@@ -29,7 +31,7 @@
 
 use std::collections::HashMap;
 
-use a3_core::live::{LiveMatch, Sidebar};
+use a3_core::live::{Lined, LiveMatch, Sidebar};
 use a3_core::matches::Fixture;
 use a3_core::opponent::League;
 use a3_files::rch::{Align, Control, Dialog, Kind};
@@ -239,19 +241,38 @@ pub struct MatchScreen {
 }
 
 impl MatchScreen {
-    /// What changes as the minutes pass: the score, the clock and the
-    /// commentary.
+    /// What changes as the minutes pass: the score and the chances, the
+    /// elevens, the clock and the commentary.
     fn show_minute(&self, cx: &Cx, view: &mut View) {
         let dialog = cx.dialog;
         let Some(m) = cx.state.season.as_ref().and_then(|s| s.live.first()) else { return };
         let [home, away] = m.score_at(self.minute);
         set(view, dialog, SCORE, format!("{home}:{away}"));
+        let [home, away] = m.chances_at(self.minute);
+        set(view, dialog, SECOND_SCORE, format!("{home}:{away}"));
+        if let Some(lined) = m.lined_at(self.minute) {
+            Self::elevens(cx, view, lined);
+        }
         set(view, dialog, CLOCK, ordinal(self.minute.max(1)));
         let commentary = Commentary::of(&self.steps[..self.shown]);
         if let Some(text) = control(dialog, TEXT).and_then(|c| view.static_mut(c)) {
             text.runs = commentary.runs;
         }
         Self::sidebar(cx, view, m, self.minute);
+    }
+
+    /// Both elevens as the walk last laid them (`FUN_005429b2`): each
+    /// man standing "name\tgrade\tgoals", his grade "-" until it bears
+    /// its mark, a cautioned man's row in its ink; the lists filled anew.
+    fn elevens(cx: &Cx, view: &mut View, lined: &Lined) {
+        for (k, eleven) in lined.elevens.iter().enumerate() {
+            let Some(list) = control(cx.dialog, ELEVENS[k]).and_then(|c| view.list_mut(c)) else { continue };
+            let men: Vec<_> = eleven.iter().filter(|s| s.id != 0).collect();
+            list.rows = men.iter().map(|s| format!("{}\t{}\t{}", man(cx, s.id), s.grade_text(), s.goals)).collect();
+            list.inks = men.iter().map(|s| s.ink()).collect();
+            list.selected = None;
+            list.scroll = 0;
+        }
     }
 
     /// The league's sidebar once the minute is played (`FUN_0056d32f`):

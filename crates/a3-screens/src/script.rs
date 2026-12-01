@@ -16519,4 +16519,63 @@ mod tests {
         let rows: Vec<usize> = commentary.runs.iter().filter(|r| !r.text.is_empty()).map(|r| r.row).collect();
         assert!(rows[3] > rows[2], "{rows:?}");
     }
+
+    /// Union's 4th matchday from A in text mode: the walk lays both
+    /// elevens at the kick-off, every man "-" without goals, and anew as
+    /// the minutes pass; past the 20th minute the men bear their grades.
+    /// The screen shows the elevens last laid by its minute, each man's
+    /// grade in half steps, a cautioned man's row in its ink, and the
+    /// plain chances under the score.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_match_screen_shows_the_grades_as_the_minutes_pass() {
+        let game = game();
+        let ways = "now click bar 17\nuntil dialog 302\nnow choose 4035 6\nuntil dialog 503\n\
+                    now press 6336\nnow press 6336\nnow press 6336\nnow press 1\nuntil dialog 302\n\
+                    on 89 press 1875\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\n\
+                    on 120 ok\non 51 ok\non 392 ok\non 435 ok\non 360 ok\non 419 ok\non 380 press 4731\non 381 wait\n\
+                    on 2 wait\non 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 270 ok\non 461 ok\n\
+                    on 308 choose 4095 0\non 96 ok\non 41 ok";
+        let Some(mut runner) = on_save(&game, "A", &format!("{ways}\nuntil dialog 203")) else { return };
+        let dialog = &game.dialogs[&203];
+        let at = |id: u16| dialog.controls.iter().position(|c| c.id == Some(id)).unwrap();
+        let m = runner.host.state().season.as_ref().unwrap().live[0].clone();
+        let first = &m.lined[0];
+        assert_eq!(first.at, 0);
+        assert!(first.elevens.iter().flatten().all(|s| s.grade_text() == "-" && s.goals == 0), "{first:?}");
+        let graded = m.lined.iter().find(|l| l.at > 21 && l.at <= 45).unwrap();
+        assert!(graded.elevens.iter().flatten().filter(|s| s.id != 0).all(|s| s.grade_text() != "-"), "{graded:?}");
+        let scored: u8 = m.lined.last().unwrap().elevens.iter().flatten().map(|s| s.goals).sum();
+        assert!(usize::from(scored) <= m.goals.len());
+        let [home, away] = m.chances_at(90);
+        assert!(home + away > 0, "{:?}", m.chances);
+        // On the screen at a minute past the 21st: the elevens it laid by then.
+        let minute = |runner: &Runner| runner.host.view().text(at(3012)).trim_end_matches('.').parse::<i16>().unwrap_or(0);
+        while minute(&runner) <= graded.at && runner.dialog() == Some(203) {
+            runner.run(&Script::parse("now wait 2000 ms").unwrap()).unwrap();
+        }
+        assert_eq!(runner.dialog(), Some(203), "{}", runner.log.join("\n"));
+        let now = minute(&runner);
+        let view = runner.host.view();
+        let lined = m.lined_at(now).unwrap();
+        let state = runner.host.state();
+        let records = state.records.as_ref().unwrap();
+        for (k, list) in [6064, 6065].into_iter().enumerate() {
+            let list = view.controls[at(list)].state.as_list().unwrap();
+            let men: Vec<_> = lined.elevens[k].iter().filter(|s| s.id != 0).collect();
+            assert_eq!(list.rows.len(), men.len());
+            for (row, s) in list.rows.iter().zip(&men) {
+                let cells: Vec<&str> = row.split('\t').collect();
+                assert_eq!(cells[1..], [s.grade_text().as_str(), &s.goals.to_string()], "{row}");
+                assert!(records.player(s.id).is_some());
+                if s.grade_text() != "-" {
+                    let grade: f32 = cells[1].parse().unwrap();
+                    assert!((1.0..=6.0).contains(&grade) && (grade * 2.0).fract() == 0.0, "{row}");
+                }
+            }
+            assert_eq!(list.inks, men.iter().map(|s| s.ink()).collect::<Vec<_>>());
+        }
+        let [home, away] = m.chances_at(now);
+        assert_eq!(view.text(at(6482)), format!("{home}:{away}"));
+    }
 }

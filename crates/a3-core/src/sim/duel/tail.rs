@@ -44,7 +44,8 @@ pub(super) fn tail(d: &mut Duel, a: &mut Attack, random: &mut Random) {
 /// The duel's end (`FUN_0070c334`, the first side's club first): both
 /// sides' places whose man's surname an earlier man of the eleven
 /// carries, the places their men left standing empty; the live
-/// display's names, strengths and grades (0x1bdd80c on) wait.
+/// display's names, bits and grades (0x1bdd80c on) follow
+/// ([`crate::sim::show_line_up`]).
 pub(super) fn names(m: &mut Match, records: Option<&Records>) {
     let Some(records) = records else { return };
     for which in 0..2 {

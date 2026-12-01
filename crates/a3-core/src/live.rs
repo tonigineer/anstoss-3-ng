@@ -248,31 +248,110 @@ pub struct Posted {
 
 type Sides = [(u8, i16); 2];
 
-thread_local! {
-    /// The posts of the walk running, by the match's sides: none while no
-    /// day records them.
-    static POSTS: RefCell<Option<Vec<(Sides, Posted)>>> = const { RefCell::new(None) };
+/// A place of a side's eleven as the live display shows it (the live
+/// block's +0x34 name, +0x110 grade, +0x11b goals and +0x126 bits a
+/// place, `FUN_0070c334`): the man, his grade as it stands
+/// (`FUN_006581cd`, its marks kept), his goals of the match (his live
+/// +0xc3) and his live +0x57 bits under 0x38; a place left empty none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shown {
+    pub id: u16,
+    pub grade: u8,
+    pub goals: u8,
+    pub bits: u8,
 }
 
-/// A post to the match's commentary, only a marked match's (the
-/// record's +0x474, as `FUN_0073f1a6` and `FUN_0073f237` ask).
-pub(crate) fn post(m: &sim::Match, at: i16, post: Post) {
+/// The grade's mark that shows it (0x80), its tenths, the bits the
+/// display keeps (0x38) and a cautioned man's (8), whose row takes the
+/// ink 0xaad2 (`FUN_005429b2`).
+const GRADE_SHOWN: u8 = 0x80;
+const GRADE_TENTHS: u8 = 0x3f;
+pub(crate) const SHOWN_BITS: u8 = 0x38;
+const CAUTIONED: u8 = 8;
+const CAUTIONED_INK: [u8; 3] = [0xd2, 0xaa, 0];
+
+impl Shown {
+    /// "-" until the grade bears its mark, then its half steps as "%.1f"
+    /// (`FUN_005429b2`: the tenths over five, over the float 2.0).
+    pub fn grade_text(self) -> String {
+        if self.grade & GRADE_SHOWN == 0 {
+            return "-".to_owned();
+        }
+        format!("{:.1}", f32::from((self.grade & GRADE_TENTHS) / 5) / 2.0)
+    }
+
+    /// A cautioned man's row ink, the list's own for the rest.
+    pub fn ink(self) -> Option<[u8; 3]> {
+        (self.bits & CAUTIONED != 0).then_some(CAUTIONED_INK)
+    }
+}
+
+/// Both elevens as the live display took them at a minute: the walk
+/// lays them at the kick-off, behind each duel, card and pass-on of the
+/// marks and at half time (`FUN_0070c334`); the screen shows the last
+/// laid by its minute.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lined {
+    pub at: i16,
+    pub elevens: [[Shown; 11]; 2],
+}
+
+/// What a walk logged of its marked matches, by the matches' sides: the
+/// posts, the elevens laid, and each minute's chances.
+#[derive(Default)]
+pub(crate) struct Log {
+    pub posts: Vec<(Sides, Posted)>,
+    pub lined: Vec<(Sides, Lined)>,
+    pub chances: Vec<(Sides, i16, [u8; 2])>,
+}
+
+thread_local! {
+    /// The log of the walk running: none while no day records one.
+    static LOG: RefCell<Option<Log>> = const { RefCell::new(None) };
+}
+
+/// Into the running log, a marked match's only (the record's +0x474, as
+/// `FUN_0073f1a6`, `FUN_0073f237` and `FUN_0070c334`'s callers ask).
+fn log(m: &sim::Match, write: impl FnOnce(&mut Log, Sides)) {
     if m.nat_bits == 0 {
         return;
     }
     let sides = Walked::of_sides(m);
-    POSTS.with(|p| {
-        if let Some(log) = p.borrow_mut().as_mut() {
-            log.push((sides, Posted { at, post }));
+    LOG.with(|l| {
+        if let Some(log) = l.borrow_mut().as_mut() {
+            write(log, sides);
         }
     });
 }
 
-/// What `walk` returns and the posts it made, by the matches' sides.
-pub(crate) fn recording<T>(walk: impl FnOnce() -> T) -> (T, Vec<(Sides, Posted)>) {
-    let outer = POSTS.with(|p| p.replace(Some(Vec::new())));
+/// A post to the match's commentary.
+pub(crate) fn post(m: &sim::Match, at: i16, post: Post) {
+    log(m, |log, sides| log.posts.push((sides, Posted { at, post })));
+}
+
+/// Whether the walk running logs this match.
+pub(crate) fn logs(m: &sim::Match) -> bool {
+    m.nat_bits != 0 && LOG.with(|l| l.borrow().is_some())
+}
+
+/// Both elevens as the live display lays them at the minute.
+pub(crate) fn line_up(m: &sim::Match, at: i16, elevens: [[Shown; 11]; 2]) {
+    log(m, |log, sides| log.lined.push((sides, Lined { at, elevens })));
+}
+
+/// Both sides' plain chances once the minute is played, which the page
+/// shows under the score (the live block's +0x2a and +0x2c, the record's
+/// +0x95 and +0x289 as `FUN_006fa448` copies them each minute).
+pub(crate) fn chances(m: &sim::Match, at: i16) {
+    let chances = [m.sides[0].chances, m.sides[1].chances];
+    log(m, |log, sides| log.chances.push((sides, at, chances)));
+}
+
+/// What `walk` returns and what it logged.
+pub(crate) fn recording<T>(walk: impl FnOnce() -> T) -> (T, Log) {
+    let outer = LOG.with(|l| l.replace(Some(Log::default())));
     let out = walk();
-    let log = POSTS.with(|p| p.replace(outer)).unwrap_or_default();
+    let log = LOG.with(|l| l.replace(outer)).unwrap_or_default();
     (out, log)
 }
 
@@ -297,12 +376,27 @@ pub struct LiveMatch {
     pub goals: Vec<(u8, u8)>,
     /// What the walk posted to its commentary, in order.
     pub posts: Vec<Posted>,
+    /// Both elevens as the walk laid them for the display, in order.
+    pub lined: Vec<Lined>,
+    /// Both sides' plain chances at the end of each minute, in order.
+    pub chances: Vec<(i16, [u8; 2])>,
 }
 
 impl LiveMatch {
     /// The score once the minute is played.
     pub fn score_at(&self, minute: i16) -> [u8; 2] {
         score_at(&self.goals, minute)
+    }
+
+    /// The elevens the display shows once the minute is played: the last
+    /// laid by then.
+    pub fn lined_at(&self, minute: i16) -> Option<&Lined> {
+        self.lined.iter().rev().find(|l| l.at <= minute)
+    }
+
+    /// Both sides' plain chances once the minute is played.
+    pub fn chances_at(&self, minute: i16) -> [u8; 2] {
+        self.chances.iter().rev().find(|c| c.0 <= minute).map_or([0, 0], |c| c.1)
     }
 }
 
@@ -350,6 +444,8 @@ pub struct Walked {
     pub elevens: [[u16; 11]; 2],
     pub tilts: [[u8; 2]; 2],
     pub posts: Vec<Posted>,
+    pub lined: Vec<Lined>,
+    pub chances: Vec<(i16, [u8; 2])>,
 }
 
 impl Walked {
@@ -364,6 +460,8 @@ impl Walked {
             elevens: [m.sides[0].started, m.sides[1].started],
             tilts: m.tilts,
             posts: Vec::new(),
+            lined: Vec::new(),
+            chances: Vec::new(),
         }
     }
 
@@ -505,6 +603,8 @@ pub fn after(live: &mut [LiveMatch], walked: &[Walked], faced: &[crate::matches:
             m.elevens = w.elevens;
             m.tilts = w.tilts;
             m.posts = w.posts.clone();
+            m.lined = w.lined.clone();
+            m.chances = w.chances.clone();
         }
         if let Some(f) = faced.iter().find(|f| f.sides == m.sides) {
             m.attendance = f.attendance;
@@ -589,7 +689,26 @@ mod tests {
             m.nat_bits = 0;
             post(&m, 1, Post::Minute(1));
         });
-        assert_eq!(log, vec![([(14, 84), (14, 8)], Posted { at: 0, post: Post::Called(KICK_OFF) })]);
+        assert_eq!(log.posts, vec![([(14, 84), (14, 8)], Posted { at: 0, post: Post::Called(KICK_OFF) })]);
+    }
+
+    /// A man's grade shows from its mark on in half steps, a cautioned
+    /// man's row in its ink; the display keeps the last elevens laid by
+    /// the minute and the chances counted by then.
+    #[test]
+    fn the_elevens_show_the_grades_laid_by_the_minute() {
+        let shown = |grade: u8, bits: u8| Shown { id: 7, grade, goals: 0, bits };
+        assert_eq!(shown(0x23, 0).grade_text(), "-");
+        assert_eq!(shown(0x80 | 34, 0).grade_text(), "3.0");
+        assert_eq!(shown(0x80 | 35, 0).grade_text(), "3.5");
+        assert_eq!(shown(0xc0 | 10, 0).grade_text(), "1.0");
+        assert_eq!(shown(0x80 | 60, 8).ink(), Some([0xd2, 0xaa, 0]));
+        assert_eq!(shown(0x80 | 60, 0x10).ink(), None);
+        let lined = |at: i16, grade: u8| Lined { at, elevens: [[shown(grade, 0); 11]; 2] };
+        let m = LiveMatch { lined: vec![lined(0, 0x23), lined(30, 0xa3)], chances: vec![(1, [0, 0]), (12, [1, 0]), (40, [1, 2])], ..LiveMatch::default() };
+        assert_eq!(m.lined_at(29).unwrap().at, 0);
+        assert_eq!(m.lined_at(30).unwrap().elevens[1][4].grade_text(), "3.5");
+        assert_eq!((m.chances_at(0), m.chances_at(39), m.chances_at(45)), ([0, 0], [1, 0], [1, 2]));
     }
 
     #[test]
