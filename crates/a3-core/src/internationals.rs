@@ -265,9 +265,24 @@ pub fn week_calls(records: &mut Records, data: &crate::data::Data, random: &mut 
         .filter(|&n| calls[n] != 0 && !crate::statistics::is_human(records, n as u8, NATIONAL_SIDE))
         .map(|n| (n as u8, calls[n]))
         .collect();
-    // Every club's men once, in the order the nation's lists take them:
-    // by country, the clubs in their order, the men in the club's list
-    // (`FUN_006bc1e5`).
+    let men = club_men(records);
+    for &(nation, call) in &called {
+        // A call by the qualifiers or a human holds a man four days, a
+        // nation's own seven when it is the long kind (`& 8`)
+        // (`FUN_006bd31f`'s `(call & 3) == 1 ? 4 : 7`, `call & 8 != 0`).
+        let days = if call & 3 == 1 { 4 } else { 7 };
+        // The nation first names its squad anew, and it is that squad the
+        // call holds away from the clubs (`FUN_006bc85c(nation, 0)`).
+        select_squad(records, usize::from(nation), &men, Naming::Call);
+        call_in(records, usize::from(nation), days, call & 8 != 0);
+    }
+    called
+}
+
+/// Every club's men once, in the order the nation's lists take them: by
+/// country, the clubs in their order, the men in the club's list
+/// (`FUN_006bc1e5`).
+pub(crate) fn club_men(records: &Records) -> Vec<u16> {
     let mut men: Vec<u16> = Vec::new();
     for country in 1..0x75u16 {
         let count = records.countries.team_count(usize::from(country)).max(0) as u16;
@@ -278,17 +293,18 @@ pub fn week_calls(records: &mut Records, data: &crate::data::Data, random: &mut 
             men.extend_from_slice(&records.teams[index].players());
         }
     }
-    for &(nation, call) in &called {
-        // A call by the qualifiers or a human holds a man four days, a
-        // nation's own seven when it is the long kind (`& 8`)
-        // (`FUN_006bd31f`'s `(call & 3) == 1 ? 4 : 7`, `call & 8 != 0`).
-        let days = if call & 3 == 1 { 4 } else { 7 };
-        // The nation first names its squad anew, and it is that squad the
-        // call holds away from the clubs (`FUN_006bc85c(nation, 0)`).
-        select_squad(records, usize::from(nation), &men);
-        call_in(records, usize::from(nation), days, call & 8 != 0);
-    }
-    called
+    men
+}
+
+/// How a nation names its squad from its lists (`FUN_006bc906`'s second
+/// argument): for a call, a man more than a week hurt stays at home and
+/// a position takes past its least until the squad has its total so far;
+/// for the tournament, a man under 22 days hurt goes and each position
+/// takes its least alone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Naming {
+    Call,
+    Tournament,
 }
 
 /// The nation's rated lists a call names its squad from, kept in the
@@ -318,17 +334,16 @@ const NO_NATIONAL: u8 = 2;
 /// +0x26b, above `FUN_006fe907`'s four-bit reason.
 const CALLED_AWAY: u8 = 2;
 
-/// The nation's squad named anew as its call comes (`FUN_006bc85c` with
-/// a call's kind, then `FUN_006bc906`): its lists of rated men are built
+/// The nation's squad named anew (`FUN_006bc85c` with the `naming`,
+/// then `FUN_006bc906`): its lists of rated men are built
 /// from the men already listed, ten to the good, and from every man of
 /// that nation at every club — one under the bar of either flag is out,
 /// as is every man on a long absence; a man between his 24th and his
 /// 31st year is three to the good. The squad then empties and fills from
-/// those lists, best first by position, a man of no long absence and not
-/// more than a week hurt, until each position has its least and the
-/// squad its total; the 22 a squad may hold close the list.  Nothing is
-/// drawn between the men.
-fn select_squad(records: &mut Records, nation: usize, men: &[u16]) {
+/// those lists, best first by position, a man of no long absence and fit
+/// enough for the [`Naming`], until each position has what it names; the
+/// 22 a squad may hold close the list.  Nothing is drawn between the men.
+pub(crate) fn select_squad(records: &mut Records, nation: usize, men: &[u16], naming: Naming) {
     let mut pool = vec![Vec::new(); POOL_LISTS];
     let today = records
         .globals
@@ -374,9 +389,9 @@ fn select_squad(records: &mut Records, nation: usize, men: &[u16]) {
         offer(&mut pool, p, id, rating);
     }
     write_pool(records, nation, &pool);
-    // The squad emptied and named from the lists (`FUN_006bc906`'s kind
-    // 0): the fit of each position's best, until the position has its
-    // least and the squad its total.
+    // The squad emptied and named from the lists (`FUN_006bc906`): the
+    // fit of each position's best, until the position has its least and,
+    // for a call, the squad its total.
     let mut squad: Vec<u16> = Vec::new();
     let mut named = 0usize;
     for position in 1..=10usize {
@@ -384,8 +399,12 @@ fn select_squad(records: &mut Records, nation: usize, men: &[u16]) {
         for k in 0..pool[position].len() {
             let id = pool[position][k].0;
             let fit = records.player(id).is_some_and(|p| {
+                let hurt = crate::load::days_to(&records.globals, p.injured_to());
                 crate::load::days_to(&records.globals, p.long_to()) == 0
-                    && crate::load::days_to(&records.globals, p.injured_to()) <= 7
+                    && match naming {
+                        Naming::Call => hurt <= 7,
+                        Naming::Tournament => hurt < 0x16,
+                    }
             });
             if !fit {
                 continue;
@@ -393,8 +412,8 @@ fn select_squad(records: &mut Records, nation: usize, men: &[u16]) {
             crate::national::call_up(&mut squad, records, id);
             named += 1;
             from_list += 1;
-            if from_list >= usize::from(QUOTA_LESS[position])
-                && named >= usize::from(QUOTA_TOTAL[position])
+            if (naming == Naming::Tournament || named >= usize::from(QUOTA_TOTAL[position]))
+                && from_list >= usize::from(QUOTA_LESS[position])
             {
                 break;
             }

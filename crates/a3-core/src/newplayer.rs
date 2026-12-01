@@ -928,6 +928,155 @@ pub(crate) fn for_abroad_club(
     Some(id)
 }
 
+/// Which good qualities a nation's new man may be drawn by his main
+/// position (`0x89d690`, sixteen a position from the keeper's).
+const NATION_GOOD: [u8; 160] = [
+    1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1,
+    1, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1,
+];
+/// The half weeks between which a nation's new man comes the more worn
+/// the later (`FUN_00630e6c`: from 12 and under 0x5d).
+const WORN_FROM: i32 = 12;
+const WORN_TO: i32 = 0x5d;
+/// The least condition and freshness he comes with, in percent.
+const NATION_LEAST_FIT: i32 = 20;
+/// Bit 1 of his picks byte: no nation lists him (`FUN_00630460`'s
+/// handle +0xb6 `|= 2`).
+const NO_NATIONAL: u8 = 2;
+
+/// A new man for a nation's squad short of men before the tournament
+/// (`FUN_00630460`, from `FUN_0042c728`): an id of the nation's class for
+/// `position` (`FUN_0066ce4d` with no club), content and fresh
+/// (`FUN_0070745a`), aged 24 to 32 or one time in ten 18 to 23, his
+/// strength the nation's byte (`DAT_00ae6223`) less one up to one more,
+/// within 1 and 13, his talent by it (2 under 7, 1 under 12, else 0), of
+/// the nation, R+0x353 ten, no flags, his contract ending this season,
+/// one or two seasons, no nation's lists for him; his qualities,
+/// condition and freshness drawn ([`nation_qualities`]), fresh terms as
+/// a national club's (`FUN_0070a155`, its league nought), no club, his
+/// foot. The caller names him to the squad.
+pub(crate) fn for_nation(
+    records: &mut Records,
+    nation: u8,
+    position: u8,
+    tables: (&ContractTables, &ValueTables),
+    random: &mut Random,
+) -> Option<u16> {
+    let id = pick_id(records, nation, -1, Some(position), random)?;
+    freshen(records.player_mut(id)?, random);
+    let mut age = random.below(9) as i32 + 24;
+    if random.below(10) == 0 {
+        age = random.below(6) as i32 + 18;
+    }
+    let mut p = records.player(id)?.clone();
+    born(records, &mut p, age, random);
+    let mut positions = p.positions();
+    positions[0] = position;
+    p.set_positions(positions);
+    let base = i32::from(records.countries.get::<u8>(crate::season_odds::NATION_STRENGTH + usize::from(nation)));
+    let strength = (base - 1 + random.below(3) as i32).clamp(1, 13);
+    p.set_strength(strength as u8);
+    p.set_talent(if strength < 7 { 2 } else if strength < 12 { 1 } else { 0 });
+    p.put::<u8>(0x353, 10);
+    let mut fresh = p.freshness();
+    fresh[0] = random.below(2000) as i16 + 6000;
+    p.set_freshness(fresh);
+    p.set_condition(random.below(4000) as i16 + 5000);
+    p.set_nation(nation);
+    p.set_flags(0);
+    let year = records.globals.start_year();
+    p.set_contract(year);
+    p.put::<u8>(SEASONS, random.below(2) as u8 + 1);
+    p.set_picks(p.picks() | NO_NATIONAL);
+    nation_qualities(&mut p, i32::from(records.globals.half_weeks()), random);
+    // His terms as the handle holds them (+0x88..): the wiped record's,
+    // the years nought.
+    let mut held = [0u8; 0x14];
+    held[0..2].copy_from_slice(&p.salary().to_le_bytes());
+    held[2..4].copy_from_slice(&p.appearance_bonus().to_le_bytes());
+    held[4..6].copy_from_slice(&p.goal_bonus().to_le_bytes());
+    held[6..8].copy_from_slice(&p.fixed_fee().to_le_bytes());
+    held[0xe..0x10].copy_from_slice(&p.terms().to_le_bytes());
+    *records.player_mut(id)? = p;
+    let t = crate::free_agents::terms_over(records, id, 0, tables, held, random)?;
+    let word = |at: usize| u16::from_le_bytes([t[at], t[at + 1]]);
+    let p = records.player_mut(id)?;
+    p.set_salary(word(0));
+    p.set_appearance_bonus(word(2));
+    p.set_goal_bonus(word(4));
+    p.set_fixed_fee(word(6));
+    p.set_contract((i32::from(year) + i32::from(t[0xc] as i8)) as u16);
+    p.set_terms(word(0xe));
+    p.set_club([0, 0]);
+    foot(p, random);
+    Some(id)
+}
+
+/// A nation's new man's qualities, condition and freshness
+/// (`FUN_00630e6c`): his good qualities and both trait words cleared;
+/// one time in two one good quality (two one time in ten) of the first
+/// five for a keeper, the first ten else, as his position allows, ten
+/// tries at most; four times in ten one bit of the first trait word, four
+/// in ten one of the second's low eight; freshness 50 to 89, condition 20
+/// to 59, both less by half the half weeks past 12 in the season's body;
+/// neither under 20.
+fn nation_qualities(p: &mut Player, half_weeks: i32, random: &mut Random) {
+    let position = usize::from(p.positions()[0]);
+    let mut good: u16 = 0;
+    let mut traits = [0u16; 2];
+    let drawn_from = if position == 1 { 5 } else { 10 };
+    let r = random.below(10);
+    if r < 5 {
+        let wanted = if r == 0 { 2 } else { 1 };
+        let mut got = 0;
+        for _ in 0..10 {
+            let k = random.below(drawn_from) as usize;
+            let allowed = NATION_GOOD.get((position.wrapping_sub(1)) * 16 + k).is_some_and(|&b| b != 0);
+            if allowed && good & (1 << k) == 0 {
+                good |= 1 << k;
+                got += 1;
+                if got >= wanted {
+                    break;
+                }
+            }
+        }
+    }
+    if random.below(10) < 4 {
+        traits[0] = 1 << random.below(16);
+    }
+    if random.below(10) < 4 {
+        traits[1] = 1 << random.below(8);
+    }
+    p.set_good(good);
+    p.set_traits(traits);
+    let clamp = |v: i32| v.clamp(0, 10_000) as i16;
+    let mut fresh = p.freshness();
+    fresh[0] = clamp((random.below(40) as i32 + 50) * 100);
+    let mut condition = clamp((random.below(40) as i32 + 20) * 100);
+    if (WORN_FROM..WORN_TO).contains(&half_weeks) {
+        let by = -(half_weeks - WORN_FROM) / 2 * 100;
+        fresh[0] = clamp(i32::from(fresh[0]) + by);
+        condition = clamp(i32::from(condition) + by);
+    }
+    // `FUN_006ff649`: the three freshness figures in percent.
+    let sum = fresh.iter().map(|&f| i32::from(f)).sum::<i32>() as i16;
+    let percent = if sum < 0 { 0 } else { i32::from(sum).min(10_000) / 100 };
+    if percent < NATION_LEAST_FIT {
+        fresh[0] = (NATION_LEAST_FIT * 100) as i16;
+    }
+    p.set_freshness(fresh);
+    // `FUN_00457e00`: a smoker's condition counts five less.
+    let points = i32::from(condition) / 100;
+    let points = if p.shown() & 0x800 == 0 { points } else { (points - 5).max(0) };
+    if points < NATION_LEAST_FIT {
+        condition = (NATION_LEAST_FIT * 100) as i16;
+    }
+    p.set_condition(condition);
+}
+
 /// The least a computer club of the countries played keeps at each
 /// position (`DAT_008acba0`), the strength its new youngsters come at by
 /// its league's class and how many it has there (`DAT_008acb90`), the worth

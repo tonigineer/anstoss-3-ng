@@ -14,7 +14,8 @@ use crate::season_odds::{NATIONAL_COUNT, NATIONAL_SQUAD, NATIONAL_TEAMS, NATIONS
 const COACH: usize = 0xa8 - 0x20;
 const NEXT_DAY: usize = 0x250 - 0x20;
 /// Set, any match still to come counts as this week's (`DAT_00b5dfc4`,
-/// what sets it is not known; TRAINING-KURZ.md).
+/// set as the tournament's squads are named, [`tournament_squads`];
+/// TRAINING-KURZ.md).
 const ANY_DAY_AHEAD: usize = 0xb5dfc4;
 /// A human's national key, eight bytes each by his number: the nation and
 /// the team's number, 200 (`FUN_006b9755`).
@@ -1481,6 +1482,201 @@ const QUALIFIED_MARKS: i32 = 100;
 const KNOCKOUT_BYTES: usize = 0xd2;
 const TOURNAMENT_LIST: (usize, usize) = (0xb1ea14, 0xb00);
 
+/// The half week whose tick names the tournament's squads, in a season
+/// that starts in an odd year (`FUN_006da3a9` state 4 at 0x6dad7c, with
+/// `FUN_0067bbc7`'s test inline).
+pub const SQUADS_HALF_WEEK: u16 = 0x5e;
+/// The least a tournament's squad holds at each main position before it
+/// travels, 22 in all (`DAT_008774cc`, `FUN_0042c728`).
+const TOURNAMENT_LEAST: [usize; 11] = [0, 3, 2, 5, 1, 1, 1, 1, 1, 2, 5];
+/// The days of the season a call to the tournament holds a man from his
+/// club, counted to (`FUN_006bcc7b`'s `0x16d` less today).
+const SEASON_DAYS: i32 = 0x16d;
+/// Why a man is away: called to his nation (2, from his club), or kept
+/// by his club's match still to come (4, from his nation).
+const AWAY_CALLED: u8 = 2;
+const AWAY_CLUB_PLAYS: u8 = 4;
+/// The national shirt numbers each main position takes first, two each
+/// from the keeper's (`DAT_008a66ca`, read at position × 2), and the
+/// numbers whose being taken skips them (`DAT_008a66ac`, three each from
+/// the keeper's, of which the first two are read).
+const SHIRT_FIRST: [u8; 22] = [0, 0, 1, 12, 5, 14, 4, 16, 2, 13, 3, 19, 8, 15, 7, 17, 6, 18, 10, 20, 9, 11];
+const SHIRT_SKIP: [u8; 30] = [
+    1, 21, 30, 5, 22, 23, 4, 6, 14, 2, 13, 15, 3, 12, 16, 8, 18, 25, 7, 17, 24, 19, 28, 27, 10, 26, 20, 9, 11, 29,
+];
+/// The shirt numbers drawn for the rest, 1 to 22.
+const SHIRTS_DRAWN: u32 = 0x16;
+
+/// The tournament's squads (`FUN_006ba863`), as the half week ticks to
+/// [`SQUADS_HALF_WEEK`] in a season that starts in an odd year: the
+/// tournament's groups — eight in a world cup's year (`FUN_0067bb89`),
+/// else four — each of its four nations in turn names its squad
+/// ([`tournament_squad`]), holds its men away ([`hold_squad`]) and numbers
+/// their shirts ([`number_shirts`]); then any match still to come counts
+/// as this week's (`DAT_00b5dfc4`). The humans' part before — a human
+/// coaching a nation of the tournament marked (`0x1ba43b8`), the national
+/// jobs offered to the others (`FUN_006ba743`, event 0xc2) and event 0xc3
+/// to a human whose nation plays — is not built.
+pub fn tournament_squads(records: &mut Records, data: &crate::data::Data, random: &mut crate::random::Random) {
+    let year = i32::from(records.globals.start_year());
+    let groups = if matches!(year % 4, 0 | 1) { TOURNAMENT_GROUPS } else { TOURNAMENT_GROUPS / 2 };
+    let nations: Vec<i16> = {
+        let Some(block) = records.block(&format!("{DATE_ENTRIES:#x}")) else { return };
+        (0..groups)
+            .flat_map(|g| (0..TOURNAMENT_GROUP).map(move |k| (QUALIFYING_GROUPS + g) * DATE_ENTRY + DATE_NATIONS + 2 * k))
+            .filter_map(|at| block.get(at..at + 2).map(|w| i16::from_le_bytes([w[0], w[1]])))
+            .collect()
+    };
+    let men = crate::internationals::club_men(records);
+    let tables = (&data.rules.contract, &data.rules.value);
+    for nation in nations {
+        tournament_squad(records, nation, &men, tables, random);
+        let squad = squad_ids(records, nation);
+        hold_squad(records, &squad);
+        number_shirts(records, &squad, random);
+    }
+    records.globals.put::<i32>(ANY_DAY_AHEAD, 1);
+}
+
+/// A nation's squad for the tournament (`FUN_006bbad7`), unless a human
+/// coaches it: named anew from its lists the tournament's way
+/// (`FUN_006bc85c` with 1), and when it holds fewer than 22, each main
+/// position short of its least ([`TOURNAMENT_LEAST`]) takes new men
+/// ([`crate::newplayer::for_nation`], `FUN_0042c728`) as long as the
+/// squad has room.
+fn tournament_squad(
+    records: &mut Records,
+    nation: i16,
+    men: &[u16],
+    tables: (&crate::contract::ContractTables, &crate::value::ValueTables),
+    random: &mut crate::random::Random,
+) {
+    if !(1..NATIONS as i16).contains(&nation) || crate::statistics::is_human(records, nation as u8, TEAM) {
+        return;
+    }
+    crate::internationals::select_squad(records, nation as usize, men, crate::internationals::Naming::Tournament);
+    let mut squad = squad_ids(records, nation);
+    if squad.len() >= SQUAD_MOST {
+        return;
+    }
+    let position_of = |records: &Records, id: u16| records.player(id).map_or(0, |p| usize::from(p.positions()[0]));
+    for position in 1..=10 {
+        let have = squad.iter().filter(|&&id| position_of(records, id) == position).count();
+        for _ in have..TOURNAMENT_LEAST[position] {
+            if let Some(id) = crate::newplayer::for_nation(records, nation as u8, position as u8, tables, random) {
+                call_up(&mut squad, records, id);
+            }
+        }
+    }
+    set_squad(records, nation, &squad);
+}
+
+/// A tournament squad's men held away (`FUN_006bcc7b`): one whose club
+/// has its next match still ahead (the club's +0xb44, a team's next day;
+/// none for a club abroad) is kept from his nation till the day after
+/// it, every other is away from his club for the rest of the season
+/// (`FUN_006fe907`, which leaves a longer absence of the kind alone).
+fn hold_squad(records: &mut Records, squad: &[u16]) {
+    let today = i32::from(records.globals.get::<i16>(0xb5cbd4));
+    for &id in squad {
+        let Some(p) = records.player(id) else { continue };
+        let [country, number] = p.club();
+        // A club of the countries played or kept loads its team's next
+        // day; one abroad (`FUN_0063d5fa`) leaves it nought.
+        let next = match records.countries.kind(usize::from(country)) {
+            1 | 2 if country != 0 => {
+                records.team(u16::from(country), u16::from(number)).map_or(0, |t| i32::from(t.next_day()))
+            }
+            _ => 0,
+        };
+        let ahead = if next > today { next - today + 1 } else { 0 };
+        let (days, reason, national) =
+            if ahead < 1 { (SEASON_DAYS - today, AWAY_CALLED, false) } else { (ahead, AWAY_CLUB_PLAYS, true) };
+        let globals = &records.globals;
+        let to = crate::medical::date_in(globals, days);
+        let Some(p) = records.player(id) else { continue };
+        let held = if national { p.national_to() } else { p.away_to() };
+        if load::days_to(globals, held) > days {
+            continue;
+        }
+        let Some(p) = records.player_mut(id) else { continue };
+        if national {
+            p.set_national_to(to);
+            p.put::<u8>(NATIONAL_AWAY_KIND, p.get::<u8>(NATIONAL_AWAY_KIND) & 0xf0 | reason);
+        } else {
+            p.set_away_to(to);
+            p.set_away_kind(p.away_kind() & 0xf0 | reason);
+        }
+    }
+}
+
+/// A national squad's shirt numbers (`FUN_006d9a04`): all cleared; by
+/// main position from the keepers, the strongest first, the first two
+/// of each position take its two numbers ([`SHIRT_FIRST`]) unless the
+/// number [`SHIRT_SKIP`] puts beside each is taken; the rest, in the
+/// squad's order, draw one of 1 to 22 and take the next free one from
+/// it, round past 22 to 1, when it is taken.
+fn number_shirts(records: &mut Records, squad: &[u16], random: &mut crate::random::Random) {
+    for &id in squad {
+        if let Some(p) = records.player_mut(id) {
+            p.put::<u8>(NATIONAL_SHIRT, 0);
+        }
+    }
+    // His main position and strength (the handle's +3 and +2).
+    let position = |records: &Records, id: u16| records.player(id).map_or((0, 0), |p| (p.positions()[0], p.strength()));
+    let mut order: Vec<u16> = Vec::new();
+    for main in 1..=10u8 {
+        let from = order.len();
+        order.extend(squad.iter().copied().filter(|&id| position(records, id).0 == main));
+        for a in from..order.len().saturating_sub(1) {
+            for b in a + 1..order.len() {
+                if position(records, order[a]).1 < position(records, order[b]).1 {
+                    order.swap(a, b);
+                }
+            }
+        }
+    }
+    let mut taken = [false; 100];
+    let (mut current, mut k) = (0u8, 0usize);
+    for &id in &order {
+        let main = position(records, id).0;
+        if main != current {
+            current = main;
+            k = 0;
+        }
+        let row = usize::from(main) - 1;
+        while k < 2 && taken[usize::from(SHIRT_SKIP[row * 3 + k])] {
+            k += 1;
+        }
+        if k < 2 {
+            let shirt = SHIRT_FIRST[usize::from(main) * 2 + k];
+            if let Some(p) = records.player_mut(id) {
+                p.put::<u8>(NATIONAL_SHIRT, shirt);
+            }
+            taken[usize::from(shirt)] = true;
+            k += 1;
+        }
+    }
+    for &id in squad {
+        if records.player(id).is_none_or(|p| p.get::<u8>(NATIONAL_SHIRT) != 0) {
+            continue;
+        }
+        let mut shirt = random.below(SHIRTS_DRAWN) as usize + 1;
+        let mut steps = 0;
+        while taken[shirt] && steps < SHIRTS_DRAWN {
+            shirt += 1;
+            steps += 1;
+            if shirt > SHIRTS_DRAWN as usize {
+                shirt = 1;
+            }
+        }
+        if let Some(p) = records.player_mut(id) {
+            p.put::<u8>(NATIONAL_SHIRT, shirt as u8);
+        }
+        taken[shirt] = true;
+    }
+}
+
 /// The internationals' turn at the matchday's end (`FUN_0062f34f`, from
 /// `FUN_007108d3` at 0x712aa0 with the day): on a qualifiers' day of the
 /// international row whose matchday — the slot, five on in an odd year
@@ -2777,6 +2973,83 @@ mod tests {
         for (k, &id) in squad.iter().enumerate() {
             let played = k < 4;
             assert_eq!(records.player(id).unwrap().kind_12_matches(), caps[k].wrapping_add(u8::from(played)), "man {id}");
+        }
+    }
+
+    /// The tournament's squads as the original named them on day 329 of
+    /// the oracle's season (2025, its dumps of days 329 and 330): from the
+    /// generator as it stood before `FUN_006ba863` there (trace index
+    /// 6,126,422), every nation of the eight groups names the men of its
+    /// clubs the original named, in its order, and takes as many new men
+    /// at each position; the first two nations, the only ones that make
+    /// men before a nation the replay's groups do not hold, take the same
+    /// ids with the same shirts in the trace's 8,775 draws. Every squad
+    /// holds 22 of distinct shirts, and any match to come counts as this
+    /// week's.
+    #[test]
+    #[ignore = "reads the oracle's dumps from $ANSTOSS3_ORACLE"]
+    fn the_tournament_names_its_squads_as_the_original() {
+        use crate::random::Random;
+        let (Some(oracle), Some(dir)) = (std::env::var_os("ANSTOSS3_ORACLE"), std::env::var_os("ANSTOSS3_DIR")) else {
+            eprintln!("no oracle dump of the season's day 329 among the saves: ANSTOSS3_ORACLE or ANSTOSS3_DIR is not set");
+            return;
+        };
+        let run = std::path::PathBuf::from(oracle).join("runs/season");
+        let (Ok(before), Ok(after)) = (Save::read(&run.join("day-329.an3")), Save::read(&run.join("day-330.an3"))) else {
+            eprintln!("no oracle dumps of the season's days 329 and 330 among the saves");
+            return;
+        };
+        let (mut ours, mut first_two) = (Records::from_save(before.clone()).unwrap(), Records::from_save(before).unwrap());
+        let theirs = Records::from_save(after).unwrap();
+        let data = crate::data::Data::load(std::path::Path::new(&dir)).unwrap();
+        let mut random = Random::from_state(267_690_192, 142_311_044);
+        // The draws the first two nations take, counted on a copy.
+        let mut count = random.clone();
+        let nations: Vec<i16> = {
+            let block = ours.block(&format!("{DATE_ENTRIES:#x}")).unwrap();
+            (0..TOURNAMENT_GROUPS * TOURNAMENT_GROUP)
+                .map(|n| (QUALIFYING_GROUPS + n / 4) * DATE_ENTRY + DATE_NATIONS + 2 * (n % 4))
+                .map(|at| i16::from_le_bytes([block[at], block[at + 1]]))
+                .collect()
+        };
+        let men = crate::internationals::club_men(&first_two);
+        let tables = (&data.rules.contract, &data.rules.value);
+        for &nation in &nations[..2] {
+            tournament_squad(&mut first_two, nation, &men, tables, &mut count);
+            let squad = squad_ids(&first_two, nation);
+            hold_squad(&mut first_two, &squad);
+            number_shirts(&mut first_two, &squad, &mut count);
+        }
+        let mut walked = random.clone();
+        let draws = (0..20_000).position(|_| {
+            if walked == count {
+                return true;
+            }
+            walked.below(2);
+            false
+        });
+        assert_eq!(draws, Some(8775), "the first two nations' draws");
+        tournament_squads(&mut ours, &data, &mut random);
+        assert_eq!(ours.globals.get::<i32>(ANY_DAY_AHEAD), 1);
+        let made = |records: &Records, id: u16| records.player(id).is_some_and(|p| p.picks() & 2 != 0);
+        for (k, &nation) in nations.iter().enumerate() {
+            let (a, b) = (squad_ids(&ours, nation), squad_ids(&theirs, nation));
+            let real = |records: &Records, squad: &[u16]| -> Vec<u16> { squad.iter().copied().filter(|&id| !made(records, id)).collect() };
+            assert_eq!(real(&ours, &a), real(&theirs, &b), "nation {nation}'s men of the clubs");
+            let positions = |records: &Records, squad: &[u16]| -> Vec<u8> {
+                squad.iter().filter(|&&id| made(records, id)).map(|&id| records.player(id).unwrap().positions()[0]).collect()
+            };
+            assert_eq!(positions(&ours, &a), positions(&theirs, &b), "nation {nation}'s new men");
+            assert_eq!(a.len(), SQUAD_MOST, "nation {nation}");
+            let mut shirts: Vec<u8> = a.iter().map(|&id| ours.player(id).unwrap().get::<u8>(NATIONAL_SHIRT)).collect();
+            if k < 2 {
+                assert_eq!(a, b, "nation {nation}'s squad");
+                let theirs_shirts: Vec<u8> = b.iter().map(|&id| theirs.player(id).unwrap().get::<u8>(NATIONAL_SHIRT)).collect();
+                assert_eq!(shirts, theirs_shirts, "nation {nation}'s shirts");
+            }
+            shirts.sort_unstable();
+            shirts.dedup();
+            assert_eq!(shirts.len(), SQUAD_MOST, "nation {nation}'s shirts apart");
         }
     }
 }

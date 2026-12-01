@@ -2171,6 +2171,15 @@ impl Cycle {
                                 crate::licence::verdict(records, &mut season.random);
                                 crate::merchandise::licence_day(records, &self.data.rules.merchandise);
                             }
+                            // The tournament's squads, last of the tick's
+                            // steps (0x5e and an odd start year:
+                            // `FUN_006ba863`).
+                            if before < crate::national::SQUADS_HALF_WEEK
+                                && records.globals.half_weeks() == crate::national::SQUADS_HALF_WEEK
+                                && records.globals.start_year() % 2 == 1
+                            {
+                                crate::national::tournament_squads(records, &self.data, &mut season.random);
+                            }
                         }
                         // The day's match clears the load's hold
                         // (`DAT_00b5cc04 = 0` in `FUN_006da3a9`'s case
