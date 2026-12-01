@@ -34,12 +34,14 @@ pub struct SponsorOffer {
 /// twenty): its number (from the cup system's forty on), its years, how
 /// many boards, the sum for each. A boards agency's offer
 /// (`DAT_01be0e28`, `DAT_01be0e30`) is laid out alike, its count nought
-/// and its sum for all.
+/// and its sum for all, its count the rounds of talks. A board's rounds
+/// of talks are counted at +3 ([`crate::boards`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Board {
     pub number: u8,
     pub years: u8,
     pub count: u8,
+    pub rounds: u8,
     pub sum: i32,
 }
 
@@ -124,7 +126,7 @@ fn round_package(sum: i32) -> i32 {
 /// given, or with none ten to thirteen drawn times 800 times the row.
 fn package(number: u8, years: u8, sum: i32, row: i32, random: &mut Random) -> Board {
     let sum = if sum == 0 { (random.below(4) as i32 + 10) * PACKAGE_UNIT * row } else { sum };
-    Board { number, years, count: 0, sum }
+    Board { number, years, count: 0, rounds: 0, sum }
 }
 
 /// The season start's offers (`FUN_00715be2`), in its order of draws:
@@ -233,7 +235,7 @@ pub fn draw(records: &mut Records, i: usize, system: usize, second: bool, skill:
         };
         let years = random.below(2) as u8 + 1;
         let sum = (random.below(7) as i32 + 3) * BOARD_UNIT * row;
-        offers.boards.push(Board { number: base.wrapping_add(1).wrapping_add(pick as u8), years, count, sum });
+        offers.boards.push(Board { number: base.wrapping_add(1).wrapping_add(pick as u8), years, count, rounds: 0, sum });
     }
     let mut taken = vec![false; offers.boards.len()];
     let mut best: i32 = 0;

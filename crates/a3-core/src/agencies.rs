@@ -20,7 +20,12 @@ pub struct Offer {
 
 /// The sum as the talks show and sign it (`FUN_007169f0`).
 pub fn shown_sum(offer: &Offer) -> i32 {
-    crate::settlement::round_by_size(offer.sum)
+    shown(offer.sum)
+}
+
+/// A sum as offers show and sign it (`FUN_007169f0`).
+pub fn shown(sum: i32) -> i32 {
+    crate::settlement::round_by_size(sum)
 }
 
 /// How much less willing an agency is with each round

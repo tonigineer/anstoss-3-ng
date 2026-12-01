@@ -15696,4 +15696,132 @@ mod tests {
         let record = &records.managers[records.human_slot(season.current).unwrap()];
         assert_eq!(record.formations().into_iter().map(|f| f.0).collect::<Vec<_>>(), names);
     }
+
+    /// The plan's sponsors (125) open the boards' calculation (111): the
+    /// firms' offers listed, all fourteen boards free; a firm's row opens
+    /// its talks (112), whose Annehmen lets its boards, the list then
+    /// showing them above a line and the agencies shut. The outfitter's
+    /// (490) signs the first offer (108 in the outfitter's words), the
+    /// sponsors showing its sum; with the boards free again a boards
+    /// agency signs the same way.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_plans_sponsors_let_the_boards_and_sign_an_outfitter() {
+        use a3_core::finances::CLUB_TO_TEAM;
+        use a3_core::start_offers::Board;
+        use crate::screens::playerinfo::money;
+        use crate::screens::season_start::{PREPARATION, TALKS};
+        let game = game();
+        let turn = format!(
+            "on 152 press 2594\non 417 ok\non 301 ok\non 22 ok\non 89 press 1875\non 287 ok\non 321 ok\non 25 ok\n\
+             on 341 ok\non 364 ok\non 120 ok\non 51 ok\non 392 ok\non 435 ok\non 360 ok\non 96 ok\non 161 ok\nuntil dialog {TALKS}"
+        );
+        let Some(row) = game.save_games().iter().position(|s| s.name == "SeasonEnd364") else {
+            eprintln!("no SeasonEnd364 among the saves; the oracle's copy has it");
+            return;
+        };
+        let load = LOAD.replace("row 5144 0", &format!("row 5144 {row}")).replace("until dialog 147", &turn);
+        let (mut runner, result) = Runner::play(&game, &Script::parse(&load).unwrap());
+        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        };
+        fn with<R>(runner: &Runner, f: impl FnOnce(&mut a3_core::records::Records, usize) -> R) -> R {
+            let mut state = runner.host.state();
+            let records = state.records.as_mut().unwrap();
+            let manager = records.humans().next().unwrap();
+            let index = records.team_index(manager.country(), manager.team()).unwrap();
+            f(records, index)
+        }
+        let text = |runner: &Runner, dialog: u16, id: u16| {
+            runner.host.view().text(control(&game.dialogs[&dialog], id).unwrap()).to_owned()
+        };
+        let disabled = |runner: &Runner, dialog: u16, id: u16| {
+            runner.host.view().disabled(control(&game.dialogs[&dialog], id).unwrap())
+        };
+        let rows = |runner: &Runner| {
+            let view = runner.host.view();
+            view.list(control(&game.dialogs[&111], 2172).unwrap()).unwrap().rows.clone()
+        };
+        run(&mut runner, &format!("now ok\nuntil dialog {PREPARATION}\nnow press 5052\nuntil dialog 417"));
+        // A main sponsor, no boards agency, no outfitter, no board let;
+        // two firms' offers, two agencies' and two outfitters'.
+        let offers = [
+            Board { number: 41, years: 2, count: 3, rounds: 0, sum: 12_345 },
+            Board { number: 42, years: 1, count: 1, rounds: 0, sum: 5_678 },
+        ];
+        with(&runner, |records, i| {
+            let team = &mut records.teams[i];
+            for at in [0x509, 0x5a1, 0x5b1] {
+                team.put::<u8>(at + CLUB_TO_TEAM, u8::from(at == 0x509));
+            }
+            for k in 0..14 {
+                team.put::<u8>(0x531 + 8 * k + CLUB_TO_TEAM, 0);
+            }
+            let o = &mut records.start_offers;
+            o.boards = offers.to_vec();
+            o.board_agencies = [
+                Board { number: 3, years: 2, count: 0, rounds: 0, sum: 456_789 },
+                Board { number: 5, years: 1, count: 0, rounds: 0, sum: 345_678 },
+            ];
+            o.outfitters = [
+                a3_core::agencies::Offer { agency: 2, years: 1, rounds: 0, sum: 1_234_567 },
+                a3_core::agencies::Offer { agency: 7, years: 0, rounds: 0, sum: 999 },
+            ];
+        });
+        let name = |runner: &Runner, n: u8| with(runner, |r, _| r.sponsor_name(n.into()).unwrap());
+        run(&mut runner, "now press 5770\nuntil dialog 125\nnow press 5732\nuntil dialog 111");
+        let row = |runner: &Runner, b: &Board, sum: i32| {
+            format!("{}\t{}\t{}\t{}", name(runner, b.number), b.count, b.years, money(&game, sum.into()))
+        };
+        assert_eq!(rows(&runner), vec![row(&runner, &offers[0], 12_000), row(&runner, &offers[1], 5_600)]);
+        assert_eq!(text(&runner, 111, 2166), "14");
+        assert_eq!(text(&runner, 111, 2167), "0");
+        assert_eq!(text(&runner, 111, 2170), "0");
+        assert_eq!(text(&runner, 111, 2155), game.text(1626 + 3));
+        assert_eq!(text(&runner, 111, 2153), game.text(1008).replace("%1", "2").replace("%2", &money(&game, 450_000)));
+        assert!(!disabled(&runner, 111, 2151));
+        // The first firm's talks: its boards and its sum a year.
+        run(&mut runner, "now row 2172 0\nuntil dialog 112");
+        assert_eq!(text(&runner, 112, 2180), name(&runner, 41));
+        assert_eq!(text(&runner, 112, 2181), "3 Banden");
+        assert_eq!(text(&runner, 112, 2182), "2 Jahre");
+        assert_eq!(text(&runner, 112, 2183), format!("pro Jahr {}", money(&game, 12_000)));
+        run(&mut runner, "now press 2178\nuntil dialog 111");
+        let let_board = with(&runner, |r, i| a3_core::boards::slots(&r.teams[i])[0]);
+        assert_eq!(let_board, Board { sum: 12_000, ..offers[0] });
+        let mut shown = vec![row(&runner, &offers[0], 12_000), "-".repeat(68), row(&runner, &offers[1], 5_600)];
+        assert_eq!(rows(&runner), shown);
+        assert_eq!((text(&runner, 111, 2166), text(&runner, 111, 2167), text(&runner, 111, 2168)), ("11".into(), "3".into(), "3".into()));
+        assert_eq!(text(&runner, 111, 2169), money(&game, 36_000));
+        assert_eq!(text(&runner, 111, 2170), money(&game, 12_000));
+        assert_eq!(text(&runner, 111, 2155), "---");
+        assert!(disabled(&runner, 111, 2151) && disabled(&runner, 111, 2150));
+        shown.truncate(1);
+        run(&mut runner, "now ok\nuntil dialog 125");
+        assert_eq!(text(&runner, 125, 5784), money(&game, 36_000));
+        // The outfitter's: the second offer without years shut.
+        run(&mut runner, "now press 6194\nuntil dialog 490");
+        let outfitter = with(&runner, |r, _| r.outfitter_name(2).unwrap());
+        assert_eq!(text(&runner, 490, 6187), outfitter);
+        assert_eq!(text(&runner, 490, 6189), game.text(1009).replace("%1", &money(&game, 1_200_000)));
+        assert_eq!(text(&runner, 490, 6190), "-");
+        assert!(disabled(&runner, 490, 6186) && !disabled(&runner, 490, 6185));
+        run(&mut runner, "now press 6185\nuntil dialog 108");
+        assert_eq!(text(&runner, 108, 2126), game.text(5070).replace("%s", &outfitter));
+        run(&mut runner, "now ok\nuntil dialog 125");
+        let signed = with(&runner, |r, i| a3_core::boards::outfitter(&r.teams[i]));
+        assert_eq!((signed.number, signed.years, signed.sum), (2, 1, 1_200_000));
+        assert_eq!(text(&runner, 125, 6193), money(&game, 1_200_000));
+        assert!(disabled(&runner, 125, 6194));
+        // The boards free again: the second agency signed.
+        with(&runner, |r, i| r.teams[i].put::<u8>(0x531 + CLUB_TO_TEAM, 0));
+        run(&mut runner, "now press 5732\nuntil dialog 111\nnow press 2152\nuntil dialog 108");
+        assert_eq!(text(&runner, 108, 2126), game.dialogs[&108].controls[control(&game.dialogs[&108], 2126).unwrap()].text.replace("%s", game.text(1626 + 5)));
+        run(&mut runner, "now ok\nuntil dialog 125");
+        let agency = with(&runner, |r, i| a3_core::boards::agency(&r.teams[i]));
+        assert_eq!((agency.number, agency.years, agency.sum), (5, 1, 340_000));
+        assert_eq!(text(&runner, 125, 5784), money(&game, 340_000));
+        assert!(disabled(&runner, 125, 5732));
+    }
 }
