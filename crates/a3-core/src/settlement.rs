@@ -2614,6 +2614,12 @@ pub fn open_season_with(records: &mut Records, random: &mut Random, rules: Optio
     // co-trainers' markets made anew (`FUN_00409130`, `FUN_00409a3f`,
     // `FUN_006c26e5`).
     crate::staff_hires::open_season(records, random);
+    // The tournaments' nations take their odds, the European
+    // championship's then the world cup's (`FUN_0077713a` at 0x65e811,
+    // before the luck loop).
+    if let Some(rules) = rules {
+        crate::season_odds::nation_odds(records, &rules.pitch.european, random);
+    }
     crate::statistics::open_lists(records, random);
     open_managers(records, random);
     crate::europe_entry::open_season(records, random);
@@ -3609,6 +3615,32 @@ mod club_season_tests {
         assert!(!same(&ours));
         keep_club_money(&mut ours);
         assert!(same(&ours));
+    }
+
+    /// The new season's opening fills the betting office's tournament
+    /// lists anew (`FUN_0077713a` at 0x65e811): the European
+    /// championship's nations (offer +0x1a94) and the world cup's
+    /// (+0x1c66) as many as the original's turn (SeasonEnd364 →
+    /// NewSeason000) leaves.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_new_season_lists_the_tournaments_nations_as_the_original() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let load = |name: &str| Records::from_save(Save::read(&keeps.join(name)).unwrap()).unwrap();
+        let (mut ours, theirs) = (load("SeasonEnd364.an3"), load("NewSeason000.an3"));
+        let data = crate::data::Data::load(&dir).unwrap();
+        let mut random = Random::new(5);
+        open_season_with(&mut ours, &mut random, Some(&data.rules));
+        let count = |r: &Records, at: usize| {
+            let b = r.block("0x1c65e88").unwrap();
+            i16::from_le_bytes([b[at], b[at + 1]])
+        };
+        for at in [0x1a94, 0x1c66] {
+            assert!(count(&theirs, at) > 0, "{at:#x}");
+            assert_eq!(count(&ours, at), count(&theirs, at), "{at:#x}");
+        }
     }
 
     /// Past the first season the clubs of the countries not played open
