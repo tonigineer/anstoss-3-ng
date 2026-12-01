@@ -1982,6 +1982,39 @@ const TALLY_STEPS: [(i16, usize, i16); 4] = [(8, 1, 96), (5, 1, 98), (-6, 0, 96)
 /// A side whose foe flew in on its own airfield plays at 95 of a hundred.
 const FLOWN_IN: i16 = 95;
 
+/// What an incited club plays at (`FUN_006ef296`: +0x78/+0x26c := 0x78).
+const INCITED_STRENGTH: i16 = 120;
+/// The most incited clubs the walk keeps (`auStack_74c`'s four).
+const INCITED_MOST: usize = 4;
+
+/// The clubs the humans incited from the black cash box, gathered before
+/// the pre-match walk's sixth loop (`FUN_006ef296` walking the humans in
+/// their order, `FUN_006a421a` up to `DAT_00b5cbce`): each whose flags
+/// (object +0xf8, record +0x1a8) carry [`crate::illegal::INCITED_DONE`]
+/// gives the club he named (object +0x106 its country's byte, +0x108 its
+/// number; record +0x1b6), four at most, and has the bit cleared. The
+/// original clears it on the manager object without writing it back
+/// (`FUN_006a4f9e`), and the human's own league match clears every bit
+/// (`FUN_006f94a2`).
+fn incited_clubs(records: &mut Records) -> Vec<(u8, u16)> {
+    let order = records.globals.order();
+    let humans = usize::from(records.globals.humans()).min(order.len());
+    let mut clubs = Vec::new();
+    for &human in &order[..humans] {
+        let Some(m) = usize::try_from(human - 1).ok().and_then(|i| records.managers.get_mut(i)) else { continue };
+        let flags = m.illegal_closed();
+        if flags & crate::illegal::INCITED_DONE == 0 {
+            continue;
+        }
+        if clubs.len() < INCITED_MOST {
+            let [country, number] = m.incited();
+            clubs.push((country as u8, number));
+        }
+        m.set_illegal_closed(flags & !crate::illegal::INCITED_DONE);
+    }
+    clubs
+}
+
 /// The pre-match walk's sixth loop (`FUN_006ef296`), match by match:
 /// a marked match (+0x474) first draws the stations its human sides'
 /// reports name ([`crate::report::stations`], `FUN_006fc8c6`, the home
@@ -1995,9 +2028,8 @@ const FLOWN_IN: i16 = 95;
 /// `FUN_005dad80`); a marked match's extras ([`marked_extras`]); then
 /// the first half's added time (`FUN_0040bc1b`) on the 45th minute as the
 /// half's end, the minute-up flag cleared. Before the tally, a club a
-/// human manager's flag +0xf8 bit 1 names starts at 120 (`FUN_006782aa`
-/// over `FUN_006a421a`'s list), which waits with the manager objects;
-/// the home club's gate (`FUN_00678021`), the human manager's man at
+/// human incited from the black cash box starts at 120 ([`incited_clubs`],
+/// `FUN_006782aa`); the home club's gate (`FUN_00678021`), the human manager's man at
 /// +0x74/+0x268 (`FUN_0069c1a2`), `FUN_006fb1d1` and a league match's
 /// bonus at +0x244/+0x438 — club +0xb0, a word the team record does not
 /// keep — draw nothing and wait; the sides' injury windows stand
@@ -2011,6 +2043,7 @@ pub fn ready_row(
     random: &mut Random,
 ) -> Vec<crate::event_text::Posted> {
     let mut posted = Vec::new();
+    let incited = incited_clubs(records);
     // the marked matches so far (`local_108`)
     let mut ties = 0u16;
     for m in row.iter_mut() {
@@ -2021,6 +2054,13 @@ pub fn ready_row(
             m.stations = Some(crate::report::stations(records, sides, drawn, random));
         }
         enter_sides(m, records, data, random);
+        for &(country, number) in &incited {
+            for which in 0..2 {
+                if m.ids[which * 2] as u8 == country && m.ids[which * 2 + 1] as u8 as u16 == number {
+                    m.sides[which].strength = INCITED_STRENGTH;
+                }
+            }
+        }
         let teams = [0, 1].map(|w| records.team(m.ids[w * 2], m.ids[w * 2 + 1]));
         let tally = match teams {
             [Some(a), Some(b)] => crate::opponent::home_tally(records, a, b),
@@ -8019,6 +8059,44 @@ mod tests {
         assert_eq!([row[1].sides[0].attitude, row[1].sides[1].attitude], [0, 0], "a plain fixture's");
         assert_eq!((row[2].flags & 7, row[2].goals), (FINISHED | SHORT_HOME, [0, 3]));
         assert_eq!(row[0].flags & FINISHED, 0);
+    }
+
+    /// A club a human incited from the black cash box plays its next
+    /// match at 120 whatever its kick-off left it, its foe as before, and
+    /// the human's bit is spent; the walk draws nothing more for it.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn an_incited_club_starts_its_match_at_120() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&game).unwrap();
+        let save = Save::read(&game.join("saves/A.an3")).unwrap();
+        let human = usize::try_from(Records::from_save(save.clone()).unwrap().globals.order()[0] - 1).unwrap();
+        let ready = |incite: bool| {
+            let mut records = Records::from_save(save.clone()).unwrap();
+            if incite {
+                let m = &mut records.managers[human];
+                m.set_illegal_closed(m.illegal_closed() | crate::illegal::INCITED | crate::illegal::INCITED_DONE);
+                m.set_incited([14, 3]);
+            }
+            let mut m = Match::default();
+            m.ids = [14, 2, 14, 3];
+            (m.home_nation, m.home_id) = (14, 2);
+            let mut row = [m];
+            pre_match(&mut row, Some(&mut records), &mut Random::new(1));
+            line_up_row(&row, &mut records, &data);
+            let mut random = Random::new(3);
+            kick_off_row(&mut row, &mut records, &data, &mut random);
+            ready_row(&mut row, &mut records, &data, &mut random);
+            (row[0].sides.map(|s| s.strength), records.managers[human].illegal_closed(), random)
+        };
+        let (plain, _, drawn) = ready(false);
+        let (incited, flags, after) = ready(true);
+        assert_eq!(incited, [plain[0], 120]);
+        assert_ne!(plain[1], 120);
+        assert_eq!(flags & crate::illegal::INCITED_DONE, 0);
+        assert_ne!(flags & crate::illegal::INCITED, 0, "the box stays closed for the season");
+        assert_eq!(after, drawn);
     }
 
     #[test]
