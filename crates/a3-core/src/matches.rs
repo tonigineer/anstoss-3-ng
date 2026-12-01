@@ -209,12 +209,19 @@ const SPLIT_PAIRS: u32 = 4;
 /// them for the doping control (`FUN_00692045` copying the league, no
 /// draw; `FUN_00690a9e`, [`listing_picks`]). The cups' kinds list their
 /// ties without these: the relegation's (0x10000000, `FUN_006d73a3`,
-/// played by [`crate::promotion::play_day`]) and row 0's world matches
-/// (0x02000000, `FUN_00675698`'s shuffle) draw as well, not here yet.
+/// played by [`crate::promotion::play_day`]) draws as well, not here
+/// yet; row 0's tournament (0x02000000) draws its grounds
+/// ([`crate::internationals::tournament_row`]).
 /// The picks, league by league.
 pub fn list_day(records: &Records, calendar: &Calendar, day: usize, random: &mut Random) -> Vec<Listed> {
     let mut picks = Vec::new();
     if calendar.entry(0, day) & LISTING_KIND != 0 {
+        // A tournament's group day lists its matches with the grounds it
+        // draws (`FUN_0067dde0`); the tournament is not played, so its row
+        // goes no further.
+        if calendar.entry(0, day) & LISTING_KIND == crate::internationals::TOURNAMENT {
+            crate::internationals::tournament_row(records, calendar, day, random);
+        }
         return picks;
     }
     for (country, level) in listing_order(records) {

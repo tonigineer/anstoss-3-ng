@@ -128,13 +128,24 @@ fn qualifier_matchday(records: &Records, entry: u32) -> usize {
 /// behind) both under the group's count, their nations the words at
 /// +2 + index × 2. The group, the pairing's place and the two nations.
 fn qualifier_pairings(records: &Records, matchday: usize) -> Vec<(usize, usize, i16, i16)> {
-    let groups = records.block(&format!("{QUALIFIER_GROUPS:#x}")).map(<[u8]>::to_vec).unwrap_or_default();
+    group_pairings(records, 0..6, 3, matchday)
+}
+
+/// The pairings of a matchday in the groups of the block `0x1ba07c0`
+/// numbered `groups`, `per_day` of them a group (`FUN_006b8149`).
+fn group_pairings(
+    records: &Records,
+    groups: std::ops::Range<usize>,
+    per_day: usize,
+    matchday: usize,
+) -> Vec<(usize, usize, i16, i16)> {
+    let blocks = records.block(&format!("{QUALIFIER_GROUPS:#x}")).map(<[u8]>::to_vec).unwrap_or_default();
     let word = |b: &[u8], at: usize| b.get(at..at + 2).map_or(0, |w| i16::from_le_bytes([w[0], w[1]]));
     let mut pairings = Vec::new();
-    for group in 0..6 {
-        let Some(g) = groups.get(group * GROUP..(group + 1) * GROUP) else { break };
+    for group in groups {
+        let Some(g) = blocks.get(group * GROUP..(group + 1) * GROUP) else { break };
         let count = word(g, 0);
-        for k in 0..3 {
+        for k in 0..per_day {
             let at = 0x9e + matchday * 6 + k * 2;
             let (Some(&home), Some(&away)) = (g.get(at), g.get(at + 1)) else { continue };
             if i16::from(home) >= count || i16::from(away) >= count {
@@ -168,6 +179,74 @@ pub fn qualifiers_row(records: &Records, calendar: &crate::calendar::Calendar, d
             m.home_id = 0;
             m.kind = QUALIFIERS + (group * 0x1e + matchday * 3 + k) as u32;
             m.stage = 0;
+            m
+        })
+        .collect()
+}
+
+/// The tournament's days on row 0 of the calendar, the low six bits
+/// the matchday: three of the groups, then the knockout rounds.
+pub(crate) const TOURNAMENT: u32 = 0x0200_0000;
+/// The tournament's groups follow the qualifiers' six in the block
+/// (`0x1ba0cfc`), eight in a world cup's year and four else, each with
+/// two pairings a matchday.
+const TOURNAMENT_GROUPS: usize = 6;
+const GROUP_MATCHDAYS: u32 = 3;
+/// The tournament's grounds, their numbers from 200 on (+0x2a), and the
+/// four of them a group's matchday draws.
+const GROUNDS: usize = 12;
+const GROUND_BASE: u16 = 200;
+const GROUNDS_DRAWN: usize = 4;
+/// The tournaments' hosts by year (`DAT_00ae6298[(year % 100) / 2]`).
+const HOSTS_AT: usize = 0xae6298;
+
+/// A tournament's day as the match list holds it (`FUN_0062a325` with
+/// the tournament on row 0 of the calendar, `FUN_0067dde0`), only in a
+/// year one is played (`FUN_0067bbed`, the start year odd). A group's
+/// matchday first draws four of the twelve grounds apart
+/// (`FUN_00675698(4, 12)`, 0x675722) and keeps the rest in their order;
+/// then each group, eight in a world cup's year (`FUN_0067bb89`) and four
+/// else, lists its two pairings of the day (`FUN_006b8149` on `0x1ba0cfc
+/// + group × 0xda`) as matches of the two national sides (club 200),
+/// their kind `0x02000000 + matchday × 2 + group × 8 + k` and their stage
+/// one. A match a human's nation plays (`FUN_00677428`) takes the first
+/// drawn ground, any other its group's among those kept (+0x2a, 200 on);
+/// in a world cup's year next year's host (`DAT_00ae6298[((year + 1) %
+/// 100) / 2]`) stands at +0x28. The knockout days, which list their ties
+/// from `0x1ba13cc` without a draw, are not built.
+pub fn tournament_row(
+    records: &Records,
+    calendar: &crate::calendar::Calendar,
+    day: usize,
+    random: &mut Random,
+) -> Vec<crate::sim::Match> {
+    let entry = calendar.entry(0, day);
+    let year = i32::from(records.globals.start_year());
+    let matchday = entry & 0x3f;
+    if entry & 0x7f00_0000 != TOURNAMENT || year % 2 != 1 || matchday >= GROUP_MATCHDAYS {
+        return Vec::new();
+    }
+    let drawn = crate::cup_draw::choose(GROUNDS_DRAWN, GROUNDS, random);
+    let kept: Vec<usize> = (0..GROUNDS).filter(|g| !drawn.contains(g)).collect();
+    let world_cup = matches!(year % 4, 0 | 1);
+    let groups = if world_cup { 8 } else { 4 };
+    let host = if world_cup {
+        records.countries.get::<u8>(HOSTS_AT + usize::try_from((year + 1) % 100 / 2).unwrap_or(0))
+    } else {
+        0
+    };
+    group_pairings(records, TOURNAMENT_GROUPS..TOURNAMENT_GROUPS + groups, 2, matchday as usize)
+        .into_iter()
+        .map(|(group, k, home, away)| {
+            let group = group - TOURNAMENT_GROUPS;
+            let human = |n: i16| crate::statistics::is_human(records, n as u8, NATIONAL_SIDE);
+            let ground = if human(home) || human(away) { drawn[0] } else { kept[group] };
+            let mut m = crate::sim::Match::default();
+            m.ids = [home as u8 as u16, NATIONAL_SIDE as u16, away as u8 as u16, NATIONAL_SIDE as u16];
+            m.home_nation = host;
+            m.home_id = GROUND_BASE + ground as u16;
+            m.kind = TOURNAMENT + matchday * 2 + (group * 8 + k) as u32;
+            m.stage = 1;
             m
         })
         .collect()
@@ -543,6 +622,48 @@ fn turn(standard: u8, strength: u8, position: u8, random: &mut Random) -> (u16, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tournament's first group day (342) as the original's week end
+    /// of day 336 lists it: four of the twelve grounds drawn apart (4, 2,
+    /// 5 and 9 from the seed the trace had there), then the groups' two
+    /// pairings each, no human's nation among them, so each group plays
+    /// on its own among the grounds kept; a knockout day draws nothing.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's dumps from $ANSTOSS3_ORACLE"]
+    fn a_tournament_group_day_draws_four_grounds() {
+        let (Some(game), Some(oracle)) = (std::env::var_os("ANSTOSS3_DIR"), std::env::var_os("ANSTOSS3_ORACLE")) else {
+            eprintln!("no oracle season dump among the saves: ANSTOSS3_ORACLE is not set");
+            return;
+        };
+        let path = std::path::PathBuf::from(oracle).join("runs/season/day-336.an3");
+        if !path.exists() {
+            eprintln!("no oracle season dump of day 336 among the saves");
+            return;
+        }
+        let records = Records::from_save(a3_files::an3::Save::read(&path).unwrap()).unwrap();
+        let data = crate::data::Data::load(&std::path::PathBuf::from(game)).unwrap();
+        assert_eq!(data.calendar.entry(0, 342), TOURNAMENT);
+        let seed = (1..).map(|s| Random::from_state(s, 7)).find(|r| {
+            let mut r = r.clone();
+            [4, 2, 5, 9].iter().all(|&g| r.below(12) == g)
+        });
+        let Some(mut random) = seed else { unreachable!() };
+        let mut copy = random.clone();
+        let row = tournament_row(&records, &data.calendar, 342, &mut random);
+        (0..4).for_each(|_| { copy.below(12); });
+        assert_eq!(random.below(1000), copy.below(1000));
+        let groups = row.len() / 2;
+        assert!(groups == 4 || groups == 8, "{} matches", row.len());
+        let kept = [0u16, 1, 3, 6, 7, 8, 10, 11];
+        for (n, m) in row.iter().enumerate() {
+            assert_eq!(m.kind, TOURNAMENT + (n / 2 * 8 + n % 2) as u32);
+            assert_eq!((m.ids[1], m.ids[3], m.stage), (200, 200, 1));
+            assert_eq!(m.home_id, 200 + kept[n / 2]);
+        }
+        let mut copy = random.clone();
+        assert!(tournament_row(&records, &data.calendar, 353, &mut random).is_empty());
+        assert_eq!(random.below(1000), copy.below(1000));
+    }
 
     /// Save A's week starting on day 70, a Wednesday of no international
     /// kind: the nations' calls cost one third's roll, which here calls
