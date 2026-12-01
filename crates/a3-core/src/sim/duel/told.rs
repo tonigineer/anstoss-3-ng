@@ -5,16 +5,17 @@
 //! the scene shows ([`slots`], `FUN_005eee7f`), and puts it on a line of
 //! the pass's text (+0x55a) behind the lamp of the side on the ball
 //! ([`lamp`], `FUN_00733d09`). A goal marks it with "}" ([`goal_mark`]).
-//! The pass's end posts the text to a marked match's commentary, or the
-//! lamps alone where the chance was not told in full, then the goal's
-//! line (+0x155a) ([`post_text`], [`post_goal`]).
+//! A penalty opens with its club ([`penalty`]). The pass's end posts the
+//! text to a marked match's commentary, or the lamps alone where the
+//! chance was not told in full and then its cards ([`notices`]), then
+//! the goal's line (+0x155a) ([`post_text`], [`post_goal`]).
 
 use a3_files::textmodus::Block;
 
 use super::effects::in_squad;
 use super::steps::Attack;
 use super::{weights, Duel};
-use crate::live::{Post, Words, WORDS};
+use crate::live::{Card, Post, Words, WORDS};
 use crate::random::Random;
 use crate::records::Team;
 use crate::sim::shown_at;
@@ -60,6 +61,8 @@ const PAUSE: char = '\u{b}';
 const SHORTEST: usize = 3;
 /// The goal's mark (0x7d) and its flag.
 const GOAL: char = '}';
+/// What follows the penalty's club (`DAT_008aa360`).
+const PENALTY_END: &str = "...";
 /// The club the national sides play as, whose article is the second
 /// (`FUN_0063e6d1`), and the article past the table's four.
 const NATIONAL: u8 = 200;
@@ -336,13 +339,15 @@ pub(super) fn goal_mark(d: &mut Duel, goals: [i16; 2]) {
 /// The pass's text at its end (0x73d5f0): told in full and three
 /// characters long at least, posted as it stands; else its lamps, each
 /// with its pause ("%c%c%c%c" with +0x53c, 0xb, +0x53d, 0xb), up to the
-/// first not lit. Nothing posts where the text is empty.
-pub(super) fn post_text(d: &Duel, a: &Attack) {
+/// first not lit. Nothing posts where the text is empty. Returns whether
+/// the text went out in full (`local_23c`).
+pub(super) fn post_text(d: &Duel, a: &Attack) -> bool {
     let text = c_str(&d.text);
     if text.is_empty() {
-        return;
+        return false;
     }
-    let buffer = if d.told && text.chars().count() >= SHORTEST {
+    let full = d.told && text.chars().count() >= SHORTEST;
+    let buffer = if full {
         text.to_owned()
     } else {
         d.lamps.iter().take(2).flat_map(|&lamp| [lamp, PAUSE]).collect()
@@ -350,6 +355,44 @@ pub(super) fn post_text(d: &Duel, a: &Attack) {
     if !buffer.is_empty() {
         crate::live::post(a.m, shown_at(&a.clock), Post::Pass(buffer));
     }
+    full
+}
+
+/// The cards of a pass whose text did not go out in full (0x73d68c on):
+/// each man shown red (+0x3e4) with his kind (+0x3fa), then each a
+/// second yellow sent off (+0x3e0, +0x3ee), told as the attacker's man
+/// where the attacker's squad holds him (`FUN_006968c4` on +0x304),
+/// else as the defender's, a man of neither not at all
+/// ([`crate::sim::card_notice`]).
+pub(super) fn notices(d: &Duel, a: &Attack) {
+    let Some(records) = a.records else { return };
+    let (us, them) = (usize::from(!d.first), usize::from(d.first));
+    let reds = d.shown_red.iter().map(|&(id, kind)| (Card::Red, id, kind as i16));
+    let told = reds.chain(d.carded_off.iter().map(|&(id, kind)| (Card::YellowRed, id, i16::from(kind))));
+    for (card, id, kind) in told {
+        let side = if in_squad(a.team, id) {
+            us
+        } else if in_squad(a.foe, id) {
+            them
+        } else {
+            continue;
+        };
+        crate::sim::card_notice(a.m, &a.clock, records, card, side, id, kind);
+    }
+}
+
+/// The penalty's opening on a day told in the live text (`FUN_0073ae43`
+/// case 0xd, 0x73c150): "Elfmeter für " (0x1335, [`Words::penalty`]),
+/// the attacker's club as the blocks name it (+0x43c, [`club`]) and
+/// "..." go before its blocks' lines, told in full or not.
+pub(super) fn penalty(d: &mut Duel, a: &Attack) {
+    if !a.clock.live_text {
+        return;
+    }
+    let Some(words) = a.data.map(|data| &data.words) else { return };
+    let (ours, _) = colours(d, a);
+    let line = format!("{}{}{PENALTY_END}", words.penalty, club(words, a.team, ours));
+    append(&mut d.text, &line);
 }
 
 /// The goal's line the pass kept (+0x155a), posted behind its text.
@@ -362,6 +405,36 @@ pub(super) fn post_goal(d: &mut Duel, a: &Attack) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On a day told in the live text a penalty opens with "Elfmeter für "
+    /// and the attacker's club as the corners name it, in its colour.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_penalty_opens_with_its_club() {
+        use crate::records::Records;
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&game).unwrap();
+        let records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let union = records.team(14, 84).unwrap();
+        let mut m = crate::sim::Match::default();
+        let clock = crate::sim::Clock { live_text: true, ..Default::default() };
+        let a = Attack { m: &mut m, clock, team: Some(union), foe: None, records: Some(&records), data: Some(&data), texts: None, special: 0 };
+        let mut d = Duel { first: true, ..Duel::default() };
+        penalty(&mut d, &a);
+        let colour = if union.human() != 0 { RED } else { BLUE };
+        assert_eq!(d.text, format!("Elfmeter für {}{colour}{}{BLACK}...", club_article(&data.words, union), union.name()));
+        let a = Attack { clock: crate::sim::Clock::default(), ..a };
+        let mut d = Duel::default();
+        penalty(&mut d, &a);
+        assert_eq!(d.text, "", "a day not told puts nothing");
+    }
+
+    /// The part of the club's phrase before its colour.
+    fn club_article(words: &Words, team: &Team) -> String {
+        let phrase = &words.club[usize::from(team.article()).min(NO_ARTICLE)];
+        phrase.split("%c").next().unwrap_or("").to_owned()
+    }
 
     /// The left's words become placeholders where they stand whole; a
     /// sweep marks a word from the second on once one is marked.

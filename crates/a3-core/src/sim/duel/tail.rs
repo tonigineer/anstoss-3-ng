@@ -1,9 +1,9 @@
 //! The pass's tail (`FUN_0073ae43` from 0x73d5dc, once its steps end)
 //! and the duel's end. The live view's messages (`FUN_0065c3fd`: 0xb9,
-//! 0xc4) are display; so are the notices of the men shown red (+0x3e4,
-//! `FUN_0073ebb6`, their kinds at +0x3fa) and sent off (+0x3e0,
-//! `FUN_0073e963`, +0x3ee), which only a pass the live text did not tell
-//! in full gives, and the hurt men's lines (0x113a..0x113c). What the
+//! 0xc4) are display. The hurt men's lines ("Der Spieler … hat sich
+//! verletzt.", the diagnosis, the weeks out: 0x113a..0x113c, 0x102e,
+//! 0x102f) go onto the pass's text behind its post, and the next pass's
+//! head clears it before anything posts it again: no page shows them. What the
 //! tail books is the hurt men's injuries and their going off; the marks
 //! their clubs took pass on to the match-day state (`FUN_00413115`) but
 //! in the network game (`FUN_006c0e76`).
@@ -15,7 +15,8 @@ use crate::random::Random;
 use crate::records::Records;
 use crate::sim::{duel_injury_kind, hurt_off, twin_names, Match};
 
-/// The pass's tail: its text posted ([`told::post_text`]); each man hurt (+0x3d0, his id at +0x3d4 and the
+/// The pass's tail: its text posted ([`told::post_text`]) — not in
+/// full, its cards behind it ([`told::notices`]); each man hurt (+0x3d0, his id at +0x3d4 and the
 /// cause at +0x3da) draws his injury's kind ([`duel_injury_kind`]) and
 /// goes off ([`hurt_off`]) — the attacker's man if the attacker's squad
 /// holds him (`FUN_006968c4`), else the defender's —, booked on the
@@ -25,7 +26,9 @@ use crate::sim::{duel_injury_kind, hurt_off, twin_names, Match};
 /// and the live display's names (`FUN_0070c1a9`) wait for the duel's
 /// end.
 pub(super) fn tail(d: &mut Duel, a: &mut Attack, random: &mut Random) {
-    told::post_text(d, a);
+    if !told::post_text(d, a) {
+        told::notices(d, a);
+    }
     let attacker = usize::from(!d.first);
     for (id, cause) in d.hurt.clone() {
         let club = if in_squad(a.team, id) { attacker } else { 1 - attacker };

@@ -133,6 +133,58 @@ pub enum Post {
     /// goal's "}" among them — or, the chance not told in full, the lamps
     /// alone, each with its pause (0xb).
     Pass(String),
+    /// A card's notice (`FUN_0073e712`, `FUN_0073e963`, `FUN_0073ebb6`:
+    /// the post cleared, `FUN_007cff4b`, and at the duels' text speed):
+    /// the card's text with the man's names ("%c%s\x06", `FUN_006feb4d`)
+    /// in his side's colour, red or blue, and the reason the kind names
+    /// ([`reason`]), on a line of its own.
+    Card { card: Card, man: u16, red: bool, reason: u16 },
+}
+
+/// The cards the commentary tells, by their text (0x1114 to 0x1116) and
+/// the bit of the text settings that lets it tell them (`DAT_00b5d178`:
+/// 0x40 the yellow, 0x80 the second yellow and the red).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Card {
+    Yellow,
+    YellowRed,
+    Red,
+}
+
+impl Card {
+    /// "Gelbe Karte für %s (%s)!", "Gelb-Rote …", "Rote …".
+    pub fn text(self) -> u16 {
+        match self {
+            Card::Yellow => 0x1114,
+            Card::YellowRed => 0x1115,
+            Card::Red => 0x1116,
+        }
+    }
+
+    pub(crate) fn told_bit(self) -> u16 {
+        if self == Card::Yellow { 0x40 } else { 0x80 }
+    }
+}
+
+/// The reasons a card's kind names (`DAT_008aa040`, a text each, nought
+/// none): 4 "wegen Foulspiels", 0x21 "wegen Zeitspiels" and so on.
+pub(crate) const REASONS: [u16; 34] = [
+    0, 0x7a5, 0x7ad, 0, 0x7a2, 0, 0, 0x1113, 0x7b6, 0x7b7, 0x7b8, 0x7b9, 0x7a3, 0x7bb, 0x7bc, 0x7bd, 0x7be, 0x7bf,
+    0x7bf, 0x7c0, 0x7ad, 0x7c1, 0x7c2, 0x7c3, 0x7c3, 0x7c4, 0x7af, 0x7b0, 0x7b1, 0x7b2, 0x7b3, 0x7b4, 0x7b5, 0x1138,
+];
+
+/// The reason's text of a card's kind.
+pub fn reason(kind: i16) -> u16 {
+    usize::try_from(kind).ok().and_then(|k| REASONS.get(k)).copied().unwrap_or(0)
+}
+
+/// Whether the man of the side `side` (0 the first) stands in red: the
+/// colour functions (`FUN_0073ad9b` for a man of the first side,
+/// `FUN_0073adef` for the second's, the first side as the attacker)
+/// paint the first side red where a human coaches it, the second red
+/// where none coaches the first.
+pub(crate) fn in_red(side: usize, first_human: bool) -> bool {
+    (side == 0) == first_human
 }
 
 /// The game's texts the live text puts into its blocks
@@ -151,6 +203,8 @@ pub struct Words {
     /// The club's phrase 0x13 by the name's article ("den %c1%c"), empty
     /// where the table names none.
     pub club: [String; crate::season::ARTICLES],
+    /// "Elfmeter für " (0x1335), which opens the penalty's text.
+    pub penalty: String,
 }
 
 /// The words of either side the blocks name.
@@ -160,6 +214,7 @@ const RIGHT: u16 = 0x12b7;
 const THIS_ONE: u16 = 0x120f;
 const AND: u16 = 0x1210;
 const CLUB_PHRASE: usize = 0x13;
+const PENALTY: u16 = 0x1335;
 
 impl Words {
     /// The words out of the game's texts and its table of club phrases.
@@ -172,6 +227,7 @@ impl Words {
             this_one: text(THIS_ONE),
             and: text(AND),
             club: std::array::from_fn(|k| club_phrases.get(at + k).map_or(String::new(), |&id| if id == 0 { String::new() } else { text(id as u16) })),
+            penalty: text(PENALTY),
         }
     }
 }

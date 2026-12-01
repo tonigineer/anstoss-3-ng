@@ -311,6 +311,11 @@ fn buffer(game: &Game, records: Option<&a3_core::records::Records>, post: &Post)
             format!("{line}\n")
         }
         Post::Pass(ref text) => text.clone(),
+        Post::Card { card, man, red, reason } => {
+            let colour = if red { '\u{4}' } else { '\u{5}' };
+            let man = format!("{colour}{}\u{6}", name(man));
+            format!("{}\n", printf(game.text(card.text()), &[&man, &game.text(reason)]))
+        }
     }
 }
 

@@ -16458,4 +16458,38 @@ mod tests {
         let kick_off = crate::screens::commentary::steps(&game, records, &m.posts[..2]);
         assert!(kick_off.iter().all(|s| s.ms <= 2), "{kick_off:?}");
     }
+
+    /// The commentary tells a card on its line: "Gelbe Karte für", the
+    /// man by his names in his side's colour, the kind's reason; a red
+    /// card of a blue man likewise.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_match_screen_tells_the_cards() {
+        use a3_core::live::{reason, Card, Post, Posted};
+        let game = game();
+        let Some(runner) = on_save(&game, "A", "") else { return };
+        let state = runner.host.state();
+        let records = state.records.as_ref().unwrap();
+        let man = records.team(14, 84).unwrap().lineup()[3];
+        // kind 1 "wegen Foulspiels", 8 "wegen einer Notbremse", 0x21
+        // "wegen Zeitspiels" (DAT_008aa040)
+        let name = records.known_as(man).unwrap();
+        let told = |card: Card, red: bool, kind: i16| {
+            let post = Posted { at: 12, post: Post::Card { card, man, red, reason: reason(kind) } };
+            let steps = crate::screens::commentary::steps(&game, Some(records), &[post]);
+            let commentary = crate::screens::commentary::Commentary::of(&steps);
+            let runs: Vec<(String, [u8; 3])> = commentary.runs.iter().filter(|r| !r.text.is_empty()).map(|r| (r.text.trim_end().to_owned(), r.ink)).collect();
+            runs
+        };
+        let black = [0, 0, 0];
+        assert_eq!(
+            told(Card::Yellow, true, 1),
+            [("Gelbe Karte für".to_owned(), black), (name.clone(), [255, 0, 0]), (" (wegen Foulspiels)!".to_owned(), black)]
+        );
+        assert_eq!(
+            told(Card::Red, false, 8),
+            [("Rote Karte für".to_owned(), black), (name.clone(), [0, 0, 255]), (" (wegen einer Notbremse)!".to_owned(), black)]
+        );
+        assert_eq!(told(Card::YellowRed, true, 0x21)[2].0, " (wegen Zeitspiels)!");
+    }
 }

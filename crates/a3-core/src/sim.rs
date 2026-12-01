@@ -3111,9 +3111,12 @@ fn foul_candidates(m: &Match, which: usize, eleven: &[u16], records: &Records) -
 /// Only side two hands the card that the kind came from the other table
 /// (`FUN_0065bd27` pushes its flag as `FUN_0065ab3a`'s sixth parameter,
 /// which lifts +0x3d at +0x28d); side one sets the same flag but hands
-/// `FUN_0065a6b0` nought, so its +0x99 stays. A second yellow re-reckons
-/// the side over the ten left as a straight red does ([`reckon_after_red`]).
-fn booking(m: &mut Match, which: usize, records: &Records, data: Option<&crate::data::Data>, minute: i16, random: &mut Random) {
+/// `FUN_0065a6b0` nought, so its +0x99 stays. Both hand its seventh
+/// parameter one: the card is told ([`card_notice`]). A second yellow
+/// re-reckons the side over the ten left as a straight red does
+/// ([`reckon_after_red`]).
+fn booking(m: &mut Match, which: usize, records: &Records, data: Option<&crate::data::Data>, clock: &Clock, random: &mut Random) {
+    let minute = clock.minute;
     if m.sides[which].men <= 8 {
         return;
     }
@@ -3149,6 +3152,10 @@ fn booking(m: &mut Match, which: usize, records: &Records, data: Option<&crate::
         load_side(m, 1 - which, records, random);
     }
     book_card(m, which, p.id(), &eleven, kind, booked, minute);
+    if eleven.iter().take(11).any(|&x| x == p.id()) {
+        let card = if booked { crate::live::Card::YellowRed } else { crate::live::Card::Yellow };
+        card_notice(m, clock, records, card, which, p.id(), kind);
+    }
     if other && which == 1 && eleven.iter().take(11).any(|&x| x == p.id()) {
         m.sides[1].other_reds += 1;
     }
@@ -3187,8 +3194,8 @@ const REDS_OTHER: [i16; 36] = [
 /// side's men drop by one and its straight reds rise, a mood above
 /// nought takes 105 of a hundred, and before the 31st minute the foul
 /// mark 0x20 stands. The kind stands beside him for his ban
-/// ([`Side::red_kinds`], `FUN_00674e74`) and goes to the news
-/// (`FUN_0073ebb6`). His place in the club's formation
+/// ([`Side::red_kinds`], `FUN_00674e74`) and to the commentary of a
+/// marked match ([`card_notice`], `FUN_0073ebb6`). His place in the club's formation
 /// empties (+0xa9a), and the side is reckoned anew over the eleven left
 /// ([`reckon_after_red`]) before the next minute rates it, and his club
 /// stands marked as at [`book_card`]'s sending-off ([`CARD_MARK`]);
@@ -3199,9 +3206,10 @@ fn straight_red(
     which: usize,
     records: &Records,
     data: Option<&crate::data::Data>,
-    minute: i16,
+    clock: &Clock,
     random: &mut Random,
 ) -> Option<i16> {
+    let minute = clock.minute;
     if m.sides[which].men <= 9 {
         return None;
     }
@@ -3226,6 +3234,7 @@ fn straight_red(
     } else {
         foul_kind(&REDS, random.below(0x66), 1)
     };
+    card_notice(m, clock, records, crate::live::Card::Red, which, p.id(), kind);
     mark_place_off(m, which, &eleven, p.id());
     let side = &mut m.sides[which];
     book_in(&mut side.sent_off, p.id());
@@ -3655,6 +3664,22 @@ pub(crate) fn stood_minutes(side: &Side, started: &[u16], id: u16, full: u8) -> 
     }
 }
 
+/// A card's notice to a marked match's commentary (`FUN_0073e712` the
+/// yellow, `FUN_0073e963` the second yellow, `FUN_0073ebb6` the red), on a
+/// day told in the live text (`DAT_00b5d19c` at 0x1b) whose text settings
+/// tell the card ([`crate::live::Card`]): the man of the side `which` in
+/// its colour ([`crate::live::in_red`]) and the reason of the foul's
+/// `kind`. The goal boxes' notices (0x22) are the 3D view's.
+fn card_notice(m: &Match, clock: &Clock, records: &Records, card: crate::live::Card, which: usize, man: u16, kind: i16) {
+    if !clock.live_text || records.globals.told_scenes() & card.told_bit() == 0 {
+        return;
+    }
+    let first_human = club_object(m, 0, records).is_some_and(|t| t.human() != 0);
+    let red = crate::live::in_red(which, first_human);
+    let post = crate::live::Post::Card { card, man, red, reason: crate::live::reason(kind) };
+    crate::live::post(m, shown_at(clock), post);
+}
+
 /// The card (`FUN_0065a6b0`, side two's `FUN_0065ab3a`, here with the
 /// sixth parameter nought and the seventh one): a man standing in the
 /// eleven lifts the match's bookings at +0x45a. His first card cautions
@@ -3720,7 +3745,7 @@ fn chance_minute(
     let picked = chance_chooser(m, random);
     if let (1 | 2, Some(records)) = (picked, records.as_deref()) {
         load_side(m, picked as usize - 1, records, random);
-        booking(m, picked as usize - 1, records, data, clock.minute, random);
+        booking(m, picked as usize - 1, records, data, clock, random);
     }
     // The four chance weights: support and attack per side, as floats.
     let mut w = [
@@ -3745,8 +3770,8 @@ fn chance_minute(
         attack *= 1.08;
     }
     let defend = w[1][0] + w[1][1];
-    chance_for(m, 0, attack, clock.minute, records.as_deref_mut(), data, random);
-    chance_for(m, 1, defend, clock.minute, records.as_deref_mut(), data, random);
+    chance_for(m, 0, attack, clock, records.as_deref_mut(), data, random);
+    chance_for(m, 1, defend, clock, records.as_deref_mut(), data, random);
     pass_on_marks(m, clock, records, data, random);
 }
 
@@ -3996,11 +4021,12 @@ fn chance_for(
     m: &mut Match,
     which: usize,
     weight: f32,
-    minute: i16,
+    clock: &Clock,
     records: Option<&mut Records>,
     data: Option<&crate::data::Data>,
     random: &mut Random,
 ) {
+    let minute = clock.minute;
     let roll = random.below(1000);
     if weight <= roll as f32 || 15 < m.goals[which] {
         // roll 699: FUN_0065b894 (side two's FUN_0065bf36), each through
@@ -4011,7 +4037,7 @@ fn chance_for(
         match (roll, records) {
             (699, Some(records)) => {
                 load_side(m, which, records, random);
-                straight_red(m, which, records, data, minute, random);
+                straight_red(m, which, records, data, clock, random);
             }
             (900..=903, Some(records)) => {
                 load_side(m, which, records, random);
@@ -4097,8 +4123,10 @@ fn wear(m: &mut Match, which: usize, clock: &Clock, records: &Records) {
 /// +0x38 bits 0x40/0x80 — they stand clear, so the set piece goes on. Both
 /// sides then ask for the minute's extra ([`ask_extra_minute`]), the
 /// second's ask only when the first came to nothing. An ask granted runs
-/// `FUN_0040be05`, whose scene and eleven throws stand behind a global
-/// bit (`DAT_00b5d178 & 0x100`) the replay never sets: clear, it settles
+/// `FUN_0040be05`, whose scene, eleven throws and texts stand behind the
+/// text settings' bit 0x100 (`DAT_00b5d178`, which only the text mode's
+/// settings dialog `CKonfigTextmodus` sets; a new game's 0xff leaves it
+/// clear, as every kept save has it): clear, it settles
 /// the minute at once — no chooser, no keeper's roll, no open play, only
 /// the minute's substitutions after. Past the tenth minute the national
 /// chooser's moment runs as a foul (`FUN_0065b0b5`, `FUN_0065bd27` —
@@ -4122,7 +4150,7 @@ fn set_pieces(
     if clock.minute > 10 {
         let picked = national_chooser(m, records, random);
         if let (1 | 2, Some(records)) = (picked, records) {
-            booking(m, picked as usize - 1, records, data, clock.minute, random);
+            booking(m, picked as usize - 1, records, data, clock, random);
         }
     }
     if clock.minute > 0x55 {
@@ -4382,7 +4410,7 @@ fn open_play(
             }
         }
     } else if let Some(records) = records.as_deref() {
-        straight_red(m, 0, records, data, clock.minute, random);
+        straight_red(m, 0, records, data, clock, random);
     }
     // What the side's events left (`m.cards`, `FUN_00413115` when a mark
     // stands); `FUN_0065d044`'s six throws drew nowhere in the season.
@@ -4401,7 +4429,7 @@ fn open_play(
                 }
             }
         } else if let Some(records) = records.as_deref() {
-            straight_red(m, 1, records, data, clock.minute, random);
+            straight_red(m, 1, records, data, clock, random);
         }
     } else if let Some(kind) = duel::kind_of(random.below(0xc9)) {
         let d = duel::duel(m, clock, false, kind, records.as_deref_mut(), data, texts, random);
@@ -10386,14 +10414,14 @@ mod tests {
         few.sides[0].men = 8;
         let mut random = Random::new(3);
         let before = random.clone();
-        booking(&mut few, 0, &records, None, 10, &mut random);
+        booking(&mut few, 0, &records, None, &Clock { minute: 10, ..Clock::default() }, &mut random);
         assert_eq!(random, before);
         assert_eq!(few.bookings, 0);
         // a full side draws its man out of the eleven and books him
         let mut full = fixture();
         full.ids = [0, 0, 0, 1];
         full.sides[0].men = 11;
-        booking(&mut full, 0, &records, None, 10, &mut Random::new(3));
+        booking(&mut full, 0, &records, None, &Clock { minute: 10, ..Clock::default() }, &mut Random::new(3));
         assert_eq!(full.bookings, 1);
         let named = full.sides[0].booked[0];
         assert!(named != 0 && eleven.contains(&named));
@@ -10412,6 +10440,43 @@ mod tests {
         assert!(booked, "ninety minutes book a card now and then");
     }
 
+    /// A marked match's booking on a day told in the live text tells the
+    /// card — its man in his side's colour, the kind's reason — and a
+    /// second card the second yellow; unmarked, on a day not told, or
+    /// with the text settings' bit off, nothing is told.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_marked_match_tells_its_cards() {
+        use crate::live::{Card, Post};
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let told = Clock { minute: 10, live_text: true, ..Clock::default() };
+        let book_seeded = |m: &mut Match, records: &Records, clock: &Clock, seed: u64| {
+            m.ids = [0, 0, 0, 1];
+            m.sides[0].men = 11;
+            let (_, posts) = crate::live::recording(|| booking(m, 0, records, None, clock, &mut Random::new(seed)));
+            posts.into_iter().map(|(_, p)| p.post).collect::<Vec<_>>()
+        };
+        let book = |m: &mut Match, records: &Records, clock: &Clock| book_seeded(m, records, clock, 3);
+        let mut m = Match { nat_bits: 1, ..fixture() };
+        let posts = book(&mut m, &records, &told);
+        let man = m.sides[0].booked[0];
+        let first_human = club_object(&m, 0, &records).is_some_and(|t| t.human() != 0);
+        let [Post::Card { card: Card::Yellow, man: named, red, reason }] = posts[..] else { panic!("{posts:?}") };
+        assert_eq!((named, red), (man, first_human));
+        assert!(reason != 0 && crate::live::REASONS.contains(&reason));
+        let second = (4..34).flat_map(|seed| book_seeded(&mut m, &records, &told, seed)).find(|p| matches!(p, Post::Card { card: Card::YellowRed, .. }));
+        let Some(Post::Card { man: off, .. }) = second else { panic!("thirty bookings give no second yellow") };
+        assert!(m.sides[0].sent_off.contains(&off));
+        assert!(book(&mut fixture(), &records, &told).is_empty(), "an unmarked match is not told");
+        assert!(book(&mut Match { nat_bits: 1, ..fixture() }, &records, &Clock { live_text: false, ..told }).is_empty());
+        records.globals.set_told_scenes(0xff & !0x40);
+        assert!(book(&mut Match { nat_bits: 1, ..fixture() }, &records, &told).is_empty(), "the yellow's bit is off");
+        // the second side's man stands in red where no human coaches the first
+        assert!(crate::live::in_red(1, false) && !crate::live::in_red(1, true) && crate::live::in_red(0, true));
+    }
+
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn only_side_two_counts_its_cards_of_the_other_table() {
@@ -10425,7 +10490,7 @@ mod tests {
                 m.ids = [0, 0, 0, 1];
                 m.sides[0].men = 11;
                 m.sides[1].men = 11;
-                booking(&mut m, which, &records, None, 10, &mut Random::new(seed));
+                booking(&mut m, which, &records, None, &Clock { minute: 10, ..Clock::default() }, &mut Random::new(seed));
                 assert!(m.sides[which].other_reds <= 1 && m.sides[1 - which].other_reds == 0);
                 counted[which] += usize::from(m.sides[which].other_reds);
             }
@@ -10466,11 +10531,11 @@ mod tests {
         let mut nine = side(9);
         let mut random = Random::new(5);
         let before = random.clone();
-        assert_eq!(straight_red(&mut nine, 0, &records, None, 10, &mut random), None);
+        assert_eq!(straight_red(&mut nine, 0, &records, None, &Clock { minute: 10, ..Clock::default() }, &mut random), None);
         assert_eq!(random, before);
         // a full side's man goes off, early in the match with the mark
         let mut early = side(11);
-        let kind = straight_red(&mut early, 0, &records, None, 10, &mut Random::new(5));
+        let kind = straight_red(&mut early, 0, &records, None, &Clock { minute: 10, ..Clock::default() }, &mut Random::new(5));
         assert!(matches!(kind, Some(1..=0x21)));
         let s = &early.sides[0];
         let man = s.sent_off[0];
@@ -10481,7 +10546,7 @@ mod tests {
         assert_eq!(s.booked, [0; LEDGER_SLOTS], "no caution");
         assert_eq!(pitch_eleven(&early, 0, &records).iter().filter(|&&id| id == 0).count(), 1);
         let mut late = side(11);
-        straight_red(&mut late, 0, &records, None, 31, &mut Random::new(5));
+        straight_red(&mut late, 0, &records, None, &Clock { minute: 31, ..Clock::default() }, &mut Random::new(5));
         assert_eq!(late.sides[0].foul_marks, 0, "from the 31st minute no mark");
         assert_eq!(late.sides[0].sent_off, early.sides[0].sent_off);
         // the frame's no-chance roll 699 sends off until nine are left,
@@ -10497,8 +10562,8 @@ mod tests {
         let mut random = Random::new(7);
         let mut other = Random::new(7);
         for _ in 0..20_000 {
-            chance_for(&mut m, 1, 0.0, 60, Some(&mut records), None, &mut random);
-            chance_for(&mut bare, 1, 0.0, 60, None, None, &mut other);
+            chance_for(&mut m, 1, 0.0, &Clock { minute: 60, ..Clock::default() }, Some(&mut records), None, &mut random);
+            chance_for(&mut bare, 1, 0.0, &Clock { minute: 60, ..Clock::default() }, None, None, &mut other);
         }
         assert_eq!((m.sides[1].men, m.sides[1].straight_reds, m.bookings), (9, 2, 2));
         assert_eq!((bare.sides[1].men, bare.bookings), (11, 0));
@@ -10509,7 +10574,7 @@ mod tests {
         // men go on getting hurt below ten
         let mut first = side(11);
         for _ in 0..20_000 {
-            chance_for(&mut first, 0, 0.0, 60, Some(&mut records), None, &mut random);
+            chance_for(&mut first, 0, 0.0, &Clock { minute: 60, ..Clock::default() }, Some(&mut records), None, &mut random);
         }
         assert!(on_pitch(&first, 0, &records) < 7, "{} left", on_pitch(&first, 0, &records));
     }
@@ -10532,7 +10597,7 @@ mod tests {
         m.sides[1].men = 11;
         let seed = (0..100_000).find(|&s| Random::new(s).below(1000) == 699).unwrap();
         let mut random = Random::new(seed);
-        chance_for(&mut m, 1, 0.0, 60, Some(&mut records), None, &mut random);
+        chance_for(&mut m, 1, 0.0, &Clock { minute: 60, ..Clock::default() }, Some(&mut records), None, &mut random);
         let mut expected = Random::new(seed);
         expected.below(1000);
         expected.below(30);
@@ -10755,8 +10820,8 @@ mod tests {
             book_in(&mut m.sides[0].booked, id);
         }
         let (mut plain, mut random) = (m.clone(), Random::new(3));
-        booking(&mut plain, 0, &records, None, 10, &mut random.clone());
-        booking(&mut m, 0, &records, Some(&data), 10, &mut random);
+        booking(&mut plain, 0, &records, None, &Clock { minute: 10, ..Clock::default() }, &mut random.clone());
+        booking(&mut m, 0, &records, Some(&data), &Clock { minute: 10, ..Clock::default() }, &mut random);
         let off = m.sides[0].sent_off[0];
         assert!(off != 0 && m.sides[0].booked.contains(&off), "a cautioned man goes off");
         assert_eq!((m.sides[0].men, plain.sides[0].strengths), (10, full));
@@ -10987,7 +11052,7 @@ mod tests {
         for _ in 0..3000 {
             // a side with nine men on the pitch or fewer is hurt no more
             (m.sides[0].injured, m.sides[0].sent_off) = ([0; LEDGER_SLOTS], [0; LEDGER_SLOTS]);
-            chance_for(&mut m, 0, 0.0, 60, Some(&mut fresh), None, &mut random);
+            chance_for(&mut m, 0, 0.0, &Clock { minute: 60, ..Clock::default() }, Some(&mut fresh), None, &mut random);
         }
         assert!(0 < hurt(&fresh));
     }

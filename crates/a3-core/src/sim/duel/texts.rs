@@ -172,6 +172,7 @@ pub(super) fn opening(d: &mut Duel, a: &mut Attack, random: &mut Random) -> Opti
         }
         0xd => {
             d.pace = 0;
+            told::penalty(d, a);
             PENALTY
         }
         0xe => CORNER,
