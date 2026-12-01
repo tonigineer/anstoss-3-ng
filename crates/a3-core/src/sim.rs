@@ -5757,6 +5757,11 @@ fn penalties(m: &mut Match, records: Option<&Records>, random: &mut Random) {
 /// does the computer's break on a day whose live flag (`FUN_006ef262`)
 /// is down, which no traced league day is.
 fn half_time_break(m: &mut Match, records: &mut Records, data: &crate::data::Data, random: &mut Random) {
+    // `FUN_0064987a`'s last loop loads both sides' clubs before their
+    // breaks (`FUN_0063dd1c` at 0x64a0e7, then 0x64a111) and gives them
+    // back after (`FUN_0063df96`): a club abroad draws its +0x9e there,
+    // before the second half's stoppage.
+    load_sides(m, records, random);
     for which in 0..2 {
         // club +0x8a of the side's club object (`FUN_0063dd1c`): a
         // nation's block, not the club 200 the country's records lack
@@ -10310,6 +10315,29 @@ mod tests {
         expected.below(30);
         assert_eq!(random, expected, "the roll, then the club abroad's +0x9e");
         assert_eq!((m.sides[1].men, m.bookings), (11, 0), "nobody to send off");
+    }
+
+    /// The half's break loads both sides' clubs, the first side first
+    /// (`FUN_0064987a` at 0x64a0e7 and 0x64a111): each club abroad draws
+    /// its +0x9e below 30 there, before the second half's stoppage.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_half_loads_its_clubs_abroad() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&game).unwrap();
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let country = (0..0x50u16)
+            .find(|&c| records.countries.abroad(usize::from(c)) != 0 && !matches!(records.countries.kind(usize::from(c)), 1 | 2))
+            .expect("a country with clubs abroad");
+        let mut m = fixture();
+        m.ids = [country, 2, country, 3];
+        let mut random = Random::new(7);
+        half_time_break(&mut m, &mut records, &data, &mut random);
+        let mut expected = Random::new(7);
+        expected.below(30);
+        expected.below(30);
+        assert_eq!(random, expected, "each side's club abroad, its +0x9e");
     }
 
     /// A man sent off leaves his place in the formation empty, and the
