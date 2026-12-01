@@ -854,6 +854,11 @@ fn load_sides(m: &Match, records: &Records, random: &mut Random) -> [Option<u8>;
     [0, 1].map(|which| load_side(m, which, records, random))
 }
 
+/// Whether the side's club is a club abroad ([`abroad_side`]).
+fn side_abroad(m: &Match, which: usize, records: &Records) -> bool {
+    abroad_side(records, m.ids[which * 2], m.ids[which * 2 + 1])
+}
+
 /// One side's club loaded for a moment of the minute (`FUN_0063dd1c`,
 /// given back after: `FUN_0063df96` or `FUN_0063a317`): a club abroad
 /// draws its +0x9e afresh ([`crate::transfer_week::load_abroad`]), any
@@ -5764,8 +5769,11 @@ fn half_time_break(m: &mut Match, records: &mut Records, data: &crate::data::Dat
     load_sides(m, records, random);
     for which in 0..2 {
         // club +0x8a of the side's club object (`FUN_0063dd1c`): a
-        // nation's block, not the club 200 the country's records lack
-        let computer = club_object(m, which, records).is_some_and(|t| t.humans()[0] == 0);
+        // nation's block, not the club 200 the country's records lack;
+        // a club abroad's fresh cache slot (`FUN_0063d5fa`) leaves it
+        // nought, so its coach takes the computer's break too
+        let computer = side_abroad(m, which, records)
+            || club_object(m, which, records).is_some_and(|t| t.humans()[0] == 0);
         if computer {
             computer_break(m, which, records);
         }
@@ -5806,10 +5814,15 @@ fn computer_break(m: &mut Match, which: usize, records: &mut Records) {
         0..2 => (side.tilt, side.stance, side.tier) = (4, 4, 2),
         _ => (side.tilt, side.stance, side.tier) = (4, 5, 3),
     }
-    let Some(team) = club_object(m, which, records) else { return };
     // a nation's object holds no staff (`FUN_0063a88f` over the slot
-    // `FUN_00639e63` zeroed), so its coach's job reads nought
-    let staff = if is_national(m, which) { [0; 3] } else { team.staff() };
+    // `FUN_00639e63` zeroed), nor does a club abroad's (`FUN_0063d5fa`
+    // over the cache's blank slot), so its coach's job reads nought
+    let staff = if is_national(m, which) || side_abroad(m, which, records) {
+        [0; 3]
+    } else {
+        let Some(team) = club_object(m, which, records) else { return };
+        team.staff()
+    };
     let boss = if staff[0] != 0 { staff[0] } else { staff[1] };
     let job = (1..PERSON_IDS)
         .contains(&boss)
@@ -10338,6 +10351,30 @@ mod tests {
         expected.below(30);
         expected.below(30);
         assert_eq!(random, expected, "each side's club abroad, its +0x9e");
+    }
+
+    /// A club abroad's fresh cache slot leaves club +0x8a nought, so its
+    /// coach takes the computer's break (`FUN_0064987a`'s
+    /// `FUN_0064ab9b(pCVar6, 0, ..)`): side two one down plays 4, 2 and
+    /// tier 1 (`FUN_0064b644`) and, no staff in the slot, talks the side
+    /// up by ten (`FUN_0064ad03` kind 3).
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_club_abroad_takes_the_computers_break() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&game).unwrap();
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let country = (0..0x50u16)
+            .find(|&c| records.countries.abroad(usize::from(c)) != 0 && !matches!(records.countries.kind(usize::from(c)), 1 | 2))
+            .expect("a country with clubs abroad");
+        let mut m = fixture();
+        m.ids = [0, 0, country, 3];
+        m.goals = [1, 0];
+        m.sides[1].morale = 100;
+        half_time_break(&mut m, &mut records, &data, &mut Random::new(7));
+        let s = m.sides[1];
+        assert_eq!((s.tilt, s.stance, s.tier, s.morale), (4, 2, 1, 110));
     }
 
     /// A man sent off leaves his place in the formation empty, and the
