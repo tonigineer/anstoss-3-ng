@@ -174,6 +174,7 @@ impl<'a> Original<'a> {
     fn until(&mut self, until: Until) -> Result<(), Error> {
         let mut turns = 0;
         let mut last = None;
+        let from = if until == Until::Season { Some(self.day()?) } else { None };
         loop {
             let up = match self.settle() {
                 Err(Error::Probe(_)) if until == Until::End => return Ok(()),
@@ -182,6 +183,7 @@ impl<'a> Original<'a> {
             let met = match until {
                 Until::Dialog(dialog) => up.id == dialog,
                 Until::Day(day) => self.day()? >= day,
+                Until::Season => Some(self.day()?) < from,
                 Until::End => false,
             };
             if met {

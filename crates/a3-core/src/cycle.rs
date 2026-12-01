@@ -2197,6 +2197,14 @@ impl Cycle {
                                 crate::licence::verdict(records, &mut season.random);
                                 crate::merchandise::licence_day(records, &self.data.rules.merchandise);
                             }
+                            // The borrowers decide on their options to
+                            // buy (0x5e: `FUN_00430ba5`), ahead of the
+                            // tournament's squads.
+                            if before < crate::deals::OPTIONS_HALF_WEEK
+                                && records.globals.half_weeks() == crate::deals::OPTIONS_HALF_WEEK
+                            {
+                                crate::deals::decide_options(records, &self.data.rules.value);
+                            }
                             // The tournament's squads, last of the tick's
                             // steps (0x5e and an odd start year:
                             // `FUN_006ba863`).

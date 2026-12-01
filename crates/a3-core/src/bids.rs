@@ -337,7 +337,7 @@ fn elsewhere(records: &mut Records, rules: &crate::season::Rules, buyer: Side, b
 /// Whether a club has 24 men for next season already (`FUN_0070f125`):
 /// those of its squad with no other club next season who do not retire,
 /// and those it has bought or will have back (`FUN_0070f041`).
-fn next_squad_full(records: &Records, club: Side) -> bool {
+pub(crate) fn next_squad_full(records: &Records, club: Side) -> bool {
     let Some(team) = records.team(u16::from(club.0), club.1 as u16) else { return true };
     let staying = team
         .players()

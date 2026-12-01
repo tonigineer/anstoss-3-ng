@@ -9,8 +9,9 @@
 //!   the player;
 //! - `once <dialog> <actions>` — what to do the next time only, ahead of the
 //!   dialog's `on`; several queue up;
-//! - `until dialog <id>`, `until day <n>`, `until end` — plays until that
-//!   dialog waits, the season reaches that day, or the game ends;
+//! - `until dialog <id>`, `until day <n>`, `until season`, `until end` —
+//!   plays until that dialog waits, the season reaches that day, the next
+//!   season has opened, or the game ends;
 //! - `repeat <n> days` — plays until the season has moved on that far.
 //!
 //! Actions, separated by `;`, act on the dialog's controls by their ids in
@@ -67,6 +68,8 @@ pub(crate) enum Line {
 pub(crate) enum Until {
     Dialog(u16),
     Day(usize),
+    /// The next season: its day falls back below the one it started at.
+    Season,
     End,
 }
 
@@ -220,6 +223,7 @@ impl Script {
                             Until::Dialog(id.parse().map_err(|_| bad("not a dialog"))?)
                         }
                         ["day", day] => Until::Day(day.parse().map_err(|_| bad("not a day"))?),
+                        ["season"] => Until::Season,
                         ["end"] => Until::End,
                         _ => return Err(bad("until what")),
                     };
@@ -348,6 +352,7 @@ impl<'a> Runner<'a> {
     fn until(&mut self, until: Until) -> Result<(), Error> {
         // How long the dialog on top has stood through its actions.
         let mut stood = 0.0;
+        let from = self.host.state().season.as_ref().map(|s| s.day);
         loop {
             match self.settle() {
                 Err(Error::Ended) if until == Until::End => return Ok(()),
@@ -358,6 +363,7 @@ impl<'a> Runner<'a> {
             let met = match until {
                 Until::Dialog(dialog) => id == dialog,
                 Until::Day(day) => self.host.state().season.as_ref().is_some_and(|s| s.day >= day),
+                Until::Season => self.host.state().season.as_ref().is_some_and(|s| Some(s.day) < from),
                 Until::End => false,
             };
             if met {

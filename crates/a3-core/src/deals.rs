@@ -973,6 +973,127 @@ pub(crate) fn lend(
     crate::search_plan::after_transfer(records, random, lender, borrower, fee, u16::from_le_bytes([terms[0], terms[1]]));
 }
 
+/// The half week the borrowers decide on their options to buy
+/// (`FUN_006da3a9`'s state 4: `DAT_00b5cbd2 == 0x5e`, day 329, behind the
+/// tick's steps of 0x5c).
+pub const OPTIONS_HALF_WEEK: u16 = 0x5e;
+/// A loan the option of which is decided already (terms 0x400), and the
+/// bits taking it up clears (`& 0xf8ff`).
+const OPTION_DONE: u16 = 0x400;
+const OPTION_CLEARS: u16 = 0x700;
+/// The pick value above which a borrower takes the option up.
+const OPTION_PICK: i32 = 0x5f;
+
+/// The computer clubs of the countries played decide on the men they
+/// have on loan with an option to buy (`FUN_00430ba5`, the main country
+/// first, then `FUN_00430bf0` club by club): one stronger than 3 whose
+/// pick value is above 95 (`FUN_00708b80`) is bought for good when his
+/// club's figure (`FUN_00621eac`, taken once before its squad) is not
+/// below nought and it has not 24 men for next season yet
+/// (`FUN_0070f125`); every other one goes home with the season as
+/// agreed. No decision draws. A human borrower is asked (`FUN_0043104f`,
+/// message 0x103) and a human lender told either way (`FUN_00430e59`,
+/// `FUN_00430dbd`, messages 0x101 and 0x102) — not ported: a human's
+/// men on loan go home.
+pub fn decide_options(records: &mut Records, values: &crate::value::ValueTables) {
+    let more = usize::try_from(records.globals.more_count()).unwrap_or(0).min(4);
+    let countries: Vec<i16> =
+        std::iter::once(records.globals.main_country()).chain(records.globals.more_countries()[..more].iter().copied()).collect();
+    for country in countries.into_iter().filter_map(|c| u16::try_from(c).ok()) {
+        for number in 0..records.countries.team_count(usize::from(country)).max(0) as u16 {
+            let Some(team) = records.team(country, number) else { continue };
+            if team.humans()[1] != 0 {
+                continue;
+            }
+            let broke = crate::finances::figure(team, records.globals.fund_prices()) < 0;
+            for id in team.players() {
+                let Some(p) = records.player(id) else { continue };
+                if p.terms() & (ON_LOAN | OPTION) != ON_LOAN | OPTION || p.terms() & OPTION_DONE != 0 {
+                    continue;
+                }
+                let borrower = (country as u8, number as i16);
+                if !broke
+                    && p.strength() > 3
+                    && values.pick_value(p) > OPTION_PICK
+                    && !crate::bids::next_squad_full(records, borrower)
+                {
+                    take_option(records, borrower, id);
+                }
+            }
+        }
+    }
+}
+
+/// The option taken up (`FUN_00430c73`): his contract runs the years his
+/// return holds in the agreed list (`FUN_0070fdef`) from the season's
+/// start year, the loan's bits go, his return leaves the list
+/// (`FUN_0070fd8b`), and the borrower pays the lender — still his next
+/// club — the option's price, booked as a transfer at both.
+fn take_option(records: &mut Records, borrower: (u8, i16), id: u16) {
+    let Some(p) = records.player(id) else { return };
+    let lender = (p.get::<u8>(0x14c), p.get::<i16>(0x14e));
+    if lender.0 == 0 {
+        return;
+    }
+    let price = p.get::<u32>(0x158).wrapping_mul(THOUSAND);
+    let year = i32::from(records.globals.start_year()) + i32::from(return_years(records, id));
+    close_return(records, id);
+    if let Some(p) = records.player_mut(id) {
+        p.set_contract((p.contract() & !0xfff) | (year as u16 & 0xfff));
+        p.set_terms(p.terms() & !OPTION_CLEARS);
+    }
+    book_fee(records, lender, borrower, price);
+}
+
+/// The agreed list's pages, each its count and entries: their start in
+/// the block, the last page's index at +2.
+fn pages(b: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    let last = i16::from_le_bytes([b[2], b[3]]).max(0) as usize;
+    (0..=last).map(|page| 4 + page * PAGE).take_while(move |&at| b.len() >= at + PAGE)
+}
+
+/// The contract years of a player's deal in the agreed list, the deal
+/// closed (`FUN_0070fdef` over `FUN_0070f42b`): a page without him
+/// answers 1, which ends the search, so only the first page's deals give
+/// their years.
+fn return_years(records: &mut Records, id: u16) -> i16 {
+    let Some(b) = records.block_vec_mut(AGREED) else { return 0 };
+    if b.len() < 4 {
+        return 0;
+    }
+    for page in pages(b).collect::<Vec<_>>() {
+        let n = i16::from_le_bytes([b[page], b[page + 1]]).max(0) as usize;
+        let found = (0..n).map(|k| page + PAGE_HEAD + k * ENTRY).find(|&at| b[at + PLAYER..at + PLAYER + 2] == id.to_le_bytes());
+        let years = match found {
+            Some(at) => {
+                b[at..at + 2].fill(0);
+                i16::from(b[at + TERMS + 0xc] as i8)
+            }
+            None => 1,
+        };
+        if years != 0 {
+            return years;
+        }
+    }
+    0
+}
+
+/// A player's deal closed in the agreed list, on whichever page
+/// (`FUN_0070fd8b` over `FUN_0070f49c`).
+fn close_return(records: &mut Records, id: u16) {
+    let Some(b) = records.block_vec_mut(AGREED) else { return };
+    if b.len() < 4 {
+        return;
+    }
+    for page in pages(b).collect::<Vec<_>>() {
+        let n = i16::from_le_bytes([b[page], b[page + 1]]).max(0) as usize;
+        if let Some(at) = (0..n).map(|k| page + PAGE_HEAD + k * ENTRY).find(|&at| b[at + PLAYER..at + PLAYER + 2] == id.to_le_bytes()) {
+            b[at..at + 2].fill(0);
+            return;
+        }
+    }
+}
+
 /// Carries out the season's agreed transfers (`FUN_0070f7cf`).
 pub fn execute(records: &mut Records, random: &mut Random) {
     let mut agents = Vec::new();
@@ -1095,6 +1216,44 @@ pub fn execute_with(records: &mut Records, random: &mut Random, agents: &mut Vec
 
 #[cfg(test)]
 mod tests {
+    /// Over the original's day 329 of save A's season (the oracle's
+    /// `runs/season`, `tools/oracle/season.sh`): the half week's tick to
+    /// 0x5e has the borrowers take up the options of Union's two men lent
+    /// with one, 3281 at 14/30 and 3273 at 14/3 — their contracts two years
+    /// on, their loans' bits gone, their returns out of the agreed list —
+    /// and leave every other loan with an option as it was.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season run from $ANSTOSS3_ORACLE"]
+    fn the_borrowers_take_up_their_options_as_the_original() {
+        use a3_files::an3::Save;
+        let Some(oracle) = std::env::var_os("ANSTOSS3_ORACLE") else {
+            eprintln!("no oracle season run among the saves: ANSTOSS3_ORACLE is not set");
+            return;
+        };
+        let run = std::path::PathBuf::from(oracle).join("runs/season");
+        let (Ok(before), Ok(after)) = (Save::read(&run.join("day-329.an3")), Save::read(&run.join("day-330.an3"))) else {
+            eprintln!("no oracle season run in runs/season among the saves; tools/oracle/season.sh writes it");
+            return;
+        };
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let rules = crate::season::Rules::load(&a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap();
+        let (mut ours, theirs) = (Records::from_save(before).unwrap(), Records::from_save(after).unwrap());
+        let lent: Vec<u16> = (1..crate::records::PLAYERS as u16)
+            .filter(|&id| ours.player(id).is_some_and(|p| p.terms() & (ON_LOAN | OPTION) == ON_LOAN | OPTION))
+            .collect();
+        assert!(lent.len() > 2, "loans with an option at day 329: {lent:?}");
+        decide_options(&mut ours, &rules.value);
+        let state = |r: &Records, id: u16| {
+            let p = r.player(id).unwrap();
+            (p.contract(), p.terms() & OPTION_CLEARS, r.agreed().iter().any(|d| d.player == id))
+        };
+        for &id in &lent {
+            assert_eq!(state(&ours, id), state(&theirs, id), "player {id}");
+        }
+        let taken: Vec<u16> = lent.iter().copied().filter(|&id| !state(&ours, id).2).collect();
+        assert_eq!(taken, [3273, 3281]);
+    }
+
     /// Save A's loan talk of day 65 (3272 of Union, a human club, sought by
     /// 14/13 and 14/57): the original lent him to 14/13, and its season's
     /// end (SeasonEnd364) still holds his return as the loan left it —
