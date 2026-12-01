@@ -11775,7 +11775,7 @@ mod tests {
             crate::random::record(true);
             let listed = crate::matches::list_day(&records, &data.calendar, usize::from(day), &mut ours);
             let (row, spans, _, _) =
-                crate::matches::walk_day(&mut records, &data, usize::from(day), &listed, &mut ours);
+                crate::matches::walk_day(&mut records, &data, usize::from(day), &listed, Vec::new(), &mut ours);
             let mine = crate::random::recorded();
             crate::random::record(false);
             if theirs.len() != row.len() {

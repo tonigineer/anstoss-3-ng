@@ -1822,7 +1822,8 @@ impl Cycle {
                         // played (`FUN_0062a325(day)`, `FUN_00710839` when
                         // it holds any): its marks are the doping pairs
                         // the matches take.
-                        let listed = crate::matches::list_day(records, &self.data.calendar, season.day, &mut season.random);
+                        let (listed, nations) =
+                            crate::matches::list_day_row(records, &self.data.calendar, season.day, &mut season.random);
                         // The last information before the humans'
                         // matches is taken as they stand before the
                         // first is played (`FUN_006ef296`'s records,
@@ -1856,7 +1857,7 @@ impl Cycle {
                                 );
                             }
                         }
-                        walk = Some((listed, pages, breaks));
+                        walk = Some((listed, nations, pages, breaks));
                     }
                 }
                 // The national coaches' turns before their matches come
@@ -1868,10 +1869,10 @@ impl Cycle {
                 {
                     let mut guard = self.state();
                     let state = &mut *guard;
-                    if let (Some(season), Some(records), Some((listed, mut pages, mut breaks))) =
+                    if let (Some(season), Some(records), Some((listed, nations, mut pages, mut breaks))) =
                         (state.season.as_mut(), state.records.as_mut(), walk.take())
                     {
-                        let mut played = crate::matches::play_day(records, &self.data, season, &listed);
+                        let mut played = crate::matches::play_day(records, &self.data, season, &listed, nations);
                         news.append(&mut played.posted);
                         crate::prematch::crowds(&mut pages, &played.faced);
                         season.prematch = pages;

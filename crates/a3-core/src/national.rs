@@ -415,14 +415,18 @@ const RED_MOST: u8 = 10;
 /// free entry (`FUN_006b83f7`): a second yellow one match, a straight red
 /// the matches its kind gave at the sending-off (`FUN_00674a06` for a
 /// qualifier: a third of [`crate::matches::RED_BANS`] and one, ten at
-/// most), a yellow lifts his national yellows (R+0x23a) and at each
+/// most; for a tournament's match, `kind` 0x02000000, a quarter and
+/// one), a yellow lifts his national yellows (R+0x23a) and at each
 /// second bans him one match; his red's matches (R+0x23b) go back to
 /// nought. The next qualifier's line-up reads the list ([`national_ban`])
 /// and leaves the banned man out. `red_kinds` are the side's straight
 /// reds and their kinds ([`crate::sim::Side::red_kinds`]). The group's
-/// table takes the score before ([`book_group_result`]). Seam: the
-/// nation's list of its most capped men (`FUN_005dc461`).
-pub fn book_qualifier(records: &mut Records, nation: u8, red_kinds: &[(u16, i16)]) {
+/// table takes the score before ([`book_group_result`]). Seams: the
+/// nation's list of its most capped men (`FUN_005dc461`), and the
+/// tournament's scorers (`FUN_006b8521`'s second argument one from
+/// `FUN_0067e911`: `FUN_006b883f` with the man's goals, +0xc3).
+pub fn book_qualifier(records: &mut Records, nation: u8, kind: u32, red_kinds: &[(u16, i16)]) {
+    let red_share = if kind & 0x7f00_0000 == TOURNAMENT_FLAG { 4 } else { 3 };
     let squad = team(records, i16::from(nation)).map(|t| t.players()).unwrap_or_default();
     let list = BAN_LISTS + usize::from(nation) * BAN_LIST;
     let Some(block) = records.block_mut(&format!("{DATE_ENTRIES:#x}")) else { return };
@@ -449,7 +453,7 @@ pub fn book_qualifier(records: &mut Records, nation: u8, red_kinds: &[(u16, i16)
             bans.push((id, 1, BAN_SECOND_YELLOW));
         } else if bits & STRAIGHT_RED != 0 {
             let games = red_kinds.iter().find(|r| r.0 == id).map_or(p.national_red_ban(), |r| {
-                (crate::matches::RED_BANS[(r.1 & 0x1f) as usize] / 3 + 1).min(RED_MOST)
+                (crate::matches::RED_BANS[(r.1 & 0x1f) as usize] / red_share + 1).min(RED_MOST)
             });
             bans.push((id, games, BAN_RED));
         } else if bits & CAUTIONED != 0 {
@@ -473,13 +477,20 @@ pub fn book_qualifier(records: &mut Records, nation: u8, red_kinds: &[(u16, i16)
 
 /// A qualifier's score booked in its group (`FUN_006b81fd`, which the
 /// matchday's end `FUN_0067dd06` calls first): the group is the match
-/// kind's low byte by thirty (`0x1ba07e0 + group × 0xda`), the home and
+/// kind's low byte by thirty (`0x1ba07e0 + group × 0xda`) — a
+/// tournament's group match (`FUN_0067e911`, kind 0x02000000) is in the
+/// group its low six bits by eight name, after the qualifiers' six
+/// (`0x1ba0cfc + group × 0xda`) — the home and
 /// away nations' places in its list (`FUN_006b7d62`, the first place when
 /// a nation is not there), and the cell at +0xe + home × 0x18 + away × 4
 /// takes the home goals (match +0xe), the away goals (+0x10) and two
 /// noughts (`FUN_004a9330`).
 pub fn book_group_result(records: &mut Records, kind: u32, home: u8, away: u8, goals: [i16; 2]) {
-    let group = ((kind & 0xff) / 30) as usize;
+    let group = if kind & 0x7f00_0000 == TOURNAMENT_FLAG {
+        QUALIFYING_GROUPS + ((kind & 0x3f) >> 3) as usize
+    } else {
+        ((kind & 0xff) / 30) as usize
+    };
     let Some(e) = records.block_mut(&format!("{DATE_ENTRIES:#x}")).and_then(|b| b.get_mut(group * DATE_ENTRY..(group + 1) * DATE_ENTRY)) else {
         return;
     };
@@ -2974,7 +2985,7 @@ mod tests {
             records.player_mut(id).unwrap().set_match_bits(0);
         }
         let caps: Vec<u8> = squad.iter().map(|&id| records.player(id).unwrap().kind_12_matches()).collect();
-        book_qualifier(&mut records, nation, &[(red, 10)]);
+        book_qualifier(&mut records, nation, QUALIFIER_FLAG, &[(red, 10)]);
         assert_eq!(national_ban(&records, nation, 0x1234), 0);
         assert_eq!(national_ban(&records, nation, 0x5678), 2);
         assert_eq!(
@@ -3100,6 +3111,51 @@ mod tests {
             shirts.sort_unstable();
             shirts.dedup();
             assert_eq!(shirts.len(), SQUAD_MOST, "nation {nation}'s shirts apart");
+        }
+    }
+
+    /// The tournament's first group day (342) of the oracle's season, from
+    /// its dump of day 341: the day's list draws the grounds and holds the
+    /// eight groups' two pairings each (`FUN_0067dde0`), and the matchday
+    /// walks and plays that row (`FUN_00710839`) — the same matches,
+    /// grounds and all — and books each score in its group's table after
+    /// the qualifiers' six (`FUN_0067e911` → `FUN_006b81fd` on `0x1ba0cfc
+    /// + group × 0xda`), the qualifiers' tables untouched.
+    #[test]
+    #[ignore = "reads the oracle's dumps from $ANSTOSS3_ORACLE"]
+    fn the_tournament_plays_the_group_day_its_list_drew() {
+        use crate::random::Random;
+        let (Some(oracle), Some(dir)) = (std::env::var_os("ANSTOSS3_ORACLE"), std::env::var_os("ANSTOSS3_DIR")) else {
+            eprintln!("no oracle dump of the season's day 341 among the saves: ANSTOSS3_ORACLE or ANSTOSS3_DIR is not set");
+            return;
+        };
+        let Ok(save) = Save::read(&std::path::PathBuf::from(oracle).join("runs/season/day-341.an3")) else {
+            eprintln!("no oracle dump of the season's day 341 among the saves");
+            return;
+        };
+        let mut records = Records::from_save(save).unwrap();
+        let data = crate::data::Data::load(std::path::Path::new(&dir)).unwrap();
+        let mut random = Random::from_state(7, 7);
+        let mut again = random.clone();
+        let (picks, row) = crate::matches::list_day_row(&records, &data.calendar, 342, &mut random);
+        assert!(picks.is_empty());
+        assert_eq!(row.len(), TOURNAMENT_GROUPS * 2);
+        let drawn = crate::internationals::tournament_row(&records, &data.calendar, 342, &mut again);
+        let before = records.block(&format!("{DATE_ENTRIES:#x}")).unwrap().to_vec();
+        let (played, ..) = crate::matches::walk_day(&mut records, &data, 342, &picks, row, &mut random);
+        assert_eq!(
+            played.iter().map(|m| (m.ids, m.home_id, m.kind)).collect::<Vec<_>>(),
+            drawn.iter().map(|m| (m.ids, m.home_id, m.kind)).collect::<Vec<_>>()
+        );
+        let after = records.block(&format!("{DATE_ENTRIES:#x}")).unwrap();
+        assert_eq!(before[..QUALIFYING_GROUPS * DATE_ENTRY], after[..QUALIFYING_GROUPS * DATE_ENTRY]);
+        for m in &played {
+            let e = (QUALIFYING_GROUPS + ((m.kind & 0x3f) >> 3) as usize) * DATE_ENTRY;
+            let count = usize::try_from(word(after, e)).unwrap();
+            let place = |n: u16| (0..count).find(|&k| word(after, e + DATE_NATIONS + 2 * k) == n as i16).unwrap();
+            let at = e + GROUP_RESULTS + place(m.ids[0]) * GROUP_RESULT_ROW + place(m.ids[2]) * 4;
+            assert_eq!(before[at..at + 4], [0xff; 4], "match {:#x} unplayed before", m.kind);
+            assert_eq!(after[at..at + 4], [m.goals[0] as u8, m.goals[1] as u8, 0, 0], "match {:#x}", m.kind);
         }
     }
 }

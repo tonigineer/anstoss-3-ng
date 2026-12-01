@@ -759,7 +759,7 @@ mod tests {
         let sizes: Vec<i32> = listed.iter().map(|m| crate::crowd::ground_size(&records, (m.home_nation, 0))).collect();
         let mut random = Random::from_state(7, 7);
         let mut copy = random.clone();
-        let (row, ..) = crate::matches::walk_day(&mut records, &data, wednesday, &[], &mut random);
+        let (row, ..) = crate::matches::walk_day(&mut records, &data, wednesday, &[], Vec::new(), &mut random);
         assert_eq!(row.len(), listed.len());
         for (m, size) in row.iter().zip(&sizes) {
             let visitors = (size / 100) * (10 + copy.below(20) as i32);
@@ -858,7 +858,7 @@ mod tests {
         for &id in &squad {
             records.player_mut(id).unwrap().set_match_bits(8 | 1);
         }
-        let (row, ..) = crate::matches::walk_day(&mut records, &data, wednesday, &[], &mut Random::from_state(7, 7));
+        let (row, ..) = crate::matches::walk_day(&mut records, &data, wednesday, &[], Vec::new(), &mut Random::from_state(7, 7));
         let m = &row[0];
         let eleven = crate::national::team(&records, nation).unwrap().lineup();
         for &id in &squad {
@@ -898,7 +898,7 @@ mod tests {
         for &id in &squad {
             records.player_mut(id).unwrap().set_suspension(1);
         }
-        crate::matches::walk_day(&mut records, &data, wednesday, &[], &mut Random::from_state(7, 7));
+        crate::matches::walk_day(&mut records, &data, wednesday, &[], Vec::new(), &mut Random::from_state(7, 7));
         for &id in &squad {
             let p = records.player(id).unwrap();
             let ban = crate::national::national_ban(&records, p.nation(), id);

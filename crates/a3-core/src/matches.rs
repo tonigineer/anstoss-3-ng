@@ -52,11 +52,12 @@ const GOAL_UNITS: i32 = 200;
 /// (`FUN_006f38b0`: `FUN_006ef296`, then `FUN_006f352e`), each taking
 /// its goals and half from there and its doping control from the
 /// walk's picks; a league left off it scores its pairs as before and
-/// has no control.
-pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Season, listed: &[Listed]) -> MatchDay {
+/// has no control. `nations` are the matches of the nations the list
+/// drew ([`list_day_row`]), a tournament's group day's.
+pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Season, listed: &[Listed], nations: Vec<sim::Match>) -> MatchDay {
     let (world, calendar) = (&data.world, &data.calendar);
     let day = season.day;
-    let (day_row, spans, cup_spans, mut posted) = walk_day(records, data, day, listed, &mut season.random);
+    let (day_row, spans, cup_spans, mut posted) = walk_day(records, data, day, listed, nations, &mut season.random);
     let mut sides: Vec<[(u8, i16); 2]> = day_row.iter().map(|m| [(m.ids[0] as u8, m.ids[1] as i16), (m.ids[2] as u8, m.ids[3] as i16)]).collect();
     let mut played = Vec::new();
     let mut faced = Vec::new();
@@ -142,11 +143,14 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
 /// then the humans' nerves ([`crate::career::nerves_after_walk`]).
 /// The row, the leagues' spans in it and what the walk told the human
 /// clubs. The walk's lessons wait: the settlement's scorers teach theirs.
+/// `drawn` are the nations' matches the day's list drew, a tournament's
+/// group day's ([`list_day_row`]); a qualifiers' day lists its own here.
 pub(crate) fn walk_day(
     records: &mut Records,
     data: &crate::data::Data,
     day: usize,
     listed: &[Listed],
+    drawn: Vec<sim::Match>,
     random: &mut Random,
 ) -> (Vec<sim::Match>, Spans, CupSpans, Vec<crate::event_text::Posted>) {
     let (mut row, spans, cups) = walk_row(records, &data.calendar, day, listed, false);
@@ -159,7 +163,9 @@ pub(crate) fn walk_day(
     // blocks) with the half's added time, and the celebrity tips; then
     // the row plays its minutes as the clubs' rows do (`FUN_006f352e`).
     // The minutes' fouls and books still find no national club object.
-    let nations = crate::internationals::qualifiers_row(records, &data.calendar, day);
+    // A tournament's group day walks the row its list drew the same way
+    // (`FUN_00710839` on the buffer `FUN_0067dde0` filled).
+    let nations = if drawn.is_empty() { crate::internationals::qualifiers_row(records, &data.calendar, day) } else { drawn };
     if row.is_empty() && !nations.is_empty() {
         row = nations;
         sim::pre_match(&mut row, Some(records), random);
@@ -173,12 +179,13 @@ pub(crate) fn walk_day(
         posted = sim::ready_row(&mut row, records, data, random);
         let _tip = sim::celebrity_tip(&row, records, random);
         sim::play_matches(&mut row, true, Some(records), None, Some(data), random);
-        // The matchday's end (`FUN_007108d3`, `FUN_0067dd06` a match):
-        // the score in its group's table, then both nations' bans and caps.
+        // The matchday's end (`FUN_007108d3`, `FUN_0067dd06` a qualifier,
+        // `FUN_0067e911` a tournament's group match): the score in its
+        // group's table, then both nations' bans and caps.
         for m in &row {
             crate::national::book_group_result(records, m.kind, m.ids[0] as u8, m.ids[2] as u8, m.goals);
             for which in 0..2 {
-                crate::national::book_qualifier(records, m.ids[which * 2] as u8, &m.sides[which].red_kinds);
+                crate::national::book_qualifier(records, m.ids[which * 2] as u8, m.kind, &m.sides[which].red_kinds);
             }
         }
         return (row, spans, cups, posted);
@@ -214,15 +221,20 @@ const SPLIT_PAIRS: u32 = 4;
 /// ([`crate::internationals::tournament_row`]).
 /// The picks, league by league.
 pub fn list_day(records: &Records, calendar: &Calendar, day: usize, random: &mut Random) -> Vec<Listed> {
+    list_day_row(records, calendar, day, random).0
+}
+
+/// [`list_day`] with the nations' matches its row 0 drew: a tournament's
+/// group day lists them with the grounds it draws (`FUN_0067dde0`), and
+/// those the matchday plays ([`play_day`]); any other day lists none.
+pub fn list_day_row(records: &Records, calendar: &Calendar, day: usize, random: &mut Random) -> (Vec<Listed>, Vec<sim::Match>) {
     let mut picks = Vec::new();
     if calendar.entry(0, day) & LISTING_KIND != 0 {
-        // A tournament's group day lists its matches with the grounds it
-        // draws (`FUN_0067dde0`); the tournament is not played, so its row
-        // goes no further.
+        let mut nations = Vec::new();
         if calendar.entry(0, day) & LISTING_KIND == crate::internationals::TOURNAMENT {
-            crate::internationals::tournament_row(records, calendar, day, random);
+            nations = crate::internationals::tournament_row(records, calendar, day, random);
         }
-        return picks;
+        return (picks, nations);
     }
     for (country, level) in listing_order(records) {
         let Some(row) = calendar.row(country, usize::from(level)) else { continue };
@@ -234,7 +246,7 @@ pub fn list_day(records: &Records, calendar: &Calendar, day: usize, random: &mut
             picks.push(((country, level), listing_picks(&league, entry as usize, random)));
         }
     }
-    picks
+    (picks, Vec::new())
 }
 
 /// The leagues the day's list walks (`FUN_0062a325`): the main country's
@@ -1440,7 +1452,7 @@ fn settle_tie(tie: &mut [u8; PAIRING], m: &sim::Match) {
 /// the rounds through drawing their next after.
 #[cfg(test)]
 fn play_cups(records: &mut Records, data: &crate::data::Data, day: usize, random: &mut Random) {
-    let (row, _, cups, _) = walk_day(records, data, day, &[], random);
+    let (row, _, cups, _) = walk_day(records, data, day, &[], Vec::new(), random);
     for &((nation, family), ref at) in &cups {
         if family == CUP_CODE {
             cup_day(records, data, nation, day, &row[at.clone()], random, &mut Vec::new(), &mut Vec::new());
@@ -3275,7 +3287,7 @@ mod listing_tests {
         for (day, listed) in [(288, false), (69, true)] {
             season.day = day;
             let picks = list_day(&records, &data.calendar, day, &mut season.random);
-            assert_eq!(play_day(&mut records, &data, &mut season, &picks).listed, listed, "day {day}");
+            assert_eq!(play_day(&mut records, &data, &mut season, &picks, Vec::new()).listed, listed, "day {day}");
         }
     }
 
