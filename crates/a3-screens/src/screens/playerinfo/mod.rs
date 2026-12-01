@@ -24,7 +24,7 @@ use a3_core::season::{ClubState, Fitness, Season, Status};
 use a3_core::world::Player;
 use a3_files::rch::Dialog;
 
-use super::{Args, Cx, Outcome, Reply, Screen, control, ok_or_cancel, set};
+use super::{Args, Cx, Outcome, Reply, Request, Screen, control, ok_or_cancel, set};
 use crate::controls::ControlState;
 use crate::controls::bitmap::{Picture, PictureSource};
 use crate::game::Game;
@@ -69,6 +69,12 @@ pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
         let caption = super::caption(dialog.frame, CAPTION_ID, dialog.title.clone());
         dialog.controls.insert(0, caption);
     }
+}
+
+/// The info on one player alone, its lower arrows staying on him: as a
+/// talk opens it (`FUN_0055de92` with a list of one).
+pub(crate) fn alone(id: u16) -> Outcome {
+    Outcome::Popup(Request::with(CURRENT, Args::Record(id)))
 }
 
 /// The player info, on a player of the current club's squad or any

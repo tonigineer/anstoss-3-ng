@@ -10,8 +10,11 @@
 //! as the line-up's), the squad below, the comparison with the opponent;
 //! how many may still come on (`FUN_00659053`); and the bar of the
 //! manager's breaks, a club and its score each (6269). OK (1943) is done
-//! (`OnClicked_IDC_HALBZEIT_OK`); the substitutions, the statistics and
-//! duties of its bar (6267), the tactics and the talks to single men wait.
+//! (`OnClicked_IDC_HALBZEIT_OK`); a right click on a man on the pitch or
+//! the bench opens his menu, its one entry his info, paging through the
+//! eleven and then the bench (`OnRButtonUp_004be6bb`). The substitutions,
+//! the statistics and duties of its bar (6267), the tactics and the talks
+//! to single men wait.
 //!
 //! The talk lists twelve lines (`FUN_004b7e8c`, `DAT_00881a14`); OK, or a
 //! double click, keeps the chosen one (`OnClicked_IDOK` at 0x4b8125), its
@@ -24,9 +27,10 @@ use a3_core::season::ClubState;
 use a3_files::rch::Dialog;
 
 use super::announcement::ordinal;
-use super::{Args, Cx, Outcome, Reply, Screen, control, mark_inert, set};
+use super::hub::{self, Command};
+use super::{Args, Cx, Outcome, Reply, Request, Screen, control, mark_inert, playerinfo, set};
 use crate::game::Game;
-use crate::pointer::Target;
+use crate::pointer::{Grip, Target};
 use crate::view::View;
 
 pub const HALFTIME: u16 = a3_core::cycle::dialogs::HALFTIME;
@@ -35,6 +39,9 @@ const CAPTION_ID: u16 = 9947;
 /// The break's controls (`FUN_004b8e1e`).
 const FIELD_BOXES: u16 = 1916;
 const BENCH_BOXES: u16 = 1927;
+/// The menu of a man on the pitch or the bench: his info alone
+/// (`DAT_008a4508`, its first entry).
+const MENU: [Command; 1] = [Command::Info];
 const STILL_ON: u16 = 1942;
 const DONE: u16 = 1943;
 const MATCHES: u16 = 6269;
@@ -63,6 +70,7 @@ const AGES: [u16; 2] = [2554, 2566];
 pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>, rules: &a3_core::season::Rules) {
     if let Some(dialog) = dialogs.get_mut(&HALFTIME) {
         super::hub::place_boxes(dialog, rules, FIELD_BOXES, BENCH_BOXES);
+        dialog.controls.push(hub::menu_control());
         let first = dialog.controls.iter().find(|c| c.id == Some(TITLES)).map(|c| c.rect);
         if let Some(rect) = first
             && let Some(second) = dialog.controls.iter_mut().find(|c| c.id == Some(SECOND_TITLES))
@@ -91,6 +99,31 @@ fn average_age(state: &ClubState, today: chrono::NaiveDate) -> String {
 fn current(cx: &Cx) -> Option<Break> {
     let season = cx.state.season.as_ref()?;
     season.halftime.get(season.halftime_at).cloned()
+}
+
+/// The club the break is for, as the season has it.
+fn break_club<'a>(cx: &'a Cx, b: &Break) -> Option<&'a ClubState> {
+    let key = (cx.game.world.slot_of(b.club.0.into())?, usize::try_from(b.club.1).ok()?);
+    cx.state.season.as_ref()?.clubs.get(&key)
+}
+
+/// The man in a box of the pitch or the bench, by his id.
+fn boxed(cx: &Cx, id: u16) -> Option<u16> {
+    let club = break_club(cx, &current(cx)?)?;
+    let place = if (FIELD_BOXES..BENCH_BOXES).contains(&id) {
+        *club.lineup.field.get(usize::from(id - FIELD_BOXES))?
+    } else {
+        *club.lineup.bench.get(usize::from(id.checked_sub(BENCH_BOXES)?))?
+    };
+    club.status.get(place?).map(|s| s.id).filter(|&id| id != 0)
+}
+
+/// The eleven, then the bench, by their ids: the men the info pages
+/// through (`OnRButtonUp_004be6bb` over +0x3400).
+fn lined_up(cx: &Cx) -> Vec<u16> {
+    let Some(club) = current(cx).and_then(|b| break_club(cx, &b)) else { return Vec::new() };
+    let places = club.lineup.field.iter().chain(&club.lineup.bench).flatten();
+    places.filter_map(|&p| club.status.get(p)).map(|s| s.id).filter(|&id| id != 0).collect()
 }
 
 /// A club's name by its country and number.
@@ -123,7 +156,10 @@ fn caption(cx: &Cx, game: &Game, b: &Break) -> String {
 }
 
 #[derive(Default)]
-pub struct Halftime;
+pub struct Halftime {
+    /// The man whose menu is open, by his id.
+    menu_player: Option<u16>,
+}
 
 impl Screen for Halftime {
     fn ids(&self) -> &[u16] {
@@ -150,6 +186,7 @@ impl Screen for Halftime {
             });
             return;
         }
+        self.menu_player = None;
         set(view, dialog, CAPTION_ID, caption(cx, game, &b));
         // The bar of the manager's breaks: the club and its score, its
         // goals first ("%s %d:%d"); the places behind them off.
@@ -220,8 +257,26 @@ impl Screen for Halftime {
                 _ => Outcome::Stay,
             };
         }
+        // An open menu takes the next click: its entry, or anywhere else
+        // to close it.
+        if let Some(id) = self.menu_player.take() {
+            if hub::close_menu(cx, view, target).and_then(|i| MENU.get(i)) == Some(&Command::Info) {
+                cx.state.paging_ids = Some(lined_up(cx));
+                return Outcome::Popup(Request::with(playerinfo::CURRENT, Args::Record(id)));
+            }
+            return Outcome::Stay;
+        }
         match target {
             Target::Button(c) if dialog.controls[c].id == Some(DONE) => Outcome::Close(Reply::Ok),
+            Target::Menu(grip @ Grip::Control(c)) => {
+                let player = dialog.controls[c].id.and_then(|id| boxed(cx, id));
+                if let Some(player) = player
+                    && hub::show_menu(cx, view, grip, &MENU).is_some()
+                {
+                    self.menu_player = Some(player);
+                }
+                Outcome::Stay
+            }
             _ => Outcome::Stay,
         }
     }

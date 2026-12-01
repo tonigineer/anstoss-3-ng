@@ -213,6 +213,18 @@ impl Host {
                 }
                 None => Change::Same,
             },
+            // The player info's pages are one dialog's
+            // (`CSpielerInfoKomplett`, its arrows `FUN_0055dbe9`): its
+            // arrows swap the page in place, whoever opened it none the
+            // wiser.
+            Outcome::Close(Reply::Goto(next))
+                if self.open.len() > 1
+                    && self.open.last().is_some_and(|(_, v)| info_page(v.id))
+                    && info_page(next) =>
+            {
+                self.open.pop();
+                self.apply(game, Outcome::Popup(Request::new(next)))
+            }
             Outcome::Close(reply) if self.open.len() > 1 => {
                 // A popup replies to the screen below it, the pointer
                 // where the popup left it — though the screen is not told
@@ -285,6 +297,11 @@ impl Host {
         let mut cx = Cx { game, dialog, state: &mut state };
         call(self.screens[*screen].as_mut(), &mut cx, view)
     }
+}
+
+/// Whether a dialog is a page of the player info.
+fn info_page(id: u16) -> bool {
+    crate::screens::playerinfo::PAGES_IN_ORDER.contains(&id)
 }
 
 /// Whether the second click of a double click does nothing on a target: on

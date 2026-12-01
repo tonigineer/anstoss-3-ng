@@ -11245,7 +11245,10 @@ mod tests {
                 assert!(transfers::book(records, transfers::POACHING, day, player, (his[0], i16::from(his[1])), own, [0; transfers::TERMS]));
                 player
             };
-            let mut then = "on 302 click bar 18\non 384 press 4741\non 2 wait\nnow click bar 18\nuntil dialog 319".to_owned();
+            // "Spielerinfo" shows him alone, and its OK is back at the talk.
+            let mut then = "on 302 click bar 18\non 384 press 4741\non 2 wait\nnow click bar 18\nuntil dialog 319\n\
+                            now choose 4154 1\nuntil dialog 399\nnow ok\nuntil dialog 319"
+                .to_owned();
             for _ in 0..if cut { 300 } else { 0 } {
                 then.push_str("\nnow spin 4133 down\nnow spin 4134 down\nnow spin 4135 down");
             }
@@ -11265,7 +11268,7 @@ mod tests {
             };
             let mut presses = 0;
             while runner.dialog() == Some(319) {
-                runner.run(&Script::parse("now press 4154").unwrap()).unwrap();
+                runner.run(&Script::parse("now choose 4154 0").unwrap()).unwrap();
                 presses += 1;
                 assert!(presses <= 7);
                 if runner.dialog() == Some(319) {
@@ -13995,6 +13998,8 @@ mod tests {
             }
         };
         assert_eq!(face(&runner), (Some(1680), 0));
+        // "Spielerinfo" shows him alone, and its OK is back at the talk.
+        run(&mut runner, "now choose 3042 1\nuntil dialog 399\nnow ok\nuntil dialog 206");
         run(&mut runner, "now choose 3042 0\nuntil dialog 316");
         assert_eq!(runner.dialog(), Some(316));
         let ball = runner.host.view().anim(crate::screens::control(too_low, 4120).unwrap()).unwrap();
@@ -15326,5 +15331,63 @@ mod tests {
         for dialog in [51u16, 392, 435] {
             assert!(seen(&runner, dialog) > 0, "the season showed no event window {dialog}");
         }
+    }
+
+    /// The complete player info (dialog 214) where the original opens it
+    /// beyond the line-up: at half time a right click on a man of the
+    /// eleven opens his menu, its one entry his info, whose lower arrows
+    /// go on through the eleven and the bench and whose upper ones turn
+    /// its pages in place; its OK is back at the break. In the fee talk
+    /// "Spielerinfo" shows the player alone.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_player_info_opens_at_half_time_and_in_the_fee_talk() {
+        let game = game();
+        let ways = "on 89 press 1875\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\non 120 ok\n\
+                    on 51 ok\non 392 ok\non 435 ok\non 360 ok\non 419 ok\non 380 press 4731\non 381 wait\non 2 wait\n\
+                    on 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 270 ok\non 461 ok";
+        let to_break = format!("{ways}\non 308 choose 4095 0\non 96 ok\non 41 ok\nuntil dialog 93");
+        let Some(mut runner) = on_save(&game, "A", &to_break) else { return };
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")))
+        };
+        let name = |runner: &Runner, page: u16, id: u16| {
+            runner.host.view().text(crate::screens::control(&game.dialogs[&page], id).unwrap()).to_owned()
+        };
+        let men: Vec<String> = {
+            let state = runner.host.state();
+            let season = state.season.as_ref().unwrap();
+            let b = &season.halftime[0];
+            let key = (game.world.slot_of(b.club.0.into()).unwrap(), usize::try_from(b.club.1).unwrap());
+            let club = &season.clubs[&key];
+            let places = club.lineup.field.iter().chain(&club.lineup.bench).flatten();
+            places.map(|&p| club.players[p].last_name.clone()).collect()
+        };
+        assert!(men.len() > 11, "the eleven and a bench");
+        run(&mut runner, "now rclick 1916; choose 9950 0\nuntil dialog 399");
+        assert!(name(&runner, 399, 4825).ends_with(&men[0]), "{:?} {}", name(&runner, 399, 4825), men[0]);
+        run(&mut runner, "now choose 4888 1");
+        assert!(name(&runner, 399, 4825).ends_with(&men[1]), "{:?} {}", name(&runner, 399, 4825), men[1]);
+        run(&mut runner, "now choose 4888 0\nnow choose 4888 0");
+        assert!(name(&runner, 399, 4825).ends_with(men.last().unwrap()), "the last of the bench before the keeper");
+        run(&mut runner, "now choose 4889 1\nuntil dialog 402");
+        assert!(name(&runner, 402, 4851).ends_with(men.last().unwrap()), "the next page on the same man");
+        run(&mut runner, "now ok\nuntil dialog 93");
+        assert_eq!(runner.dialog(), Some(93));
+        drop(runner);
+        let to_fee = format!("{ways}\nuntil dialog 308");
+        let Some(mut runner) = on_save(&game, "A", &to_fee) else { return };
+        let player = runner.host.state().season.as_ref().unwrap().fee_talk.as_ref().unwrap().player;
+        let last = {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            a3_core::load::any_player(records, &game.data, player).unwrap().0.last_name
+        };
+        run(&mut runner, "now press 4096\nuntil dialog 399");
+        assert!(name(&runner, 399, 4825).ends_with(&last), "{:?} {last}", name(&runner, 399, 4825));
+        run(&mut runner, "now choose 4888 1");
+        assert!(name(&runner, 399, 4825).ends_with(&last), "him alone");
+        run(&mut runner, "now ok\nuntil dialog 308");
+        assert_eq!(runner.dialog(), Some(308));
     }
 }

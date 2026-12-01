@@ -1112,14 +1112,6 @@ impl Screen for MenuBar {
                 }
                 Outcome::Stay
             }
-            // The player info goes on to another of its pages.
-            (Some(page), Reply::Goto(next))
-                if playerinfo::PAGES_IN_ORDER.contains(&page)
-                    && playerinfo::PAGES_IN_ORDER.contains(&next) =>
-            {
-                self.popup = Some(next);
-                Outcome::Popup(Request::new(next))
-            }
             // The list box's menu fills nothing again; nor do the
             // amateurs from the list view (LINEUP-LIST.md §7).
             (Some(discipline::BONUS | discipline::FINE | AMATEUR_PLAYERS), _)

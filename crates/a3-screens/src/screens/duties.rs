@@ -74,9 +74,8 @@ pub struct Takers {
     list: Vec<usize>,
     /// Who led the captain's list when the dialog opened.
     captain: Option<usize>,
-    /// The player whose menu is open; the page of his info that is open.
+    /// The player whose menu is open.
     menu_player: Option<usize>,
-    popup: Option<u16>,
 }
 
 impl Screen for Takers {
@@ -102,7 +101,6 @@ impl Screen for Takers {
                 m.at = None;
             }
             if matches!(target, Target::Option { control: c, item: 0 } if Some(c) == menu) {
-                self.popup = Some(playerinfo::CURRENT);
                 return Outcome::Popup(Request::with(playerinfo::CURRENT, Args::Player(player)));
             }
             return Outcome::Stay;
@@ -134,20 +132,6 @@ impl Screen for Takers {
             Target::Menu(grip) => {
                 self.menu_player = self.open_menu(cx, view, grip);
                 Outcome::Stay
-            }
-            _ => Outcome::Stay,
-        }
-    }
-
-    /// The player info goes on to another of its pages.
-    fn answer(&mut self, _: &mut Cx, _: &mut View, reply: Reply) -> Outcome {
-        match (self.popup.take(), reply) {
-            (Some(page), Reply::Goto(next))
-                if playerinfo::PAGES_IN_ORDER.contains(&page)
-                    && playerinfo::PAGES_IN_ORDER.contains(&next) =>
-            {
-                self.popup = Some(next);
-                Outcome::Popup(Request::new(next))
             }
             _ => Outcome::Stay,
         }

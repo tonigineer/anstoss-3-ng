@@ -33,10 +33,13 @@ const CREST: u16 = 4125;
 const YEARS_LABEL: u16 = 4139;
 /// "Abbrechen" (`OnClicked_IDC_VVERL_STD_ABBRECHEN`).
 const CANCEL: u16 = 4153;
-/// "Verhandeln" (`OnClicked_IDC_VVERL_STD_VERHANDELN_005b8ae8`), the face
+/// The group "Verhandeln" / "Spielerinfo" (`OnClicked_IDC_VVERL_STD_
+/// VERHANDELN_005b8ae8`, by its chosen item `FUN_007a71f7`), the face
 /// (`0x1038`, +0x17a0) and its frames (`DAT_0089f7d0`), the frame for each
 /// patience left (`DAT_0088c56c`, the last also his agreement's).
-const HAGGLE: u16 = 4154;
+const CHOICE: u16 = 4154;
+const HAGGLE: usize = 0;
+const INFO: usize = 1;
 const FACE: u16 = 4152;
 pub(crate) const FACE_FRAMES: std::ops::RangeInclusive<u16> = 1680..=1739;
 pub(crate) const FACE_BY_PATIENCE: [usize; 8] = [59, 50, 41, 33, 25, 17, 8, 0];
@@ -170,10 +173,17 @@ impl Screen for PoachingTalk {
         }
         let purchase = self.purchase;
         let works = |id: u16| {
-            id == CANCEL
-                || (!purchase && (id == HAGGLE || id == WHEN || id == LEAGUE_TOGGLE || TOGGLES.iter().any(|t| t.0 == id)))
+            id == CANCEL || (!purchase && (id == WHEN || id == LEAGUE_TOGGLE || TOGGLES.iter().any(|t| t.0 == id)))
         };
-        mark_inert(view, dialog, |t| matches!(t, Target::Button(c) if dialog.controls[c].id.is_some_and(works)));
+        // The purchase's own "Verhandeln" is not built; its "Spielerinfo"
+        // is (`FUN_005c23f9`).
+        mark_inert(view, dialog, |t| match t {
+            Target::Button(c) => dialog.controls[c].id.is_some_and(works),
+            Target::Option { control: c, item } => {
+                dialog.controls[c].id == Some(CHOICE) && (item == INFO || !purchase)
+            }
+            _ => false,
+        });
         let (Some(records), Some(season)) = (cx.state.records.as_ref(), cx.state.season.as_ref()) else {
             return;
         };
@@ -245,8 +255,12 @@ impl Screen for PoachingTalk {
         let put = |offer: &mut [u8; TERMS], f: u16| offer[14..16].copy_from_slice(&f.to_le_bytes());
         match target {
             Target::Button(c) if id(c) == CANCEL => return Outcome::Close(Reply::Cancel),
+            // `FUN_005b8a36`, `FUN_005c23f9`: the info on him alone.
+            Target::Option { control: c, item: INFO } if id(c) == CHOICE => {
+                return super::playerinfo::alone(self.player);
+            }
             _ if self.purchase => return Outcome::Stay,
-            Target::Button(c) if id(c) == HAGGLE => return self.haggle(cx, view),
+            Target::Option { control: c, item: HAGGLE } if id(c) == CHOICE => return self.haggle(cx, view),
             // `FUN_005b90a3` … `FUN_005b926e`: the spin's position to its
             // amount (`FUN_005c69c9`).
             Target::Spin { control: c, .. } => {

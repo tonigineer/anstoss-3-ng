@@ -332,7 +332,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::<event_text::EventText>::default(),
         Box::new(render::Render::default()),
         Box::new(prematch::Prematch),
-        Box::new(halftime::Halftime),
+        Box::new(halftime::Halftime::default()),
         Box::new(comparison::Comparison::default()),
         Box::new(comparison::OpponentSquad::default()),
         Box::new(training::ShortTraining::default()),

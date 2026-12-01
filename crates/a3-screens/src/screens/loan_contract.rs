@@ -8,8 +8,8 @@
 //! column's own Stammplatz cell flips his promise of a place (`OnClicked_
 //! IDC_SP_VER_LEIHE_INT_STAMM_0056ac22`); both refresh "Ihr Angebot".
 //! "Verhandeln" (3042) weighs his terms against the player's patience
-//! with him: taken, or too low (dialog 316), or broken off. Still to
-//! come: "Spielerinfo".
+//! with him: taken, or too low (dialog 316), or broken off; its
+//! "Spielerinfo" shows him alone (`FUN_0056b5c6`).
 
 use a3_core::cycle::dialogs::{LOAN_CONTRACT, NOTICE};
 use a3_core::transfers::{Asking, LoanHaggle, LoanTalk};
@@ -36,6 +36,7 @@ const CANCEL: u16 = 3043;
 /// item, `FUN_007a71f7`).
 const CHOICE: u16 = 3042;
 const BARGAIN: usize = 0;
+const INFO: usize = 1;
 /// The notices' title ("ANSTOSS 3 - Spielerwechsel") and his breaking
 /// off (`FUN_005b7469`).
 const MOVE_TITLE: u16 = 0x1049;
@@ -87,7 +88,7 @@ impl Screen for LoanContract {
         self.ending = None;
         mark_inert(view, dialog, |t| match t {
             Target::Button(c) => dialog.controls[c].id == Some(CANCEL),
-            Target::Option { control: c, item } => dialog.controls[c].id == Some(CHOICE) && item == BARGAIN,
+            Target::Option { control: c, .. } => dialog.controls[c].id == Some(CHOICE),
             _ => false,
         });
         if let Some(face) = control(dialog, FACE).and_then(|f| view.anim_mut(f)) {
@@ -185,6 +186,11 @@ impl Screen for LoanContract {
                 Outcome::Stay
             }
             Target::Option { control: c, item: BARGAIN } if id(c) == CHOICE => self.haggle(cx, view),
+            // `FUN_0056b5c6`: the info on him, paging through him alone.
+            Target::Option { control: c, item: INFO } if id(c) == CHOICE => {
+                let player = cx.state.season.as_ref().and_then(|s| s.loan_talk.as_ref()).map(|t| t.player);
+                player.map_or(Outcome::Stay, super::playerinfo::alone)
+            }
             _ => Outcome::Stay,
         }
     }

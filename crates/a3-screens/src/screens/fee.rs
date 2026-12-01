@@ -3,7 +3,9 @@
 //! at a time: the player, his club and the bidder, the fee offered and
 //! the fee asked, each on the fee slider's steps (`DAT_0088cb50`). The
 //! seller sets his asking on the right slider and asks it ("Verhandeln",
-//! option 0) or takes the offer ("Unterschreiben", option 1).
+//! option 0) or takes the offer ("Unterschreiben", option 1);
+//! "Spielerinfo" shows the player alone (`OnClicked_IDC_UEBER_ABLOESE_
+//! SPIELERINFO_005bd9aa`).
 //! The dialog edits the running talk in place (`FUN_0076fddd`), which the
 //! cycle plays on ([`a3_core::fee_talk`]). Still to come: the partner
 //! manager's portrait (4092) and its face by his patience
@@ -94,9 +96,6 @@ impl Screen for FeeTalkScreen {
             Target::Option { control: c, item } => dialog.controls[c].id == Some(CHOICES) && item <= TAKE,
             _ => false,
         });
-        if let Some(c) = control(dialog, PLAYER_INFO) {
-            view.inert.push(Target::Button(c));
-        }
         if let Some(options) = control(dialog, CHOICES).and_then(|c| view.options_mut(c)) {
             options.actions = true;
         }
@@ -183,6 +182,10 @@ impl Screen for FeeTalkScreen {
                 self.show_asked(cx, view);
                 Outcome::Stay
             }
+            Target::Button(c) if id(c) == PLAYER_INFO => match talk(cx) {
+                Some(fee) => super::playerinfo::alone(fee.player),
+                None => Outcome::Stay,
+            },
             Target::Option { control: c, item } if id(c) == CHOICES => {
                 let asked = match item {
                     ASK => self.asked,

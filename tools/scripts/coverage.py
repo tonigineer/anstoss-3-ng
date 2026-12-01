@@ -30,8 +30,10 @@ HERE = Path(__file__).resolve().parents[2]
 DEFAULT_RE = Path(os.environ.get("ANSTOSS3_RE") or Path.home() / "Programming/anstoss3-re")
 STATUSES = ["traced", "ported", "function-tested", "run-tested", "screen-tested"]
 #: Dialogs the replica puts together from others, under ids of its own: the
-#: week from the week screen and its club panel.
-COMPOSED = {1000: (2, 460), 1001: (2, 460), 1002: (2, 460), 1003: (2, 460), 1004: (2, 460)}
+#: week from the week screen and its club panel; the player info (214) from
+#: its pages.
+COMPOSED = {1000: (2, 460), 1001: (2, 460), 1002: (2, 460), 1003: (2, 460), 1004: (2, 460),
+            399: (214, 399)}
 #: How many routines outside classes the table lists, the largest first.
 ROUTINES = 60
 ORIGINAL = re.compile(r"Original:\s*((?:\w+::)?FUN_[0-9a-f]{8})")

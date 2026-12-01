@@ -268,13 +268,6 @@ impl Screen for IndividualTraining {
                 }
                 Outcome::Stay
             }
-            (Some(page), Reply::Goto(next))
-                if playerinfo::PAGES_IN_ORDER.contains(&page)
-                    && playerinfo::PAGES_IN_ORDER.contains(&next) =>
-            {
-                self.popup = Some(next);
-                Outcome::Popup(Request::new(next))
-            }
             (None, Reply::Ok) if whistle => Outcome::Close(Reply::Ok),
             _ => Outcome::Stay,
         }

@@ -52,7 +52,6 @@ enum Waiting {
     Nothing,
     Informer,
     Mate,
-    Info,
 }
 
 /// The talk.
@@ -205,7 +204,6 @@ impl Screen for TalkScreen {
                 let club = season.and_then(|s| s.clubs.get(&s.manager()?.club?));
                 let p = club.and_then(|c| c.status.iter().position(|s| s.id == self.player));
                 let Some(p) = p else { return Outcome::Stay };
-                self.waiting = Waiting::Info;
                 Outcome::Popup(Request::with(playerinfo::CURRENT, Args::Player(p)))
             }
             Target::Option { control: c, item } if cx.dialog.controls[c].id == Some(TOPIC_LIST) => {
@@ -231,14 +229,6 @@ impl Screen for TalkScreen {
                     self.react(cx, view, |talk| talk.reconcile(mate).map(Said::Text))
                 }
                 _ => Outcome::Close(Reply::Ok),
-            },
-            // The player info goes on to its other pages.
-            Waiting::Info => match reply {
-                Reply::Goto(next) if playerinfo::PAGES_IN_ORDER.contains(&next) => {
-                    self.waiting = Waiting::Info;
-                    Outcome::Popup(Request::new(next))
-                }
-                _ => Outcome::Stay,
             },
             Waiting::Nothing => Outcome::Stay,
         }
