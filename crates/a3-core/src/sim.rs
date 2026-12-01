@@ -1073,10 +1073,13 @@ fn marked_referee(m: &mut Match, records: &mut Records, random: &mut Random) {
 /// lean it leaves at +0x446 ([`crowd_lean`]). A European tie's or an
 /// Intertoto game's or the European supercup's (the branch for the
 /// kinds the others leave, 0x50000000, 0x20000000 and 0x60000000 among
-/// them, and the world cup's 0x70000000) takes the international tie's
+/// them) takes the international tie's
 /// demand ([`crate::presale::european_crowd`]) and books its gate at
 /// +0x38 ([`crate::crowd::european_gate`]); its pitch wears at the
-/// match's ground (+0x28), its lean as the league's. A national cup's
+/// match's ground (+0x28), its lean as the league's. The world cup's
+/// game (0x70000000, 0x78c5bd) fills its ground as a tournament's does,
+/// half to each side whoever plays ([`crate::crowd::nations_fans`]),
+/// its gate (`FUN_0078d100`) waiting with the tournament's. A national cup's
 /// tie (0x40000000) or England's league cup's (0x01000000) takes the cup
 /// tie's demand on its record
 /// ([`crate::presale::cup_crowd`]) and its ground books the gate on the
@@ -1089,9 +1092,10 @@ pub fn crowd_row(row: &mut [Match], records: &mut Records, data: &crate::data::D
         load_sides(m, records, random);
         let side = |which: usize| (m.ids[which * 2] as u8, m.ids[which * 2 + 1] as i16);
         let kind = m.kind & 0x7f00_0000;
-        if NATIONS_KINDS.contains(&kind) {
+        if NATIONS_KINDS.contains(&kind) || kind == WORLD_CUP_KIND {
             let ground = (m.home_nation, m.home_id as i16);
-            m.fans = crate::crowd::nations_fans(records, ground, kind == TOURNAMENT_KIND, random);
+            let halves = kind == TOURNAMENT_KIND || kind == WORLD_CUP_KIND;
+            m.fans = crate::crowd::nations_fans(records, ground, halves, random);
             m.form = crowd_lean(m.fans[0], m.fans[1]);
             crate::crowd::wear(records, side(0), ground, random);
             continue;
@@ -1099,7 +1103,7 @@ pub fn crowd_row(row: &mut [Match], records: &mut Records, data: &crate::data::D
         if national_side(m.ids[1]) || national_side(m.ids[3]) {
             continue;
         }
-        if kind == EUROPEAN_KIND || kind == INTERTOTO_KIND || kind == SUPERCUP_KIND || kind == WORLD_CUP_KIND {
+        if kind == EUROPEAN_KIND || kind == INTERTOTO_KIND || kind == SUPERCUP_KIND {
             let ground = (m.home_nation, m.home_id as i16);
             if let Some(((home, away), prices)) =
                 crate::presale::european_crowd(records, side(0), side(1), ground, m.stage, today, &data.presale)
@@ -9307,6 +9311,23 @@ mod tests {
         });
         assert_eq!(random.below(1000), again.below(1000));
         assert!(team.lineup().iter().all(|&id| (2..=12).contains(&records.player(id).unwrap().grade())));
+    }
+
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_world_cup_tie_fills_its_ground_half_each_side() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&game).unwrap();
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        // FUN_0078b26c at 0x78c5bd: the European champion against the
+        // South American one (a club abroad) on Tokyo's national ground
+        let mut m = Match { kind: WORLD_CUP_KIND | 0x0008_0000, ids: [28, 0, 8, 3], home_nation: 30, home_id: 211, ..Match::default() };
+        crowd_row(std::slice::from_mut(&mut m), &mut records, &data, &mut Random::new(7));
+        let size = crate::crowd::ground_size(&records, (30, 211));
+        assert!(size > 0);
+        assert_eq!(m.fans, [size / 2, size / 2]);
+        assert_eq!(m.form, crowd_lean(size / 2, size / 2));
     }
 
     #[test]
