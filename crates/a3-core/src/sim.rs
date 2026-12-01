@@ -5317,7 +5317,7 @@ fn substitutions(
             if coach_swap(m, which, lead, behind, clock, records, data, random) {
                 m.sides[which].talks += 1;
                 if let Some(data) = data {
-                    reckon_after_swap(m, which, records, data);
+                    reckon_after_swap(m, which, records, data, random);
                 }
             }
         } else if m.nat_bits & (4 << which) == 0 {
@@ -5330,8 +5330,11 @@ fn substitutions(
 /// → `FUN_006fad6c`, `FUN_006f6c35`) over the club's eleven as it now
 /// stands: the side's five strengths and line shorts, its shooting
 /// percent, and what the first side's eleven lead the second's by in
-/// condition, twice over and within 45.
-fn reckon_after_swap(m: &mut Match, which: usize, records: &Records, data: &crate::data::Data) {
+/// condition, twice over and within 45. `FUN_006f6c35` loads both clubs
+/// for that (`FUN_0063dd1c` twice, the first side first, given back by
+/// `FUN_0063a317`): a club abroad draws its +0x9e there and is weighed
+/// over the fresh slot its load fills ([`abroad_object`]).
+fn reckon_after_swap(m: &mut Match, which: usize, records: &Records, data: &crate::data::Data, random: &mut Random) {
     if let Some(team) = fielded(m, which, records) {
         let (strengths, lines) = side_parts(data, records, &team, m.bonus[which], Some(&m.sides[which].booked));
         let side = &mut m.sides[which];
@@ -5339,7 +5342,12 @@ fn reckon_after_swap(m: &mut Match, which: usize, records: &Records, data: &crat
         side.lines = lines;
         side.shot_pwr = shot_strength(data, records, &team);
     }
-    if let (Some(a), Some(b)) = (fielded(m, 0, records), fielded(m, 1, records)) {
+    let moods = load_sides(m, records, random);
+    let [a, b] = [0, 1].map(|w| match moods[w] {
+        Some(mood) => abroad_object(records, data, m.ids[w * 2], m.ids[w * 2 + 1], mood),
+        None => fielded(m, w, records),
+    });
+    if let (Some(a), Some(b)) = (a, b) {
         m.advantage = ((eleven_condition(records, &a) - eleven_condition(records, &b)) * 2).clamp(-45, 45) as i16;
     }
 }
@@ -10411,6 +10419,33 @@ mod tests {
         substitutions(&mut m, &Clock::default(), Some(&mut records), Some(&data), &mut r);
         assert_eq!(r, expect, "the roll in three, then the club abroad's +0x9e");
         assert_eq!(m.sides[1].talks, 0);
+    }
+
+    /// A swap's lead in condition (`FUN_006f6c35`) loads both clubs, the
+    /// first side first: a club abroad draws its +0x9e there and is
+    /// weighed over the fresh slot its load fills.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_swap_weighs_the_club_abroad_afresh() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&game).unwrap();
+        let records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let country = (0..0x50u16)
+            .find(|&c| records.countries.abroad(usize::from(c)) != 0 && !matches!(records.countries.kind(usize::from(c)), 1 | 2))
+            .expect("a country with clubs abroad");
+        let mut m = fixture();
+        m.ids = [0, 1, country, 3];
+        m.advantage = 99;
+        let mut expect = Random::new(7);
+        let mood = crate::transfer_week::load_abroad(&mut expect);
+        let home = fielded(&m, 0, &records).expect("the first side's club");
+        let abroad = abroad_object(&records, &data, country, 3, mood).expect("the club abroad's slot");
+        let lead = ((eleven_condition(&records, &home) - eleven_condition(&records, &abroad)) * 2).clamp(-45, 45) as i16;
+        let mut r = Random::new(7);
+        reckon_after_swap(&mut m, 0, &records, &data, &mut r);
+        assert_eq!(r, expect, "one +0x9e for the club abroad");
+        assert_eq!(m.advantage, lead);
     }
 
     /// A man sent off leaves his place in the formation empty, and the
