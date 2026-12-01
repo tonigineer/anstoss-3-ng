@@ -5302,6 +5302,14 @@ fn substitutions(
     for which in 0..2 {
         let (lead, behind) = if which == 0 { (l, behind) } else { (-l, 1 - behind) };
         if (m.sides[which].talks as i16) < m.sides[which].talk_max {
+            // `FUN_0041321d` loads the side's club (`FUN_0063dd1c`) before
+            // it tests the assistant (+0x150, +0x344) and gives it back
+            // after (`FUN_0063df96`): a club abroad draws its +0x9e there
+            // whether its coach asks or not. Its coach's question over the
+            // fresh slot waits ([`club_object`] has no club abroad).
+            if let Some(records) = records.as_deref() {
+                load_side(m, which, records, random);
+            }
             if m.sides[which].assistant == 0 {
                 continue;
             }
@@ -10375,6 +10383,34 @@ mod tests {
         half_time_break(&mut m, &mut records, &data, &mut Random::new(7));
         let s = m.sides[1];
         assert_eq!((s.tilt, s.stance, s.tier, s.morale), (4, 2, 1, 110));
+    }
+
+    /// The minute's substitutions load a side with talks left before they
+    /// test its assistant (`FUN_0041321d`'s `FUN_0063dd1c`): a club
+    /// abroad draws its +0x9e there even when no assistant asks.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_club_abroad_loads_for_the_substitutions() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&game).unwrap();
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let country = (0..0x50u16)
+            .find(|&c| records.countries.abroad(usize::from(c)) != 0 && !matches!(records.countries.kind(usize::from(c)), 1 | 2))
+            .expect("a country with clubs abroad");
+        let mut m = fixture();
+        m.ids = [0, 0, country, 3];
+        m.goals = [0, 2];
+        m.sides[0].talk_max = 0;
+        (m.sides[1].talk_max, m.sides[1].assistant) = (1, 0);
+        let seed = (0..).find(|&s| Random::new(s).below(3) == 0).unwrap();
+        let mut expect = Random::new(seed);
+        expect.below(3);
+        crate::transfer_week::load_abroad(&mut expect);
+        let mut r = Random::new(seed);
+        substitutions(&mut m, &Clock::default(), Some(&mut records), Some(&data), &mut r);
+        assert_eq!(r, expect, "the roll in three, then the club abroad's +0x9e");
+        assert_eq!(m.sides[1].talks, 0);
     }
 
     /// A man sent off leaves his place in the formation empty, and the
