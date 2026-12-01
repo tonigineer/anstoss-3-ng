@@ -419,9 +419,9 @@ const RED_MOST: u8 = 10;
 /// second bans him one match; his red's matches (R+0x23b) go back to
 /// nought. The next qualifier's line-up reads the list ([`national_ban`])
 /// and leaves the banned man out. `red_kinds` are the side's straight
-/// reds and their kinds ([`crate::sim::Side::red_kinds`]). Seams: the
-/// group's table (`FUN_006b81fd`) and the nation's list of its most
-/// capped men (`FUN_005dc461`).
+/// reds and their kinds ([`crate::sim::Side::red_kinds`]). The group's
+/// table takes the score before ([`book_group_result`]). Seam: the
+/// nation's list of its most capped men (`FUN_005dc461`).
 pub fn book_qualifier(records: &mut Records, nation: u8, red_kinds: &[(u16, i16)]) {
     let squad = team(records, i16::from(nation)).map(|t| t.players()).unwrap_or_default();
     let list = BAN_LISTS + usize::from(nation) * BAN_LIST;
@@ -468,6 +468,26 @@ pub fn book_qualifier(records: &mut Records, nation: u8, red_kinds: &[(u16, i16)
         if let Some(e) = entries.chunks_exact_mut(BAN_ENTRY).find(|e| u16::from_le_bytes([e[0], e[1]]) == 0) {
             e.copy_from_slice(&[id as u8, (id >> 8) as u8, games, kind]);
         }
+    }
+}
+
+/// A qualifier's score booked in its group (`FUN_006b81fd`, which the
+/// matchday's end `FUN_0067dd06` calls first): the group is the match
+/// kind's low byte by thirty (`0x1ba07e0 + group × 0xda`), the home and
+/// away nations' places in its list (`FUN_006b7d62`, the first place when
+/// a nation is not there), and the cell at +0xe + home × 0x18 + away × 4
+/// takes the home goals (match +0xe), the away goals (+0x10) and two
+/// noughts (`FUN_004a9330`).
+pub fn book_group_result(records: &mut Records, kind: u32, home: u8, away: u8, goals: [i16; 2]) {
+    let group = ((kind & 0xff) / 30) as usize;
+    let Some(e) = records.block_mut(&format!("{DATE_ENTRIES:#x}")).and_then(|b| b.get_mut(group * DATE_ENTRY..(group + 1) * DATE_ENTRY)) else {
+        return;
+    };
+    let count = usize::try_from(word(e, 0)).unwrap_or(0).min(DATE_NATIONS_MOST);
+    let place = |n: u8| (0..count).find(|&k| word(e, DATE_NATIONS + 2 * k) == i16::from(n)).unwrap_or(0);
+    let at = GROUP_RESULTS + place(home) * GROUP_RESULT_ROW + place(away) * 4;
+    if let Some(cell) = e.get_mut(at..at + 4) {
+        cell.copy_from_slice(&[goals[0] as u8, goals[1] as u8, 0, 0]);
     }
 }
 
@@ -2974,6 +2994,36 @@ mod tests {
             let played = k < 4;
             assert_eq!(records.player(id).unwrap().kind_12_matches(), caps[k].wrapping_add(u8::from(played)), "man {id}");
         }
+    }
+
+    /// A qualifier's score on save A: group two's match of its fourth
+    /// nation at home to its first (kind 0x08000000 + 2 × 30 + matchday
+    /// 7 × 3 + 1) books 3:1 in the cell of row three, column nought; a
+    /// nation the group does not hold books in its first place.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_qualifiers_score_lands_in_its_groups_table() {
+        let game = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let group = 2 * DATE_ENTRY;
+        let nations: Vec<u8> = {
+            let b = records.block(&format!("{DATE_ENTRIES:#x}")).unwrap();
+            (0..GROUP_SIZE).map(|k| word(b, group + DATE_NATIONS + 2 * k) as u8).collect()
+        };
+        assert!(nations.iter().all(|&n| n != 0), "group two holds six nations: {nations:?}");
+        let stranger = (1..NATIONS as u8).find(|n| !nations.contains(n)).unwrap();
+        let cell = |r: &Records, i: usize, j: usize| {
+            let at = group + GROUP_RESULTS + i * GROUP_RESULT_ROW + j * 4;
+            r.block(&format!("{DATE_ENTRIES:#x}")).unwrap()[at..at + 4].to_vec()
+        };
+        let before = records.block(&format!("{DATE_ENTRIES:#x}")).unwrap().to_vec();
+        book_group_result(&mut records, 0x0800_0000 + 2 * 30 + 7 * 3 + 1, nations[3], nations[0], [3, 1]);
+        assert_eq!(cell(&records, 3, 0), [3, 1, 0, 0]);
+        let after = records.block(&format!("{DATE_ENTRIES:#x}")).unwrap();
+        let changed = (0..before.len()).filter(|&i| before[i] != after[i]).count();
+        assert!(changed <= 4, "only the one cell changes, not {changed} bytes");
+        book_group_result(&mut records, 0x0800_0000 + 2 * 30, stranger, nations[5], [0, 2]);
+        assert_eq!(cell(&records, 0, 5), [0, 2, 0, 0]);
     }
 
     /// The tournament's squads as the original named them on day 329 of
