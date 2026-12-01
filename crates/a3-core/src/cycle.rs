@@ -2374,6 +2374,9 @@ impl Cycle {
                 crate::statistics::roll_ranking(records);
                 // The transfer list closes the season (`FUN_00428fa2`).
                 crate::transfer_week::close_season(records, &mut season.random);
+                // The clubs kept without squads let their men go
+                // (`FUN_00630a83`).
+                crate::rollover::release_unkept(records, &mut season.random);
                 // The staff age, grow and retire behind it (`FUN_006b5a01`).
                 crate::staff_aging::close_season(records, &mut season.random);
                 // And the computer clubs hire their trainers and managers
