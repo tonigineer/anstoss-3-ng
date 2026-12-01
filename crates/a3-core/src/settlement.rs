@@ -2599,8 +2599,6 @@ pub fn open_season_with(records: &mut Records, random: &mut Random, rules: Optio
     crate::rollover::restart_form(records);
     crate::promotion::place(records);
     open_tactics(records, rules.filter(|_| !first), random);
-    set_classes(records);
-    open_standings(records, random);
     crate::statistics::open_fielded(records);
     crate::rollover::open_played(records, tables, random);
     // The played countries' top scorers and trainers take their odds
@@ -3052,30 +3050,37 @@ const HUMAN_CLUB_ZEROS: [(usize, usize); 2] = [(0x394, 4), (0x8a4, 1)];
 pub(crate) const CLASS_AT: usize = 0x13c;
 const NO_LEAGUE_FORECAST: usize = 0x134;
 
+#[cfg(test)]
 pub(crate) fn set_classes(records: &mut Records) {
-    let main = records.globals.main_country();
     for country in crate::opponent::played_nations(records) {
         for number in 0..records.countries.team_count(usize::from(country)).max(0) as u16 {
-            let Some(team) = records.team_mut(country, number) else { continue };
-            let (level, place) = (team.level(), team.league_place());
-            let by_place = |first: u8, second: u8, rest: u8| if place < 6 { first } else if place < 12 { second } else { rest };
-            let class = if country as i16 == main {
-                match level {
-                    0 => by_place(6, 5, 4),
-                    1 => by_place(3, 2, 2),
-                    _ if country == 16 => u8::from(level == 2),
-                    _ => by_place(1, 0, 0),
-                }
-            } else {
-                by_place(9, 8, 7)
-            };
-            team.put::<u8>(CLASS_AT, class);
-            if level == 10 {
-                team.put::<u8>(NO_LEAGUE_FORECAST, 5);
-                team.set_league_place(0);
-                team.put::<u8>(CLASS_AT, 0);
-            }
+            set_class(records, country, number);
         }
+    }
+}
+
+/// One club's class as [`set_classes`] sets it, after its goals in
+/// `FUN_00772bee`.
+fn set_class(records: &mut Records, country: u16, number: u16) {
+    let main = records.globals.main_country();
+    let Some(team) = records.team_mut(country, number) else { return };
+    let (level, place) = (team.level(), team.league_place());
+    let by_place = |first: u8, second: u8, rest: u8| if place < 6 { first } else if place < 12 { second } else { rest };
+    let class = if country as i16 == main {
+        match level {
+            0 => by_place(6, 5, 4),
+            1 => by_place(3, 2, 2),
+            _ if country == 16 => u8::from(level == 2),
+            _ => by_place(1, 0, 0),
+        }
+    } else {
+        by_place(9, 8, 7)
+    };
+    team.put::<u8>(CLASS_AT, class);
+    if level == 10 {
+        team.put::<u8>(NO_LEAGUE_FORECAST, 5);
+        team.set_league_place(0);
+        team.put::<u8>(CLASS_AT, 0);
     }
 }
 
@@ -3138,9 +3143,11 @@ const STADIUM_OWN: usize = 0x67;
 /// The tactics every played club opens the season with, set before its
 /// class — a club gone down to no league still by the place it last held.
 /// Past the first season, with the rules at hand, each club's board sets
-/// its goals right after ([`crate::season::open_club_goals`]), as
-/// `FUN_00772bee` does club by club in `FUN_00774088`'s order: the
-/// leagues by level and list, then the clubs in none.
+/// its goals right after ([`crate::season::open_club_goals`]); then the
+/// club takes its class ([`set_class`]) and its standing
+/// ([`open_standing`]: respect, mood, the draw in 100), as `FUN_00772bee`
+/// does club by club in `FUN_00774088`'s order: the leagues by level and
+/// list, then the clubs in none.
 pub(crate) fn open_tactics(records: &mut Records, rules: Option<&crate::season::Rules>, random: &mut Random) {
     for country in crate::opponent::played_nations(records) {
         for (number, _, _) in crate::first_season::opening_order(records, country) {
@@ -3158,6 +3165,8 @@ pub(crate) fn open_tactics(records: &mut Records, rules: Option<&crate::season::
             if let Some(rules) = rules {
                 crate::season::open_club_goals(records, rules, (country, number), random);
             }
+            set_class(records, country, number);
+            open_standing(records, country, number, random);
         }
     }
 }
@@ -3181,58 +3190,56 @@ fn situation(team: &Team, stadium: Option<u8>) -> u8 {
     }
 }
 
-pub(crate) fn open_standings(records: &mut Records, random: &mut Random) {
-    for country in crate::opponent::played_nations(records) {
-        for number in 0..records.countries.team_count(usize::from(country)).max(0) as u16 {
-            let Some(team) = records.team(country, number) else { continue };
-            let level = team.level();
-            let clubs = if level < 10 {
-                crate::opponent::League::of(records, country, level).map_or(NO_LEAGUE_CLUBS, |l| l.teams() as i32)
-            } else {
-                NO_LEAGUE_CLUBS
-            };
-            let prices = records.globals.fund_prices();
-            let index = usize::try_from(records.countries.first_team(usize::from(country))).unwrap_or(0) + usize::from(number);
-            let stadium = records.block(&format!("{STADIUMS}[{index}]")).and_then(|b| b.get(STADIUM_OWN).copied());
-            let Some(team) = records.team_mut(country, number) else { continue };
-            // What the club is worth as the season starts: its cash, less
-            // its loans, with its deposits (`FUN_00621f0d`).
-            let worth = club::<i64>(team, CASH)
-                .wrapping_sub(crate::finances::loans(team))
-                .wrapping_add(crate::finances::deposits(team, prices));
-            put::<i64>(team, SEASON_START_WORTH, worth);
-            let mut respect = (clubs - i32::from(team.league_place())) * RESPECT_STEP + RESPECT_FLOOR;
-            let forecast = team.get::<u8>(NO_LEAGUE_FORECAST);
-            if forecast >= 16 {
-                respect += 10;
-            } else if forecast < 5 {
-                respect -= 10;
-            }
-            let mut mood = (random.below(MOOD_DRAW) as u8).wrapping_add(MOOD_BASE);
-            let flags = team.get::<u16>(SEASON_FLAGS);
-            if let Some(&(_, m, r, will)) = SEASON_STANDINGS.iter().find(|s| flags & s.0 != 0) {
-                mood = mood.wrapping_add(m as u8);
-                respect += i32::from(r);
-                if will != 0 {
-                    let w = team.get::<i16>(WILL_SHIFT).saturating_add(will).clamp(-WILL_MOST, WILL_MOST);
-                    team.put::<i16>(WILL_SHIFT, w);
-                }
-            }
-            if flags & CUP_WON != 0 {
-                mood = mood.wrapping_add(20);
-                respect += 10;
-            }
-            team.set_respect(respect.clamp(0, RESPECT_MOST) as i16);
-            team.set_mood(mood);
-            team.put::<u8>(SEASON_DRAW, random.below(100) as u8);
-            // The seasons' marks move on: one byte two places, the other
-            // one, taking a bit for a season of honours.
-            team.put::<u8>(PAST_SEASONS[0], team.get::<u8>(PAST_SEASONS[0]) << 2);
-            let honours = u8::from(flags & HONOURS != 0);
-            team.put::<u8>(PAST_SEASONS[1], team.get::<u8>(PAST_SEASONS[1]) << 1 | honours);
-            team.put::<u8>(SITUATION_AT, situation(team, stadium));
+/// One club's standing for the new season, right after its class: the
+/// draw in 41 at 0x7736aa and the one in 100 at 0x773a12.
+fn open_standing(records: &mut Records, country: u16, number: u16, random: &mut Random) {
+    let Some(team) = records.team(country, number) else { return };
+    let level = team.level();
+    let clubs = if level < 10 {
+        crate::opponent::League::of(records, country, level).map_or(NO_LEAGUE_CLUBS, |l| l.teams() as i32)
+    } else {
+        NO_LEAGUE_CLUBS
+    };
+    let prices = records.globals.fund_prices();
+    let index = usize::try_from(records.countries.first_team(usize::from(country))).unwrap_or(0) + usize::from(number);
+    let stadium = records.block(&format!("{STADIUMS}[{index}]")).and_then(|b| b.get(STADIUM_OWN).copied());
+    let Some(team) = records.team_mut(country, number) else { return };
+    // What the club is worth as the season starts: its cash, less
+    // its loans, with its deposits (`FUN_00621f0d`).
+    let worth = club::<i64>(team, CASH)
+        .wrapping_sub(crate::finances::loans(team))
+        .wrapping_add(crate::finances::deposits(team, prices));
+    put::<i64>(team, SEASON_START_WORTH, worth);
+    let mut respect = (clubs - i32::from(team.league_place())) * RESPECT_STEP + RESPECT_FLOOR;
+    let forecast = team.get::<u8>(NO_LEAGUE_FORECAST);
+    if forecast >= 16 {
+        respect += 10;
+    } else if forecast < 5 {
+        respect -= 10;
+    }
+    let mut mood = (random.below(MOOD_DRAW) as u8).wrapping_add(MOOD_BASE);
+    let flags = team.get::<u16>(SEASON_FLAGS);
+    if let Some(&(_, m, r, will)) = SEASON_STANDINGS.iter().find(|s| flags & s.0 != 0) {
+        mood = mood.wrapping_add(m as u8);
+        respect += i32::from(r);
+        if will != 0 {
+            let w = team.get::<i16>(WILL_SHIFT).saturating_add(will).clamp(-WILL_MOST, WILL_MOST);
+            team.put::<i16>(WILL_SHIFT, w);
         }
     }
+    if flags & CUP_WON != 0 {
+        mood = mood.wrapping_add(20);
+        respect += 10;
+    }
+    team.set_respect(respect.clamp(0, RESPECT_MOST) as i16);
+    team.set_mood(mood);
+    team.put::<u8>(SEASON_DRAW, random.below(100) as u8);
+    // The seasons' marks move on: one byte two places, the other
+    // one, taking a bit for a season of honours.
+    team.put::<u8>(PAST_SEASONS[0], team.get::<u8>(PAST_SEASONS[0]) << 2);
+    let honours = u8::from(flags & HONOURS != 0);
+    team.put::<u8>(PAST_SEASONS[1], team.get::<u8>(PAST_SEASONS[1]) << 1 | honours);
+    team.put::<u8>(SITUATION_AT, situation(team, stadium));
 }
 
 /// The training flags' team meeting before the next match.
@@ -4258,7 +4265,9 @@ mod tests {
         open_tactics(&mut ours, Some(&data.rules), &mut Random::new(5));
         let ranges: Vec<u32> = crate::random::recorded().iter().map(|d| d.range).collect();
         crate::random::record(false);
-        assert_eq!(ranges[..6], [3, 102, 3, 102, 3, 102]);
+        // Each club's mood (in 41 at 0x7736aa) and draw in 100 (0x773a12)
+        // follow its goals before the next club's tactics.
+        assert_eq!(ranges[..8], [3, 102, 41, 100, 3, 102, 41, 100]);
         // The first club of the first league's list, opened alone from the
         // same generator, takes the same goals.
         let country = crate::opponent::played_nations(&ours)[0];
@@ -4290,7 +4299,6 @@ mod tests {
             }
         }
         open_tactics(&mut ours, None, &mut Random::new(2));
-        open_standings(&mut ours, &mut Random::new(2));
         let (mut same, mut all, mut worth) = (0, 0, 0);
         for &c in &played {
             for t in 0..ours.countries.team_count(usize::from(c)).max(0) as u16 {
