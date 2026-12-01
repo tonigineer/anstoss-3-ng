@@ -1725,22 +1725,117 @@ fn number_shirts(records: &mut Records, squad: &[u16], random: &mut crate::rando
 /// international row whose matchday — the slot, five on in an odd year
 /// (`FUN_0067d772`) — is the last, the tournament is drawn, and every
 /// national team notes its next match anew (`FUN_007108c2` over the
-/// nations, `FUN_0062c90e`). The tournament's own days (0x02000000, the
-/// knockout rounds' draws `FUN_0067f215` and on), the windows of events
-/// 0xad and 0xc9, the cup results block's marks (`0xa3b4f4`) and the
-/// letter to a human whose nation stays at home (`FUN_005f0832`) are not
-/// built.
+/// nations, `FUN_0062c90e`); on a tournament's day of a year that plays
+/// one (`FUN_0067bbed`, the start year odd) a world cup's third group
+/// matchday closes its groups ([`close_world_cup_groups`]). The
+/// tournament's other days (`FUN_0067f215`, `FUN_0067f4ba` and on, a
+/// European championship's `FUN_0067f771` and on), the windows of events
+/// 0xad and 0xc9, the cup results block's marks (`0xa3b4f4`, `0xa3b4f0`)
+/// and the letter to a human whose nation stays at home (`FUN_005f0832`)
+/// are not built.
 pub fn tournament_day(records: &mut Records, data: &crate::data::Data, day: usize, random: &mut crate::random::Random) {
     let entry = data.calendar.entry(INTERNATIONAL_ROW, day);
-    if entry & 0x7f00_0000 != QUALIFIER_FLAG {
-        return;
-    }
     let year = i32::from(records.globals.start_year());
-    if (entry & 0x3f) as i32 + year % 2 * 5 != LAST_QUALIFIER {
+    match entry & 0x7f00_0000 {
+        QUALIFIER_FLAG if (entry & 0x3f) as i32 + year % 2 * 5 == LAST_QUALIFIER => {
+            draw_tournament(records, &data.rules.pitch.european, &data.world.nation_kinds, random);
+            note_next_matches(records, &data.calendar, day);
+        }
+        // A world cup's year (`FUN_0067bb89`) among the odd ones.
+        TOURNAMENT_FLAG if year % 2 == 1 && year % 4 == 1 && entry & 0x3f == WORLD_CUP_GROUPS_END => {
+            close_world_cup_groups(records, &data.calendar, day, random);
+        }
+        _ => {}
+    }
+}
+
+/// The world cup's matchday whose end closes the groups (`FUN_0062f34f`'s
+/// case 2).
+const WORLD_CUP_GROUPS_END: u32 = 2;
+/// The places in the last sixteen each group gives its winner and its
+/// runner-up, group by group (`DAT_008a34e0`): a place's half is its tie,
+/// an even place its home side (`FUN_0067f08e`).
+const LAST_SIXTEEN_PLACES: [u8; 16] = [2, 1, 0, 3, 4, 7, 6, 5, 10, 9, 8, 11, 12, 15, 14, 13];
+/// The knockout round the closed groups leave (`FUN_0067f2bb`'s
+/// `DAT_00b5dfc0`).
+const LAST_SIXTEEN_ROUND: u16 = 4;
+
+/// The world cup's groups closed (`FUN_0067f2bb`): each of the eight
+/// groups' tables (`FUN_006b7dac`) sends its first two into the last
+/// sixteen at their places ([`LAST_SIXTEEN_PLACES`], the land and 200), a
+/// human coaching one earning a hundred of the season's marks
+/// (`FUN_006dd987`), and sends its third and fourth home
+/// ([`out_of_tournament`]); then the sixteen note their next match
+/// (`FUN_0067f144(0, 8)`, `FUN_0062c90e`) and the knockout round stands
+/// at four. The human coach's referee (`FUN_0067f0f9`) and the record
+/// of the nations gone home (`FUN_006414a9`, the table at `0xa7c260`,
+/// which no save keeps) are not built.
+fn close_world_cup_groups(records: &mut Records, calendar: &Calendar, day: usize, random: &mut crate::random::Random) {
+    use crate::statistics::{GroupLine, NationsGroup};
+    let name = format!("{DATE_ENTRIES:#x}");
+    for g in 0..TOURNAMENT_GROUPS {
+        let mut table = NationsGroup::of(records, QUALIFYING_GROUPS + g).map(|group| group.table()).unwrap_or_default();
+        table.resize(TOURNAMENT_GROUP, GroupLine::default());
+        for (k, line) in table[..2].iter().enumerate() {
+            let place = usize::from(LAST_SIXTEEN_PLACES[g * 2 + k]);
+            let at = KNOCKOUT_TIES + place / 2 * KNOCKOUT_TIE + place % 2 * 4;
+            if let Some(side) = records.block_mut(&name).and_then(|b| b.get_mut(at..at + 4)) {
+                side[0] = line.country as u8;
+                side[2..4].copy_from_slice(&TEAM.to_le_bytes());
+            }
+            qualified_marks(records, line.country as i16);
+        }
+        for line in &table[2..] {
+            out_of_tournament(records, line.country as i16, random);
+        }
+    }
+    let ties = records.block(&name).and_then(|b| b.get(KNOCKOUT_TIES..KNOCKOUT_TIES + 8 * KNOCKOUT_TIE)).map(<[u8]>::to_vec).unwrap_or_default();
+    for tie in ties.chunks(KNOCKOUT_TIE) {
+        for side in [0, 4] {
+            note_next_match(records, calendar, i16::from(tie[side]), day);
+        }
+    }
+    records.globals.put::<u16>(KNOCKOUT_ROUND, LAST_SIXTEEN_ROUND);
+}
+
+/// A human coach's nation through earns him a hundred of the season's
+/// marks (`FUN_00677428` with 200, `FUN_006dd987`).
+fn qualified_marks(records: &mut Records, nation: i16) {
+    if !human_coached(records, nation) {
         return;
     }
-    draw_tournament(records, &data.rules.pitch.european, &data.world.nation_kinds, random);
-    note_next_matches(records, &data.calendar, day);
+    let coach = usize::from(coach_number(records, nation));
+    if let Some(m) = coach.checked_sub(1).and_then(|k| records.managers.get_mut(k)) {
+        m.set_season_marks(m.season_marks().wrapping_add(QUALIFIED_MARKS));
+    }
+}
+
+/// A nation out of the tournament (`FUN_006bd1ef` → `FUN_006bd0b2`): each
+/// man of its squad is free of both his absences (`FUN_006fe9c9`, the
+/// national one — R+0x26c's low half, `national_to` — and the club's —
+/// the away kind's low half, `away_to` —, their days nought, which the
+/// save keeps as no date at all); then every
+/// man made for it ([`crate::newplayer::for_nation`], his picks' bit 1)
+/// ends his career into the pool (`FUN_006bbb4a` → `FUN_0066d975`, each
+/// drawing as it lands) and leaves the squad (`FUN_0051b819`).
+fn out_of_tournament(records: &mut Records, nation: i16, random: &mut crate::random::Random) {
+    if team_block(records, nation).is_none() {
+        return;
+    }
+    let mut squad = squad_ids(records, nation);
+    for &id in &squad {
+        let Some(p) = records.player_mut(id) else { continue };
+        p.put::<u8>(NATIONAL_AWAY_KIND, p.get::<u8>(NATIONAL_AWAY_KIND) & 0xf0);
+        p.set_national_to([0, 0]);
+        p.set_away_kind(p.away_kind() & 0xf0);
+        p.set_away_to([0, 0]);
+    }
+    let made: Vec<u16> = squad.iter().copied().filter(|&id| records.player(id).is_some_and(|p| p.picks() & NO_NATIONAL != 0)).collect();
+    for id in made {
+        crate::rollover::end_career(records, id, random);
+        send_home(&mut squad, id);
+    }
+    set_squad(records, nation, &squad);
 }
 
 /// The tournament's draw (`FUN_0067c6b1`). Each qualifying group's table
@@ -1834,13 +1929,7 @@ fn draw_tournament(records: &mut Records, european: &[bool], kinds: &[u8], rando
         }
     }
     for &n in drawn.iter().flatten() {
-        if !human_coached(records, n) {
-            continue;
-        }
-        let coach = usize::from(coach_number(records, n));
-        if let Some(m) = coach.checked_sub(1).and_then(|k| records.managers.get_mut(k)) {
-            m.set_season_marks(m.season_marks().wrapping_add(QUALIFIED_MARKS));
-        }
+        qualified_marks(records, n);
     }
     records.globals.put::<u16>(KNOCKOUT_ROUND, 0);
     let (at, len) = TOURNAMENT_LIST;
@@ -2183,34 +2272,39 @@ pub fn draw_friendlies(records: &mut Records, random: &mut crate::random::Random
 /// for the match (`FUN_00424407`, not built), and keeps the one it had.
 pub fn note_next_matches(records: &mut Records, calendar: &Calendar, today: usize) {
     for nation in 1..NATIONS as i16 {
-        if team_block(records, nation).is_none() {
-            continue;
+        note_next_match(records, calendar, nation, today);
+    }
+}
+
+/// One national team's next match noted anew (`FUN_0062c90e`).
+fn note_next_match(records: &mut Records, calendar: &Calendar, nation: i16, today: usize) {
+    if !(1..NATIONS as i16).contains(&nation) || team_block(records, nation).is_none() {
+        return;
+    }
+    let next = nation_next(records, calendar, nation, today);
+    let human = human_coached(records, nation);
+    let Some(b) = records.block_mut(&format!("{NATIONAL_TEAMS:#x}[{nation}]")) else { return };
+    if b.len() < NEXT_REFEREE + 2 {
+        return;
+    }
+    put16(b, NEXT_DAY, 0);
+    b[NEXT_COUNTRY] = 0;
+    put16(b, NEXT_NUMBER, 0);
+    b[NEXT_KIND] = 0;
+    if !(human && next.is_some()) {
+        put16(b, NEXT_REFEREE, 0);
+    }
+    if let Some(m) = next {
+        put16(b, NEXT_DAY, m.day);
+        b[NEXT_COUNTRY] = m.land;
+        if let Some(pad) = m.pad {
+            b[NEXT_COUNTRY + 1] = pad;
         }
-        let next = nation_next(records, calendar, nation, today);
-        let human = human_coached(records, nation);
-        let Some(b) = records.block_mut(&format!("{NATIONAL_TEAMS:#x}[{nation}]")) else { continue };
-        if b.len() < NEXT_REFEREE + 2 {
-            continue;
+        put16(b, NEXT_NUMBER, m.team);
+        if let Some(venue) = m.venue {
+            put16(b, NEXT_VENUE, venue);
         }
-        put16(b, NEXT_DAY, 0);
-        b[NEXT_COUNTRY] = 0;
-        put16(b, NEXT_NUMBER, 0);
-        b[NEXT_KIND] = 0;
-        if !(human && next.is_some()) {
-            put16(b, NEXT_REFEREE, 0);
-        }
-        if let Some(m) = next {
-            put16(b, NEXT_DAY, m.day);
-            b[NEXT_COUNTRY] = m.land;
-            if let Some(pad) = m.pad {
-                b[NEXT_COUNTRY + 1] = pad;
-            }
-            put16(b, NEXT_NUMBER, m.team);
-            if let Some(venue) = m.venue {
-                put16(b, NEXT_VENUE, venue);
-            }
-            b[NEXT_KIND] = m.kind;
-        }
+        b[NEXT_KIND] = m.kind;
     }
 }
 
@@ -3201,5 +3295,67 @@ mod tests {
         line_up_computer(&mut qualifier, &data, nation);
         assert!(team(&qualifier, nation).unwrap().lineup().contains(&man));
         assert_eq!(qualifier.player(man).unwrap().suspension(), 0);
+    }
+
+    /// The world cup's third group matchday, day 349 of save A's season:
+    /// on the day 347 dump with the groups as the day 350 dump holds them,
+    /// the groups close as the original's — the last sixteen's ties, the
+    /// round at four, and the nations gone home without the men made for
+    /// them, every one of whom stood in the original's pool or its
+    /// regeneration table by the next day.
+    #[test]
+    #[ignore = "reads the oracle's dumps from $ANSTOSS3_ORACLE"]
+    fn the_world_cups_last_group_day_closes_its_groups_as_the_original() {
+        use crate::random::Random;
+        let (Some(oracle), Some(dir)) = (std::env::var_os("ANSTOSS3_ORACLE"), std::env::var_os("ANSTOSS3_DIR")) else {
+            eprintln!("no oracle dump of the season's day 350 among the saves: ANSTOSS3_ORACLE or ANSTOSS3_DIR is not set");
+            return;
+        };
+        let run = std::path::PathBuf::from(oracle).join("runs/season");
+        let (before, after) = (run.join("day-347.an3"), run.join("day-350.an3"));
+        if !before.exists() || !after.exists() {
+            eprintln!("no oracle dumps of the season's days 347 and 350 among the saves");
+            return;
+        }
+        let mut ours = Records::from_save(a3_files::an3::Save::read(&before).unwrap()).unwrap();
+        let theirs = Records::from_save(a3_files::an3::Save::read(&after).unwrap()).unwrap();
+        let data = crate::data::Data::load(std::path::Path::new(&dir)).unwrap();
+        let name = format!("{DATE_ENTRIES:#x}");
+        let groups = QUALIFYING_GROUPS * DATE_ENTRY..(QUALIFYING_GROUPS + TOURNAMENT_GROUPS) * DATE_ENTRY;
+        let played = theirs.block(&name).unwrap()[groups.clone()].to_vec();
+        ours.block_mut(&name).unwrap()[groups].copy_from_slice(&played);
+        let gone: Vec<i16> = (0..TOURNAMENT_GROUPS)
+            .flat_map(|g| crate::statistics::NationsGroup::of(&ours, QUALIFYING_GROUPS + g).unwrap().table()[2..4].to_vec())
+            .map(|l| l.country as i16)
+            .collect();
+        let made: Vec<u16> = gone
+            .iter()
+            .flat_map(|&n| squad_ids(&ours, n))
+            .filter(|&id| ours.player(id).unwrap().picks() & NO_NATIONAL != 0)
+            .collect();
+        assert!(!made.is_empty());
+        let mut random = Random::from_state(927_050_395, 1_504_356_482);
+        tournament_day(&mut ours, &data, 349, &mut random);
+        let ties = KNOCKOUT_TIES..KNOCKOUT_TIES + 8 * KNOCKOUT_TIE;
+        assert_eq!(ours.block(&name).unwrap()[ties.clone()], theirs.block(&name).unwrap()[ties], "the last sixteen");
+        assert_eq!(ours.globals.get::<u16>(KNOCKOUT_ROUND), theirs.globals.get::<u16>(KNOCKOUT_ROUND));
+        assert_eq!(ours.globals.get::<u16>(KNOCKOUT_ROUND), LAST_SIXTEEN_ROUND);
+        for &n in &gone {
+            assert_eq!(squad_ids(&ours, n), squad_ids(&theirs, n), "nation {n}'s squad");
+            for id in squad_ids(&ours, n) {
+                let (a, b) = (ours.player(id).unwrap(), theirs.player(id).unwrap());
+                assert_eq!((a.away_kind() & 0xf, a.get::<u8>(NATIONAL_AWAY_KIND) & 0xf), (0, 0), "man {id}");
+                assert_eq!((b.away_kind() & 0xf, b.get::<u8>(NATIONAL_AWAY_KIND) & 0xf), (0, 0), "man {id}");
+                assert_eq!((a.away_to(), a.national_to()), (b.away_to(), b.national_to()), "man {id}");
+            }
+        }
+        let pooled = |records: &Records, id: u16| {
+            let held = |block: &[u8], from: usize| block[from..].chunks(4).any(|e| e.len() == 4 && u16::from_le_bytes([e[0], e[1]]) == id);
+            held(records.block("0xb628d8").unwrap(), 0x3c) || held(records.block("0xb68ea8").unwrap(), 0)
+        };
+        for &id in &made {
+            assert!(pooled(&theirs, id), "the original pooled man {id}");
+            assert!(pooled(&ours, id), "man {id} pooled");
+        }
     }
 }
