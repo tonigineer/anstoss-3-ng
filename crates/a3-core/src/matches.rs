@@ -180,10 +180,14 @@ pub(crate) fn walk_day(
         let _tip = sim::celebrity_tip(&row, records, random);
         sim::play_matches(&mut row, true, Some(records), None, Some(data), random);
         // The matchday's end (`FUN_007108d3`, `FUN_0067dd06` a qualifier,
-        // `FUN_0067e911` a tournament's group match): the score in its
-        // group's table, then both nations' bans and caps.
+        // `FUN_0067e911` a tournament's match): the score in its group's
+        // table or its knockout tie, then both nations' bans and caps.
         for m in &row {
-            crate::national::book_group_result(records, m.kind, m.ids[0] as u8, m.ids[2] as u8, m.goals);
+            if m.kind & 0x7f08_0000 == crate::internationals::KNOCKOUT {
+                crate::national::book_knockout(records, m);
+            } else {
+                crate::national::book_group_result(records, m.kind, m.ids[0] as u8, m.ids[2] as u8, m.goals);
+            }
             for which in 0..2 {
                 crate::national::book_qualifier(records, m.ids[which * 2] as u8, m.kind, &m.sides[which].red_kinds);
             }

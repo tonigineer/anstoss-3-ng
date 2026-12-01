@@ -1303,7 +1303,7 @@ pub(crate) fn decided(tie: &[u8; PAIRING]) -> i32 {
 /// extra time's and penalties' bits (0xc0), a return leg its winner by
 /// the sum, then the away goals ([`decided`]). The match's bits 4 and 2
 /// settle it against its home side or its visitor first.
-fn settle(tie: &mut [u8; PAIRING], m: &sim::Match) {
+pub(crate) fn settle(tie: &mut [u8; PAIRING], m: &sim::Match) {
     let flags = m.flags;
     if m.kind & SECOND_LEG == 0 {
         (tie[8], tie[9]) = (m.goals[0] as u8, m.goals[1] as u8);

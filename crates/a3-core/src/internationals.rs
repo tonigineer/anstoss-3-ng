@@ -212,8 +212,8 @@ const HOSTS_AT: usize = 0xae6298;
 /// one. A match a human's nation plays (`FUN_00677428`) takes the first
 /// drawn ground, any other its group's among those kept (+0x2a, 200 on);
 /// in a world cup's year next year's host (`DAT_00ae6298[((year + 1) %
-/// 100) / 2]`) stands at +0x28. The knockout days, which list their ties
-/// from `0x1ba13cc` without a draw, are not built.
+/// 100) / 2]`) stands at +0x28. A knockout day lists its round's ties
+/// ([`knockout_row`]) without a draw.
 pub fn tournament_row(
     records: &Records,
     calendar: &crate::calendar::Calendar,
@@ -223,18 +223,18 @@ pub fn tournament_row(
     let entry = calendar.entry(0, day);
     let year = i32::from(records.globals.start_year());
     let matchday = entry & 0x3f;
-    if entry & 0x7f00_0000 != TOURNAMENT || year % 2 != 1 || matchday >= GROUP_MATCHDAYS {
+    if entry & 0x7f00_0000 != TOURNAMENT || year % 2 != 1 {
         return Vec::new();
+    }
+    let world_cup = matches!(year % 4, 0 | 1);
+    let next_host = records.countries.get::<u8>(HOSTS_AT + usize::try_from((year + 1) % 100 / 2).unwrap_or(0));
+    if matchday >= GROUP_MATCHDAYS {
+        return knockout_row(records, matchday, world_cup, next_host);
     }
     let drawn = crate::cup_draw::choose(GROUNDS_DRAWN, GROUNDS, random);
     let kept: Vec<usize> = (0..GROUNDS).filter(|g| !drawn.contains(g)).collect();
-    let world_cup = matches!(year % 4, 0 | 1);
     let groups = if world_cup { 8 } else { 4 };
-    let host = if world_cup {
-        records.countries.get::<u8>(HOSTS_AT + usize::try_from((year + 1) % 100 / 2).unwrap_or(0))
-    } else {
-        0
-    };
+    let host = if world_cup { next_host } else { 0 };
     group_pairings(records, TOURNAMENT_GROUPS..TOURNAMENT_GROUPS + groups, 2, matchday as usize)
         .into_iter()
         .map(|(group, k, home, away)| {
@@ -247,6 +247,50 @@ pub fn tournament_row(
             m.home_id = GROUND_BASE + ground as u16;
             m.kind = TOURNAMENT + matchday * 2 + (group * 8 + k) as u32;
             m.stage = 1;
+            m
+        })
+        .collect()
+}
+
+/// The tournament's knockout ties after its groups in the block
+/// (`0x1ba13cc`), fourteen bytes each, the home side's four bytes (the
+/// nation's byte, the team's word at +2) and the visitor's.
+const KNOCKOUT_TIES: usize = 0x1ba13cc - 0x1ba07e0;
+const KNOCKOUT_TIE: usize = 0xe;
+/// A knockout tie's kind, the tie's number added: its 0x80000 decides.
+pub(crate) const KNOCKOUT: u32 = 0x0208_0000;
+/// The knockout days by their matchday from three (`FUN_0067dde0`): the
+/// first tie and how many, the ground's number less the tie's (+0x2a)
+/// and the stage (+0x26) — the last sixteen, only in a world cup's year,
+/// then the quarter-finals, semi-finals and final.
+const KNOCKOUT_DAYS: [(usize, usize, u16, i16); 4] = [(0, 8, 200, 4), (8, 4, 0xc6, 5), (12, 2, 0xc5, 6), (14, 1, 0xc5, 7)];
+
+/// A tournament's knockout day as the match list holds it
+/// (`FUN_0067dde0` on a matchday from three): its round's ties copied
+/// from the block as they stand (their eight bytes the two sides),
+/// next year's host at +0x28 whatever the tournament, the tie's ground
+/// at +0x2a, the kind [`KNOCKOUT`] + the tie and the round's stage. The
+/// last sixteen's day lists nothing outside a world cup's year
+/// (`FUN_0067bb89`).
+fn knockout_row(records: &Records, matchday: u32, world_cup: bool, host: u8) -> Vec<crate::sim::Match> {
+    let Some(&(first, count, ground, stage)) = KNOCKOUT_DAYS.get(matchday as usize - GROUP_MATCHDAYS as usize) else {
+        return Vec::new();
+    };
+    if first == 0 && !world_cup {
+        return Vec::new();
+    }
+    let block = records.block(&format!("{QUALIFIER_GROUPS:#x}")).unwrap_or_default();
+    let word = |b: &[u8], at: usize| b.get(at..at + 2).map_or(0, |w| u16::from_le_bytes([w[0], w[1]]));
+    (first..first + count)
+        .map(|tie| {
+            let at = KNOCKOUT_TIES + tie * KNOCKOUT_TIE;
+            let t = block.get(at..at + 8).unwrap_or(&[0; 8]);
+            let mut m = crate::sim::Match::default();
+            m.ids = [u16::from(t[0]), word(t, 2), u16::from(t[4]), word(t, 6)];
+            m.home_nation = host;
+            m.home_id = ground + tie as u16;
+            m.kind = KNOCKOUT + tie as u32;
+            m.stage = stage;
             m
         })
         .collect()
@@ -661,8 +705,53 @@ mod tests {
             assert_eq!(m.home_id, 200 + kept[n / 2]);
         }
         let mut copy = random.clone();
-        assert!(tournament_row(&records, &data.calendar, 353, &mut random).is_empty());
+        assert_eq!(tournament_row(&records, &data.calendar, 353, &mut random).len(), 8);
         assert_eq!(random.below(1000), copy.below(1000));
+    }
+
+    /// The world cup's last sixteen (day 353) as the original lists and
+    /// books it: from the dump of day 350, the groups closed, the day's
+    /// row is the eight ties as the block holds them, at the grounds 200
+    /// on, the stage four, next year's host at +0x28; each tie booked with
+    /// the score and extra time the dump of day 354 holds comes out as
+    /// the original wrote it.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's dumps from $ANSTOSS3_ORACLE"]
+    fn the_last_sixteen_play_their_ties() {
+        let (Some(game), Some(oracle)) = (std::env::var_os("ANSTOSS3_DIR"), std::env::var_os("ANSTOSS3_ORACLE")) else {
+            eprintln!("no oracle season dump among the saves: ANSTOSS3_ORACLE is not set");
+            return;
+        };
+        let run = std::path::PathBuf::from(oracle).join("runs/season");
+        let (before, after) = (run.join("day-350.an3"), run.join("day-354.an3"));
+        if !before.exists() || !after.exists() {
+            eprintln!("no oracle season dumps of days 350 and 354 among the saves");
+            return;
+        }
+        let mut records = Records::from_save(a3_files::an3::Save::read(&before).unwrap()).unwrap();
+        let played = Records::from_save(a3_files::an3::Save::read(&after).unwrap()).unwrap();
+        let data = crate::data::Data::load(&std::path::PathBuf::from(game)).unwrap();
+        assert_eq!(data.calendar.entry(0, 353) & 0x7f00_003f, TOURNAMENT + 3);
+        let mut random = Random::from_state(7, 7);
+        let row = tournament_row(&records, &data.calendar, 353, &mut random);
+        assert_eq!(random.below(1000), Random::from_state(7, 7).below(1000));
+        let name = format!("{QUALIFIER_GROUPS:#x}");
+        let ties = |r: &Records| r.block(&name).unwrap()[KNOCKOUT_TIES..KNOCKOUT_TIES + 8 * KNOCKOUT_TIE].to_vec();
+        let (listed, booked) = (ties(&records), ties(&played));
+        let host = records.countries.get::<u8>(HOSTS_AT + usize::from((records.globals.start_year() + 1) % 100 / 2));
+        assert_eq!(row.len(), 8);
+        for (k, m) in row.iter().enumerate() {
+            let t = &listed[k * KNOCKOUT_TIE..];
+            assert_eq!(m.ids, [u16::from(t[0]), 200, u16::from(t[4]), 200], "tie {k}");
+            assert_ne!(t[0], 0, "tie {k}");
+            assert_eq!((m.kind, m.home_id, m.stage, m.home_nation), (KNOCKOUT + k as u32, 200 + k as u16, 4, host));
+            let result = &booked[k * KNOCKOUT_TIE..(k + 1) * KNOCKOUT_TIE];
+            let mut m = m.clone();
+            m.goals = [i16::from(result[8]), i16::from(result[9])];
+            m.flags = result[0xc] & 0xc0;
+            crate::national::book_knockout(&mut records, &m);
+        }
+        assert_eq!(ties(&records), booked);
     }
 
     /// Save A's week starting on day 70, a Wednesday of no international

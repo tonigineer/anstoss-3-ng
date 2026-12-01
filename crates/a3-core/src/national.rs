@@ -502,6 +502,39 @@ pub fn book_group_result(records: &mut Records, kind: u32, home: u8, away: u8, g
     }
 }
 
+/// A tournament's knockout match booked (`FUN_0067e911` on a kind with
+/// 0x80000, before both nations' [`book_qualifier`]): its tie (`0x1ba13cc`
+/// + the kind's low six bits × 0xe) takes the score as a single game
+/// that decides (`FUN_0067e6c9` → `FUN_004228a9`,
+/// [`crate::europe_day::settle`]), and a human coaching the winner — the
+/// home side where it scored more, else the visitor — earns the round's
+/// marks (`FUN_006dd987`): fifty in the last sixteen, a hundred in the
+/// quarter-finals, two hundred in the semi-finals, in the final three
+/// hundred or a world cup's five hundred. The record of the round each
+/// loser reached (`FUN_006414a9`, the table at `0xa7c260`, which no save
+/// keeps), the human coaches' flags (`FUN_0067e660`) and the final's
+/// titles (`FUN_006b50a4`, `FUN_0067d2ac`/`FUN_0067d3c3`) are not built.
+pub fn book_knockout(records: &mut Records, m: &crate::sim::Match) {
+    let tie = (m.kind & 0x3f) as usize;
+    let at = KNOCKOUT_TIES + tie * KNOCKOUT_TIE;
+    if let Some(bytes) = records.block_mut(&format!("{DATE_ENTRIES:#x}")).and_then(|b| b.get_mut(at..at + KNOCKOUT_TIE)) {
+        let mut pairing = [0u8; crate::opponent::PAIRING];
+        pairing.copy_from_slice(bytes);
+        crate::europe_day::settle(&mut pairing, m);
+        bytes.copy_from_slice(&pairing);
+    }
+    let world_cup = matches!(records.globals.start_year() % 4, 0 | 1);
+    let marks = match tie {
+        0..8 => 50,
+        8..12 => 100,
+        12..14 => 200,
+        _ if world_cup => 500,
+        _ => 300,
+    };
+    let winner = if m.goals[1] < m.goals[0] { m.ids[0] } else { m.ids[2] };
+    human_marks(records, winner as u8 as i16, marks);
+}
+
 /// A record's byte beside the away kind (L+0x66, R+0x26b) that marks a
 /// man away from his national team (L+0x67).
 const NATIONAL_AWAY_KIND: usize = 0x26c;
@@ -1801,12 +1834,18 @@ fn close_world_cup_groups(records: &mut Records, calendar: &Calendar, day: usize
 /// A human coach's nation through earns him a hundred of the season's
 /// marks (`FUN_00677428` with 200, `FUN_006dd987`).
 fn qualified_marks(records: &mut Records, nation: i16) {
+    human_marks(records, nation, QUALIFIED_MARKS);
+}
+
+/// A nation's human coach earns `marks` of the season's (`FUN_006dd987`
+/// on the national side's club object); a nation no human coaches none.
+fn human_marks(records: &mut Records, nation: i16, marks: i32) {
     if !human_coached(records, nation) {
         return;
     }
     let coach = usize::from(coach_number(records, nation));
     if let Some(m) = coach.checked_sub(1).and_then(|k| records.managers.get_mut(k)) {
-        m.set_season_marks(m.season_marks().wrapping_add(QUALIFIED_MARKS));
+        m.set_season_marks(m.season_marks().wrapping_add(marks));
     }
 }
 
