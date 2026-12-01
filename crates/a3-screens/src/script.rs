@@ -16492,4 +16492,31 @@ mod tests {
         );
         assert_eq!(told(Card::YellowRed, true, 0x21)[2].0, " (wegen Zeitspiels)!");
     }
+
+    /// The commentary tells the bench's note on a man: the text with his
+    /// names in his side's colour, a row of its own though no new line
+    /// ends it, the next post on the row below.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_match_screen_tells_the_bench_notes() {
+        use a3_core::live::{Post, Posted};
+        let game = game();
+        let Some(runner) = on_save(&game, "A", "") else { return };
+        let state = runner.host.state();
+        let records = state.records.as_ref().unwrap();
+        let man = records.team(14, 84).unwrap().lineup()[3];
+        let name = records.known_as(man).unwrap();
+        // 0x111d "Der Spieler %s hat einen Wadenkrampf."
+        let posts = [Posted { at: 75, post: Post::Note { text: 0x111d, man, red: false } }, Posted { at: 75, post: Post::Minute(75) }];
+        let steps = crate::screens::commentary::steps(&game, Some(records), &posts);
+        let commentary = crate::screens::commentary::Commentary::of(&steps);
+        let runs: Vec<(String, [u8; 3])> = commentary.runs.iter().filter(|r| !r.text.is_empty()).map(|r| (r.text.trim_end().to_owned(), r.ink)).collect();
+        let black = [0, 0, 0];
+        assert_eq!(
+            runs[..3],
+            [("Der Spieler".to_owned(), black), (name, [0, 0, 255]), (" hat einen Wadenkrampf.".to_owned(), black)]
+        );
+        let rows: Vec<usize> = commentary.runs.iter().filter(|r| !r.text.is_empty()).map(|r| r.row).collect();
+        assert!(rows[3] > rows[2], "{rows:?}");
+    }
 }

@@ -108,9 +108,9 @@ const OWN_GOAL_W: [i32; 11] = [0, 2, 5, 5, 4, 4, 2, 2, 3, 1, 1];
 /// on the pitch and seven at the reserve's place.
 const LEDGER_SLOTS: usize = 0x12;
 /// The ledger bits `book_event` (`FUN_0065847f`) keeps per entered man: a
-/// shot (`FUN_00740996`) and an own goal (`FUN_00740d68`). The halftime
-/// talk (`FUN_0065d044`) adds bit 8 for a man unhurt in the record's mark
-/// at +0xc3; bits 0 and 1 its `FUN_00658583` reads as "entered, no shot
+/// shot (`FUN_00740996`) and an own goal (`FUN_00740d68`). The bench's
+/// notes (`FUN_0065d044`, [`bench_notes`]) add bit 8 for a man they
+/// noted; bits 0 and 1 its `FUN_00658583` reads as "entered, no shot
 /// taken" have no writer found in the corpus.
 const LEDGER_SHOT: u8 = 2;
 /// The men's tallies the duel's blocks lift ([`Side::tallies`]): the
@@ -3542,9 +3542,7 @@ fn close_grade(side: &mut Side, id: u16, minute: i16) {
     let Some(i) = side.entries.iter().position(|&e| e == id) else { return };
     let stood = minute as u8;
     let over = (i16::from(stood) + 30).clamp(30, 90);
-    let tenths = (i16::from(side.grades[i] & GRADE_BITS) - 30) * 90 / over + 30;
-    let held = if tenths < 10 { 10 } else if tenths < 61 { tenths / 5 * 5 } else { 60 };
-    side.grades[i] = held as u8 | GRADE_CLOSED;
+    side.grades[i] = grade_over(side.grades[i], over) | GRADE_CLOSED;
     if GRADE_AFTER < i16::from(stood) {
         side.grades[i] |= GRADE_STOOD;
     }
@@ -4391,6 +4389,9 @@ fn open_play(
     formation_throws(m, 0, clock.minute, records.as_deref(), random);
     formation_throws(m, 1, clock.minute, records.as_deref(), random);
     let limit: i16 = if clock.minute > 0x2d { 10 } else { 6 };
+    // whether the first side's chance, hurt or red came (0x6f562b's
+    // `bVar4`), which tells the minute again behind its notes
+    let mut came = false;
     let mut roll = random.below(10000) as i16;
     if 6 < m.goals[0] {
         roll <<= 1;
@@ -4398,6 +4399,7 @@ fn open_play(
     if (roll as i32) < weight[0] as i32 && m.goals[0] < limit {
         // FUN_0065c3e0 silent
         if let Some(kind) = duel::kind_of(random.below(0xc9)) {
+            came = true;
             let d = duel::duel(m, clock, true, kind, records.as_deref_mut(), data, texts, random);
             if let Some(records) = records.as_deref_mut() {
                 book_duel_injuries(records, &d.injuries);
@@ -4405,17 +4407,25 @@ fn open_play(
         }
     } else if roll < 0x1b4e || 0x1b52 < roll {
         if (9000..=9000 + i32::from(m.injury_window[0])).contains(&i32::from(roll)) {
+            came = true;
             if let Some(records) = records.as_deref_mut() {
                 injury(m, 0, clock.minute, records, random);
             }
         }
-    } else if let Some(records) = records.as_deref() {
-        straight_red(m, 0, records, data, clock, random);
+    } else {
+        came = true;
+        if let Some(records) = records.as_deref() {
+            straight_red(m, 0, records, data, clock, random);
+        }
     }
     // What the side's events left (`m.cards`, `FUN_00413115` when a mark
-    // stands); `FUN_0065d044`'s six throws drew nowhere in the season.
+    // stands), then the bench's notes on the first side's men.
     if m.cards != [0, 0] {
         pass_on_marks(m, clock, records.as_deref_mut(), data, random);
+    }
+    bench_notes(m, 0, clock, records.as_deref(), random);
+    if came {
+        crate::live::post(m, shown_at(clock), crate::live::Post::Minute(clock.minute));
     }
     let mut roll = random.below(10000) as i16;
     if 6 < m.goals[1] {
@@ -4440,9 +4450,174 @@ fn open_play(
     if m.cards != [0, 0] {
         pass_on_marks(m, clock, records.as_deref_mut(), data, random);
     }
-    // FUN_0065d771's six throws drew nowhere, FUN_00614c82 draws nothing,
-    // FUN_00614e69's throw and the gate at +0x400 wait with marks the
-    // replay never raised; the clubs' pair closes — silent.
+    bench_notes(m, 1, clock, records.as_deref(), random);
+    // FUN_00614c82 and FUN_00614e69 (whose throw stands behind the same
+    // gate) ask the text settings' bit 0x800, the pass of kind 0x16 their
+    // bit 0x400, which only the text mode's settings dialog sets; the
+    // clubs' pair closes — silent.
+}
+
+/// The texts of the bench's notes (`DAT_0089fd44`, `DAT_0089fd48`,
+/// `DAT_0089fd50`, `DAT_0089fd56`), one drawn of each row: a man fouled
+/// again and again wants to come off, the co-trainer finds a man off his
+/// game, a man has cramp, a man is spent.
+const FOULED_OFF: [u16; 2] = [0x1117, 0x1118];
+const OFF_HIS_GAME: [u16; 4] = [0x1119, 0x111a, 0x111b, 0x111c];
+const CRAMP: [u16; 3] = [0x111d, 0x111e, 0x111f];
+const SPENT: [u16; 4] = [0x1120, 0x1121, 0x1122, 0x1123];
+/// The foul tally ([`FOULS_MADE`]) that has a man ask to come off, the
+/// tally every pass leaves, and the bit of the man's +0x14 (the record's
+/// [`crate::records::Player::knocks`]) that lets him ask.
+const FOULED_OFTEN: u8 = 3;
+const FOULED_PAST: u8 = 4;
+const FOULED_ASKS: u16 = 0x40;
+/// The ledger bit of a man the bench noted ([`Side::ledger`]).
+const LEDGER_NOTED: u8 = 8;
+/// The bench's throws and bounds: one in 150 a man, spent under twenty
+/// at entry, cramp under thirty past the 70th minute; the co-trainer's
+/// throw of sixty less his competence past the 60th minute, his man more
+/// than a grade worse than the next, and only while the side's talks
+/// ([`Side::talks`]) stand under three.
+const NOTE_ODDS: u32 = 0x96;
+const SPENT_BELOW: u8 = 0x14;
+const CRAMP_BELOW: u8 = 0x1e;
+const CRAMP_AFTER: i16 = 0x46;
+const COACH_ODDS: i32 = 0x3c;
+const COACH_AFTER: i16 = 0x3c;
+const COACH_GAP: i16 = 10;
+const COACH_TALKS: u8 = 3;
+
+/// The bench's notes on a side's men, behind the side's chance in open
+/// play (`FUN_0065d044` the first side's, `FUN_0065d771` the second's).
+/// Each man of places two to eleven of the club's formation (+0xa9a) in
+/// its squad and entered: with his foul tally at three and his +0x14 bit
+/// 0x40 his part sinks by ten — the second side's rises by ten, the
+/// original's sign kept (`FUN_00658864`) — and on a day told in the live
+/// text he asks to come off (a text of [`FOULED_OFF`]); his tally then
+/// stands at four whatever it was. On such a day a human's club
+/// (+0x8a) throws one in 150 for each man not yet noted (ledger bit 8):
+/// one entered spent ([`SPENT`]), or past the 70th minute one nearly so
+/// has cramp ([`CRAMP`]), and the man stands noted. Then its co-trainer
+/// (+0x84) throws sixty less his competence; past the 60th minute the
+/// man graded worst ([`grade_now`]) more than a grade below the next,
+/// unnoted and without a goal today (live +0xc3), is off his game
+/// ([`OFF_HIS_GAME`]). Each note goes to a marked match's commentary on
+/// its own, the man in the colour `FUN_0073ad9b` gives his club.
+fn bench_notes(m: &mut Match, which: usize, clock: &Clock, records: Option<&Records>, random: &mut Random) {
+    let Some(records) = records else { return };
+    let Some(team) = club_object(m, which, records) else { return };
+    let coached = |w: usize| !side_abroad(m, w, records) && club_object(m, w, records).is_some_and(|t| t.humans()[0] != 0);
+    let (ours, theirs) = (coached(which), coached(1 - which));
+    // `FUN_0073ad9b` with the side's club first: red for a human's club
+    // against a computer's, or the first side's where both are humans'
+    let red = ours && (which == 0 || !theirs);
+    let note = |m: &Match, texts: &[u16], man: u16, random: &mut Random| {
+        let text = texts[random.below(texts.len() as u32) as usize];
+        crate::live::post(m, shown_at(clock), crate::live::Post::Note { text, man, red });
+    };
+    let squad = team.players();
+    let eleven = pitch_eleven(m, which, records);
+    for &id in eleven.iter().take(11).skip(1) {
+        if id == 0 || !squad.contains(&id) {
+            continue;
+        }
+        let Some(i) = m.sides[which].entries.iter().position(|&e| e == id) else { continue };
+        if m.sides[which].tallies[FOULS_MADE][i] == FOULED_OFTEN
+            && records.player(id).is_some_and(|p| p.knocks() & FOULED_ASKS != 0)
+        {
+            part_less(m, id, if which == 0 { 10 } else { -10 });
+            if clock.live_text {
+                note(m, &FOULED_OFF, id, random);
+            }
+        }
+        m.sides[which].tallies[FOULS_MADE][i] = FOULED_PAST;
+        if clock.live_text && ours && random.below(NOTE_ODDS) == 0 && m.sides[which].ledger[i] & LEDGER_NOTED == 0 {
+            let condition = m.sides[which].conditions[i];
+            let texts: &[u16] = if condition < SPENT_BELOW {
+                &SPENT
+            } else if clock.minute > CRAMP_AFTER && condition < CRAMP_BELOW {
+                &CRAMP
+            } else {
+                continue;
+            };
+            m.sides[which].ledger[i] |= LEDGER_NOTED;
+            note(m, texts, id, random);
+        }
+    }
+    let coach = team.co_trainer();
+    if !(clock.live_text && ours && coach != 0 && m.sides[which].talks < COACH_TALKS) {
+        return;
+    }
+    // `FUN_006317c6`: an id past the persons' reads a blank record
+    let competence = u16::try_from(coach)
+        .ok()
+        .filter(|id| (1..PERSON_IDS).contains(id))
+        .and_then(|id| records.persons.get(usize::from(id)))
+        .map_or(0, |p| i32::from(p.competence()));
+    if random.below((COACH_ODDS - competence) as u32) != 0 || clock.minute <= COACH_AFTER {
+        return;
+    }
+    let (mut worst, mut next, mut at) = (0i16, 0i16, None);
+    for (place, &id) in eleven.iter().enumerate().take(11).skip(1) {
+        if id == 0 {
+            continue;
+        }
+        let grade = i16::from(grade_now(m, id, clock.minute));
+        if worst < grade {
+            (next, worst, at) = (worst, grade, Some(place));
+        } else if next < grade {
+            next = grade;
+        }
+    }
+    let Some(id) = at.map(|place| eleven[place]) else { return };
+    if worst == 0 || next == 0 || worst - next <= COACH_GAP || !squad.contains(&id) {
+        return;
+    }
+    let side = &m.sides[which];
+    let Some(i) = side.entries.iter().position(|&e| e == id) else { return };
+    if side.goal_book.iter().any(|g| g.0 == id) || side.ledger[i] & LEDGER_NOTED != 0 {
+        return;
+    }
+    m.sides[which].ledger[i] |= LEDGER_NOTED;
+    note(m, &OFF_HIS_GAME, id, random);
+}
+
+/// A man's part lowered by `by` (`FUN_00658864`), on the first entry
+/// naming him — the first side's list first —, nought where it stands
+/// under `by`.
+fn part_less(m: &mut Match, id: u16, by: i16) {
+    for side in &mut m.sides {
+        if let Some(i) = side.entries.iter().position(|&e| e == id) {
+            let part = &mut side.parts[i];
+            *part = if *part < by { 0 } else { *part - by };
+            return;
+        }
+    }
+}
+
+/// A man's grade as it stands at the minute (`FUN_006580b2`): the grade
+/// byte of the first slot naming him, the sides' lists walked side by
+/// side; a closed grade as it closed, any other drawn toward three over
+/// the minute and thirty, at most ninety ([`grade_over`]); a man of
+/// neither list the entry grade.
+fn grade_now(m: &Match, id: u16, minute: i16) -> u8 {
+    let over = (minute + 30).clamp(30, 90);
+    for k in 0..LEDGER_SLOTS {
+        for side in &m.sides {
+            if side.entries[k] == id {
+                let grade = side.grades[k];
+                return if grade & GRADE_MARKS == GRADE_MARKS { grade & GRADE_BITS } else { grade_over(grade, over) };
+            }
+        }
+    }
+    GRADE_ENTERED
+}
+
+/// A grade's tenths drawn toward three over `over` minutes against
+/// ninety, held to one to six in halves (`FUN_0065803c`).
+fn grade_over(grade: u8, over: i16) -> u8 {
+    let tenths = (i16::from(grade & GRADE_BITS) - 30) * 90 / over + 30;
+    (if tenths < 10 { 10 } else if tenths < 61 { tenths / 5 * 5 } else { 60 }) as u8
 }
 
 /// The side's formation men, `FUN_006f529d`: each man on the pitch whom
@@ -10438,6 +10613,91 @@ mod tests {
             0 < m.bookings
         });
         assert!(booked, "ninety minutes book a card now and then");
+    }
+
+    /// The bench's notes: on a day told in the live text a human's spent
+    /// man is noted once, in red, and a co-trainer names the man off his
+    /// game past the 60th minute; on any day every man's foul tally ends
+    /// at four, and a man fouled three times with the +0x14 bit 0x40
+    /// loses ten of his part, the second side's man gains ten.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_bench_notes_its_men() {
+        use crate::live::Post;
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        assert_ne!(records.team(14, 84).unwrap().humans()[0], 0, "Union is the human's");
+        let rival = (0..20).find(|&n| records.team(14, n).is_some_and(|t| t.humans()[0] == 0)).unwrap();
+        let fresh = |records: &Records, condition: u8| {
+            let mut m = Match { ids: [14, 84, 14, rival], nat_bits: 1, ..Match::default() };
+            for which in 0..2 {
+                let eleven = saved_eleven(&m, which, records);
+                for (k, &id) in eleven.iter().enumerate() {
+                    m.sides[which].entries[k] = id;
+                    m.sides[which].conditions[k] = condition;
+                    m.sides[which].grades[k] = GRADE_ENTERED | GRADE_MARKS;
+                    m.sides[which].parts[k] = 100;
+                }
+            }
+            m
+        };
+        let notes = |m: &mut Match, which: usize, records: &Records, clock: &Clock, seed: u64| {
+            let (_, posts) = crate::live::recording(|| bench_notes(m, which, clock, Some(records), &mut Random::new(seed)));
+            posts.into_iter().map(|(_, p)| p.post).collect::<Vec<_>>()
+        };
+        let told = Clock { minute: 50, live_text: true, ..Clock::default() };
+        // a spent man of the human's side, noted once
+        let (seed, posts) = (0..500)
+            .map(|seed| (seed, notes(&mut fresh(&records, 10), 0, &records, &told, seed)))
+            .find(|(_, posts)| !posts.is_empty())
+            .expect("five hundred minutes note nobody");
+        let mut m = fresh(&records, 10);
+        assert_eq!(notes(&mut m, 0, &records, &told, seed), posts);
+        for post in &posts {
+            let Post::Note { text, man, red: true } = *post else { panic!("{post:?}") };
+            assert!(SPENT.contains(&text));
+            let i = m.sides[0].entries.iter().position(|&e| e == man).unwrap();
+            assert_eq!(m.sides[0].ledger[i] & LEDGER_NOTED, LEDGER_NOTED);
+        }
+        assert!(m.sides[0].entries[1..11].iter().zip(&m.sides[0].tallies[FOULS_MADE][1..11]).all(|(&id, &t)| id == 0 || t == FOULED_PAST));
+        assert!(notes(&mut m, 0, &records, &told, seed).iter().all(|p| !posts.contains(p)), "a noted man is not noted again");
+        // the computer's side is not noted, nor anybody on a day not told
+        assert!((0..500).all(|seed| notes(&mut fresh(&records, 10), 1, &records, &told, seed).is_empty()));
+        let mut random = Random::new(seed);
+        let (_, quiet) = crate::live::recording(|| bench_notes(&mut fresh(&records, 10), 0, &Clock { live_text: false, ..told }, Some(&records), &mut random));
+        assert!(quiet.is_empty());
+        assert_eq!(random, Random::new(seed), "a day not told throws nothing for a man not fouled");
+        // a man fouled three times asks off: his part sinks, the second side's rises
+        let asker = saved_eleven(&fresh(&records, 100), 1, &records)[5];
+        let ours = saved_eleven(&fresh(&records, 100), 0, &records)[5];
+        for id in [asker, ours] {
+            let p = records.player_mut(id).unwrap();
+            p.set_knocks(p.knocks() | FOULED_ASKS);
+        }
+        let mut m = fresh(&records, 100);
+        m.sides[0].tallies[FOULS_MADE][5] = FOULED_OFTEN;
+        m.sides[1].tallies[FOULS_MADE][5] = FOULED_OFTEN;
+        let quiet = Clock { live_text: false, ..told };
+        notes(&mut m, 0, &records, &quiet, 1);
+        notes(&mut m, 1, &records, &quiet, 1);
+        assert_eq!((m.sides[0].parts[5], m.sides[1].parts[5]), (90, 110));
+        assert_eq!((m.sides[0].tallies[FOULS_MADE][5], m.sides[1].tallies[FOULS_MADE][5]), (FOULED_PAST, FOULED_PAST));
+        let mut m = fresh(&records, 100);
+        m.sides[0].tallies[FOULS_MADE][5] = FOULED_OFTEN;
+        let asked = (0..50).map(|seed| notes(&mut m.clone(), 0, &records, &told, seed)).find(|p| !p.is_empty()).unwrap();
+        assert!(matches!(asked[0], Post::Note { text, man, red: true } if FOULED_OFF.contains(&text) && man == ours));
+        // the co-trainer names the man graded a grade worse than the next
+        let coach = (1..PERSON_IDS).find(|&id| records.persons[usize::from(id)].competence() > 0).unwrap();
+        records.team_mut(14, 84).unwrap().set_co_trainer(coach as i16);
+        let mut poor = fresh(&records, 100);
+        poor.sides[0].grades[3] = 50 | GRADE_MARKS;
+        let late = Clock { minute: 70, ..told };
+        let named = (0..500).map(|seed| notes(&mut poor.clone(), 0, &records, &late, seed)).find(|p| !p.is_empty()).expect("no note");
+        assert!(matches!(named[..], [Post::Note { text, man, .. }] if OFF_HIS_GAME.contains(&text) && man == poor.sides[0].entries[3]));
+        assert!((0..500).all(|seed| notes(&mut poor.clone(), 0, &records, &told, seed).is_empty()), "not before the 61st minute");
+        poor.sides[0].talks = COACH_TALKS;
+        assert!((0..500).all(|seed| notes(&mut poor.clone(), 0, &records, &late, seed).is_empty()), "nor after three talks");
     }
 
     /// A marked match's booking on a day told in the live text tells the

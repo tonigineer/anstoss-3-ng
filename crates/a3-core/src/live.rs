@@ -139,6 +139,11 @@ pub enum Post {
     /// in his side's colour, red or blue, and the reason the kind names
     /// ([`reason`]), on a line of its own.
     Card { card: Card, man: u16, red: bool, reason: u16 },
+    /// A note from the bench on a man (`FUN_0065d044`, `FUN_0065d771`:
+    /// the post cleared, at the text speed): the text with his names
+    /// ("%c%s\x06") in his side's colour, red or blue, no new line
+    /// behind it.
+    Note { text: u16, man: u16, red: bool },
 }
 
 /// The cards the commentary tells, by their text (0x1114 to 0x1116) and

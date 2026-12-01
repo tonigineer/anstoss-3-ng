@@ -964,6 +964,8 @@ record! {
     /// 1–2 wobbling, 3 and more about to go; `FUN_00732813`).
     Person, 0x54 - HEADER, base HEADER;
     0x20 => names, set_names: [u16; 2];
+    /// His competence ("Komp.", `FUN_006317c6`'s byte +6).
+    0x24 => competence, set_competence: i8;
     0x2d => job, set_job: u8;
     /// The kind of training a co-trainer plans, the row of his templates'
     /// odds (`FUN_006317c6`).
