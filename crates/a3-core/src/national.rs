@@ -1761,9 +1761,10 @@ fn number_shirts(records: &mut Records, squad: &[u16], random: &mut crate::rando
 /// nations, `FUN_0062c90e`); on a tournament's day of a year that plays
 /// one (`FUN_0067bbed`, the start year odd) a world cup's third group
 /// matchday closes its groups ([`close_world_cup_groups`]) and the last
-/// sixteen's and the quarter-finals' days close their rounds
-/// ([`close_last_sixteen`], [`close_quarter_finals`]). The tournament's
-/// other days (`FUN_0067f215`, `FUN_0067f6c6` and on, a
+/// sixteen's, the quarter-finals' and the semi-finals' days close their
+/// rounds ([`close_last_sixteen`], [`close_quarter_finals`],
+/// [`close_semi_finals`]). The tournament's other days (`FUN_0067f215`,
+/// the final's and on, a
 /// European championship's `FUN_0067f771` and on), the windows of events
 /// 0xad and 0xc9, the cup results block's marks (`0xa3b4f4`, `0xa3b4f0`)
 /// and the letter to a human whose nation stays at home (`FUN_005f0832`)
@@ -1785,6 +1786,9 @@ pub fn tournament_day(records: &mut Records, data: &crate::data::Data, day: usiz
         }
         TOURNAMENT_FLAG if year % 2 == 1 && year % 4 == 1 && entry & 0x3f == WORLD_CUP_QUARTER_FINAL_END => {
             close_quarter_finals(records, &data.calendar, day, random);
+        }
+        TOURNAMENT_FLAG if year % 2 == 1 && year % 4 == 1 && entry & 0x3f == WORLD_CUP_SEMI_FINAL_END => {
+            close_semi_finals(records, &data.calendar, day, random);
         }
         _ => {}
     }
@@ -1819,6 +1823,15 @@ const SEMI_FINAL_PLACES: [u8; 4] = [26, 24, 25, 27];
 /// The knockout round the closed quarter-finals leave (`FUN_0067f5bd`'s
 /// `DAT_00b5dfc0`).
 const SEMI_FINAL_ROUND: u16 = 6;
+/// The world cup's matchday whose end closes the semi-finals
+/// (`FUN_0062f34f`'s case 5).
+const WORLD_CUP_SEMI_FINAL_END: u32 = 5;
+/// The places in the final each semi-final gives its winner, tie by tie
+/// (`DAT_008a34fc`): no match for third place, both losers go home.
+const FINAL_PLACES: [u8; 2] = [28, 29];
+/// The knockout round the closed semi-finals leave (`FUN_0067f6c6`'s
+/// `DAT_00b5dfc0`).
+const FINAL_ROUND: u16 = 7;
 
 /// The world cup's groups closed (`FUN_0067f2bb`): each of the eight
 /// groups' tables (`FUN_006b7dac`) sends its first two into the last
@@ -1886,8 +1899,18 @@ fn close_quarter_finals(records: &mut Records, calendar: &Calendar, day: usize, 
     records.globals.put::<u16>(KNOCKOUT_ROUND, SEMI_FINAL_ROUND);
 }
 
+/// The world cup's semi-finals closed (`FUN_0067f6c6`): ties 12 and 13
+/// (`0x1ba1474`, `0x1ba1482`) send their winners into the final
+/// ([`FINAL_PLACES`]) and their losers home, the final's sides note their
+/// next match (`FUN_0067f144(0xe, 1)`), the knockout round then stands at
+/// seven.
+fn close_semi_finals(records: &mut Records, calendar: &Calendar, day: usize, random: &mut crate::random::Random) {
+    close_knockout_ties(records, calendar, day, 12, &FINAL_PLACES, random);
+    records.globals.put::<u16>(KNOCKOUT_ROUND, FINAL_ROUND);
+}
+
 /// A knockout round's ties from `first` closed, one per place in `places`
-/// (`FUN_0067f4ba`, `FUN_0067f5bd`): tie by tie, its winner
+/// (`FUN_0067f4ba`, `FUN_0067f5bd`, `FUN_0067f6c6`): tie by tie, its winner
 /// (`FUN_00422a7c`, +0xd nought the home side) takes its place
 /// ([`set_knockout_place`]) and its loser (`FUN_00422ad8`) goes home
 /// ([`out_of_tournament`]); then the half as many ties after them note
@@ -3544,6 +3567,47 @@ mod tests {
         assert_eq!(ours.block(&name).unwrap()[semis.clone()], theirs.block(&name).unwrap()[semis], "the semi-finals");
         assert_eq!(ours.globals.get::<u16>(KNOCKOUT_ROUND), theirs.globals.get::<u16>(KNOCKOUT_ROUND));
         assert_eq!(ours.globals.get::<u16>(KNOCKOUT_ROUND), SEMI_FINAL_ROUND);
+        for &n in &gone {
+            assert_eq!(squad_ids(&ours, n), squad_ids(&theirs, n), "nation {n}'s squad");
+            for id in squad_ids(&ours, n) {
+                let (a, b) = (ours.player(id).unwrap(), theirs.player(id).unwrap());
+                assert_eq!((a.away_to(), a.national_to()), (b.away_to(), b.national_to()), "man {id}");
+            }
+        }
+    }
+
+    /// On the day 357 dump with the semi-finals as the day 361 dump holds
+    /// them played, the day 360 end closes that round as the original's:
+    /// the final's tie, the round at seven, and both losers gone home free
+    /// of their absences.
+    #[test]
+    #[ignore = "reads the oracle's dumps from $ANSTOSS3_ORACLE"]
+    fn the_world_cups_semi_finals_close_as_the_original() {
+        use crate::random::Random;
+        let (Some(oracle), Some(dir)) = (std::env::var_os("ANSTOSS3_ORACLE"), std::env::var_os("ANSTOSS3_DIR")) else {
+            eprintln!("no oracle dump of the season's day 361 among the saves: ANSTOSS3_ORACLE or ANSTOSS3_DIR is not set");
+            return;
+        };
+        let run = std::path::PathBuf::from(oracle).join("runs/season");
+        let (before, after) = (run.join("day-357.an3"), run.join("day-361.an3"));
+        if !before.exists() || !after.exists() {
+            eprintln!("no oracle dumps of the season's days 357 and 361 among the saves");
+            return;
+        }
+        let mut ours = Records::from_save(a3_files::an3::Save::read(&before).unwrap()).unwrap();
+        let theirs = Records::from_save(a3_files::an3::Save::read(&after).unwrap()).unwrap();
+        let data = crate::data::Data::load(std::path::Path::new(&dir)).unwrap();
+        assert_eq!(data.calendar.entry(INTERNATIONAL_ROW, 360), TOURNAMENT_FLAG | WORLD_CUP_SEMI_FINAL_END);
+        let name = format!("{DATE_ENTRIES:#x}");
+        let semis = KNOCKOUT_TIES + 12 * KNOCKOUT_TIE..KNOCKOUT_TIES + 14 * KNOCKOUT_TIE;
+        let played = theirs.block(&name).unwrap()[semis.clone()].to_vec();
+        ours.block_mut(&name).unwrap()[semis].copy_from_slice(&played);
+        let gone: Vec<i16> = played.chunks(KNOCKOUT_TIE).map(|t| i16::from(if t[0xd] == 0 { t[4] } else { t[0] })).collect();
+        tournament_day(&mut ours, &data, 360, &mut Random::from_state(927_050_395, 1_504_356_482));
+        let last = KNOCKOUT_TIES + 14 * KNOCKOUT_TIE..KNOCKOUT_TIES + 15 * KNOCKOUT_TIE;
+        assert_eq!(ours.block(&name).unwrap()[last.clone()], theirs.block(&name).unwrap()[last], "the final");
+        assert_eq!(ours.globals.get::<u16>(KNOCKOUT_ROUND), theirs.globals.get::<u16>(KNOCKOUT_ROUND));
+        assert_eq!(ours.globals.get::<u16>(KNOCKOUT_ROUND), FINAL_ROUND);
         for &n in &gone {
             assert_eq!(squad_ids(&ours, n), squad_ids(&theirs, n), "nation {n}'s squad");
             for id in squad_ids(&ours, n) {
