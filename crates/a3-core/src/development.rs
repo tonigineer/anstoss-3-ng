@@ -520,6 +520,10 @@ pub const WINTER_BREAK: u16 = 56;
 /// The half week the fans are reckoned from the gates (`0x30`, day 168).
 pub const SECOND_HALF: u16 = 48;
 
+/// The half week a closing tournament's weeks start at (`0x62`, state 3's
+/// tick leading to state 10 instead of 1); those past it tick in state 0xe.
+const TOURNAMENT_TICK_FROM: u16 = 0x62;
+
 /// The half weeks since the season's start (`0xb5cbd2`), as the original
 /// counts them: one on every day from the first the week turns half (day
 /// % 7 = 4) or whole (0) — 18 on day 63, 60 on day 210, as its saves keep
@@ -538,6 +542,13 @@ pub fn half_week(records: &mut Records, today: i32, random: &mut Random) -> Opti
     // nothing (`FUN_006da3a9`).
     let fresh = count > records.globals.half_weeks();
     records.globals.set_half_weeks(count);
+    // A closing tournament's half weeks past the season's end (the start
+    // year odd, beyond 0x62) tick in `FUN_006da3a9`'s state 0xe, which
+    // runs only the 0x38 development and the 0x61 steps of state 3's
+    // tick: no betting shop's redraw nor any other step there.
+    if records.globals.start_year() % 2 == 1 && count > TOURNAMENT_TICK_FROM {
+        return None;
+    }
     // The twelfth draws the UEFA cup's qualifiers
     // ([`crate::europe_entry::draw_uefa_qualifiers`]).
     if fresh && count == crate::europe_entry::UEFA_DRAW_HALF_WEEK {
@@ -877,5 +888,24 @@ mod tests {
             }
         }
         assert!(noted > 3000 && moved > 300, "{noted} noted, {moved} moved");
+    }
+
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_closing_tournaments_half_weeks_leave_the_betting_shop_alone() {
+        use a3_files::an3::Save;
+        let keeps = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"))
+            .parent()
+            .unwrap()
+            .join("saves-kept");
+        for (year, draws) in [(1999u16, false), (2000, true)] {
+            let mut records = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+            records.globals.set_start_year(year);
+            records.globals.set_half_weeks(TOURNAMENT_TICK_FROM + 1);
+            let mut random = Random::new(3);
+            half_week(&mut records, 350, &mut random);
+            assert_eq!(records.globals.half_weeks(), 100, "the tick in {year}");
+            assert_eq!(random != Random::new(3), draws, "the shop's redraw on day 350 of {year}");
+        }
     }
 }
