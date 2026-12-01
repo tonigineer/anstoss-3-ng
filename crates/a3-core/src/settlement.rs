@@ -2548,10 +2548,13 @@ pub fn open_season(records: &mut Records, random: &mut Random) {
 /// tactics ([`open_tactics`], `FUN_00772bee` in `FUN_0065e659`, which
 /// comes before `FUN_0042b2fc`). In a new game's
 /// first season the played clubs open by
-/// [`crate::first_season::open_country`] instead, goals and all.
+/// [`crate::first_season::open_country`] instead, goals and all. The
+/// season's grounds, which the game's turn draws behind the managers'
+/// year ([`open_season_tail`]), it leaves out.
 pub fn open_season_with(records: &mut Records, random: &mut Random, rules: Option<&crate::season::Rules>) {
     open_season_head(records, random, rules);
-    open_season_tail(records, random);
+    open_managers(records, random);
+    open_season_past_grounds(records, random);
 }
 
 /// The new season's block up to `FUN_0065e659`'s close, the lottery
@@ -2647,10 +2650,21 @@ pub fn open_season_head(records: &mut Records, random: &mut Random, rules: Optio
 }
 
 /// The new season's block from the managers' year (`FUN_00775219` at
-/// 0x6da57f, behind `FUN_006b9929`) on, as [`open_season_with`] ends it.
+/// 0x6da57f, behind `FUN_006b9929`) on, as the game's turn runs it: right
+/// behind the managers' year the season's grounds are drawn
+/// (`FUN_0078fc80` at 0x6da584, [`crate::year::draw_grounds`]), and only
+/// then do the European cups open and the cups draw.
 pub fn open_season_tail(records: &mut Records, random: &mut Random) {
-    let first = records.globals.seasons() == 1;
     open_managers(records, random);
+    crate::year::draw_grounds(records, random);
+    open_season_past_grounds(records, random);
+}
+
+/// The new season's block past the managers' year and the season's
+/// grounds: the European cups open (`FUN_0041bb6c`) and the national cups
+/// draw (`FUN_006cc3ff`), and the rest.
+pub fn open_season_past_grounds(records: &mut Records, random: &mut Random) {
+    let first = records.globals.seasons() == 1;
     crate::europe_entry::open_season(records, random);
     crate::cup_draw::draw(records, random);
     // The staff markets and the pre-season's Turniere (`FUN_007719a6`),
@@ -3736,6 +3750,33 @@ mod club_season_tests {
         crate::random::record(false);
         let last = draws.last().expect("the head draws");
         assert_eq!((last.range, last.result as u16), (1000, ours.globals.lottery()));
+    }
+
+    /// The game's turn draws the season's grounds right behind the
+    /// managers' year, before the European cups open and the cups draw
+    /// (`FUN_006da3a9`: `FUN_00775219`, `FUN_0078fc80`, then
+    /// `FUN_0041bb6c` and `FUN_006cc3ff`).
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_grounds_follow_the_managers_year() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut ours = Records::from_save(Save::read(&keeps.join("SeasonEnd364.an3")).unwrap()).unwrap();
+        let data = crate::data::Data::load(&dir).unwrap();
+        let mut random = Random::new(7);
+        open_season_head(&mut ours, &mut random, Some(&data.rules));
+        crate::random::record(true);
+        open_season_tail(&mut ours, &mut random);
+        let draws = crate::random::recorded();
+        crate::random::record(false);
+        let from = |file: &str| draws.iter().position(|d| d.at.file().ends_with(file));
+        let grounds = from("year.rs").expect("the grounds' draws");
+        assert!(draws[..grounds].iter().all(|d| d.at.file().ends_with("settlement.rs")), "only the managers' year before");
+        let main = u8::try_from(ours.globals.main_country()).unwrap();
+        let teams = crate::opponent::League::of(&ours, main.into(), 0).unwrap().teams() as u32;
+        assert_eq!(draws[grounds].range, teams, "the main country's supercup first");
+        assert!(from("cup_draw.rs").is_some_and(|k| k > grounds), "the cups' draw past the grounds");
     }
 
     /// Past the first season the clubs of the countries not played open

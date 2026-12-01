@@ -2476,12 +2476,12 @@ impl Cycle {
                 // The human coaches' friendlies are offered anew out of
                 // the nations no human coaches (`FUN_006b9929`).
                 crate::national::draw_friendlies(records, &mut season.random);
-                // Then the managers' year and the rest of the new
-                // season's block (`FUN_00775219` on, 0x6da57f).
+                // Then the managers' year (`FUN_00775219`, 0x6da57f),
+                // right behind it the season's grounds: the supercups',
+                // the Ligapokal's, the cup and European finals'
+                // (`FUN_0078fc80`), and only then the European cups and
+                // the cups' draw with the rest of the new season's block.
                 crate::settlement::open_season_tail(records, &mut season.random);
-                // The season's grounds are drawn: the supercups', the
-                // Ligapokal's, the cup and European finals' (`FUN_0078fc80`).
-                crate::year::draw_grounds(records, &mut season.random);
                 // Its computer clubs line up for the season
                 // (`FUN_0077655c`'s `FUN_0042a76e`).
                 crate::autolineup::computer_lineups(records, &self.data);
