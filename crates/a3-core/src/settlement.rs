@@ -3140,18 +3140,24 @@ const VERDICT_AT: usize = 0x137;
 const STADIUMS: &str = "0x1a48138";
 const STADIUM_OWN: usize = 0x67;
 
-/// The tactics every played club opens the season with, set before its
-/// class — a club gone down to no league still by the place it last held.
+/// The tactics every played club opens the season with — past the first
+/// season a computer club's cash brought within bounds first
+/// ([`trim_cash`]) —, set before its class — a club gone down to no league still by the place it last held.
 /// Past the first season, with the rules at hand, each club's board sets
 /// its goals right after ([`crate::season::open_club_goals`]); then the
 /// club takes its class ([`set_class`]) and its standing
-/// ([`open_standing`]: respect, mood, the draw in 100), as `FUN_00772bee`
-/// does club by club in `FUN_00774088`'s order: the leagues by level and
-/// list, then the clubs in none.
+/// ([`open_standing`]: respect, mood, the draw in 100), and past the
+/// first season its shirt numbers, a computer club's, and its search plan
+/// ([`crate::search_plan::plan_season`]), as `FUN_00772bee` does club by
+/// club in `FUN_00774088`'s order: the leagues by level and list, then
+/// the clubs in none.
 pub(crate) fn open_tactics(records: &mut Records, rules: Option<&crate::season::Rules>, random: &mut Random) {
     for country in crate::opponent::played_nations(records) {
         for (number, _, _) in crate::first_season::opening_order(records, country) {
             let Some(team) = records.team_mut(country, number) else { continue };
+            if rules.is_some() && team.humans() == [0, 0] {
+                trim_cash(team, random);
+            }
             let mut setting = TACTICS_TOP - i32::from(team.league_place()) / TACTICS_PLACES;
             if random.below(3) != 0 {
                 setting += 1;
@@ -3167,8 +3173,51 @@ pub(crate) fn open_tactics(records: &mut Records, rules: Option<&crate::season::
             }
             set_class(records, country, number);
             open_standing(records, country, number, random);
+            if rules.is_some() {
+                // A club no human manages gets its shirt numbers again
+                // (0x773a55, `FUN_006d924a(club, 0, 0)`), then the
+                // season's search plan (0x773c42, `FUN_006a01b8` and
+                // `FUN_006a03fb(club, 0)`).
+                if records.team(country, number).is_some_and(|t| t.humans()[0] == 0)
+                    && let Some(index) = records.team_index(country, number)
+                {
+                    renumber_shirts(records, index, false, random);
+                }
+                crate::search_plan::plan_season(records, random, (country as u8, number as i16));
+            }
         }
     }
+}
+
+/// What a computer club's cash is brought to as its season opens
+/// (`FUN_00772bee`'s start, club +0x210, for a club of a played country
+/// with neither human at +0x8a/+0x8b): below two million in debt
+/// (`DAT_00a3b314`) a fifth of the debt is let off, and a debt still as
+/// deep is drawn anew, a draw in ten (0x772d38) times 100,000
+/// (`DAT_00a3b37c`) less the two million; above a hundred million
+/// (`DAT_00a3b2a8`) it gives up a third, then above five million
+/// (`DAT_00a3b2e8`) three tenths.
+const DEBT_FLOOR: i64 = 2_000_000;
+const DEBT_DRAW: u32 = 10;
+const DEBT_STEP: i64 = 100_000;
+const CASH_RICH: i64 = 100_000_000;
+const CASH_WELL: i64 = 5_000_000;
+
+fn trim_cash(team: &mut Team, random: &mut Random) {
+    let mut cash = club::<i64>(team, CASH);
+    if cash < -DEBT_FLOOR {
+        cash = cash.wrapping_add(cash.wrapping_neg() / 5);
+        if cash < -DEBT_FLOOR {
+            cash = i64::from(random.below(DEBT_DRAW)) * DEBT_STEP - DEBT_FLOOR;
+        }
+    }
+    if cash > CASH_RICH {
+        cash -= cash / 3;
+    }
+    if cash > CASH_WELL {
+        cash -= cash / 10 * 3;
+    }
+    put::<i64>(team, CASH, cash);
 }
 
 /// The club's situation for the season (`FUN_0078f841`), its past
@@ -3627,6 +3676,28 @@ mod tests {
 
     fn team() -> Team {
         Team::new(&[0; Team::SIZE]).unwrap()
+    }
+
+    /// A computer club's cash as its season opens (`FUN_00772bee`'s
+    /// start): a fifth of a deep debt let off, one still as deep drawn
+    /// anew in ten steps of 100,000 from two million down; a third off
+    /// above a hundred million, then three tenths off above five.
+    #[test]
+    fn a_computer_clubs_cash_is_brought_within_bounds() {
+        let trimmed = |cash: i64, seed: u64| {
+            let mut t = team();
+            put::<i64>(&mut t, CASH, cash);
+            let mut random = Random::new(seed);
+            trim_cash(&mut t, &mut random);
+            club::<i64>(&t, CASH)
+        };
+        assert_eq!(trimmed(-2_400_000, 1), -1_920_000);
+        assert_eq!(trimmed(1_000_000, 1), 1_000_000);
+        assert_eq!(trimmed(6_000_000, 1), 4_200_000);
+        assert_eq!(trimmed(150_000_000, 1), 70_000_000);
+        let mut random = Random::new(3);
+        let drawn = i64::from(random.below(10)) * 100_000 - 2_000_000;
+        assert_eq!(trimmed(-9_000_000, 3), drawn);
     }
 
     /// The season start's comparison of kits (`FUN_0075b6c0`): Union's
@@ -4266,8 +4337,13 @@ mod tests {
         let ranges: Vec<u32> = crate::random::recorded().iter().map(|d| d.range).collect();
         crate::random::record(false);
         // Each club's mood (in 41 at 0x7736aa) and draw in 100 (0x773a12)
-        // follow its goals before the next club's tactics.
-        assert_eq!(ranges[..8], [3, 102, 41, 100, 3, 102, 41, 100]);
+        // follow its goals; then a computer club's shirts (in 40 at
+        // 0x6d9812) and the search plan (in 5 at 0x6a08d2) before the
+        // next club's cash (in 10 at 0x772d38) and tactics.
+        assert_eq!(ranges[..4], [3, 102, 41, 100]);
+        let next = 4 + ranges[4..].iter().position(|&r| r == 3).unwrap();
+        assert!(next > 4 && ranges[4..next].iter().all(|&r| r == 5 || r == 40), "{:?}", &ranges[..next + 4]);
+        assert_eq!(ranges[next..next + 4], [3, 102, 41, 100]);
         // The first club of the first league's list, opened alone from the
         // same generator, takes the same goals.
         let country = crate::opponent::played_nations(&ours)[0];
