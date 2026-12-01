@@ -1391,10 +1391,10 @@ pub(crate) fn show_menu(cx: &Cx, view: &mut View, grip: Grip, commands: &[Comman
         .find(|(t, _)| *t == target)?;
     let text = |c: &Command| MENU.iter().find(|(m, _)| m == c).map_or(0, |&(_, t)| t);
     let entries = commands.iter().map(|c| cx.game.text(text(c)).to_owned()).collect();
+    let click = crate::controls::menu::clicked(view.pointer, rect);
     let menu = control(cx.dialog, MENU_ID)?;
     if let ControlState::Menu(m) = &mut view.controls[menu].state {
-        m.at = Some(rect.center());
-        m.entries = entries;
+        m.open(click, entries);
     }
     Some(())
 }

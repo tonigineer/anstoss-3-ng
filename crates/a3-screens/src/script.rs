@@ -15390,4 +15390,25 @@ mod tests {
         run(&mut runner, "now ok\nuntil dialog 308");
         assert_eq!(runner.dialog(), Some(308));
     }
+
+    /// The menu a right click opens (dialog 415) where the click fell, but
+    /// kept on the screen (`CPopupMenue::FUN_006d20c5`): from the last box
+    /// of the bench, low on the line-up, it moves up; "Spielerinfo" there
+    /// still opens his info.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_players_menu_stays_on_the_screen() {
+        let game = game();
+        let Some(mut runner) = on_save(&game, "A", "now rclick 2527") else { return };
+        let dialog = &game.dialogs[&147];
+        let menu = crate::screens::control(dialog, 9950).unwrap();
+        let crate::controls::ControlState::Menu(m) = &runner.host.view().controls[menu].state else { panic!("no menu") };
+        let at = m.at.expect("the menu is open");
+        let bench = crate::screens::control(dialog, 2527).unwrap();
+        let click = dialog.controls[bench].rect.center();
+        let bottom = at.y + 16.0 * m.entries.len() as f32;
+        assert!(at.x + 120.0 <= 640.0 && bottom <= 480.0, "{at:?} {bottom}");
+        assert_eq!(at, crate::controls::menu::origin(click, m.entries.len()));
+        runner.run(&Script::parse("now choose 9950 0\nuntil dialog 399").unwrap()).unwrap();
+    }
 }

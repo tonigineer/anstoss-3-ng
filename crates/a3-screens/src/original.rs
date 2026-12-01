@@ -50,6 +50,8 @@ const ANSWER: Duration = Duration::from_secs(60);
 /// Frames the original shows a page of its own in, which the replica shows
 /// as the page: the player info (`CSpielerinfo`) around its four pages.
 const FRAMES: [u16; 1] = [214];
+/// The menu a right click opens (`CPopupMenue`, IDD_POPUP_MENUE).
+const POPUP_MENU: u16 = 415;
 /// The game's day, counted from the start of the first season (16 bits).
 const DAY: u32 = 0xb5cbd4;
 /// The game's random numbers' state, two halves (`DAT_0089dcc0`).
@@ -391,12 +393,15 @@ impl<'a> Original<'a> {
             rest();
             return Ok(());
         }
-        // An entry of the menu a right click opened (dialog 415).
+        // An entry of the menu a right click opened (dialog 415), where the
+        // menu put itself.
         if let Target::Option { control, item } = target
             && matches!(dialog.controls[control].kind, Kind::Menu)
         {
-            let at =
-                self.menu_at.ok_or_else(|| Error::Unsupported(up.id, format!("{action:?}")))?;
+            let at = match self.menu_origin()? {
+                Some(at) => at,
+                None => self.menu_at.ok_or_else(|| Error::Unsupported(up.id, format!("{action:?}")))?,
+            };
             self.click(menu::entry(at, item).center())?;
             rest();
             return Ok(());
@@ -436,6 +441,22 @@ impl<'a> Original<'a> {
         }
         rest();
         Ok(())
+    }
+
+    /// The top left of the menu a right click opened (dialog 415), as it
+    /// placed itself: from the click point and the height it keeps
+    /// (`CPopupMenue` +0x524 and +0x530), moved onto the screen as
+    /// `FUN_006d20c5` does; `None` while none is up.
+    fn menu_origin(&mut self) -> Result<Option<Vec2>, Error> {
+        let Some(popup) = self.top()?.filter(|up| up.id == POPUP_MENU) else { return Ok(None) };
+        let hex = self.probe.ask(format!("peek {:#x} 16", popup.at + 0x524).as_bytes())?;
+        let bytes: Vec<u8> = (0..hex.len() / 2)
+            .filter_map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok())
+            .collect();
+        let word = |i: usize| Some(i32::from_le_bytes(bytes.get(4 * i..4 * i + 4)?.try_into().ok()?));
+        let (Some(x), Some(y), Some(height)) = (word(0), word(1), word(3)) else { return Ok(None) };
+        let count = usize::try_from(height / 16).unwrap_or(0);
+        Ok(Some(menu::origin(Vec2::new(x as f32, y as f32), count)))
     }
 
     fn click(&mut self, at: Vec2) -> Result<(), Error> {

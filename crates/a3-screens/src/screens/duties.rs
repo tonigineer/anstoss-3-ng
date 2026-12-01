@@ -301,10 +301,10 @@ impl Takers {
         let (_, rect) = crate::pointer::targets(cx.dialog, view, &crate::pointer::Pixels)
             .into_iter()
             .find(|(t, _)| *t == target)?;
+        let click = crate::controls::menu::clicked(view.pointer, rect);
         let menu = control(cx.dialog, MENU_ID)?;
         if let ControlState::Menu(m) = &mut view.controls[menu].state {
-            m.at = Some(rect.center());
-            m.entries = vec![cx.game.text(PLAYER_INFO).to_owned()];
+            m.open(click, vec![cx.game.text(PLAYER_INFO).to_owned()]);
         }
         Some(player)
     }
