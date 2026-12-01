@@ -180,24 +180,32 @@ const PRESIDENT_AGES: u32 = 20;
 const STANDINGS: [(u16, i8); 5] = [(1, 30), (2, 20), (0x10, 10), (4, 20), (8, -30)];
 const CUP_WON: u16 = 0x1000;
 
-/// The played `country`'s clubs open their first season (`FUN_00774088`).
-pub fn open_country(records: &mut Records, rules: &crate::season::Rules, country: u16, random: &mut Random) {
-    let tables = &rules.first_season;
+/// The order `FUN_00774088` opens a played `country`'s clubs in: every
+/// league by its level, its clubs as its list holds them, each with its
+/// level and its league's size; then every club in none (level 10).
+pub(crate) fn opening_order(records: &Records, country: u16) -> Vec<(u16, u8, Option<usize>)> {
     let leagues = records.countries.leagues(usize::from(country)).max(0) as u8;
-    let mut in_league = Vec::new();
+    let mut order = Vec::new();
     for level in 0..leagues {
         let Some(league) = crate::opponent::League::of(records, country, level) else { continue };
-        let (size, clubs): (usize, Vec<i16>) = (league.teams(), (0..league.teams()).map(|k| league.team(k)).collect());
-        for number in clubs {
-            let Ok(number) = u16::try_from(number) else { continue };
-            in_league.push(number);
-            open_club(records, rules, tables, (country, number), level, Some(size), random);
+        let size = league.teams();
+        for k in 0..size {
+            let Ok(number) = u16::try_from(league.team(k)) else { continue };
+            order.push((number, level, Some(size)));
         }
     }
     for number in 0..records.countries.team_count(usize::from(country)).max(0) as u16 {
-        if !in_league.contains(&number) {
-            open_club(records, rules, tables, (country, number), NO_LEAGUE, None, random);
+        if !order.iter().any(|&(n, _, _)| n == number) {
+            order.push((number, NO_LEAGUE, None));
         }
+    }
+    order
+}
+
+/// The played `country`'s clubs open their first season (`FUN_00774088`).
+pub fn open_country(records: &mut Records, rules: &crate::season::Rules, country: u16, random: &mut Random) {
+    for (number, level, size) in opening_order(records, country) {
+        open_club(records, rules, &rules.first_season, (country, number), level, size, random);
     }
 }
 

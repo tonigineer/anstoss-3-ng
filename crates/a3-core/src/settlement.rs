@@ -2544,9 +2544,9 @@ pub fn open_season(records: &mut Records, random: &mut Random) {
 /// at hand: the kept countries' clubs taking new players where they are
 /// thin ([`crate::newplayer::for_kept_club`] by the contract and value
 /// tables), every club marking the men it counts on
-/// ([`crate::squad_rank::mark_counted_on`]) and the boards setting every club's goals before the walk plans
-/// the clubs by them ([`crate::season::open_goals`], `FUN_00772bee` in
-/// `FUN_0065e659`, which comes before `FUN_0042b2fc`). In a new game's
+/// ([`crate::squad_rank::mark_counted_on`]) and the boards setting every club's goals right after its
+/// tactics ([`open_tactics`], `FUN_00772bee` in `FUN_0065e659`, which
+/// comes before `FUN_0042b2fc`). In a new game's
 /// first season the played clubs open by
 /// [`crate::first_season::open_country`] instead, goals and all.
 pub fn open_season_with(records: &mut Records, random: &mut Random, rules: Option<&crate::season::Rules>) {
@@ -2598,7 +2598,7 @@ pub fn open_season_with(records: &mut Records, random: &mut Random, rules: Optio
     crate::opponent::open_cups(records);
     crate::rollover::restart_form(records);
     crate::promotion::place(records);
-    open_tactics(records, random);
+    open_tactics(records, rules.filter(|_| !first), random);
     set_classes(records);
     open_standings(records, random);
     crate::statistics::open_fielded(records);
@@ -2615,11 +2615,6 @@ pub fn open_season_with(records: &mut Records, random: &mut Random, rules: Optio
     open_managers(records, random);
     crate::europe_entry::open_season(records, random);
     crate::cup_draw::draw(records, random);
-    if let Some(rules) = rules
-        && !first
-    {
-        crate::season::open_goals(records, rules, random);
-    }
     // The staff markets and the pre-season's Turniere (`FUN_007719a6`),
     // before the clubs' walk.
     crate::staff_market::open_season(records, random);
@@ -3142,9 +3137,13 @@ const STADIUM_OWN: usize = 0x67;
 
 /// The tactics every played club opens the season with, set before its
 /// class — a club gone down to no league still by the place it last held.
-pub(crate) fn open_tactics(records: &mut Records, random: &mut Random) {
+/// Past the first season, with the rules at hand, each club's board sets
+/// its goals right after ([`crate::season::open_club_goals`]), as
+/// `FUN_00772bee` does club by club in `FUN_00774088`'s order: the
+/// leagues by level and list, then the clubs in none.
+pub(crate) fn open_tactics(records: &mut Records, rules: Option<&crate::season::Rules>, random: &mut Random) {
     for country in crate::opponent::played_nations(records) {
-        for number in 0..records.countries.team_count(usize::from(country)).max(0) as u16 {
+        for (number, _, _) in crate::first_season::opening_order(records, country) {
             let Some(team) = records.team_mut(country, number) else { continue };
             let mut setting = TACTICS_TOP - i32::from(team.league_place()) / TACTICS_PLACES;
             if random.below(3) != 0 {
@@ -3155,6 +3154,9 @@ pub(crate) fn open_tactics(records: &mut Records, random: &mut Random) {
             team.put::<u16>(TACTICS_AT, team.get::<u16>(TACTICS_AT) & !TACTIC_BITS | fields);
             for at in TACTIC_BYTES {
                 team.put::<u8>(at, setting as u8);
+            }
+            if let Some(rules) = rules {
+                crate::season::open_club_goals(records, rules, (country, number), random);
             }
         }
     }
@@ -4238,6 +4240,37 @@ mod tests {
     /// the mood and the tactics within their draws, its worth at the
     /// season's start but at the four amateurs moved up, and its situation
     /// at every club.
+    /// Past the first season each played club's board sets its goals
+    /// right after its tactics, club by club in the leagues' order
+    /// (`FUN_00772bee` from `FUN_00774088`: the draw in 3 at 0x773213,
+    /// then the one in 102 at 0x773354), and they come out as
+    /// [`crate::season::open_club_goals`] sets them from the same draw.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn each_clubs_goals_follow_its_tactics() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let data = crate::data::Data::load(&dir).unwrap();
+        let read = || Records::from_save(Save::read(&keeps.join("NewSeason000.an3")).unwrap()).unwrap();
+        let mut ours = read();
+        crate::random::record(true);
+        open_tactics(&mut ours, Some(&data.rules), &mut Random::new(5));
+        let ranges: Vec<u32> = crate::random::recorded().iter().map(|d| d.range).collect();
+        crate::random::record(false);
+        assert_eq!(ranges[..6], [3, 102, 3, 102, 3, 102]);
+        // The first club of the first league's list, opened alone from the
+        // same generator, takes the same goals.
+        let country = crate::opponent::played_nations(&ours)[0];
+        let (number, _, _) = crate::first_season::opening_order(&ours, country)[0];
+        let mut alone = read();
+        let mut random = Random::new(5);
+        random.below(3);
+        crate::season::open_club_goals(&mut alone, &data.rules, (country, number), &mut random);
+        let goals = |r: &Records| (r.team(country, number).unwrap().get::<u8>(0x135), r.team(country, number).unwrap().get::<u8>(0x136));
+        assert_eq!(goals(&ours), goals(&alone));
+    }
+
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn the_clubs_open_the_season_with_the_originals_respect() {
@@ -4256,7 +4289,7 @@ mod tests {
                 team.set_respect(-1);
             }
         }
-        open_tactics(&mut ours, &mut Random::new(2));
+        open_tactics(&mut ours, None, &mut Random::new(2));
         open_standings(&mut ours, &mut Random::new(2));
         let (mut same, mut all, mut worth) = (0, 0, 0);
         for &c in &played {

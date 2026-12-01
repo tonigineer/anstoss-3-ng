@@ -385,36 +385,43 @@ pub(crate) fn club_verdict(records: &crate::records::Records, rules: &Rules, tea
 /// squad's rank ([`Rules::season_goals`]; a club in no league 1 and 1),
 /// a human trainer's goal class taking the club's (manager +0x170).
 pub fn open_goals(records: &mut crate::records::Records, rules: &Rules, random: &mut Random) {
+    for country in crate::opponent::played_nations(records) {
+        for number in 0..records.countries.team_count(usize::from(country)).max(0) as u16 {
+            open_club_goals(records, rules, (country, number), random);
+        }
+    }
+}
+
+/// One club's goals as [`open_goals`] sets them: `FUN_00772bee` past the
+/// first season sets them right after the club's tactics (the draw in
+/// 102 at 0x773354, after the one in 3 at 0x773213).
+pub(crate) fn open_club_goals(records: &mut crate::records::Records, rules: &Rules, (country, number): (u16, u16), random: &mut Random) {
     const RANK_AT: usize = 0x130;
     const GOALS_AT: [usize; 2] = [0x135, 0x136];
     const FLAGS_AT: usize = 0x110;
     const PROMOTED_FLAG: u16 = 4;
-    for country in crate::opponent::played_nations(records) {
-        for number in 0..records.countries.team_count(usize::from(country)).max(0) as u16 {
-            let Some(team) = records.team(country, number) else { continue };
-            let level = team.level();
-            let goals = if level >= 10 {
-                (1, 1)
-            } else {
-                let size = crate::opponent::League::of(records, country, level).map_or(24, |l| l.teams());
-                rules.season_goals(
-                    size,
-                    usize::from(team.get::<u8>(RANK_AT)),
-                    team.get::<u16>(FLAGS_AT) & PROMOTED_FLAG != 0,
-                    i32::from(team.board()),
-                    level == 0,
-                    team.linked()[0] >= 0,
-                    random,
-                )
-            };
-            let human = team.humans()[0];
-            let Some(team) = records.team_mut(country, number) else { continue };
-            team.put::<u8>(GOALS_AT[0], goals.0);
-            team.put::<u8>(GOALS_AT[1], goals.1);
-            if let Some(m) = usize::from(human).checked_sub(1).and_then(|k| records.managers.get_mut(k)) {
-                m.set_goal_class(i16::from(goals.1 as i8));
-            }
-        }
+    let Some(team) = records.team(country, number) else { return };
+    let level = team.level();
+    let goals = if level >= 10 {
+        (1, 1)
+    } else {
+        let size = crate::opponent::League::of(records, country, level).map_or(24, |l| l.teams());
+        rules.season_goals(
+            size,
+            usize::from(team.get::<u8>(RANK_AT)),
+            team.get::<u16>(FLAGS_AT) & PROMOTED_FLAG != 0,
+            i32::from(team.board()),
+            level == 0,
+            team.linked()[0] >= 0,
+            random,
+        )
+    };
+    let human = team.humans()[0];
+    let Some(team) = records.team_mut(country, number) else { return };
+    team.put::<u8>(GOALS_AT[0], goals.0);
+    team.put::<u8>(GOALS_AT[1], goals.1);
+    if let Some(m) = usize::from(human).checked_sub(1).and_then(|k| records.managers.get_mut(k)) {
+        m.set_goal_class(i16::from(goals.1 as i8));
     }
 }
 
