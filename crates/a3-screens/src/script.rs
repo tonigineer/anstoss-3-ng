@@ -16351,4 +16351,52 @@ mod tests {
         assert!(ties >= 29, "{ties}");
         assert_eq!(cup.tabs, [0.0, 100.0, 103.0, 203.0, 216.0, 218.0]);
     }
+
+    /// The match screen's commentary on Union's 4th matchday from A in
+    /// text mode: at the kick-off "Anpfiff 1. Halbzeit!" bold and green
+    /// on its first row. The walk posted the kick-off, every minute the
+    /// match played, half time, the second half's kick-off and the end,
+    /// and a line for each goal of its log at the goal's minute with the
+    /// score after it.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_match_screen_comments_the_minutes_and_goals() {
+        use a3_core::live::{Post, FULL_TIME, HALF_TIME, KICK_OFF, SECOND_HALF};
+        let game = game();
+        let ways = "now click bar 17\nuntil dialog 302\nnow choose 4035 6\nuntil dialog 503\n\
+                    now press 6336\nnow press 6336\nnow press 6336\nnow press 1\nuntil dialog 302\n\
+                    on 89 press 1875\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\n\
+                    on 120 ok\non 51 ok\non 392 ok\non 435 ok\non 360 ok\non 419 ok\non 380 press 4731\non 381 wait\n\
+                    on 2 wait\non 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 270 ok\non 461 ok\n\
+                    on 308 choose 4095 0\non 96 ok\non 41 ok";
+        let Some(runner) = on_save(&game, "A", &format!("{ways}\nuntil dialog 203")) else { return };
+        let dialog = &game.dialogs[&203];
+        let at = |id: u16| dialog.controls.iter().position(|c| c.id == Some(id)).unwrap();
+        let view = runner.host.view();
+        let runs = &view.static_text(at(6066)).unwrap().runs;
+        assert_eq!(runs[0].text.trim_end(), game.text(KICK_OFF), "{runs:?}");
+        assert_eq!((runs[0].row, runs[0].ink, runs[0].font), (0, [0, 0xac, 0], 5));
+        let state = runner.host.state();
+        let m = &state.season.as_ref().unwrap().live[0];
+        let minutes: Vec<i16> = m.posts.iter().filter_map(|p| if let Post::Minute(n) = p.post { Some(n) } else { None }).collect();
+        assert!(minutes.starts_with(&[1, 2, 3]) && minutes.contains(&45) && minutes.contains(&90), "{minutes:?}");
+        let called: Vec<u16> = m.posts.iter().filter_map(|p| if let Post::Called(id) = p.post { Some(id) } else { None }).collect();
+        assert_eq!(called, [KICK_OFF, HALF_TIME, SECOND_HALF, FULL_TIME]);
+        let goals: Vec<(i16, [i16; 2])> = m
+            .posts
+            .iter()
+            .filter_map(|p| match p.post {
+                Post::Goal { score, .. } | Post::OwnGoal { score, .. } => Some((p.at, score)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(goals.len(), m.goals.len(), "{:?} {:?}", m.posts, m.goals);
+        for (k, &(minute, _)) in m.goals.iter().enumerate() {
+            let mut score = [0i16; 2];
+            for &(_, side) in &m.goals[..=k] {
+                score[usize::from(side - 1)] += 1;
+            }
+            assert_eq!(goals[k], (i16::from(minute), score));
+        }
+    }
 }

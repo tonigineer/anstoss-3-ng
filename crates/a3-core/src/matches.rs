@@ -57,14 +57,20 @@ const GOAL_UNITS: i32 = 200;
 pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Season, listed: &[Listed], nations: Vec<sim::Match>) -> MatchDay {
     let (world, calendar) = (&data.world, &data.calendar);
     let day = season.day;
-    let (day_row, spans, cup_spans, mut posted) = walk_day(records, data, day, listed, nations, &mut season.random);
+    // The commentary's posts of the walk, which the match screen writes out.
+    let ((day_row, spans, cup_spans, mut posted), commentary) =
+        crate::live::recording(|| walk_day(records, data, day, listed, nations, &mut season.random));
     let mut sides: Vec<[(u8, i16); 2]> = day_row.iter().map(|m| [(m.ids[0] as u8, m.ids[1] as i16), (m.ids[2] as u8, m.ids[3] as i16)]).collect();
     let logs = day_row
         .iter()
         .enumerate()
-        .map(|(k, m)| crate::live::Walked {
-            league: spans.iter().find(|(_, at)| at.contains(&k)).map(|&(league, _)| league),
-            ..crate::live::Walked::of(m)
+        .map(|(k, m)| {
+            let walked = crate::live::Walked::of(m);
+            crate::live::Walked {
+                league: spans.iter().find(|(_, at)| at.contains(&k)).map(|&(league, _)| league),
+                posts: commentary.iter().filter(|(s, _)| *s == walked.sides).map(|(_, p)| p.clone()).collect(),
+                ..walked
+            }
         })
         .collect();
     let mut played = Vec::new();

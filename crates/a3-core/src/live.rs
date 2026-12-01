@@ -15,6 +15,14 @@
 //! Its league sidebar (dialog 485, `CSpielRechtsLiga`) lists the league's
 //! games of the day with their scores so far and its table as they would
 //! leave it ([`LiveDay`]).
+//!
+//! The walk also posts to the page's commentary (`CStaticKommentar`): the
+//! original writes each post into one buffer (`DAT_01bae6ea`) and hands it
+//! to the human's page (`FUN_00733717`); the replica logs the posts of a
+//! marked match ([`Post`]) while the day's walk runs ([`recording`]) and
+//! the screen writes them out as the minutes pass.
+
+use std::cell::RefCell;
 
 use crate::matches::Fixture;
 use crate::records::{Records, Team};
@@ -57,6 +65,74 @@ pub fn minute_secs(records: &Records, number: usize) -> f32 {
     (MINUTE_MS.0 - MINUTE_MS.1 * speed).max(MINUTE_MS.2) as f32 / 1000.0
 }
 
+/// The texts of the game's table the walk calls out (`FUN_0073f1a6`): the
+/// kick-offs, half time, the end, extra time, the penalties and their end.
+pub const KICK_OFF: u16 = 0x1337;
+pub const SECOND_HALF: u16 = 0x1338;
+pub const FULL_TIME: u16 = 0x133b;
+pub const EXTRA_TIME: u16 = 0x133c;
+pub const PENALTIES: u16 = 0x133e;
+pub const DECIDED: u16 = 0x133f;
+pub const HALF_TIME: u16 = 0x1340;
+
+/// What the walk posts to a marked match's commentary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Post {
+    /// A text of the game's table, bold and green (`FUN_0073f1a6`: "%c%c%c%s%c%c"
+    /// with 7, 5, 8 and 7, 1, at the speed 100).
+    Called(u16),
+    /// The minute, each one the match plays (`FUN_0073f237` at the head of
+    /// `FUN_006f543f`, at the speed 0x65).
+    Minute(i16),
+    /// The duel's goal (`FUN_00738ef9`): the score after it, the scorer,
+    /// the clock's minute, his goals this season in the competition — the
+    /// league's, the cup's or the European cups' (the live man's +0x3e,
+    /// +0x3f, +0x40 by `FUN_00657d5a`), none in any other — and the man
+    /// who laid it on (+0x406, `FUN_0073a9ae`).
+    Goal { score: [i16; 2], scorer: u16, minute: i16, count: Option<u8>, assist: u16 },
+    /// The goal off a man not of the scoring club (`FUN_0073944d`).
+    OwnGoal { score: [i16; 2], man: u16, minute: i16 },
+}
+
+/// A post and the minute the screen shows it at: the clock's, a half's
+/// added time at its last (45, 90) as the goals' log keeps it; the second
+/// half's kick-off at the 46th, behind the break.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Posted {
+    pub at: i16,
+    pub post: Post,
+}
+
+type Sides = [(u8, i16); 2];
+
+thread_local! {
+    /// The posts of the walk running, by the match's sides: none while no
+    /// day records them.
+    static POSTS: RefCell<Option<Vec<(Sides, Posted)>>> = const { RefCell::new(None) };
+}
+
+/// A post to the match's commentary, only a marked match's (the
+/// record's +0x474, as `FUN_0073f1a6` and `FUN_0073f237` ask).
+pub(crate) fn post(m: &sim::Match, at: i16, post: Post) {
+    if m.nat_bits == 0 {
+        return;
+    }
+    let sides = Walked::of_sides(m);
+    POSTS.with(|p| {
+        if let Some(log) = p.borrow_mut().as_mut() {
+            log.push((sides, Posted { at, post }));
+        }
+    });
+}
+
+/// What `walk` returns and the posts it made, by the matches' sides.
+pub(crate) fn recording<T>(walk: impl FnOnce() -> T) -> (T, Vec<(Sides, Posted)>) {
+    let outer = POSTS.with(|p| p.replace(Some(Vec::new())));
+    let out = walk();
+    let log = POSTS.with(|p| p.replace(outer)).unwrap_or_default();
+    (out, log)
+}
+
 /// A human's match as the screen shows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveMatch {
@@ -76,6 +152,8 @@ pub struct LiveMatch {
     pub elevens: [[u16; 11]; 2],
     /// Each goal's minute and side (1 home, 2 away), in order.
     pub goals: Vec<(u8, u8)>,
+    /// What the walk posted to its commentary, in order.
+    pub posts: Vec<Posted>,
 }
 
 impl LiveMatch {
@@ -128,6 +206,7 @@ pub struct Walked {
     pub goals: Vec<(u8, u8)>,
     pub elevens: [[u16; 11]; 2],
     pub tilts: [[u8; 2]; 2],
+    pub posts: Vec<Posted>,
 }
 
 impl Walked {
@@ -137,11 +216,16 @@ impl Walked {
             marked: m.nat_bits != 0,
             kind: m.kind,
             exhibition: m.exhibition,
-            sides: [(m.ids[0] as u8, m.ids[1] as i16), (m.ids[2] as u8, m.ids[3] as i16)],
+            sides: Self::of_sides(m),
             goals: m.goal_log.iter().copied().take_while(|g| g.1 != 0).collect(),
             elevens: [m.sides[0].started, m.sides[1].started],
             tilts: m.tilts,
+            posts: Vec::new(),
         }
+    }
+
+    fn of_sides(m: &sim::Match) -> Sides {
+        [(m.ids[0] as u8, m.ids[1] as i16), (m.ids[2] as u8, m.ids[3] as i16)]
     }
 
     /// The score once the minute is played.
@@ -277,6 +361,7 @@ pub fn after(live: &mut [LiveMatch], walked: &[Walked], faced: &[crate::matches:
             m.goals = w.goals.clone();
             m.elevens = w.elevens;
             m.tilts = w.tilts;
+            m.posts = w.posts.clone();
         }
         if let Some(f) = faced.iter().find(|f| f.sides == m.sides) {
             m.attendance = f.attendance;
@@ -350,6 +435,18 @@ mod tests {
         assert_eq!(day.cup_games(code, country, 0).len(), 2, "the group's tie and the day's own game");
         assert_eq!(Sidebar::of(0, false, 14, 1), Some(Sidebar::League(14, 1)));
         assert_eq!(Sidebar::of(0x5000_0202, false, 3, 0), None);
+    }
+
+    #[test]
+    fn only_a_recorded_walk_keeps_a_marked_matchs_posts() {
+        let mut m = sim::Match { ids: [14, 84, 14, 8], nat_bits: 1, ..sim::Match::default() };
+        post(&m, 0, Post::Called(KICK_OFF));
+        let ((), log) = recording(|| {
+            post(&m, 0, Post::Called(KICK_OFF));
+            m.nat_bits = 0;
+            post(&m, 1, Post::Minute(1));
+        });
+        assert_eq!(log, vec![([(14, 84), (14, 8)], Posted { at: 0, post: Post::Called(KICK_OFF) })]);
     }
 
     #[test]

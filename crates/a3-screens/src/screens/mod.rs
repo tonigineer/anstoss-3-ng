@@ -9,6 +9,7 @@ pub mod bank;
 pub mod board;
 pub mod calendar;
 pub mod camp;
+pub mod commentary;
 pub mod comparison;
 pub mod contacts;
 pub mod court;

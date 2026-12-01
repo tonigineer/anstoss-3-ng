@@ -20,10 +20,30 @@ pub struct StaticState {
     pub quiet: bool,
     /// A colour the screen gives it instead of the dialog file's.
     pub ink: Option<[u8; 3]>,
+    /// Pieces written in rows instead of its text, each in its colour and
+    /// font (the match page's commentary, `CStaticKommentar`).
+    pub runs: Vec<Run>,
 }
+
+/// A piece of text on a row of a static's rows, after those before it
+/// on the row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub row: usize,
+    pub text: String,
+    pub ink: [u8; 3],
+    pub font: u8,
+}
+
+/// How far a static's rows stand apart (`CStaticKommentar`'s 0x10).
+const RUN_ROW: i32 = 16;
 
 impl StaticState {
     pub(crate) fn draw(&self, frame: &mut RgbaImage, paint: &Paint) {
+        if !self.runs.is_empty() {
+            draw_runs(frame, paint, &self.runs);
+            return;
+        }
         let Some(font) = paint.font_of(paint.control.font) else { return };
         let pointed = paint.pointed(Target::Control(paint.index)) && !self.quiet;
         let [r, g, b] = self.ink.unwrap_or(paint.control.ink);
@@ -79,6 +99,26 @@ fn draw_static(
     within(frame, r, (left, y, right, bottom), |frame| {
         for (i, (left, line)) in placed.iter().enumerate() {
             font.draw(frame, *left, y + i as i32 * font.height() as i32, line, color, false);
+        }
+    });
+}
+
+/// Pieces in rows within the static's rectangle, each row's from its left
+/// edge (`FUN_007201a8`: each piece at the row's top, in its font and
+/// colour).
+fn draw_runs(frame: &mut RgbaImage, paint: &Paint, runs: &[Run]) {
+    let r = paint.control.rect;
+    let (x, y) = (r.min.x as i32, r.min.y as i32);
+    within(frame, r, (x, y, r.max.x as i32 + 1, r.max.y as i32 + RUN_ROW), |frame| {
+        let mut at = (usize::MAX, x);
+        for run in runs {
+            let Some(font) = paint.font_of(run.font) else { continue };
+            if at.0 != run.row {
+                at = (run.row, x);
+            }
+            let [red, green, blue] = run.ink;
+            font.draw(frame, at.1, y + run.row as i32 * RUN_ROW, &run.text, Rgba([red, green, blue, 255]), false);
+            at.1 += font.width(&run.text, false) as i32;
         }
     });
 }

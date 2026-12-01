@@ -9,9 +9,11 @@
 //! +0xa9a) half a grade worse. A man of the scoring club's squad
 //! (`FUN_006968c4`) scores ([`scored`], `FUN_00659311`), a grade better;
 //! any other the ball went in off books an own goal ([`own_goal`],
-//! `FUN_006590c8`). The live text's "}" marker with whether the scoring
-//! side was behind on the match's +0x50/+0x54 (+0x55a), the goal's line
-//! (`FUN_00738ef9`, `FUN_0073944d`) and the live view's goal
+//! `FUN_006590c8`). The goal's line goes to the commentary
+//! ([`crate::live::Post::Goal`], `FUN_00738ef9`; an own goal's
+//! [`crate::live::Post::OwnGoal`], `FUN_0073944d`). The live text's "}"
+//! marker with whether the scoring side was behind on the match's
+//! +0x50/+0x54 (+0x55a) and the live view's goal
 //! (`FUN_0065c446`), the post-goal talk (`FUN_0065e118`), the network
 //! game's message (`FUN_006fc9dc`), the crowd's shout (`FUN_0069e224`,
 //! `FUN_0069e2b9`, `FUN_004fc297`) and the clubs' goal counters
@@ -22,7 +24,8 @@ use a3_files::textmodus::Block;
 use super::steps::Attack;
 use super::Duel;
 use crate::random::Random;
-use crate::sim::{book_event, book_goal, book_in, score, shift_grades, Match, LEDGER_OWN};
+use crate::live::Post;
+use crate::sim::{book_event, book_goal, book_in, score, shift_grades, shown_at, Match, LEDGER_OWN};
 
 /// The flags of a goal and an own goal (the block's +0x78).
 const GOAL: u32 = 0x40;
@@ -62,11 +65,18 @@ pub(super) fn book(d: &mut Duel, a: &mut Attack, b: &Block, random: &mut Random)
     }
     if !club.is_some_and(|t| t.players().contains(&man)) {
         own_goal(a.m, scoring, man);
+        if man != 0 {
+            let post = Post::OwnGoal { score: a.m.goals, man, minute: a.clock.minute };
+            crate::live::post(a.m, shown_at(&a.clock), post);
+        }
         return;
     }
     shift_grades(a.m, man, SCORER);
     // FUN_0073a9ae: the scoring side's carrier before the scorer, +0x406
     scored(a.m, scoring, man, d.carriers[1], d.pace);
+    let count = count(a.m, a.records, scoring, man);
+    let post = Post::Goal { score: a.m.goals, scorer: man, minute: a.clock.minute, count, assist: d.carriers[1] };
+    crate::live::post(a.m, shown_at(&a.clock), post);
     if d.goal {
         let month = a.records.map_or(0, |r| r.globals.date()[1]);
         let played = club.zip(a.records).is_some_and(|(t, r)| r.globals.played(i16::from(t.country())));
@@ -74,6 +84,26 @@ pub(super) fn book(d: &mut Duel, a: &mut Attack, b: &Block, random: &mut Random)
             d.month_goal = Some((man, a.m.goals));
         }
     }
+}
+
+/// The scorer's goals this season in the match's competition, this one
+/// counted (`FUN_00738ef9` reading the live man's +0x3e, +0x3f or +0x40
+/// by `FUN_00657d5a`): the record's league, cup or European goals and
+/// those the match booked him so far; none for the day's own list or a
+/// competition of another kind.
+fn count(m: &Match, records: Option<&crate::records::Records>, scoring: usize, man: u16) -> Option<u8> {
+    if m.exhibition {
+        return None;
+    }
+    let k = match m.kind & 0x7f00_0000 {
+        0 => 0,
+        0x4000_0000 => 1,
+        0x5000_0000 => 2,
+        _ => return None,
+    };
+    let before = records.and_then(|r| r.player(man)).map_or(0, |p| p.goals()[k]);
+    let booked = m.sides[scoring].goal_book.iter().filter(|g| g.0 == man).count() as u8;
+    Some(before.wrapping_add(booked))
 }
 
 /// The goal the man `man` of the side `scoring` scores

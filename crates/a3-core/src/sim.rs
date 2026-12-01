@@ -717,6 +717,7 @@ pub fn play_matches(
     }
     for m in matches.iter_mut() {
         m.tilts[0] = [m.sides[0].tilt, m.sides[1].tilt];
+        crate::live::post(m, 0, crate::live::Post::Called(crate::live::KICK_OFF));
     }
     let mut minute = 1;
     while minute < 0x31 && tick(matches, live, minute, &mut clock, records.as_deref_mut(), data, random)
@@ -724,6 +725,9 @@ pub fn play_matches(
         minute += 1;
     }
     clock.minute = 45;
+    for m in matches.iter() {
+        crate::live::post(m, 45, crate::live::Post::Called(crate::live::HALF_TIME));
+    }
     // Half time also packs the half's events (FUN_006f85b7 for the live
     // match) and records the scorers so far (FUN_0064987a) — not ported
     // but for the half's score, copied over the whole row (+0x12/+0x13;
@@ -741,6 +745,7 @@ pub fn play_matches(
         m.ends_at = added_time(m, random) + 90;
         m.flags &= !MINUTE_UP;
         m.tilts[1] = [m.sides[0].tilt, m.sides[1].tilt];
+        crate::live::post(m, 46, crate::live::Post::Called(crate::live::SECOND_HALF));
     }
     clock.half2 = 1;
     let mut minute = 46;
@@ -2752,6 +2757,7 @@ fn tick(
         for m in matches.iter_mut() {
             if (live || m.nat_bits == 0) && m.flags & FINISHED == 0 && m.flags & PENS != 0 {
                 penalties(m, records.as_deref(), random);
+                crate::live::post(m, minute, crate::live::Post::Called(crate::live::DECIDED));
             }
         }
         false
@@ -4103,8 +4109,9 @@ fn set_pieces(
     data: Option<&crate::data::Data>,
     random: &mut Random,
 ) -> bool {
-    // FUN_0073f237's pack, the block at DAT_00a35ea8 cleared, FUN_006f51c0
-    // twice — silent.
+    // FUN_0073f237's minute to the commentary; the block at DAT_00a35ea8
+    // cleared, FUN_006f51c0 twice — silent.
+    crate::live::post(m, shown_at(clock), crate::live::Post::Minute(clock.minute));
     if ask_extra_minute(m, 1, m.sides[0].style, m.nat_bits & 1 != 0, clock, random)
         || ask_extra_minute(m, 0, m.sides[1].style, m.nat_bits & 2 != 0, clock, random)
     {
@@ -5080,12 +5087,17 @@ fn minute_logged(
 ) {
     let before = m.goals;
     minute_play(m, clock, records, data, random);
-    let minute = match (clock.extra, clock.half2) {
+    log_goals(m, before, shown_at(clock));
+}
+
+/// The minute the match screen shows what the clock's minute did: a
+/// half's added time at its last (45, 90).
+fn shown_at(clock: &Clock) -> i16 {
+    match (clock.extra, clock.half2) {
         (0, 0) => clock.minute.min(45),
         (0, _) => clock.minute.min(90),
         _ => clock.minute,
-    };
-    log_goals(m, before, minute);
+    }
 }
 
 /// What a man did in the match, kept on the record beside his entry slot
@@ -6081,7 +6093,8 @@ pub fn lead(m: &Match) -> i32 {
 }
 
 /// Full time, `FUN_006f3343`: pack the half's score, end what may not go
-/// on, mark what must; true when any match goes to extra time.
+/// on, mark what must, and call either out to the commentary (0x133b,
+/// 0x133c); true when any match goes to extra time.
 fn time_out(matches: &mut [Match], live: bool) -> bool {
     let mut extra = false;
     for m in matches.iter_mut() {
@@ -6096,13 +6109,16 @@ fn time_out(matches: &mut [Match], live: bool) -> bool {
             } else {
                 m.flags |= OVER;
             }
+            let called = if m.flags & EXTRA != 0 { crate::live::EXTRA_TIME } else { crate::live::FULL_TIME };
+            crate::live::post(m, 90, crate::live::Post::Called(called));
         }
     }
     extra
 }
 
 /// After extra time, `FUN_006f345f`: end what the legs have settled, and
-/// send the rest to penalties; true when any match goes there.
+/// send the rest to penalties, calling either out (0x133b, 0x133e); true
+/// when any match goes there.
 fn after_extra_time(matches: &mut [Match], live: bool) -> bool {
     let mut pens = false;
     for m in matches.iter_mut() {
@@ -6113,6 +6129,8 @@ fn after_extra_time(matches: &mut [Match], live: bool) -> bool {
             } else {
                 m.flags |= OVER;
             }
+            let called = if m.flags & PENS != 0 { crate::live::PENALTIES } else { crate::live::FULL_TIME };
+            crate::live::post(m, 120, crate::live::Post::Called(called));
         }
     }
     pens

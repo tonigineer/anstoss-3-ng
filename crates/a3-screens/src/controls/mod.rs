@@ -103,7 +103,7 @@ impl ControlView {
         let text = || control.text.clone();
         let state = match &control.kind {
             Kind::Static => {
-                let state = StaticState { text: text(), clickable: false, quiet: false, ink: None };
+                let state = StaticState { text: text(), clickable: false, quiet: false, ink: None, runs: Vec::new() };
                 ControlState::Static(state)
             }
             Kind::Button { .. } | Kind::States { .. } => {

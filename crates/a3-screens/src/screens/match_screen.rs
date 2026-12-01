@@ -14,12 +14,16 @@
 //! `CSpielRechtsPokal`, filled by `FUN_0056de4e`): the day's games of
 //! its country, or of its kind, with their scores so far.
 //!
+//! Under the elevens its commentary (6066, [`super::commentary`]): what
+//! the walk posted as the minutes pass — the kick-offs, half time and the
+//! end called out, each minute, each goal with its scorer.
+//!
 //! The screen stands from the kick-off to the 45th minute, where the
 //! breaks at half time come up, and is asked for again for the second
 //! half, to the 90th; each minute stands as long as the human's speed of
-//! play has it (`FUN_006f46bd`). The text of the minutes, the choice of
-//! another competition, the pages for two to four matches, the sliders
-//! and buttons wait.
+//! play has it (`FUN_006f46bd`), the last of the half too. The chances'
+//! text, the choice of another competition, the pages for two to four
+//! matches, the sliders and buttons wait.
 
 use std::collections::HashMap;
 
@@ -30,6 +34,7 @@ use a3_files::rch::{Align, Control, Dialog, Kind};
 use bevy_math::{Rect, Vec2};
 
 use super::announcement::{MATCHDAY_TEXT, ROUNDS, ordinal};
+use super::commentary::Commentary;
 use super::finances::count;
 use super::{Args, Cx, Outcome, Reply, Screen, control, mark_inert, set};
 use crate::controls::bitmap::Picture;
@@ -216,21 +221,28 @@ fn man(cx: &Cx, id: u16) -> String {
 
 #[derive(Default)]
 pub struct MatchScreen {
-    /// The minute played, and the time since.
+    /// The minute played, and the time since; the half's last.
     minute: i16,
     timer: f32,
+    end: i16,
     /// How long a minute stands.
     minute_secs: f32,
 }
 
 impl MatchScreen {
-    /// What changes as the minutes pass: the score and the clock.
+    /// What changes as the minutes pass: the score, the clock and the
+    /// commentary.
     fn show_minute(&self, cx: &Cx, view: &mut View) {
         let dialog = cx.dialog;
         let Some(m) = cx.state.season.as_ref().and_then(|s| s.live.first()) else { return };
         let [home, away] = m.score_at(self.minute);
         set(view, dialog, SCORE, format!("{home}:{away}"));
         set(view, dialog, CLOCK, ordinal(self.minute.max(1)));
+        let posts: Vec<_> = m.posts.iter().filter(|p| p.at <= self.minute).map(|p| &p.post).collect();
+        let commentary = Commentary::of(cx.game, cx.state.records.as_ref(), &posts);
+        if let Some(text) = control(dialog, TEXT).and_then(|c| view.static_mut(c)) {
+            text.runs = commentary.runs;
+        }
         Self::sidebar(cx, view, m, self.minute);
     }
 
@@ -363,6 +375,7 @@ impl Screen for MatchScreen {
         let Some(season) = cx.state.season.as_ref() else { return };
         self.minute = season.live_minute;
         self.timer = 0.0;
+        self.end = if self.minute < HALF { HALF } else { FULL };
         self.minute_secs = cx
             .state
             .records
@@ -397,7 +410,7 @@ impl Screen for MatchScreen {
 
     fn tick(&mut self, cx: &mut Cx, view: &mut View, seconds: f32) -> Outcome {
         self.timer += seconds;
-        let end = if self.minute < HALF { HALF } else { FULL };
+        let end = self.end;
         let before = self.minute;
         while self.timer >= self.minute_secs && self.minute < end {
             self.timer -= self.minute_secs;
@@ -406,7 +419,8 @@ impl Screen for MatchScreen {
         if self.minute != before {
             self.show_minute(cx, view);
         }
-        if self.minute < end {
+        // The half's last minute stands its time as well.
+        if self.minute < end || self.minute != before || self.timer < self.minute_secs {
             return Outcome::Stay;
         }
         if let Some(season) = cx.state.season.as_mut() {
