@@ -2481,7 +2481,7 @@ impl Cycle {
                 // the Ligapokal's, the cup and European finals'
                 // (`FUN_0078fc80`), and only then the European cups and
                 // the cups' draw with the rest of the new season's block.
-                crate::settlement::open_season_tail(records, &mut season.random);
+                crate::settlement::open_season_tail(records, Some(&rules.discipline.mood), &mut season.random);
                 // Its computer clubs line up for the season
                 // (`FUN_0077655c`'s `FUN_0042a76e`).
                 crate::autolineup::computer_lineups(records, &self.data);
@@ -3480,8 +3480,8 @@ impl Cycle {
         let Some(records) = state.records.as_mut() else { return };
         let Some(i) = u16::try_from(number).ok().and_then(|n| records.team_index(nation, n)) else { return };
         if finish {
-            let tables = &self.data.rules.forecast;
-            crate::settlement::finish_human_season(records, i, &mut season.random, Some(tables));
+            let rules = &self.data.rules;
+            crate::settlement::finish_human_season(records, i, &mut season.random, Some(&rules.forecast), Some(&rules.discipline.mood));
         } else {
             crate::settlement::start_human_season(records, i, &mut season.random);
         }

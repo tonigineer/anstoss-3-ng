@@ -54,6 +54,7 @@ use chrono::{Datelike, NaiveDate};
 
 use crate::finances::{CLUB_TO_TEAM, booked_result, result, transfer_net};
 use crate::league::{self, LeagueTables};
+use crate::mood::MoodTables;
 use crate::random::Random;
 use crate::records::{Globals, Manager, Records, SeasonBalance, SeasonHistory, Team};
 
@@ -563,7 +564,7 @@ pub fn clear_bookings(records: &mut Records, random: &mut Random) {
         if country == 0 || !records.globals.played(country) {
             continue;
         }
-        clear_club_bookings(records, i, second, &holders, random);
+        clear_club_bookings(records, i, second, &holders, None, random);
     }
     if !second {
         clear_kept_clubs(records, random);
@@ -579,7 +580,7 @@ pub fn clear_bookings(records: &mut Records, random: &mut Random) {
 /// `FUN_0042b589`, opening with `FUN_00672839`). So one club's planning
 /// draws come before the next club's shirt numbers. The first season's
 /// kept countries close the walk.
-pub fn walk_clubs(records: &mut Records, random: &mut Random) {
+pub fn walk_clubs(records: &mut Records, mood: Option<&MoodTables>, random: &mut Random) {
     let second = records.globals.seasons() > 1;
     let holders = records.block(HOLDERS).map(<[u8]>::to_vec).unwrap_or_default();
     for country in crate::opponent::played_nations(records) {
@@ -587,7 +588,7 @@ pub fn walk_clubs(records: &mut Records, random: &mut Random) {
             let Some(i) = records.team_index(country, number).filter(|&i| i < records.teams.len()) else { continue };
             count_down_club(&mut records.teams[i]);
             renumber_shirts(records, i, false, random);
-            clear_club_bookings(records, i, second, &holders, random);
+            clear_club_bookings(records, i, second, &holders, mood, random);
         }
     }
     if !second {
@@ -596,8 +597,10 @@ pub fn walk_clubs(records: &mut Records, random: &mut Random) {
 }
 
 /// One club's bookings cleared and its season planned, as
-/// [`clear_bookings`] says (`FUN_0042b589`).
-fn clear_club_bookings(records: &mut Records, i: usize, second: bool, holders: &[u8], random: &mut Random) {
+/// [`clear_bookings`] says (`FUN_0042b589`); the bonuses it held before
+/// the clearing (`local_51c`) go into the plan's rest's word on them
+/// ([`bonus_morale`]).
+fn clear_club_bookings(records: &mut Records, i: usize, second: bool, holders: &[u8], mood: Option<&MoodTables>, random: &mut Random) {
     {
         // A human club the walk passes by (`FUN_0042b424`: its +0x8b
         // stands): its season start clears and plans it
@@ -606,6 +609,7 @@ fn clear_club_bookings(records: &mut Records, i: usize, second: bool, holders: &
             return;
         }
         let system = usize::from(records.countries.cup_system(usize::from(records.teams[i].country())));
+        let old = Bonuses::of(&records.teams[i]);
         clear_club(&mut records.teams[i], (!second).then_some(system));
         plan_club(&mut records.teams[i], system);
         plan_staff(records, i);
@@ -648,6 +652,9 @@ fn clear_club_bookings(records: &mut Records, i: usize, second: bool, holders: &
             let more = random.below(2) as i32;
             plan_drawn(&mut records.teams[i], skill, tenths, more);
             plan_price(&mut records.teams[i], system, random);
+            if second {
+                bonus_morale(records, i, old, mood, random);
+            }
             plan_rest_drawn(&mut records.teams[i], random);
             // The plan's rest books the club's own stadium sum (+0x294)
             // with its reserve (team +0x873, `FUN_0063e7cf`) at the
@@ -914,11 +921,18 @@ pub fn cheer_new_kits(records: &mut Records, i: usize, before: [[u8; 4]; 2]) {
 /// reserve's league taken off; the season's result on the Kassenstand
 /// curve (`FUN_00633c9b`); the grade's sum at +0x1ac by the manager's two
 /// figures (`FUN_006231e0` over his +0x1f68, +0x1f6a); and his copy of
-/// the club's money ([`keep_club_money`], `FUN_0078605e`). Not built: the
-/// sponsor a club without one falls back on (`FUN_0071684e`, whose money
-/// the season start's offers set) and the morale the changed bonuses
-/// cost or bring the squad (`FUN_00673fda`).
-pub fn finish_human_season(records: &mut Records, i: usize, random: &mut Random, tables: Option<&crate::forecast::ForecastTables>) {
+/// the club's money ([`keep_club_money`], `FUN_0078605e`). A season after
+/// the first, before +0x4fc is drawn, the bonuses he set are held against
+/// those of the kept block ([`bonus_morale`]). Not built: the sponsor a
+/// club without one falls back on (`FUN_0071684e`, whose money the season
+/// start's offers set).
+pub fn finish_human_season(
+    records: &mut Records,
+    i: usize,
+    random: &mut Random,
+    tables: Option<&crate::forecast::ForecastTables>,
+    mood: Option<&MoodTables>,
+) {
     let Some(m) = manager_of(records, i) else { return };
     let system = usize::from(records.countries.cup_system(usize::from(records.teams[i].country())));
     let perimeter = tables.map_or(0, |t| crate::forecast::perimeter(records, i, t));
@@ -977,8 +991,13 @@ pub fn finish_human_season(records: &mut Records, i: usize, random: &mut Random,
     plan_price(team, system, random);
     let capacity = stadium_capacity(records, i);
     let target = ticket_target(records, &records.teams[i], system, capacity);
+    put::<i32>(&mut records.teams[i], SEASON_TICKETS, target);
+    if records.globals.seasons() > 1
+        && let Some(old) = records.extras.get(m).map(Bonuses::kept)
+    {
+        bonus_morale(records, i, old, mood, random);
+    }
     let team = &mut records.teams[i];
-    put::<i32>(team, SEASON_TICKETS, target);
     put::<u16>(team, 0x4fc, random.below(6) as u16 * 5);
     let class = i32::from(team.get::<u8>(CLUB_CLASS));
     put::<i32>(team, 0x500, (class * 4 + 4) * 1_000_000);
@@ -1407,6 +1426,150 @@ fn plan_drawn(team: &mut Team, skill: i64, tenths: i32, more: i32) {
 fn plan_rest_drawn(team: &mut Team, random: &mut Random) {
     put::<u16>(team, 0x4fc, random.below(6) as u16 * 5);
     random.below(21);
+}
+
+/// The team bonuses as the plan's rest holds them against last season's
+/// (`FUN_00673566`, its `param_2` the copy of the season block at +0x210
+/// taken before the clearing): the five rows at +0x5ba, the away
+/// surcharge at +0x5c4 and the four sums from +0x5c8 to +0x5d4.
+#[derive(Clone, Copy)]
+pub(crate) struct Bonuses {
+    rows: [i32; 5],
+    away: i32,
+    sums: [i32; 4],
+}
+
+const SEASON_BLOCK_AT: usize = 0x210;
+const AWAY_SURCHARGE_AT: usize = 0x5c4;
+
+impl Bonuses {
+    /// As the club holds them now.
+    pub(crate) fn of(team: &Team) -> Self {
+        Self::read(|at, wide| if wide { club::<i32>(team, at) } else { i32::from(club::<u16>(team, at)) })
+    }
+
+    /// As a human's season start kept them with the closing season's
+    /// block ([`crate::finances::keep_last_season_of`]).
+    fn kept(extra: &crate::records::Extra) -> Self {
+        Self::read(|at, wide| {
+            let at = crate::finances::LAST_SEASON_BLOCK + at - SEASON_BLOCK_AT;
+            if wide { extra.get::<i32>(at) } else { i32::from(extra.get::<u16>(at)) }
+        })
+    }
+
+    fn read(field: impl Fn(usize, bool) -> i32) -> Self {
+        Self {
+            rows: std::array::from_fn(|k| field(BONUS_ROWS_AT + 2 * k, false)),
+            away: i32::from(field(AWAY_SURCHARGE_AT, false) as i16),
+            sums: [TITLE_BONUS, EUROPE_BONUS, PROMOTED_BONUS, LAST_BONUS].map(|at| field(at, true)),
+        }
+    }
+}
+
+/// What a rise in the bonuses is counted in (`DAT_00a3b3f4`, 200, for a
+/// man's mind; `DAT_00a3b3dc`, 2 000, for the team's mood), and a cut
+/// (`DAT_00a3b3fc`, 100; `DAT_00a3b3e4`, 1 000).
+const RISE_UNITS: (i32, i32) = (200, 2_000);
+const CUT_UNITS: (i32, i32) = (100, 1_000);
+/// The four sums count in fiftieths of the rows' units.
+const SUMS_DIVISOR: i32 = 50;
+/// Each row at least this (`DAT_00a3b3e4`) for a higher surcharge to please.
+const ROW_LEAST: i32 = 1_000;
+/// The chance in a hundred that a step of the surcharge reaches a man.
+const SURCHARGE_CHANCE: u32 = 60;
+const SURCHARGE_CUT: i32 = -5;
+const SURCHARGE_RISE: i32 = 3;
+/// His contentment with the club (`FUN_00700d27`, the record's +0x291).
+const WITH_CLUB: usize = 2;
+/// The reasons a rise and a cut give the men drawn (`FUN_00770800`).
+const PLEASED_BY_BONUSES: u32 = 0x20000;
+const CUT_BONUSES: u32 = 0x4;
+
+/// One man of the club's squad (club +0xb50 by a draw below +0xe2).
+fn drawn_man(records: &Records, i: usize, random: &mut Random) -> Option<u16> {
+    let squad = records.teams[i].players();
+    let k = random.below(squad.len() as u32) as usize;
+    squad.get(k).copied()
+}
+
+/// The plan's rest's word on the bonuses (`FUN_00673566` from 0x673914, a
+/// season after the first): the rows' change, then the surcharge — each
+/// point lower a draw of a hundred, below sixty a man five less content
+/// with the club; higher, with all five rows at a thousand or more, half
+/// the points so drawn for three more —, then the title's and +0x5d0's
+/// sums for a first-league club not promoted, the European place's for a
+/// club below the first league or in the second not relegated, and
+/// +0x5d4's for a promoted club or a target above eight, each in
+/// fiftieths ([`bonus_change`]).
+fn bonus_morale(records: &mut Records, i: usize, old: Bonuses, tables: Option<&MoodTables>, random: &mut Random) {
+    let new = Bonuses::of(&records.teams[i]);
+    let rows = (0..5).fold(0i32, |s, k| s.wrapping_add(new.rows[k] - old.rows[k]));
+    bonus_change(records, i, rows, 1, tables, random);
+    let lower = old.away - new.away;
+    let (steps, by) = if lower > 0 {
+        (lower, SURCHARGE_CUT)
+    } else if new.rows.iter().all(|&r| r >= ROW_LEAST) {
+        (-(lower / 2), SURCHARGE_RISE)
+    } else {
+        (0, 0)
+    };
+    for _ in 0..steps {
+        if random.below(100) < SURCHARGE_CHANCE
+            && let Some(id) = drawn_man(records, i, random)
+            && let Some(r) = records.player_mut(id)
+        {
+            crate::mood::change(r, WITH_CLUB, by);
+        }
+    }
+    let team = &records.teams[i];
+    let (level, achieved, target) = (team.level(), team.get::<u16>(ACHIEVEMENTS), team.get::<i8>(crate::finances::TARGET));
+    let (promoted, relegated) = (achieved & PROMOTED != 0, achieved & RELEGATED != 0);
+    let sum = |k: usize| new.sums[k].wrapping_sub(old.sums[k]);
+    if level == 0 && !promoted {
+        bonus_change(records, i, sum(0), SUMS_DIVISOR, tables, random);
+        bonus_change(records, i, sum(2), SUMS_DIVISOR, tables, random);
+    }
+    if level > 1 || (level == 1 && !relegated) {
+        bonus_change(records, i, sum(1), SUMS_DIVISOR, tables, random);
+    }
+    if promoted || target > 8 {
+        bonus_change(records, i, sum(3), SUMS_DIVISOR, tables, random);
+    }
+}
+
+/// One change of the bonuses as the squad takes it (`FUN_00673fda`): a
+/// rise in 200s over the divisor so many men drawn, each one to three
+/// more content with the club, then the team's mood ten up for each
+/// 2 000 (`FUN_007147ce`) and as many men drawn pleased by it (reason
+/// 0x20000); a cut the same in 100s and 1 000s, one to three less, the
+/// mood down and the reason 4.
+fn bonus_change(records: &mut Records, i: usize, change: i32, divisor: i32, tables: Option<&MoodTables>, random: &mut Random) {
+    if change == 0 {
+        return;
+    }
+    let rise = change > 0;
+    let ((mind, mood), reason) = if rise { (RISE_UNITS, PLEASED_BY_BONUSES) } else { (CUT_UNITS, CUT_BONUSES) };
+    let men = (change / mind / divisor) as i16;
+    for _ in 0..i32::from(men).abs() {
+        let d = random.below(3) as i32;
+        let by = if rise { d + 1 } else { -1 - d };
+        if let Some(id) = drawn_man(records, i, random)
+            && let Some(r) = records.player_mut(id)
+        {
+            crate::mood::change(r, WITH_CLUB, by);
+        }
+    }
+    let steps = (change / mood / divisor) as i16;
+    let team = &records.teams[i];
+    let club = (u16::from(team.country()), u16::from(team.number()));
+    crate::club_moves::mood(records, tables, club, i32::from(steps.wrapping_mul(10)));
+    for _ in 0..i32::from(steps).abs() {
+        if let Some(id) = drawn_man(records, i, random)
+            && let (Some(tables), Some(r)) = (tables, records.player_mut(id))
+        {
+            tables.set_reasons(r, reason);
+        }
+    }
 }
 
 /// The main sponsor's offer the walk signs every planned club with
@@ -2585,7 +2748,7 @@ pub fn open_season(records: &mut Records, random: &mut Random) {
 pub fn open_season_with(records: &mut Records, random: &mut Random, rules: Option<&crate::season::Rules>) {
     open_season_head(records, random, rules);
     open_managers(records, random);
-    open_season_past_grounds(records, random);
+    open_season_past_grounds(records, rules.map(|r| &r.discipline.mood), random);
 }
 
 /// The new season's block up to `FUN_0065e659`'s close, the lottery
@@ -2685,16 +2848,16 @@ pub fn open_season_head(records: &mut Records, random: &mut Random, rules: Optio
 /// behind the managers' year the season's grounds are drawn
 /// (`FUN_0078fc80` at 0x6da584, [`crate::year::draw_grounds`]), and only
 /// then do the European cups open and the cups draw.
-pub fn open_season_tail(records: &mut Records, random: &mut Random) {
+pub fn open_season_tail(records: &mut Records, mood: Option<&MoodTables>, random: &mut Random) {
     open_managers(records, random);
     crate::year::draw_grounds(records, random);
-    open_season_past_grounds(records, random);
+    open_season_past_grounds(records, mood, random);
 }
 
 /// The new season's block past the managers' year and the season's
 /// grounds: the European cups open (`FUN_0041bb6c`) and the national cups
 /// draw (`FUN_006cc3ff`), and the rest.
-pub fn open_season_past_grounds(records: &mut Records, random: &mut Random) {
+pub fn open_season_past_grounds(records: &mut Records, mood: Option<&MoodTables>, random: &mut Random) {
     let first = records.globals.seasons() == 1;
     crate::europe_entry::open_season(records, random);
     crate::cup_draw::draw(records, random);
@@ -2729,7 +2892,7 @@ pub fn open_season_past_grounds(records: &mut Records, random: &mut Random) {
         crate::stock::open(records, random);
     }
     clear_human_season(records);
-    walk_clubs(records, random);
+    walk_clubs(records, mood, random);
     keep_club_money(records);
     walk_played_clubs(records);
 }
@@ -3796,7 +3959,7 @@ mod club_season_tests {
         let mut random = Random::new(7);
         open_season_head(&mut ours, &mut random, Some(&data.rules));
         crate::random::record(true);
-        open_season_tail(&mut ours, &mut random);
+        open_season_tail(&mut ours, Some(&data.rules.discipline.mood), &mut random);
         let draws = crate::random::recorded();
         crate::random::record(false);
         let from = |file: &str| draws.iter().position(|d| d.at.file().ends_with(file));
@@ -4472,7 +4635,7 @@ mod tests {
         }
         ours.teams[i].set_co_trainer(theirs.teams[i].co_trainer());
         ours.teams[i].set_second_coach(theirs.teams[i].second_coach());
-        finish_human_season(&mut ours, i, &mut Random::new(2), Some(&tables));
+        finish_human_season(&mut ours, i, &mut Random::new(2), Some(&tables), None);
         let (a, b) = (&ours.teams[i], &theirs.teams[i]);
         let drawn = [0x1b0, 0x4ec, 0x4fc];
         for at in (0x120..0x5f8).filter(|at| !drawn.iter().any(|&d| (d..d + 4).contains(at))) {
@@ -5777,7 +5940,7 @@ mod new_game_bookings {
         number_shirts(&mut read(), &mut Random::new(7));
         let shirts = recorded();
         record(true);
-        walk_clubs(&mut read(), &mut Random::new(7));
+        walk_clubs(&mut read(), None, &mut Random::new(7));
         let walked = recorded();
         record(false);
         let site = shirts.first().expect("shirts drawn").at;
@@ -5787,5 +5950,55 @@ mod new_game_bookings {
         let last_shirt = walked.iter().rposition(is_shirt).unwrap();
         let first_plan = walked.iter().position(|d| !is_shirt(d)).expect("plans drawn");
         assert!(first_plan < last_shirt, "the plans drawn from {first_plan}, the last shirt at {last_shirt}");
+    }
+}
+
+#[cfg(test)]
+mod bonus_morale_tests {
+    use super::*;
+
+    /// A club whose five rows came 400 lower each than last season's — a
+    /// cut of 2 000 — takes it as `FUN_00673fda` says: twenty men drawn
+    /// (a draw of three, then the man) one to three less content with the
+    /// club, the team's mood twenty down, and two men drawn given the
+    /// reason 4; the surcharge and the four sums unchanged draw nothing.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_cut_in_the_bonuses_costs_the_squad() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut records = Records::from_save(Save::read(&keeps.join("SeasonEnd364.an3")).unwrap()).unwrap();
+        let tables = MoodTables::load(&a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap();
+        let i = (0..records.teams.len())
+            .find(|&i| {
+                let t = &records.teams[i];
+                t.humans() == [0, 0] && t.players().len() > 15 && t.mood() >= 40
+            })
+            .expect("a computer club with a squad");
+        let squad = records.teams[i].players();
+        let content = |r: &Records| squad.iter().map(|&id| i32::from(r.player(id).unwrap().contentment()[WITH_CLUB])).sum::<i32>();
+        let (mood, before) = (records.teams[i].mood(), content(&records));
+        let rows: Vec<u16> = (0..5).map(|k| club::<u16>(&records.teams[i], BONUS_ROWS_AT + 2 * k)).collect();
+        for (k, &r) in rows.iter().enumerate() {
+            put::<u16>(&mut records.teams[i], BONUS_ROWS_AT + 2 * k, r + 400);
+        }
+        let old = Bonuses::of(&records.teams[i]);
+        for (k, &r) in rows.iter().enumerate() {
+            put::<u16>(&mut records.teams[i], BONUS_ROWS_AT + 2 * k, r);
+        }
+        crate::random::record(true);
+        bonus_morale(&mut records, i, old, Some(&tables), &mut Random::new(3));
+        let draws = crate::random::recorded();
+        crate::random::record(false);
+        let squad_draw = squad.len() as u32;
+        let ranges: Vec<u32> = draws.iter().map(|d| d.range).collect();
+        let expected: Vec<u32> = (0..20).flat_map(|_| [3, squad_draw]).chain([squad_draw; 2]).collect();
+        assert_eq!(ranges, expected);
+        assert_eq!(records.teams[i].mood(), mood - 20);
+        let lost = before - content(&records);
+        assert!((20..=60).contains(&lost), "the squad {lost} less content with the club");
+        let last: Vec<u16> = draws[40..].iter().map(|d| squad[d.result as usize]).collect();
+        assert!(last.iter().all(|&id| records.player(id).unwrap().flags() & CUT_BONUSES != 0));
     }
 }

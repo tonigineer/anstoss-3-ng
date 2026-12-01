@@ -40,7 +40,7 @@ fn will(records: &mut Records, club: (u16, u16), by: i32) {
 
 /// The club's mood moved within 0 and 200 (`FUN_007147ce`); a human's
 /// club tells its squad (`FUN_00771701`, [`crate::interview::team_mood`]).
-fn mood(records: &mut Records, tables: Option<&MoodTables>, club: (u16, u16), by: i32) {
+pub(crate) fn mood(records: &mut Records, tables: Option<&MoodTables>, club: (u16, u16), by: i32) {
     let Some(t) = records.team_mut(club.0, club.1) else { return };
     match tables {
         Some(tables) if t.humans() != [0, 0] => {

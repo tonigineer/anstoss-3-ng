@@ -274,7 +274,7 @@ pub fn start(data: &Data, setup: &Setup, seed: u64) -> io::Result<(Records, Rand
         let team = &records.teams[i];
         if team.humans()[1] != 0 && records.globals.played(i16::from(team.country())) {
             crate::settlement::start_human_season(&mut records, i, &mut random);
-            crate::settlement::finish_human_season(&mut records, i, &mut random, Some(&data.rules.forecast));
+            crate::settlement::finish_human_season(&mut records, i, &mut random, Some(&data.rules.forecast), Some(&data.rules.discipline.mood));
         }
     }
     Ok((records, random))
