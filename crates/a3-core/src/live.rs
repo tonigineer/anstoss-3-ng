@@ -11,6 +11,10 @@
 //! walks the day as before and the screen replays what the walk logged,
 //! a minute at a time: the clubs, the crowd, both sides' tactics and
 //! elevens, the score as it stood.
+//!
+//! Its league sidebar (dialog 485, `CSpielRechtsLiga`) lists the league's
+//! games of the day with their scores so far and its table as they would
+//! leave it ([`LiveDay`]).
 
 use crate::matches::Fixture;
 use crate::records::{Records, Team};
@@ -77,14 +81,19 @@ pub struct LiveMatch {
 impl LiveMatch {
     /// The score once the minute is played.
     pub fn score_at(&self, minute: i16) -> [u8; 2] {
-        let mut score = [0u8; 2];
-        for &(at, side) in &self.goals {
-            if i16::from(at) <= minute && (1..=2).contains(&side) {
-                score[usize::from(side - 1)] += 1;
-            }
-        }
-        score
+        score_at(&self.goals, minute)
     }
+}
+
+/// The score of a goals' log once the minute is played.
+fn score_at(goals: &[(u8, u8)], minute: i16) -> [u8; 2] {
+    let mut score = [0u8; 2];
+    for &(at, side) in goals {
+        if i16::from(at) <= minute && (1..=2).contains(&side) {
+            score[usize::from(side - 1)] += 1;
+        }
+    }
+    score
 }
 
 /// The day's human matches before the walk, up to four: the sides, the
@@ -105,9 +114,12 @@ pub fn before(records: &Records, fixtures: &[([(u8, i16); 2], Fixture)]) -> Vec<
 }
 
 /// What the walk left of a match: its sides, the goals' log and the
-/// elevens it kicked off with.
+/// elevens it kicked off with; the league whose matchday it is, and
+/// whether a human's side plays it (the record's +0x474).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Walked {
+    pub league: Option<(u16, u8)>,
+    pub marked: bool,
     pub sides: [(u8, i16); 2],
     pub goals: Vec<(u8, u8)>,
     pub elevens: [[u16; 11]; 2],
@@ -117,11 +129,70 @@ pub struct Walked {
 impl Walked {
     pub fn of(m: &sim::Match) -> Self {
         Self {
+            league: None,
+            marked: m.nat_bits != 0,
             sides: [(m.ids[0] as u8, m.ids[1] as i16), (m.ids[2] as u8, m.ids[3] as i16)],
             goals: m.goal_log.iter().copied().take_while(|g| g.1 != 0).collect(),
             elevens: [m.sides[0].started, m.sides[1].started],
             tilts: m.tilts,
         }
+    }
+
+    /// The score once the minute is played.
+    pub fn score_at(&self, minute: i16) -> [u8; 2] {
+        score_at(&self.goals, minute)
+    }
+}
+
+/// The day's matches as the sidebar shows them: the walk's whole row,
+/// and the tables of the human clubs' leagues as the day found them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveDay {
+    pub row: Vec<Walked>,
+    pub tables: Vec<((u16, u8), Vec<crate::statistics::Row>)>,
+}
+
+impl LiveDay {
+    /// The tables of the leagues the matches are played in, before any
+    /// is (`FUN_006f9908`'s `FUN_007293ea(0, played, 0)` on the league's
+    /// copy).
+    pub fn before(records: &Records, live: &[LiveMatch]) -> Self {
+        let mut tables: Vec<((u16, u8), Vec<crate::statistics::Row>)> = Vec::new();
+        for m in live {
+            let Some(Fixture::League { level, .. }) = m.fixture else { continue };
+            let league = (u16::from(m.sides[0].0), level);
+            if tables.iter().any(|(l, _)| *l == league) {
+                continue;
+            }
+            if let Some(l) = crate::opponent::League::of(records, league.0, level) {
+                tables.push((league, crate::statistics::unpenalised_table(records, &l, crate::statistics::ALL)));
+            }
+        }
+        Self { row: Vec::new(), tables }
+    }
+
+    /// The league's games of the day and their scores once the minute is
+    /// played, as the sidebar lists them (`FUN_0056d091`): the human
+    /// clubs' first (the live block's +0x20), then the rest (+0x900),
+    /// each in the row's order.
+    pub fn games(&self, league: (u16, u8), minute: i16) -> Vec<([(u8, i16); 2], [u8; 2])> {
+        let of = |marked: bool| {
+            self.row
+                .iter()
+                .filter(move |w| w.league == Some(league) && w.marked == marked)
+                .map(|w| (w.sides, w.score_at(minute)))
+        };
+        of(true).chain(of(false)).collect()
+    }
+
+    /// The league's table once the minute is played (`FUN_006f9908`),
+    /// none for a league the day did not keep.
+    pub fn table(&self, records: &Records, league: (u16, u8), minute: i16) -> Vec<crate::statistics::Row> {
+        let Some((_, before)) = self.tables.iter().find(|(l, _)| *l == league) else { return Vec::new() };
+        let Some(l) = crate::opponent::League::of(records, league.0, league.1) else { return Vec::new() };
+        let games: Vec<(i16, i16, [u8; 2])> =
+            self.row.iter().filter(|w| w.league == Some(league)).map(|w| (w.sides[0].1, w.sides[1].1, w.score_at(minute))).collect();
+        crate::statistics::live_table(&l, before, &games)
     }
 }
 
@@ -150,6 +221,31 @@ mod tests {
         assert_eq!(m.score_at(12), [0, 1]);
         assert_eq!(m.score_at(45), [1, 1]);
         assert_eq!(m.score_at(90), [2, 1]);
+    }
+
+    #[test]
+    fn the_sidebar_lists_the_human_clubs_games_first() {
+        let walked = |league: (u16, u8), marked: bool, number: i16, goals: Vec<(u8, u8)>| Walked {
+            league: Some(league),
+            marked,
+            sides: [(14, number), (14, number + 1)],
+            goals,
+            ..Walked::default()
+        };
+        let day = LiveDay {
+            row: vec![
+                walked((14, 0), false, 1, vec![(30, 1)]),
+                walked((14, 1), true, 40, vec![]),
+                walked((14, 0), true, 84, vec![(10, 2), (50, 1)]),
+                walked((14, 0), false, 3, vec![]),
+            ],
+            tables: Vec::new(),
+        };
+        let games = day.games((14, 0), 45);
+        let numbers: Vec<i16> = games.iter().map(|(sides, _)| sides[0].1).collect();
+        assert_eq!(numbers, [84, 1, 3]);
+        assert_eq!(games[0].1, [0, 1]);
+        assert_eq!(games[1].1, [1, 0]);
     }
 
     #[test]

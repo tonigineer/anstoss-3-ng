@@ -503,6 +503,8 @@ pub struct Season {
     /// (dialog 203, [`crate::live`]), and the minute it stands at.
     pub live: Vec<crate::live::LiveMatch>,
     pub live_minute: i16,
+    /// The whole day's row and the tables its sidebar shows.
+    pub live_day: crate::live::LiveDay,
     /// Whether the turns are the ones before the clubs' matches, which close
     /// the money's and the club's screens (`FUN_00652a86`).
     pub before_match: bool,

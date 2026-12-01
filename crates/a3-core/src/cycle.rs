@@ -1888,6 +1888,8 @@ impl Cycle {
                         } else {
                             Vec::new()
                         };
+                        // Its sidebar's tables as the day finds them.
+                        let live = (crate::live::LiveDay::before(records, &live), live);
                         // A camp booked before the match works on
                         // each side as the day's matches begin, home
                         // first (`FUN_006ef296`'s `FUN_0059a2ea`).
@@ -1915,7 +1917,7 @@ impl Cycle {
                 {
                     let mut guard = self.state();
                     let state = &mut *guard;
-                    if let (Some(season), Some(records), Some((listed, nations, mut pages, mut breaks, mut live))) =
+                    if let (Some(season), Some(records), Some((listed, nations, mut pages, mut breaks, (mut live_day, mut live)))) =
                         (state.season.as_mut(), state.records.as_mut(), walk.take())
                     {
                         let mut played = crate::matches::play_day(records, &self.data, season, &listed, nations);
@@ -1926,8 +1928,12 @@ impl Cycle {
                         season.halftime = breaks;
                         season.halftime_at = 0;
                         crate::live::after(&mut live, &played.logs, &played.faced);
+                        if !live.is_empty() {
+                            live_day.row = std::mem::take(&mut played.logs);
+                        }
                         season.live = live;
                         season.live_minute = 0;
+                        season.live_day = live_day;
                         // The matchday's end lists the leagues for
                         // the table after it (`FUN_007108d3`'s
                         // `FUN_00729216`), once the results stand.
@@ -2069,7 +2075,10 @@ impl Cycle {
                 }
                 if live {
                     self.ask(Request::new(MATCH_SCREEN))?;
-                    self.season(|s| s.live.clear());
+                    self.season(|s| {
+                        s.live.clear();
+                        s.live_day = Default::default();
+                    });
                 }
                 // The doping control's results (event 0xcb, dialog 41),
                 // one for each human club tested.

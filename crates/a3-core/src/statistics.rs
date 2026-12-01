@@ -4137,6 +4137,47 @@ pub fn unpenalised_table(records: &Records, league: &League, kind: u8) -> Vec<Ro
     rows
 }
 
+/// A league's table while its matchday is played (`FUN_006f9908`): the
+/// table before the day ([`unpenalised_table`] of all games, kept from
+/// then), each of the day's games added by its score so far — the side
+/// ahead the league's points for a win at home or away, one each while
+/// level, the point for three goals where the league gives it, the goals
+/// both ways, no game counted —, then the penalty points taken off, none
+/// below nought, and sorted as `FUN_0072b21e` does: the sunk clubs last,
+/// then points, difference, goals and games (`FUN_0072bc49`, whatever the
+/// league's tie-break). A game is its home and away club and its score.
+pub fn live_table(league: &League, before: &[Row], games: &[(i16, i16, [u8; 2])]) -> Vec<Row> {
+    let mut rows = before.to_vec();
+    let (home_win, away_win) = league.win_points();
+    let three_goals = league.flags() & THREE_GOALS != 0;
+    for &(home, away, [gh, ga]) in games {
+        let (gh, ga) = (i32::from(gh), i32::from(ga));
+        let (mut ph, mut pa) = match gh.cmp(&ga) {
+            std::cmp::Ordering::Greater => (home_win, 0),
+            std::cmp::Ordering::Less => (0, away_win),
+            std::cmp::Ordering::Equal => (1, 1),
+        };
+        if three_goals {
+            ph += i32::from(gh >= BONUS_GOALS);
+            pa += i32::from(ga >= BONUS_GOALS);
+        }
+        for row in &mut rows {
+            if row.team == home {
+                (row.points, row.goals_for, row.goals_against) = (row.points + ph, row.goals_for + gh, row.goals_against + ga);
+            } else if row.team == away {
+                (row.points, row.goals_for, row.goals_against) = (row.points + pa, row.goals_for + ga, row.goals_against + gh);
+            }
+        }
+    }
+    for row in &mut rows {
+        if row.flags & PENALTY != 0 {
+            row.points = (row.points - PENALTY_POINTS * i32::from(row.flags & PENALTY)).max(0);
+        }
+    }
+    sort(&mut rows, false);
+    rows
+}
+
 /// The rows counted, not sorted: with `penalties` the penalty points
 /// taken off, with `bonus` the point for three goals given.
 fn reckon_with(records: &Records, league: &League, kind: u8, penalties: bool, bonus: bool) -> Vec<Row> {

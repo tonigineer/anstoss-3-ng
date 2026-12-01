@@ -59,7 +59,14 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     let day = season.day;
     let (day_row, spans, cup_spans, mut posted) = walk_day(records, data, day, listed, nations, &mut season.random);
     let mut sides: Vec<[(u8, i16); 2]> = day_row.iter().map(|m| [(m.ids[0] as u8, m.ids[1] as i16), (m.ids[2] as u8, m.ids[3] as i16)]).collect();
-    let logs = day_row.iter().filter(|m| m.nat_bits != 0).map(crate::live::Walked::of).collect();
+    let logs = day_row
+        .iter()
+        .enumerate()
+        .map(|(k, m)| crate::live::Walked {
+            league: spans.iter().find(|(_, at)| at.contains(&k)).map(|&(league, _)| league),
+            ..crate::live::Walked::of(m)
+        })
+        .collect();
     let mut played = Vec::new();
     let mut faced = Vec::new();
     let mut controls = Vec::new();
@@ -500,7 +507,7 @@ pub struct MatchDay {
     /// does the matchday's end run (`FUN_00710839` → `FUN_007108d3`),
     /// the national cups' draws among it (`FUN_0062eac3`).
     pub listed: bool,
-    /// The marked matches of the day's row as the walk left them, for
+    /// The day's row as the walk left them, each with its league, for
     /// the match screen to replay ([`crate::live`]).
     pub logs: Vec<crate::live::Walked>,
 }

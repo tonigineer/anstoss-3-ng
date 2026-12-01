@@ -16232,4 +16232,55 @@ mod tests {
         assert_eq!(seen(&runner, 203), 2, "{}", runner.log.join("\n"));
         assert!(runner.host.state().season.as_ref().unwrap().live.is_empty());
     }
+
+    /// The match screen's league sidebar on Union's 4th matchday from A
+    /// in text mode: the 1. Bundesliga's nine games at kick-off, Union's
+    /// first, each 0:0, and its table as the day found it with a point
+    /// more for each club while all stand level, Union's row red. At the
+    /// break the games stand at the half's scores and the table counts
+    /// them, the winners' three points, a point each for a draw.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_match_screen_shows_the_league_live() {
+        let game = game();
+        let ways = "now click bar 17\nuntil dialog 302\nnow choose 4035 6\nuntil dialog 503\n\
+                    now press 6336\nnow press 6336\nnow press 6336\nnow press 1\nuntil dialog 302\n\
+                    on 89 press 1875\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\n\
+                    on 120 ok\non 51 ok\non 392 ok\non 435 ok\non 360 ok\non 419 ok\non 380 press 4731\non 381 wait\n\
+                    on 2 wait\non 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 270 ok\non 461 ok\n\
+                    on 308 choose 4095 0\non 96 ok\non 41 ok";
+        let Some(runner) = on_save(&game, "A", &format!("{ways}\nuntil dialog 203")) else { return };
+        let dialog = &game.dialogs[&203];
+        let at = |id: u16| dialog.controls.iter().position(|c| c.id == Some(id)).unwrap();
+        let view = runner.host.view();
+        let state = runner.host.state();
+        let records = state.records.as_ref().unwrap();
+        let season = state.season.as_ref().unwrap();
+        let union = game.club_name(Some(records), 14, 84);
+        let games = view.controls[at(6067)].state.as_list().unwrap();
+        assert_eq!(games.rows.len(), 9, "{:?}", games.rows);
+        assert!(games.rows[0].starts_with(&format!("{union}\t-\t")), "{:?}", games.rows);
+        assert!(games.rows.iter().all(|r| r.ends_with("\t0\t:\t0")), "{:?}", games.rows);
+        let table = view.controls[at(2996)].state.as_list().unwrap();
+        assert_eq!(table.rows.len(), 18, "{:?}", table.rows);
+        let ours = table.rows.iter().position(|r| r.starts_with(&format!("{union}\t"))).unwrap();
+        assert_eq!(table.inks.iter().position(|i| *i == Some([255, 0, 0])), Some(ours));
+        assert_eq!(table.inks.iter().filter(|i| i.is_some()).count(), 1);
+        let (_, before) = &season.live_day.tables[0];
+        let sum = |rows: &[a3_core::statistics::Row]| rows.iter().map(|r| r.points).sum::<i32>();
+        let now = season.live_day.table(records, (14, 0), 0);
+        assert_eq!(sum(&now), sum(before) + 18);
+        assert!(!view.controls[at(6067)].hidden && !view.controls[at(9948)].hidden);
+        drop(state);
+        drop(runner);
+        let Some(runner) = on_save(&game, "A", &format!("{ways}\non 203 wait\nuntil dialog 93")) else { return };
+        let state = runner.host.state();
+        let records = state.records.as_ref().unwrap();
+        let season = state.season.as_ref().unwrap();
+        let games = season.live_day.games((14, 0), 45);
+        assert_eq!(games[0].1, season.live[0].score_at(45));
+        let points: i32 = games.iter().map(|(_, [h, a])| if h == a { 2 } else { 3 }).sum();
+        let (_, before) = &season.live_day.tables[0];
+        assert_eq!(sum(&season.live_day.table(records, (14, 0), 45)), sum(before) + points, "{games:?}");
+    }
 }

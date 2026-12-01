@@ -6,13 +6,18 @@
 //! playing — a computer side's without its spinner, its label a dash —
 //! and both elevens with their grades and goals. On its right the
 //! competition the sidebar shows (6114), the clock (3012) and the
-//! display's sliders and buttons.
+//! display's sliders and buttons. Under these the sidebar of a league
+//! (dialog 485, `CSpielRechtsLiga`, filled by `FUN_0056d32f` each time
+//! the screen is drawn anew): the league's games of the day with their
+//! scores so far, and its table as they would leave it, the human clubs
+//! red.
 //!
 //! The screen stands from the kick-off to the 45th minute, where the
 //! breaks at half time come up, and is asked for again for the second
 //! half, to the 90th; each minute stands as long as the human's speed of
-//! play has it (`FUN_006f46bd`). The text of the minutes, the sidebars,
-//! the pages for two to four matches, the sliders and buttons wait.
+//! play has it (`FUN_006f46bd`). The text of the minutes, the cup's
+//! sidebar and the choice of another competition, the pages for two to
+//! four matches, the sliders and buttons wait.
 
 use std::collections::HashMap;
 
@@ -52,6 +57,18 @@ const TEXT: u16 = 6066;
 const COMPETITION: u16 = 6114;
 const CLOCK: u16 = 3012;
 const WAIT: u16 = 6266;
+/// The league's sidebar, where the screen puts it (`FUN_005558ff`:
+/// 0x17e, 0x15, 0x102 × 0x153), on its own picture; its games and its
+/// table (`FUN_0056d091`, `FUN_0056cdc2`).
+const SIDEBAR: u16 = 485;
+const SIDEBAR_AT: Vec2 = Vec2::new(382.0, 21.0);
+const SIDEBAR_SIZE: Vec2 = Vec2::new(258.0, 339.0);
+const SIDEBAR_BACKDROP: u16 = 9948;
+const SIDEBAR_PICTURE: u16 = 3091;
+const GAMES: u16 = 6067;
+const TABLE: u16 = 2996;
+/// A human club's row in the table (`FUN_007a90c1` with 0xff).
+const RED: [u8; 3] = [255, 0, 0];
 /// A computer side's label and a man's grade before he has one (the
 /// strings at 0x887dc4 and 0x887dd8 the page sets), the score's start.
 const DASH: &str = "-";
@@ -63,29 +80,50 @@ const HALF: i16 = 45;
 const FULL: i16 = 90;
 
 /// The page of one match follows the frame's controls in its place, its
-/// picture under it.
+/// picture under it, and the league's sidebar likewise.
 pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
     let Some(page) = dialogs.get(&PAGE).cloned() else { return };
+    let sidebar = dialogs.get(&SIDEBAR).cloned();
     let Some(dialog) = dialogs.get_mut(&MATCH_SCREEN) else { return };
+    if let Some(sidebar) = sidebar {
+        let shift = SIDEBAR_AT - sidebar.frame.map_or(Vec2::ZERO, |frame| frame.min);
+        dialog.controls.insert(0, backdrop(SIDEBAR_BACKDROP, Rect::from_corners(SIDEBAR_AT, SIDEBAR_AT + SIDEBAR_SIZE)));
+        dialog.controls.extend(sidebar.controls.iter().cloned().map(|mut c| {
+            c.rect = Rect::from_corners(c.rect.min + shift, c.rect.max + shift);
+            c
+        }));
+    }
     let origin = page.frame.map_or(Vec2::ZERO, |frame| frame.min);
     let shift = PAGE_AT - origin;
     let size = page.frame.map_or(Vec2::new(382.0, 480.0), |frame| frame.size());
-    dialog.controls.insert(
-        0,
-        Control {
-            kind: Kind::Bitmap,
-            rect: Rect::from_corners(PAGE_AT, PAGE_AT + size),
-            align: Align::Left,
-            text: String::new(),
-            id: Some(PAGE_BACKDROP),
-            font: a3_files::rch::PLAIN_FONT,
-            ink: [0; 3],
-        },
-    );
+    dialog.controls.insert(0, backdrop(PAGE_BACKDROP, Rect::from_corners(PAGE_AT, PAGE_AT + size)));
     dialog.controls.extend(page.controls.iter().cloned().map(|mut c| {
         c.rect = Rect::from_corners(c.rect.min + shift, c.rect.max + shift);
         c
     }));
+}
+
+/// A picture under a child dialog's controls.
+fn backdrop(id: u16, rect: Rect) -> Control {
+    Control {
+        kind: Kind::Bitmap,
+        rect,
+        align: Align::Left,
+        text: String::new(),
+        id: Some(id),
+        font: a3_files::rch::PLAIN_FONT,
+        ink: [0; 3],
+    }
+}
+
+/// The league the sidebar shows: the human's match's (`FUN_005558ff`
+/// picks the competition entry of the human club's league), none on a
+/// cup's day.
+fn league(m: &LiveMatch) -> Option<(u16, u8)> {
+    match m.fixture {
+        Some(Fixture::League { level, .. }) => Some((u16::from(m.sides[0].0), level)),
+        _ => None,
+    }
 }
 
 /// "4. Spieltag " for a league's match, "DFB-Pokal 1. Runde" for a cup's
@@ -152,6 +190,50 @@ impl MatchScreen {
         let [home, away] = m.score_at(self.minute);
         set(view, dialog, SCORE, format!("{home}:{away}"));
         set(view, dialog, CLOCK, ordinal(self.minute.max(1)));
+        Self::sidebar(cx, view, m, self.minute);
+    }
+
+    /// The league's sidebar once the minute is played (`FUN_0056d32f`):
+    /// each game "home - away  h : a" (`FUN_0056d091`, the list from its
+    /// top), each club of the table with its points, difference and
+    /// goals (`FUN_0056cdc2`, kept where it was scrolled to).
+    fn sidebar(cx: &Cx, view: &mut View, m: &LiveMatch, minute: i16) {
+        let (game, dialog) = (cx.game, cx.dialog);
+        let (Some(records), Some(season)) = (cx.state.records.as_ref(), cx.state.season.as_ref()) else { return };
+        let league = league(m);
+        for id in [SIDEBAR_BACKDROP, GAMES, TABLE] {
+            if let Some(c) = control(dialog, id) {
+                view.controls[c].hidden = league.is_none();
+            }
+        }
+        let Some(league) = league else { return };
+        let country = league.0 as u8;
+        let name = |(country, number): (u8, i16)| game.club_name(Some(records), country, number);
+        if let Some(list) = control(dialog, GAMES).and_then(|c| view.list_mut(c)) {
+            list.rows = season
+                .live_day
+                .games(league, minute)
+                .into_iter()
+                .map(|(sides, [home, away])| format!("{}\t-\t{}\t{home}\t:\t{away}", name(sides[0]), name(sides[1])))
+                .collect();
+            list.selected = None;
+            list.scroll = 0;
+        }
+        let table = season.live_day.table(records, league, minute);
+        if let Some(list) = control(dialog, TABLE).and_then(|c| view.list_mut(c)) {
+            list.rows = table
+                .iter()
+                .map(|r| {
+                    let diff = r.goals_for - r.goals_against;
+                    format!("{}\t{}\t{diff}\t{}\t:\t{}", name((country, r.team)), r.points, r.goals_for, r.goals_against)
+                })
+                .collect();
+            list.inks = table
+                .iter()
+                .map(|r| a3_core::statistics::is_human(records, country, r.team).then_some(RED))
+                .collect();
+            list.scroll = list.scroll.min(list.rows.len().saturating_sub(1));
+        }
     }
 
     /// The page of one match (`FUN_00542270`).
@@ -212,6 +294,9 @@ impl Screen for MatchScreen {
         if let Some(c) = control(dialog, PAGE_BACKDROP) {
             view.set_picture(c, Some(Picture::graphic(PAGE_PICTURE)));
         }
+        if let Some(c) = control(dialog, SIDEBAR_BACKDROP) {
+            view.set_picture(c, Some(Picture::graphic(SIDEBAR_PICTURE)));
+        }
         if let Some(c) = control(dialog, WAIT) {
             view.controls[c].hidden = true;
         }
@@ -233,11 +318,14 @@ impl Screen for MatchScreen {
     fn tick(&mut self, cx: &mut Cx, view: &mut View, seconds: f32) -> Outcome {
         self.timer += seconds;
         let end = if self.minute < HALF { HALF } else { FULL };
+        let before = self.minute;
         while self.timer >= self.minute_secs && self.minute < end {
             self.timer -= self.minute_secs;
             self.minute += 1;
         }
-        self.show_minute(cx, view);
+        if self.minute != before {
+            self.show_minute(cx, view);
+        }
         if self.minute < end {
             return Outcome::Stay;
         }
