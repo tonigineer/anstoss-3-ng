@@ -762,44 +762,7 @@ pub fn play_matches(
                 exhibition_wear(m, records);
                 match_bytes(m, records);
             } else if live || m.nat_bits == 0 {
-                // The squad's form as the kick-off took it (runtime +0xb7,
-                // `FUN_006f7af1` over every man at +0xb50).
-                let kickoff: Vec<Vec<(u16, i32)>> = (0..2)
-                    .map(|w| {
-                        let squad = club_object(m, w, records).map(|t| t.players()).unwrap_or_default();
-                        squad.into_iter().filter_map(|id| records.player(id).map(|p| (id, statistics::form_today(p)))).collect()
-                    })
-                    .collect();
-                // the result on both clubs first (`FUN_00714236`), then
-                // each man's grade before his wear (`FUN_006f86e1`
-                // grades him, then `FUN_006f8b3f` wears him), so the form
-                // it reads is the kick-off's
-                crate::club_moves::result(records, data.map(|d| &d.rules.discipline.mood), m);
-                let graded: Vec<(u8, Vec<u16>)> = kickoff
-                    .iter()
-                    .enumerate()
-                    .map(|(which, form)| {
-                        let (mean, best, men) = post_match_grades(m, which, form, records, random);
-                        m.sides[which].grade_mean = mean;
-                        (best, men)
-                    })
-                    .collect();
-                // the match's best man, one throw among both sides' best
-                // (`FUN_006f8f44`'s `FUN_0078a810` over the list
-                // `FUN_006f86e1` fills, its best grade shared); his
-                // news to a human's club (`FUN_006fce12`) waits
-                let best = best_men(&graded);
-                if !best.is_empty() {
-                    random.below(best.len() as u32);
-                }
-                post_match_wear(m, records);
-                post_match_moods(m, clock.minute, records, random);
-                post_match_books(m, records);
-                if let Some(tables) = lessons {
-                    post_match_lessons(m, records, tables);
-                }
-                match_bytes(m, records);
-                matchday_strips(m, records);
+                close_match(m, clock.minute, records, lessons, data, random);
             }
         }
     }
@@ -812,6 +775,65 @@ pub fn play_matches(
             }
         }
     }
+}
+
+/// One club match's close (`FUN_006f0efd`'s loop over the row, its
+/// `FUN_00714236`, `FUN_006f8f44` and what follows): the squads' form as
+/// the kick-off took it, both clubs loaded, the result on both, each
+/// man's grade and the match's best man, then the wear, the moods, the
+/// books, the lessons and the match's bytes. `minute` is the clock's
+/// last.
+fn close_match(
+    m: &mut Match,
+    minute: i16,
+    records: &mut Records,
+    lessons: Option<&IndividualTables>,
+    data: Option<&crate::data::Data>,
+    random: &mut Random,
+) {
+    // The squad's form as the kick-off took it (runtime +0xb7,
+    // `FUN_006f7af1` over every man at +0xb50).
+    let kickoff: Vec<Vec<(u16, i32)>> = (0..2)
+        .map(|w| {
+            let squad = club_object(m, w, records).map(|t| t.players()).unwrap_or_default();
+            squad.into_iter().filter_map(|id| records.player(id).map(|p| (id, statistics::form_today(p)))).collect()
+        })
+        .collect();
+    // both clubs loaded for the close (FUN_006f0efd's
+    // `FUN_0063dd1c` pair at 0x6f106c/0x6f10a7, given back by
+    // `FUN_0063df96` at its loop's end): a club abroad draws
+    // its +0x9e afresh
+    load_sides(m, records, random);
+    // the result on both clubs first (`FUN_00714236`), then
+    // each man's grade before his wear (`FUN_006f86e1`
+    // grades him, then `FUN_006f8b3f` wears him), so the form
+    // it reads is the kick-off's
+    crate::club_moves::result(records, data.map(|d| &d.rules.discipline.mood), m);
+    let graded: Vec<(u8, Vec<u16>)> = kickoff
+        .iter()
+        .enumerate()
+        .map(|(which, form)| {
+            let (mean, best, men) = post_match_grades(m, which, form, records, random);
+            m.sides[which].grade_mean = mean;
+            (best, men)
+        })
+        .collect();
+    // the match's best man, one throw among both sides' best
+    // (`FUN_006f8f44`'s `FUN_0078a810` over the list
+    // `FUN_006f86e1` fills, its best grade shared); his
+    // news to a human's club (`FUN_006fce12`) waits
+    let best = best_men(&graded);
+    if !best.is_empty() {
+        random.below(best.len() as u32);
+    }
+    post_match_wear(m, records);
+    post_match_moods(m, minute, records, random);
+    post_match_books(m, records);
+    if let Some(tables) = lessons {
+        post_match_lessons(m, records, tables);
+    }
+    match_bytes(m, records);
+    matchday_strips(m, records);
 }
 
 /// The id a national side stands at in a match's id pairs: club 200,
@@ -10446,6 +10468,45 @@ mod tests {
         reckon_after_swap(&mut m, 0, &records, &data, &mut r);
         assert_eq!(r, expect, "one +0x9e for the club abroad");
         assert_eq!(m.advantage, lead);
+    }
+
+    /// A club match's close (`FUN_006f0efd`) loads both clubs before the
+    /// result and the grades: a club abroad draws its +0x9e first, then
+    /// the first side's men take their grades.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_close_loads_the_club_abroad_before_the_grades() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let country = (0..0x50u16)
+            .find(|&c| records.countries.abroad(usize::from(c)) != 0 && !matches!(records.countries.kind(usize::from(c)), 1 | 2))
+            .expect("a country with clubs abroad");
+        let mut m = fixture();
+        m.ids = [0, 0, country, 3];
+        let eleven = records.team(0, 0).unwrap().lineup();
+        m.sides[0].entries[..11].copy_from_slice(&eleven[..11]);
+        crate::random::record(true);
+        let site = |f: &dyn Fn(&mut Random)| {
+            crate::random::record(true);
+            f(&mut Random::new(1));
+            let at = crate::random::recorded()[0].at;
+            (at.file(), at.line())
+        };
+        let load = site(&|r| {
+            crate::transfer_week::load_abroad(r);
+        });
+        let grade = site(&|r| {
+            match_grade(9, 9, 1, 1, r);
+        });
+        crate::random::record(true);
+        close_match(&mut m, 90, &mut records, None, None, &mut Random::new(7));
+        let draws = crate::random::recorded();
+        crate::random::record(false);
+        let sites: Vec<_> = draws.iter().map(|d| (d.at.file(), d.at.line())).collect();
+        assert_eq!(sites.first(), Some(&load), "the club abroad's +0x9e first");
+        assert_eq!(sites.iter().filter(|&&s| s == load).count(), 1, "one load a club abroad");
+        assert_eq!(sites.get(1), Some(&grade), "the first side's grades behind it");
     }
 
     /// A man sent off leaves his place in the formation empty, and the
