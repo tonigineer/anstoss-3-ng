@@ -15,7 +15,6 @@ use a3_core::cycle::dialogs::{
 use a3_core::records::Team;
 use a3_core::youth;
 use a3_files::rch::Dialog;
-use tracing::info;
 
 use super::squad::own_team;
 use super::{Args, Cx, Outcome, Reply, Screen, control, mark_inert, set};
@@ -39,7 +38,7 @@ const DISAGREE: u16 = 4191;
 
 /// Their captions, the file's title to start with.
 pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
-    for id in [YOUTH_POACHING, PRE_CONTRACT, YOUTH_TEAM, AMATEUR_PLAYERS, TRIAL] {
+    for id in [YOUTH_POACHING, PRE_CONTRACT, YOUTH_TEAM, AMATEUR_PLAYERS, TRIAL, AMATEUR_LIMIT] {
         if let Some(dialog) = dialogs.get_mut(&id) {
             let caption = super::caption(dialog.frame, CAPTION_ID, dialog.title.clone());
             dialog.controls.insert(0, caption);
@@ -820,8 +819,8 @@ const CONTRACT_TALK_BOOKED: u16 = 2921;
 const NO_DAY_LEFT: u16 = 2922;
 const ON_TRIAL: u16 = 2461;
 const TRIAL_MASK: u8 = 0x0f;
-/// The amateurs with a known status a squad may hold (dialog 10, not
-/// built).
+/// The amateurs with a known status a squad may hold; one more brings
+/// dialog 10.
 const AMATEURS_MOST: usize = 4;
 
 impl Screen for TrialChoice {
@@ -919,12 +918,44 @@ impl TrialChoice {
             .filter(|r| r.picks() >> 6 == KNOWN_STATUS)
             .count();
         if !self.youth && known >= AMATEURS_MOST {
-            info!("Amateurspielergrenze erreicht (10): not built yet");
-            return Outcome::Stay;
+            return Outcome::Popup(Request::with(AMATEUR_LIMIT, Args::None));
         }
         if let Some(records) = cx.state.records.as_mut() {
             youth::give_shirt(records, &squad, self.player);
         }
         Outcome::Close(Reply::Ok)
+    }
+}
+
+/// "Amateurspielergrenze erreicht" (dialog 10, `CAmateurspielerMaximum`,
+/// `FUN_00441880`): the trial's "vier Wochen" with four amateurs of a
+/// known status in the squad already (`FUN_00441dc9`). Its ball (1251)
+/// loops the frames at `0x89f2f4` (`FUN_00441948`), its OK (1250) closes
+/// it (`0x44198e`) and dialog 11 stays open.
+pub const AMATEUR_LIMIT: u16 = 10;
+const LIMIT_OK: u16 = 1250;
+const LIMIT_BALL: u16 = 1251;
+
+pub struct AmateurLimit;
+
+impl Screen for AmateurLimit {
+    fn ids(&self) -> &[u16] {
+        &[AMATEUR_LIMIT]
+    }
+
+    fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
+        if let Some(ball) = control(cx.dialog, LIMIT_BALL).and_then(|b| view.anim_mut(b)) {
+            ball.frames = (1762..=1773).collect();
+            ball.playing = true;
+        }
+    }
+
+    fn input(&mut self, cx: &mut Cx, _: &mut View, target: Target, _: bool) -> Outcome {
+        match target {
+            Target::Button(c) if cx.dialog.controls[c].id == Some(LIMIT_OK) => {
+                Outcome::Close(Reply::Ok)
+            }
+            _ => Outcome::Stay,
+        }
     }
 }

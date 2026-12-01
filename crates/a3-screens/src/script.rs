@@ -16129,4 +16129,44 @@ mod tests {
         run(&mut runner, "now cancel\nuntil dialog 417");
         assert_eq!(with(&runner, |_, t| (rows(t), sum(t, 0x5c8))), (before, title));
     }
+
+    /// Probe1 with four squad players made amateurs of a known status
+    /// (R+0x271 >> 6 = 1): the trial's "vier Wochen" for the pool's Wilson
+    /// brings "Amateurspielergrenze erreicht" (dialog 10, `FUN_00441dc9`)
+    /// instead of taking him on; its OK leaves dialog 11 open and him out
+    /// of the squad.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_fifth_amateur_is_refused_a_trial() {
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        let mut squad = Vec::new();
+        let root = patched(&dir, "Probe1", "amateur-limit", |records| {
+            let index = records.human_slot(0).unwrap();
+            let (country, number) =
+                (records.managers[index].country(), records.managers[index].team());
+            squad = records.team(country, number).unwrap().players().to_vec();
+            for &id in &squad[..4] {
+                let p = records.player_mut(id).unwrap();
+                p.set_picks(p.picks() & 0x3f | 0x40);
+            }
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let trial = "now click bar 10\nuntil dialog 218\nnow choose 5042 3\nuntil dialog 427\n\
+                     now click at 80 91\nuntil dialog 11\nnow choose 1254 0\nuntil dialog 10";
+        let Some(mut runner) = on_save(&game, "amateur-limit", trial) else { return };
+        let ball = control(&game.dialogs[&10], 1251).unwrap();
+        assert!(runner.host.view().anim(ball).is_some_and(|a| a.playing));
+        runner.run(&Script::parse("now press 1250\nuntil dialog 11").unwrap()).unwrap();
+        assert_eq!(runner.dialog(), Some(11), "{}", runner.log.join("\n"));
+        {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let index = records.human_slot(0).unwrap();
+            let (country, number) =
+                (records.managers[index].country(), records.managers[index].team());
+            assert_eq!(records.team(country, number).unwrap().players(), &squad[..]);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -311,6 +311,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(youth::Youths::default()),
         Box::new(youth::Amateurs::default()),
         Box::new(youth::TrialChoice::default()),
+        Box::new(youth::AmateurLimit),
         Box::new(market::TransferList::default()),
         Box::new(market::WorldsBest),
         Box::new(market::Appointments::default()),
