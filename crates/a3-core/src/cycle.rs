@@ -334,6 +334,18 @@ fn season_ends_on(day: usize, year: i32) -> bool {
     let end = if year % 2 == 1 { TOURNAMENT_END_HALF_WEEK } else { SEASON_END_HALF_WEEK };
     half_weeks >= end
 }
+/// Whether the week beginning now is one of a closing tournament's
+/// (`FUN_006da3a9`'s states 10 to 0xe): in a year a tournament closes
+/// (`FUN_0067bbc7`, the start year odd) the tick to 0x62 leads there
+/// instead of to state 1, so the week start's block (`FUN_00751194`,
+/// `FUN_00751d76`, `FUN_00751180`, `FUN_007553a0`, the squads called by
+/// `FUN_006bd31f`) and the clubs' market week of state 2 (`FUN_0062a325`
+/// on the sixth day, `FUN_0042958d`, `FUN_0064e25b`, the betting shop's
+/// offer `FUN_0078046d`, `FUN_00405c5e`, `FUN_0077d47c`) do not run; state
+/// 0xb takes the week's block without them.
+fn tournament_week(records: &crate::records::Records) -> bool {
+    records.globals.start_year() % 2 == 1 && i32::from(records.globals.half_weeks()) >= SEASON_END_HALF_WEEK
+}
 const NEW_GAME: usize = 0;
 const LOAD_GAME: usize = 1;
 const HOST_NEW: usize = 2;
@@ -1027,12 +1039,21 @@ impl Cycle {
     /// he does (0x65). A turn whose word says it was played — a game
     /// saved in its week's later turns — is not posted again
     /// ([`national::turn_word`]). When that leaves nobody, the first has
-    /// the turn.
+    /// the turn. A closing tournament's week (`FUN_0064eba4`, state 0xc)
+    /// posts only the national week turns, and nobody's when none is due.
     fn turns(&self) -> Vec<Turn> {
         let network = matches!(self.state().mode, Mode::ServerNew | Mode::ServerLoad | Mode::Client);
         let guard = self.state();
         let (Some(s), records) = (guard.season.as_ref(), guard.records.as_ref()) else { return Vec::new() };
         let number = |m: usize| records.and_then(|r| r.human_slot(m)).map(|slot| slot + 1);
+        if records.is_some_and(tournament_week) {
+            return (0..s.managers.len())
+                .filter_map(|m| {
+                    let (nation, n, r) = (s.managers[m].national_team?, number(m)?, records?);
+                    national::week_turn_due(r, n, nation as i16).then_some(Turn::National(m, nation))
+                })
+                .collect();
+        }
         let word = |m: usize| number(m).zip(records).map_or(0, |(n, r)| national::turn_word(r, n));
         let mut turns: Vec<Turn> =
             (0..s.managers.len()).filter(|&m| s.managers[m].club.is_some() && word(m) == 0).map(Turn::Club).collect();
@@ -1260,7 +1281,8 @@ impl Cycle {
                     // their staff (`DAT_00b5cbd2 != 0` → `FUN_00751194`),
                     // then the shareholders vote (`FUN_00751d76` →
                     // `FUN_00406baf`).
-                    if records.globals.half_weeks() != 0 {
+                    let tournament = tournament_week(records);
+                    if records.globals.half_weeks() != 0 && !tournament {
                         if let Some(season) = guard.season.as_mut() {
                             crate::staff_hires::week_start(records, &mut season.random);
                             crate::staff_look::week_start(records, &self.data, &mut season.random);
@@ -1303,7 +1325,7 @@ impl Cycle {
                     }
                     // Last in the block the nations call their squads
                     // (`FUN_006bd31f`).
-                    if let Some(season) = guard.season.as_mut() {
+                    if let Some(season) = guard.season.as_mut().filter(|_| !tournament) {
                         let _ = crate::internationals::week_calls(records, &self.data, &mut season.random);
                     }
                 }
@@ -1369,7 +1391,7 @@ impl Cycle {
                 if let (Some(season), Some(records)) =
                     (state.season.as_mut(), state.records.as_mut())
                 {
-                    if !season.week_hold {
+                    if !season.week_hold && !tournament_week(records) {
                         // The week's end looks first at its last day's
                         // matches (`FUN_006da3a9`'s case 2 polling
                         // `FUN_0062a325` on the day six on): each league
@@ -3727,6 +3749,22 @@ mod tests {
         assert_eq!(kept("Toni.an3"), b"the manager's own");
         assert_eq!(std::fs::read_dir(&saves).unwrap().count(), 4);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The tournament's weeks begin with the tick to 0x62 in a year a
+    /// tournament closes; an even start year ends its season there.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_closing_tournament_takes_the_last_weeks() {
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        for (year, half_weeks, closing) in
+            [(2025, 0x61, false), (2025, 0x62, true), (2025, 0x67, true), (2024, 0x62, false), (2024, 0x30, false)]
+        {
+            records.globals.set_start_year(year);
+            records.globals.set_half_weeks(half_weeks);
+            assert_eq!(tournament_week(&records), closing, "{year}, half week {half_weeks:#x}");
+        }
     }
 
     #[test]
