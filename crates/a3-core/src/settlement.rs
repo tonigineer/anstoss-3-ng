@@ -427,13 +427,17 @@ pub fn count_down_contracts(records: &mut Records) {
         if country == 0 || !records.globals.played(country) {
             continue;
         }
-        let team = &mut records.teams[i];
-        let moved = team.get::<u16>(SEASON_FLAGS) & MOVED != 0;
-        let fields = CONTRACT_YEARS.into_iter().chain((0..BOARDS).map(|k| BOARD_YEARS + k * BOARD_STRIDE));
-        for at in fields {
-            let years = club::<u8>(team, at);
-            put::<u8>(team, at, if moved { 0 } else { years.saturating_sub(1) });
-        }
+        count_down_club(&mut records.teams[i]);
+    }
+}
+
+/// One club's contracts a year down (`FUN_00716522`).
+fn count_down_club(team: &mut Team) {
+    let moved = team.get::<u16>(SEASON_FLAGS) & MOVED != 0;
+    let fields = CONTRACT_YEARS.into_iter().chain((0..BOARDS).map(|k| BOARD_YEARS + k * BOARD_STRIDE));
+    for at in fields {
+        let years = club::<u8>(team, at);
+        put::<u8>(team, at, if moved { 0 } else { years.saturating_sub(1) });
     }
 }
 
@@ -455,13 +459,7 @@ pub fn number_shirts(records: &mut Records, random: &mut Random) {
         if country == 0 || !records.globals.played(country) {
             continue;
         }
-        let squad: Vec<usize> = records.teams[i]
-            .players()
-            .into_iter()
-            .filter(|&id| id != 0 && usize::from(id) < records.players.len())
-            .map(usize::from)
-            .collect();
-        number_squad(records, &squad, random);
+        renumber_shirts(records, i, false, random);
     }
 }
 
@@ -565,11 +563,47 @@ pub fn clear_bookings(records: &mut Records, random: &mut Random) {
         if country == 0 || !records.globals.played(country) {
             continue;
         }
+        clear_club_bookings(records, i, second, &holders, random);
+    }
+    if !second {
+        clear_kept_clubs(records, random);
+    }
+}
+
+/// The new season's walk of the clubs (`FUN_0042b2fc`): the countries
+/// played, the main one first, each club by its number
+/// (`FUN_0042b3e0`), and every club whole before the next
+/// (`FUN_0042b424`) — its contracts a year down ([`count_down_contracts`]),
+/// its shirts numbered ([`number_shirts`]), and, unless a human runs it,
+/// its bookings cleared and its season planned ([`clear_bookings`],
+/// `FUN_0042b589`, opening with `FUN_00672839`). So one club's planning
+/// draws come before the next club's shirt numbers. The first season's
+/// kept countries close the walk.
+pub fn walk_clubs(records: &mut Records, random: &mut Random) {
+    let second = records.globals.seasons() > 1;
+    let holders = records.block(HOLDERS).map(<[u8]>::to_vec).unwrap_or_default();
+    for country in crate::opponent::played_nations(records) {
+        for number in 0..records.countries.team_count(usize::from(country)).max(0) as u16 {
+            let Some(i) = records.team_index(country, number).filter(|&i| i < records.teams.len()) else { continue };
+            count_down_club(&mut records.teams[i]);
+            renumber_shirts(records, i, false, random);
+            clear_club_bookings(records, i, second, &holders, random);
+        }
+    }
+    if !second {
+        clear_kept_clubs(records, random);
+    }
+}
+
+/// One club's bookings cleared and its season planned, as
+/// [`clear_bookings`] says (`FUN_0042b589`).
+fn clear_club_bookings(records: &mut Records, i: usize, second: bool, holders: &[u8], random: &mut Random) {
+    {
         // A human club the walk passes by (`FUN_0042b424`: its +0x8b
         // stands): its season start clears and plans it
         // ([`start_human_season`]).
         if records.teams[i].humans()[1] != 0 {
-            continue;
+            return;
         }
         let system = usize::from(records.countries.cup_system(usize::from(records.teams[i].country())));
         clear_club(&mut records.teams[i], (!second).then_some(system));
@@ -584,7 +618,7 @@ pub fn clear_bookings(records: &mut Records, random: &mut Random) {
         let bonuses = expected_bonuses(records, &records.teams[i]);
         put::<i32>(&mut records.teams[i], EXPECTED_BONUSES, bonuses);
         let first = usize::try_from(records.countries.first_team(usize::from(records.teams[i].country()))).unwrap_or(0);
-        let held = holder(&holders, records.teams[i].country(), i.wrapping_sub(first));
+        let held = holder(holders, records.teams[i].country(), i.wrapping_sub(first));
         if planned(&records.teams[i]) {
             insure_squad(records, i);
         }
@@ -635,9 +669,6 @@ pub fn clear_bookings(records: &mut Records, random: &mut Random) {
             // (`FUN_00673566`: +0x22c := +0x124).
             put::<i32>(&mut records.teams[i], SEASON_TICKETS_BOOKED, target);
         }
-    }
-    if !second {
-        clear_kept_clubs(records, random);
     }
 }
 
@@ -2697,10 +2728,8 @@ pub fn open_season_past_grounds(records: &mut Records, random: &mut Random) {
         crate::season_odds::open_national_teams(records, random);
         crate::stock::open(records, random);
     }
-    count_down_contracts(records);
-    number_shirts(records, random);
     clear_human_season(records);
-    clear_bookings(records, random);
+    walk_clubs(records, random);
     keep_club_money(records);
     walk_played_clubs(records);
 }
@@ -4711,7 +4740,14 @@ mod tests {
             .parent()
             .unwrap()
             .join("saves-kept");
-        let read = || Records::from_save(Save::read(&keeps.join("SeasonEnd364.an3")).unwrap()).unwrap();
+        // Every shirt given up, so that the crowded positions draw theirs.
+        let read = || {
+            let mut records = Records::from_save(Save::read(&keeps.join("SeasonEnd364.an3")).unwrap()).unwrap();
+            for player in &mut records.players {
+                player.put::<u8>(0x223, 0);
+            }
+            records
+        };
         let before = read();
         let country = crate::opponent::played_nations(&before)[0];
         let number = 0;
@@ -5714,6 +5750,42 @@ mod new_game_bookings {
         }
         assert_eq!((played, reserves, squads), (108, 5, 11));
     }
+
+    /// The new season's walk takes the clubs one by one (`FUN_0042b2fc`,
+    /// `FUN_0042b424`): a club's shirts and plan are drawn before the next
+    /// club's shirts, so the plans' draws stand among the shirts' and not
+    /// all behind them — the original's walk opens with the first club's
+    /// +0x1a4 below two (0x672ea3), before any shirt is drawn.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_new_seasons_walk_takes_the_clubs_one_by_one() {
+        use crate::random::{record, recorded, Draw};
+        use a3_files::an3::Save;
+        let keeps = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"))
+            .parent()
+            .unwrap()
+            .join("saves-kept");
+        // Every shirt given up, so that the crowded positions draw theirs.
+        let read = || {
+            let mut records = Records::from_save(Save::read(&keeps.join("SeasonEnd364.an3")).unwrap()).unwrap();
+            for player in &mut records.players {
+                player.put::<u8>(0x223, 0);
+            }
+            records
+        };
+        record(true);
+        number_shirts(&mut read(), &mut Random::new(7));
+        let shirts = recorded();
+        record(true);
+        walk_clubs(&mut read(), &mut Random::new(7));
+        let walked = recorded();
+        record(false);
+        let site = shirts.first().expect("shirts drawn").at;
+        let is_shirt = |d: &Draw| (d.at.file(), d.at.line()) == (site.file(), site.line());
+        assert!(shirts.iter().all(is_shirt));
+        assert_eq!(walked.iter().filter(|d| is_shirt(d)).count(), shirts.len());
+        let last_shirt = walked.iter().rposition(is_shirt).unwrap();
+        let first_plan = walked.iter().position(|d| !is_shirt(d)).expect("plans drawn");
+        assert!(first_plan < last_shirt, "the plans drawn from {first_plan}, the last shirt at {last_shirt}");
+    }
 }
-
-
