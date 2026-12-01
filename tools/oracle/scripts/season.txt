@@ -1,6 +1,7 @@
 # A's season to its end, headless: load the save, open the first line-up,
-# and walk week after week to the season's last day (364), answering the
-# news, events and notices as they come. tools/oracle/season.sh plays this
+# and walk week after week to the season's last day (364) and into its
+# turn, until the new season's day 0, answering the news, events and
+# notices as they come. tools/oracle/season.sh plays this
 # on the oracle and on the replica; the test `a_recorded_season_replays_
 # with_its_events` sets the generator at the line-up to the state of the
 # dump taken there and holds the replica's draws against the original's.
@@ -75,4 +76,4 @@ on 270 ok
 on 356 press 4542
 on 379 ok
 on 314 ok
-until day 364
+until season

@@ -9,8 +9,12 @@
 # its list, so the script's row 0 finds it — with rand() seeded 1
 # (A3PROBE_SRAND): the load and the walk up to the first line-up (dialog
 # 147), where it dumps runs/season/first-turn.an3, then week after week to
-# the season's last day 364, with a dump of every new day (day-NNN.an3) and
-# one at the end (final.an3). The run's trace of random draws (draws.bin,
+# the season's last day 364 and into its turn, until the day counter has
+# turned to the new season (`until season`): it turns behind the nations'
+# offers (dialog 356), where the walk stops, while the game's own thread
+# draws on past them to the season's overviews (dialog 420) and waits
+# there. A dump of every new day (day-NNN.an3) and one at the end
+# (final.an3). The run's trace of random draws (draws.bin,
 # tools/probe/draws.py) is kept beside them, and runs/season/offset holds
 # where the season's own draws start in it: the main generator's draws of
 # range 2 or more before probe.log's first showing of the line-up, which
@@ -31,7 +35,7 @@ if [ "${1:-}" = --inside ]; then
     first=$(mktemp) rest=$(mktemp)
     trap 'rm -f "$first" "$rest"' EXIT
     { grep -v '^until' "$script"; echo "until dialog 147"; } > "$first"
-    { grep -v '^until' "$script"; echo "until day 364"; } > "$rest"
+    { grep -v '^until' "$script"; echo "until season"; } > "$rest"
     mkdir -p "$out"
     rm -f "$out"/*.an3
     probe "dumps $(windows "$out")" > /dev/null
