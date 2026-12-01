@@ -970,6 +970,32 @@ pub fn note_next_matches(records: &mut Records, data: &crate::data::Data, today:
     }
 }
 
+/// The matchday's end's look past its list's clubs (`FUN_0062c74b`, at
+/// 0x712ae8 in `FUN_007108d3`): each side of a played country
+/// (`FUN_00676c03`), but a nation's (number 200), notes its next match
+/// (`FUN_0062bfc9`, [`note_next_matches`] here) and, where that match has
+/// an opponent (club +0xb46, team +0x252), loads the opponent as well
+/// (`FUN_0063dd1c(+0xb46, +0xb48, 0xffff)`) to note its next match and
+/// gives it back (`FUN_0063df96`), home side first. A club abroad — a
+/// country of neither kind that keeps its teams, such as the world cup's
+/// South American champion — comes into a fresh slot of the club cache
+/// (`FUN_00639e63`) and draws its +0x9e there (`FUN_0063d5fa`,
+/// [`crate::transfer_week::load_abroad`]); a club with a team record or
+/// an amateur one (`FUN_0063b75a`, `FUN_0063d949`) draws nothing.
+pub fn load_next_opponents(records: &Records, sides: &[[(u8, i16); 2]], random: &mut crate::random::Random) {
+    const NATION: i16 = 200;
+    for &(country, number) in sides.iter().flatten() {
+        if number == NATION || !records.globals.played(i16::from(country)) {
+            continue;
+        }
+        let Some(team) = u16::try_from(number).ok().and_then(|n| records.team(u16::from(country), n)) else { continue };
+        let foe = usize::from(team.next_country());
+        if foe != 0 && !matches!(records.countries.kind(foe), 1 | 2) {
+            crate::transfer_week::load_abroad(random);
+        }
+    }
+}
+
 /// One club's next match noted anew (`FUN_0062bfc9` on the club), as
 /// [`note_next_matches`] does it for each.
 pub fn note_next_match(records: &mut Records, data: &crate::data::Data, country: u16, number: u16, today: usize, random: &mut crate::random::Random) {
@@ -1570,6 +1596,41 @@ mod tests {
         }
         assert!(seen.iter().filter(|s| s.2 != 0).count() >= 3, "{seen:?}");
         eprintln!("{seen:?}");
+    }
+
+    /// The matchday's end loads each listed side's next opponent: one
+    /// abroad (the world cup's South American champion, country 8 on save
+    /// A) draws once in its fresh slot, one with a team record nothing,
+    /// and a nation's side or a country not played is not looked at
+    /// (`FUN_0062c74b`, `FUN_0063d5fa`).
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_listed_sides_opponent_abroad_draws_its_load() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let path = dir.parent().unwrap().join("saves-kept/A.an3");
+        if !path.exists() {
+            eprintln!("no A.an3 among the kept saves");
+            return;
+        }
+        let mut records = Records::from_save(Save::read(&path).unwrap()).unwrap();
+        let home = crate::opponent::played_nations(&records)[0];
+        let abroad = 8u8;
+        assert!(!matches!(records.countries.kind(usize::from(abroad)), 1 | 2));
+        let kept = (1..80u8).find(|&c| matches!(records.countries.kind(usize::from(c)), 1 | 2) && !records.globals.played(i16::from(c))).unwrap();
+        for (number, foe) in [(0u16, abroad), (1, kept), (2, 0)] {
+            let team = records.team_mut(home, number).unwrap();
+            team.set_next_country(foe);
+            team.set_next_number(3);
+        }
+        let not_played = (1..80u8).find(|&c| !records.globals.played(i16::from(c))).unwrap();
+        let h = home as u8;
+        let sides = [[(h, 0), (h, 1)], [(h, 2), (not_played, 0)], [(h, 200), (h, 200)]];
+        let mut random = crate::random::Random::new(7);
+        let mut expected = random.clone();
+        load_next_opponents(&records, &sides, &mut random);
+        expected.below(30);
+        assert_eq!(random, expected);
     }
 
     /// On the original's saves — the new season's first day, mid-season,

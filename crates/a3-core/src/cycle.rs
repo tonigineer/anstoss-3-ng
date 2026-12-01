@@ -1759,6 +1759,7 @@ impl Cycle {
                 let mut fine_questions = Vec::new();
                 let mut walk = None;
                 let mut day_after = false;
+                let mut listed_sides = Vec::new();
                 {
                     let mut guard = self.state();
                     let state = &mut *guard;
@@ -1921,6 +1922,7 @@ impl Cycle {
                         // its draw window rolls its order before
                         // `FUN_0062ea8b` and `FUN_0062c74b` draw.
                         day_after = true;
+                        listed_sides = std::mem::take(&mut played.sides);
                         // The interview after a human's match
                         // (`FUN_007108d3`'s tail): its fixtures stand
                         // here, but whether one of them is due is only
@@ -2057,6 +2059,7 @@ impl Cycle {
                         crate::national::tournament_day(records, &self.data, season.day, &mut season.random);
                         crate::abroad_day::lots(records, &self.data.calendar, season.day, &mut season.random);
                         crate::year::note_next_matches(records, &self.data, season.day, &mut season.random);
+                        crate::year::load_next_opponents(records, &listed_sides, &mut season.random);
                     }
                 }
                 // Only behind those windows — the cup draw window they

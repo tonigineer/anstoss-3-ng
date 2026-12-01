@@ -57,6 +57,7 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     let (world, calendar) = (&data.world, &data.calendar);
     let day = season.day;
     let (day_row, spans, cup_spans, mut posted) = walk_day(records, data, day, listed, &mut season.random);
+    let mut sides: Vec<[(u8, i16); 2]> = day_row.iter().map(|m| [(m.ids[0] as u8, m.ids[1] as i16), (m.ids[2] as u8, m.ids[3] as i16)]).collect();
     let mut played = Vec::new();
     let mut faced = Vec::new();
     let mut controls = Vec::new();
@@ -108,7 +109,7 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     // The European cups' games of a European day on the first row
     // (`FUN_0062a325`'s 0x50000000, [`crate::europe_day::play_day`]),
     // walked and played in their own row.
-    posted.extend(crate::europe_day::play_day(records, data, day, &mut season.random));
+    posted.extend(crate::europe_day::play_day(records, data, day, &mut sides, &mut season.random));
     // The leagues' reports of the humans' matches, in the day's order,
     // once every match of the day is settled (`FUN_00550f29`).
     for played in &reports {
@@ -131,7 +132,7 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     crate::amateur_club::release(records);
     let reported = faced.iter().map(|f| f.club).collect();
     let walked = reports.iter().filter(|p| p.counts.is_some()).map(|p| p.sides).collect();
-    MatchDay { leagues: played, reported, faced, controls, cups, posted, walked, listed: held }
+    MatchDay { leagues: played, reported, faced, controls, cups, posted, walked, sides, listed: held }
 }
 
 /// The day's listed league matches in one row ([`walk_row`]), walked
@@ -461,6 +462,11 @@ pub struct MatchDay {
     /// first: their reports hold the engine's record, which the
     /// interview's facts read ([`crate::interview::Fixture::engine`]).
     pub walked: Vec<[(u8, i16); 2]>,
+    /// The day's list in its order, both sides of each match home first
+    /// (the 0x498-byte records' +0/+2 and +4/+6 that the matchday's end
+    /// walks, `FUN_007108d3` → `FUN_0062c74b`): the leagues' and cups'
+    /// row, or the nations', then the European one.
+    pub sides: Vec<[(u8, i16); 2]>,
     /// Whether the day's list held any match (`FUN_0062a325`): only then
     /// does the matchday's end run (`FUN_00710839` → `FUN_007108d3`),
     /// the national cups' draws among it (`FUN_0062eac3`).

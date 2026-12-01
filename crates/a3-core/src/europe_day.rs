@@ -269,7 +269,7 @@ fn listing(run: &Run, k: usize, tie: &[u8; PAIRING], final_ground: Option<(u8, i
 /// `FUN_006ef296`, then `FUN_006f352e`); then each game writes its goals
 /// back into its pairing ([`settle`]) and books what it brings. What the walk told the
 /// human clubs.
-pub fn play_day(records: &mut Records, data: &Data, day: usize, random: &mut Random) -> Vec<crate::event_text::Posted> {
+pub fn play_day(records: &mut Records, data: &Data, day: usize, sides: &mut Vec<[(u8, i16); 2]>, random: &mut Random) -> Vec<crate::event_text::Posted> {
     let (calendar, mood) = (&data.calendar, &data.rules.discipline.mood);
     let runs = runs(records, calendar.entry(0, day));
     let mut listed = Vec::new();
@@ -307,6 +307,9 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, random: &mut Ran
         }
         crate::career::nerves_after_walk(records, &row, random);
     }
+    // The row's sides for the matchday's end's second look
+    // (`FUN_0062c74b`, [`crate::year::load_next_opponents`]).
+    sides.extend(row.iter().map(|m| [(m.ids[0] as u8, m.ids[1] as i16), (m.ids[2] as u8, m.ids[3] as i16)]));
     // The matchday's end (`FUN_007108d3`) over the row in its order.
     for ((r, k, at, mut tie), m) in listed.into_iter().zip(&row) {
         let run = &runs[r];
@@ -371,7 +374,7 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, random: &mut Ran
 /// [`play_day`] on the day.
 #[cfg(test)]
 pub(crate) fn play_on(records: &mut Records, data: &Data, day: usize, random: &mut Random) {
-    play_day(records, data, day, random);
+    play_day(records, data, day, &mut Vec::new(), random);
 }
 
 /// The club's season's European gates (club +0x238, `f_238`), its TV
