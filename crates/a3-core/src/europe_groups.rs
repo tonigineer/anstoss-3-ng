@@ -466,7 +466,15 @@ mod tests {
         }
         let ours = drawn.iter().filter(|s| s[0] == main).count() as f32;
         let entries = f32::from(r.globals.get::<u8>(0xb5cca6 + usize::from(main)));
-        assert!(ours > 0.0 && (season(&r) - season_before - ours / entries).abs() < 1e-4, "the main country's points");
+        // Besides, the day's sixteen second legs score their countries'
+        // points (`FUN_00423ad2`).
+        let mut probe = Records::from_save(r.to_save()).unwrap();
+        let before_games = season(&probe);
+        for k in 0..16 {
+            crate::europe_entry::game_country_points(&mut probe, 0x8000_0000, &b[k * PAIRING..(k + 1) * PAIRING]);
+        }
+        let games = season(&probe) - before_games;
+        assert!(ours > 0.0 && (season(&r) - season_before - games - ours / entries).abs() < 1e-4, "the main country's points");
         let e = r.block(ENTRANTS).unwrap().to_vec();
         assert_eq!(word(&e, LOSERS_COUNT), losers_before + 16);
         let b = r.block(CHAMPIONS).unwrap().to_vec();

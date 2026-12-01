@@ -876,7 +876,9 @@ pub(crate) fn clear_drawn(records: &mut Records, country: u8, number: i16) {
 
 /// A country's points of the running season in the ranking (its row's
 /// +0x20, `FUN_00423f47`): `points` shared among its clubs in the two
-/// cups; a country without a row or without such clubs takes none.
+/// cups; a country without a row or without such clubs takes none. The
+/// share and the sum are reckoned on the FPU (`fidivl`, `fadds`) and
+/// rounded once into the float.
 pub(crate) fn country_points(records: &mut Records, country: u8, points: i16) {
     let g = &mut records.globals;
     let Some(row) = (0..RANKED).map(|k| RANKING_AT + k * RANKING_ROW).find(|&at| g.get::<i16>(at) == i16::from(country)) else {
@@ -887,8 +889,28 @@ pub(crate) fn country_points(records: &mut Records, country: u8, points: i16) {
         return;
     }
     let at = row + RANKING_SEASON;
-    let sum = f32::from(points) / f32::from(entries) + f32::from_bits(g.get::<u32>(at));
-    g.put::<u32>(at, sum.to_bits());
+    let sum = f64::from(points) / f64::from(entries) + f64::from(f32::from_bits(g.get::<u32>(at)));
+    g.put::<u32>(at, (sum as f32).to_bits());
+}
+
+/// A European game's points to its clubs' countries (`FUN_00423ad2`,
+/// from `FUN_00421d45` behind the game's money, in both cups and their
+/// qualifiers): a first leg's or a single game's winner by +8/+9 two, a
+/// draw one to each, the first side's country first; a second leg's by
+/// +0xa/+0xb, the pairing's way round (the match record the original
+/// reads holds them the other way, its sides at +0 and +4 too).
+pub(crate) fn game_country_points(records: &mut Records, code: u32, tie: &[u8]) {
+    const SECOND_LEG: u32 = 0x8000_0000;
+    let (first, second) = (tie[0], tie[4]);
+    let (a, b) = if code & SECOND_LEG == 0 { (tie[8], tie[9]) } else { (tie[0xa], tie[0xb]) };
+    match a.cmp(&b) {
+        std::cmp::Ordering::Greater => country_points(records, first, 2),
+        std::cmp::Ordering::Less => country_points(records, second, 2),
+        std::cmp::Ordering::Equal => {
+            country_points(records, first, 1);
+            country_points(records, second, 1);
+        }
+    }
 }
 
 pub fn draw_uefa_qualifiers(records: &mut Records, random: &mut Random) {
@@ -1352,5 +1374,33 @@ mod tests {
             assert_eq!(ours.globals.uefa_round(), 0, "{name}");
         }
         assert!(later > 0, "no second season's save past the draw among the saves");
+    }
+
+    /// A European game's points to its countries (`FUN_00423ad2`): the
+    /// winner's country two, shared among its clubs in Europe and summed
+    /// on the FPU, a draw one to each; a second leg by the pairing's
+    /// +0xa/+0xb, the first side's goals first.
+    #[test]
+    fn a_european_game_scores_its_countries_ranking_points() {
+        let mut r = Records::blank();
+        let (spain, italy) = (63u8, 28u8);
+        for (k, (country, entries)) in [(spain, 3u8), (italy, 4)].into_iter().enumerate() {
+            r.globals.put::<i16>(RANKING_AT + k * RANKING_ROW, i16::from(country));
+            r.globals.put::<u8>(COUNTRY_ENTRIES + usize::from(country), entries);
+        }
+        r.globals.put::<f32>(RANKING_AT + RANKING_SEASON, 11.75);
+        let season = |r: &Records, k: usize| r.globals.get::<f32>(RANKING_AT + k * RANKING_ROW + RANKING_SEASON);
+        let mut tie = [0u8; crate::opponent::PAIRING];
+        (tie[0], tie[4], tie[8], tie[9]) = (spain, italy, 2, 1);
+        game_country_points(&mut r, 0x100, &tie);
+        assert_eq!(season(&r, 0), (2.0f64 / 3.0 + 11.75) as f32);
+        assert_eq!(season(&r, 1), 0.0);
+        // A second leg the first side wins away, 1:3 at the second's.
+        (tie[0xa], tie[0xb]) = (3, 1);
+        game_country_points(&mut r, 0x8000_0100, &tie);
+        assert_eq!(season(&r, 1), 0.0);
+        (tie[0xa], tie[0xb]) = (1, 1);
+        game_country_points(&mut r, 0x8000_0100, &tie);
+        assert_eq!(season(&r, 1), 0.25);
     }
 }

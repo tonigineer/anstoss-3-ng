@@ -357,6 +357,7 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, sides: &mut Vec<
         } else {
             before_money(records, sides, goals);
             book_money(records, mood, run.block == CHAMPIONS, k, run.code, &tie, m.gate);
+            crate::europe_entry::game_country_points(records, run.code, &tie);
         }
         if run.block == UEFA_CUP {
             uefa_honours(records, mood, k, run.code, &tie);

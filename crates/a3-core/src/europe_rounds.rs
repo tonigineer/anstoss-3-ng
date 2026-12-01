@@ -32,14 +32,18 @@
 //! brings its trainers two points toward the trainer of the month
 //! (`FUN_0040b5a9` with 2, as a won game does).
 //!
-//! Left out: the ranking points of the drawn (`FUN_00423f47`,
-//! `FUN_0069e453`, the quarter-finals' only), the human's notices
+//! The drawn of the Champions League's quarter-finals, semi-finals and
+//! final and of the UEFA cup's last three rounds bring their countries a
+//! ranking point (`FUN_00423f47`), the quarter-finals' clubs one more of
+//! their own (`FUN_0069e453`).
+//!
+//! Left out: the human's notices
 //! (`FUN_0075473f`), the squads unloaded (`FUN_00630044`), the finals'
 //! list of twenty the save does not keep (0xb1a348, 0xb1a5c8) and the
 //! honours of the final's clubs (`FUN_0062bfc9`, `FUN_006bcd93`).
 
 use crate::calendar::Calendar;
-use crate::europe_entry::{clear_drawn, set_club_flags, shuffle_sides, spread, CHAMPIONS, ENTRANTS, INTERTOTO_B_AT, INTERTOTO_TIES, IN_EUROPE, UEFA_CUP, UEFA_TIES};
+use crate::europe_entry::{clear_drawn, country_points, set_club_flags, shuffle_sides, spread, CHAMPIONS, ENTRANTS, INTERTOTO_B_AT, INTERTOTO_TIES, IN_EUROPE, UEFA_CUP, UEFA_TIES};
 use crate::opponent::PAIRING;
 use crate::random::Random;
 use crate::records::Records;
@@ -228,8 +232,14 @@ fn draw_quarters(records: &mut Records, random: &mut Random) {
             }
         }
     }
+    // Each tie's sides: a point to their countries (`FUN_00423f47`),
+    // their +0x744 cleared, a ranking point in the Champions League's
+    // slot with no game (`FUN_0069e453(2, 1.0, 0)`) and two toward the
+    // trainer of the month.
     for (country, n) in drawn {
+        country_points(records, country, 1);
         clear_drawn(records, country, n);
+        crate::europe_day::rank(records, (country, u16::try_from(n).ok()), DRAWN_SLOT, 1.0, 0);
         month_points(records, country, n);
     }
     records.globals.set_europe_stage(STAGE_QUARTERS);
@@ -269,13 +279,31 @@ fn draw_semis(records: &mut Records, random: &mut Random) {
         let first = long(b, SEMIS);
         shuffle_sides(b, first * PAIRING, 2, inverse(&crate::cup_draw::order(2, random)));
     }
+    drawn_points(records, CHAMPIONS, long_at(records, CHAMPIONS, SEMIS) * PAIRING, 2);
     records.globals.set_europe_stage(STAGE_SEMIS);
 }
 
 /// The final drawn (`FUN_0041c6a9(6)`).
 fn draw_final(records: &mut Records) {
     advance(records, SEMIS, FINAL, 2);
+    drawn_points(records, CHAMPIONS, long_at(records, CHAMPIONS, FINAL) * PAIRING, 1);
     records.globals.set_europe_stage(STAGE_FINAL);
+}
+
+/// The club ranking's slot the drawn of the Champions League's
+/// quarter-finals and of the UEFA cup's last three rounds book their
+/// point in (`FUN_0069e453(2, ..)` in both).
+const DRAWN_SLOT: usize = 2;
+
+/// A point to the countries of both sides of `ties` drawn ties from `at`
+/// (`FUN_00423f47(country, 1)`: the semi-finals' and the final's in
+/// `FUN_0041c6a9` with 5 and 6, behind the draw).
+fn drawn_points(records: &mut Records, block: &str, at: usize, ties: usize) {
+    let Some(b) = records.block(block) else { return };
+    let countries: Vec<u8> = (0..2 * ties).filter_map(|s| b.get(at + (s / 2) * PAIRING + 4 * (s % 2)).copied()).collect();
+    for country in countries {
+        country_points(records, country, 1);
+    }
 }
 
 /// The final's winner the world cup's home side (`FUN_0041c6a9(7)`).
@@ -355,6 +383,16 @@ fn draw_uefa(records: &mut Records, r: usize, random: &mut Random) {
     }
     let perm = if r == 0 { spread(sides, random) } else { inverse(&crate::cup_draw::order(sides, random)) };
     shuffle_sides(b, UEFA_TIES + next * PAIRING, sides, perm);
+    // From the quarter-finals' draw on (r > 3) each drawn tie's sides
+    // bring their countries a point and themselves one in the club
+    // ranking's slot 2, no game (0x420189 … 0x42026e).
+    if r > 3 {
+        let drawn: Vec<[u8; 4]> = (0..sides).map(|c| id(b, UEFA_TIES + (next + c / 2) * PAIRING + 4 * (c % 2))).collect();
+        for side in drawn {
+            country_points(records, side[0], 1);
+            crate::europe_day::rank(records, (side[0], u16::try_from(number(side)).ok()), DRAWN_SLOT, 1.0, 0);
+        }
+    }
     for l in losers {
         set_club_flags(records, l[0], number(l), 0, IN_EUROPE);
     }
