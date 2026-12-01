@@ -84,6 +84,7 @@ pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
         BOARDS_CALC,
         OUTFITTER_CALC,
         SPONSOR_COMPARISON,
+        SPONSOR_TALKS,
     ];
     for id in FIGURE_DIALOGS.into_iter().chain(more).chain(titled) {
         if let Some(dialog) = dialogs.get_mut(&id) {
@@ -2154,11 +2155,6 @@ fn boards_and_outfitter(cx: &Cx, view: &mut View, plan: bool, summed: bool) {
     }
 }
 
-/// Crosses the buttons that open what is not built.
-fn mark_unbuilt(view: &mut View, dialog: &Dialog, unbuilt: &[u16]) {
-    mark_inert(view, dialog, |t| !matches!(t, Target::Button(c) if dialog.controls[c].id.is_some_and(|id| unbuilt.contains(&id))));
-}
-
 impl Screen for Sponsors {
     fn ids(&self) -> &[u16] {
         &[SPONSORS]
@@ -2265,12 +2261,26 @@ impl Sponsors {
 /// logo (`FUN_004efed4`, `FUN_006960ed`), the sponsor pool, whose
 /// spinners set the club's fee and members at once, the boards and the
 /// outfitter, whose details open their calculations (111, 490), and
-/// comparing the offers (247). The offers' talks (248) are not built.
+/// comparing the offers (247). An open offer's logo opens its talks
+/// (248): agreed, the contract is signed and the carousel opens 125
+/// (ends with 100); the sponsor gone, his logo shuts, and with the last
+/// of those counted at the opening gone the club falls back on sponsor
+/// 500 ([`a3_core::start_offers::fall_back`]).
 #[derive(Default)]
-pub struct SponsorSearch;
+pub struct SponsorSearch {
+    /// The offers with years, closed up, by their place in the list.
+    slots: Vec<usize>,
+    /// The offers counted at the opening, less those gone since (+0x1a0c).
+    count: usize,
+    /// The logo whose talks are open.
+    talking: Option<usize>,
+}
 
 pub(crate) const SPONSOR_SEARCH: u16 = 124;
 const OFFER_LOGOS: [u16; 4] = [2328, 2329, 2330, 2331];
+/// What 124 ends with for the carousel to look again (`EndDialog(100)`):
+/// a contract signed, 125 opens.
+pub(crate) const AGAIN: usize = 100;
 const COMPARE_OFFERS: u16 = 2332;
 /// The pool: last season's fee, the fee, last season's members, the
 /// members planned, the income; the spinners.
@@ -2287,22 +2297,29 @@ impl Screen for SponsorSearch {
     fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
         let dialog = cx.dialog;
         open_calculation(cx, view, &[]);
-        // The offers with years, closed up, each its sponsor's logo; the
-        // buttons past them hidden.
-        let offers: Vec<i16> = cx
+        // The offers with years, closed up, each its sponsor's logo, one
+        // open while his annoyance is below his limit (`FUN_004ef6f8`);
+        // the bitmaps past them hidden.
+        let offers: Vec<(usize, i16, bool)> = cx
             .state
             .records
             .as_ref()
-            .map(|r| r.start_offers.sponsors.iter().filter(|o| o.years != 0).map(|o| o.number).collect())
+            .map(|r| {
+                let sponsors = r.start_offers.sponsors.iter().enumerate();
+                sponsors.filter(|(_, o)| o.years != 0).map(|(i, o)| (i, o.number, o.annoyance < o.talks)).collect()
+            })
             .unwrap_or_default();
+        self.slots = offers.iter().map(|o| o.0).collect();
+        self.count = offers.len();
+        self.talking = None;
         for (k, id) in OFFER_LOGOS.into_iter().enumerate() {
+            let Some(c) = control(dialog, id) else { continue };
             match offers.get(k) {
-                Some(&number) => sponsor_logo(view, dialog, id, number),
-                None => {
-                    if let Some(c) = control(dialog, id) {
-                        view.controls[c].hidden = true;
-                    }
+                Some(&(_, number, open)) => {
+                    sponsor_logo(view, dialog, id, number);
+                    view.set_clickable(c, open);
                 }
+                None => view.controls[c].hidden = true,
             }
         }
         // The fee kept within its bounds, in the club.
@@ -2314,14 +2331,41 @@ impl Screen for SponsorSearch {
         plan_control(view, dialog, SEARCH_MEMBERS_SPIN, (0, MEMBERS_MOST), members.into());
         self.show(cx, view);
         boards_and_outfitter(cx, view, true, false);
-        mark_unbuilt(view, dialog, &OFFER_LOGOS);
         // The comparison's cup rounds start at three with each search
         // (the constructor 0x4eed7f's +0x1a18).
         cx.state.sponsor_comparison.get_or_insert_default().rounds = 3;
     }
 
-    /// The boards' or the outfitter's calculation shut: both anew.
-    fn answer(&mut self, cx: &mut Cx, view: &mut View, _: Reply) -> Outcome {
+    /// The talks over (`FUN_004efc80`): agreed (0x67), the contract
+    /// signed and the carousel told to look again; the sponsor gone
+    /// (0x65), his logo shut, and with none of those counted left the
+    /// fallback sponsor and the same; a pause nothing. The boards' or the
+    /// outfitter's calculation shut: both anew.
+    fn answer(&mut self, cx: &mut Cx, view: &mut View, reply: Reply) -> Outcome {
+        if let Some(k) = self.talking.take() {
+            let amateurs = own_team(cx).is_some_and(|t| t.linked()[0] >= 0);
+            let (Some(i), Some(&slot)) = (own_at(cx), self.slots.get(k)) else { return Outcome::Stay };
+            let Some(records) = cx.state.records.as_mut() else { return Outcome::Stay };
+            match reply {
+                Reply::Choice(TALKS_AGREED) => {
+                    let offer = records.start_offers.sponsors[slot];
+                    a3_core::start_offers::sign(&mut records.teams[i], &offer, amateurs);
+                    return Outcome::Close(Reply::Choice(AGAIN));
+                }
+                Reply::Choice(TALKS_GONE) => {
+                    if let Some(c) = control(cx.dialog, OFFER_LOGOS[k]) {
+                        view.set_clickable(c, false);
+                    }
+                    self.count = self.count.saturating_sub(1);
+                    if self.count == 0 {
+                        a3_core::start_offers::fall_back(records, i);
+                        return Outcome::Close(Reply::Choice(AGAIN));
+                    }
+                }
+                _ => {}
+            }
+            return Outcome::Stay;
+        }
         boards_and_outfitter(cx, view, true, false);
         Outcome::Stay
     }
@@ -2330,6 +2374,14 @@ impl Screen for SponsorSearch {
         let dialog = cx.dialog;
         if let Some(open) = calculation_of(cx, target, true) {
             return open;
+        }
+        // An open offer's logo (`0x4efb60`…): its talks.
+        if let Target::Control(c) = target
+            && let Some(k) = OFFER_LOGOS.iter().position(|&id| dialog.controls[c].id == Some(id))
+            && let Some(&slot) = self.slots.get(k)
+        {
+            self.talking = Some(k);
+            return Outcome::Popup(a3_core::cycle::Request::with(SPONSOR_TALKS, Args::Offer(slot)));
         }
         // `0x4effdb`: the comparison, handed what it counts and handing
         // it back.
@@ -2376,6 +2428,238 @@ impl SponsorSearch {
         for (id, text) in SEARCH_FIGURES.into_iter().zip(texts) {
             set(view, dialog, id, text);
         }
+    }
+}
+
+/// The talks with a main sponsor (dialog 248 `IDD_SPONSOREN_VERHANDLUNG`,
+/// `CSponsorVerhandlung`, ctor `0x574840(mgr, club)` handed the offer's
+/// four rows; OnInitDialog `0x575385`): the sponsor's name in the
+/// heading and over his column, the club's contract so far, the offer
+/// rounded onto the steps and the manager's demand (`DAT_01be1018`, itself
+/// rounded at the opening), each row's most, the sponsor's face by his
+/// annoyance. The demand's spinners (`0x57690a`) set its sums, cut and
+/// years; Verhandeln is a round of talks
+/// ([`a3_core::start_offers::talk`]), shut while the offer meets the
+/// demand, the sponsor gone at his limit after the failed talks' notice
+/// (102, ends with 0x65); Annehmen takes the offer rounded (0x67), the
+/// corner button pauses (0x66). An amateur side has neither the title
+/// nor a European place: "---" and no spinner.
+#[derive(Default)]
+pub struct SponsorTalks {
+    /// The offer's place in the season start's list.
+    slot: usize,
+    /// The club an amateur side (+0x3f7c, `FUN_0063e793`).
+    amateurs: bool,
+    /// The last round's demand pointed at the demand itself (+0x3f88).
+    aliased: bool,
+    /// The reply once the failed talks' notice is shut.
+    ending: Option<Reply>,
+}
+
+pub(crate) const SPONSOR_TALKS: u16 = 248;
+const TALKS_HEADING: u16 = 3530;
+const TALKS_SPONSOR: u16 = 3504;
+const TALKS_GATE_LABEL: u16 = 3484;
+/// The columns (0x889930, 0x889958, 0x889980): the seven sums, the cut,
+/// the years, the most.
+const CONTRACT_COLUMN: [u16; 10] = [3494, 3496, 3497, 3500, 3499, 3501, 3495, 3498, 3502, 3503];
+const OFFER_COLUMN: [u16; 10] = [3507, 3511, 3513, 3519, 3517, 3521, 3509, 3515, 3523, 3525];
+const DEMAND_COLUMN: [u16; 10] = [3508, 3512, 3514, 3520, 3518, 3522, 3510, 3516, 3524, 3526];
+/// The demand's spinners: the seven sums', the cut's, the years'.
+const DEMAND_SPINS: [u16; 9] = [3531, 3533, 3534, 3537, 3536, 3538, 3532, 3535, 3539];
+const TALKS_ROUND: u16 = 3527;
+const TALKS_PAUSE: u16 = 3528;
+const TALKS_TAKE: u16 = 3529;
+const TALKS_FACE: u16 = 3506;
+const TALKS_FACE_FRAMES: std::ops::RangeInclusive<u16> = 1620..=1679;
+/// The face's frame by the annoyance, from 21 on the last (0x8899a8).
+const FACE_BY_ANNOYANCE: [usize; 22] = [0, 3, 6, 9, 12, 15, 18, 20, 23, 25, 28, 31, 34, 37, 40, 43, 46, 49, 52, 55, 59, 59];
+/// An amateur side's title and European place (0x889a28…).
+const TALKS_NOT_HAD: [u16; 6] = [3496, 3511, 3512, 3497, 3513, 3514];
+const TALKS_NOT_HAD_SPINS: [u16; 2] = [3533, 3534];
+const TALKS_GONE: usize = 0x65;
+const TALKS_PAUSED: usize = 0x66;
+const TALKS_AGREED: usize = 0x67;
+const CUT_ROW: usize = 7;
+const YEARS_ROW: usize = 8;
+const MOST_ROW: usize = 9;
+
+impl SponsorTalks {
+    fn offer<'a>(&self, cx: &'a Cx) -> Option<&'a a3_core::start_offers::SponsorOffer> {
+        cx.state.records.as_ref()?.start_offers.sponsors.get(self.slot)
+    }
+
+    /// A column (`FUN_00575797`, `FUN_0057593a`): the sums (an amateur
+    /// side's two aside), "%d %%" of the cut, "%d" of the years, the most.
+    fn column(&self, cx: &Cx, view: &mut View, ids: &[u16; 10], sums: &[i32; 7], cut: u8, years: u8) {
+        let (game, dialog) = (cx.game, cx.dialog);
+        for (k, &v) in sums.iter().enumerate() {
+            if !(self.amateurs && (k == a3_core::start_offers::TITLE_SUM || k == a3_core::start_offers::EUROPEAN_PLACE_SUM)) {
+                set(view, dialog, ids[k], money(game, v.into()));
+            }
+        }
+        set(view, dialog, ids[CUT_ROW], format!("{cut} %"));
+        set(view, dialog, ids[YEARS_ROW], years.to_string());
+        let most = a3_core::start_offers::talks_most(sums, self.amateurs);
+        set(view, dialog, ids[MOST_ROW], money(game, most.into()));
+    }
+
+    /// The offer's column rounded, the face, and Verhandeln shut while
+    /// the offer meets the demand (`FUN_005767d8`).
+    fn show_offer(&self, cx: &Cx, view: &mut View) {
+        let Some(offer) = self.offer(cx).copied() else { return };
+        let dialog = cx.dialog;
+        self.column(cx, view, &OFFER_COLUMN, &a3_core::start_offers::stepped(&offer.sums), offer.cut, offer.years);
+        if let Some(face) = control(dialog, TALKS_FACE).and_then(|c| view.anim_mut(c)) {
+            face.frame = FACE_BY_ANNOYANCE[usize::from(offer.annoyance).min(21)];
+        }
+        let meets = a3_core::start_offers::meets(&offer, self.amateurs);
+        if let Some(b) = control(dialog, TALKS_ROUND).and_then(|c| view.controls[c].state.as_button_mut()) {
+            b.disabled = meets;
+        }
+    }
+}
+
+impl Screen for SponsorTalks {
+    fn ids(&self) -> &[u16] {
+        &[SPONSOR_TALKS]
+    }
+
+    fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
+        let dialog = cx.dialog;
+        self.slot = if let Args::Offer(k) = args { k } else { 0 };
+        (self.aliased, self.ending) = (false, None);
+        self.amateurs = own_team(cx).is_some_and(|t| t.linked()[0] >= 0);
+        if let Some(face) = control(dialog, TALKS_FACE).and_then(|c| view.anim_mut(c)) {
+            face.frames = TALKS_FACE_FRAMES.collect();
+        }
+        let Some(offer) = self.offer(cx).copied() else { return };
+        // The spinners (`FUN_00576bba`): each sum up to its top, the cut
+        // to 40, the years one to five.
+        for (k, id) in DEMAND_SPINS.into_iter().enumerate() {
+            let (range, at) = match k {
+                CUT_ROW => ((0, a3_core::start_offers::MOST_CUT), i32::from(offer.demand_cut)),
+                YEARS_ROW => (a3_core::start_offers::YEARS_RANGE, i32::from(offer.demand_years)),
+                _ => {
+                    let top = a3_core::start_offers::demand_place(k, offer.twice[k]);
+                    ((0, top), a3_core::start_offers::demand_place(k, offer.demand[k]))
+                }
+            };
+            plan_control(view, dialog, id, range, at);
+        }
+        let name = cx.state.records.as_ref().and_then(|r| r.sponsor_name(offer.number)).unwrap_or_default();
+        for (id, value) in [(TALKS_HEADING, &name as &dyn std::fmt::Display), (TALKS_GATE_LABEL, &offer.gate)] {
+            if let Some(c) = control(dialog, id) {
+                view.set_text(c, super::finances::printf(&dialog.controls[c].text, &[value]));
+            }
+        }
+        set(view, dialog, TALKS_SPONSOR, name);
+        // The contract so far, blank without a sponsor's number.
+        let contract = own_team(cx).map(|t| {
+            let club = |o: usize| o + CLUB_TO_TEAM;
+            let sums: [i32; 7] = std::array::from_fn(|k| t.get::<i32>(club(0x510 + 4 * k)));
+            (t.get::<i16>(club(SPONSOR)), sums, t.get::<u8>(club(0x50a)), t.get::<u8>(club(CONTRACT_YEARS)))
+        });
+        match contract {
+            Some((number, sums, cut, years)) if number != 0 => self.column(cx, view, &CONTRACT_COLUMN, &sums, cut, years),
+            _ => {
+                for id in CONTRACT_COLUMN {
+                    set(view, dialog, id, String::new());
+                }
+            }
+        }
+        // The demand rounded onto the steps (`FUN_00575711`).
+        let Some(records) = cx.state.records.as_mut() else { return };
+        let Some(offer) = records.start_offers.sponsors.get_mut(self.slot) else { return };
+        offer.demand = a3_core::start_offers::stepped(&offer.demand);
+        let offer = *offer;
+        self.show_offer(cx, view);
+        self.column(cx, view, &DEMAND_COLUMN, &offer.demand, offer.demand_cut, offer.demand_years);
+        if self.amateurs {
+            for id in TALKS_NOT_HAD {
+                set(view, dialog, id, NOT_HAD.to_owned());
+            }
+            for id in TALKS_NOT_HAD_SPINS {
+                if let Some(c) = control(dialog, id) {
+                    view.controls[c].hidden = true;
+                }
+            }
+        }
+    }
+
+    fn input(&mut self, cx: &mut Cx, view: &mut View, target: Target, _: bool) -> Outcome {
+        let (game, dialog) = (cx.game, cx.dialog);
+        // A spinner (`FUN_00576a7b`, `FUN_00576b0b`, `FUN_00576b6f`):
+        // the demand's sum on its steps and the demand's most
+        // (`FUN_00575b00`), the cut or the years.
+        if let Target::Spin { control: c, .. } = target
+            && let Some(k) = DEMAND_SPINS.iter().position(|&id| dialog.controls[c].id == Some(id))
+        {
+            let at = view.value(c).map_or(0, |v| v.value);
+            let amateurs = self.amateurs;
+            let Some(offer) = cx.state.records.as_mut().and_then(|r| r.start_offers.sponsors.get_mut(self.slot)) else {
+                return Outcome::Stay;
+            };
+            match k {
+                CUT_ROW => {
+                    offer.demand_cut = at as u8;
+                    set(view, dialog, DEMAND_COLUMN[k], format!("{at} %"));
+                }
+                YEARS_ROW => {
+                    offer.demand_years = at as u8;
+                    set(view, dialog, DEMAND_COLUMN[k], at.to_string());
+                }
+                _ => {
+                    offer.demand[k] = a3_core::start_offers::demand_at(k, at);
+                    let (sum, most) = (offer.demand[k], a3_core::start_offers::talks_most(&offer.demand, amateurs));
+                    set(view, dialog, DEMAND_COLUMN[k], money(game, sum.into()));
+                    set(view, dialog, DEMAND_COLUMN[MOST_ROW], money(game, most.into()));
+                }
+            }
+            return Outcome::Stay;
+        }
+        let Target::Button(c) = target else { return Outcome::Stay };
+        match dialog.controls[c].id {
+            // `0x575c24`.
+            Some(TALKS_PAUSE) => Outcome::Close(Reply::Choice(TALKS_PAUSED)),
+            // `0x5767a7`: the offer rounded onto the steps, agreed.
+            Some(TALKS_TAKE) => {
+                if let Some(offer) = cx.state.records.as_mut().and_then(|r| r.start_offers.sponsors.get_mut(self.slot)) {
+                    offer.sums = a3_core::start_offers::stepped(&offer.sums);
+                }
+                Outcome::Close(Reply::Choice(TALKS_AGREED))
+            }
+            // `0x575c39`: a round; the sponsor at his limit gone after the
+            // failed talks' notice.
+            Some(TALKS_ROUND) => {
+                if view.controls[c].state.as_button_mut().is_some_and(|b| b.disabled) {
+                    return Outcome::Stay;
+                }
+                let skill = own_manager(cx).map_or(0, |m| {
+                    let level = usize::try_from(m.standing()).unwrap_or(0).min(15);
+                    i32::from(m.abilities()[level][0])
+                });
+                let (amateurs, aliased) = (self.amateurs, &mut self.aliased);
+                let state = &mut *cx.state;
+                let (Some(records), Some(season)) = (state.records.as_mut(), state.season.as_mut()) else {
+                    return Outcome::Stay;
+                };
+                let Some(offer) = records.start_offers.sponsors.get_mut(self.slot) else { return Outcome::Stay };
+                a3_core::start_offers::talk(offer, amateurs, aliased, skill, &mut season.random);
+                let gone = offer.annoyance >= offer.talks;
+                self.show_offer(cx, view);
+                if gone {
+                    self.ending = Some(Reply::Choice(TALKS_GONE));
+                    return Outcome::Popup(a3_core::cycle::Request::new(a3_core::cycle::dialogs::FAILED));
+                }
+                Outcome::Stay
+            }
+            _ => Outcome::Stay,
+        }
+    }
+
+    fn answer(&mut self, _: &mut Cx, _: &mut View, _: Reply) -> Outcome {
+        self.ending.take().map_or(Outcome::Stay, Outcome::Close)
     }
 }
 

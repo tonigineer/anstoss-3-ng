@@ -15917,4 +15917,90 @@ mod tests {
         assert_eq!(runner.host.view().chosen(title_button), crate::controls::options::NONE);
         run(&mut runner, "now ok\nuntil dialog 124\nnow spin 5671 up\nuntil dialog 115\nnow press 2214\nuntil dialog 417");
     }
+
+    /// The talks with a main sponsor (248) from the sponsor search past
+    /// SeasonEnd364's turn: a sponsor at his limit leaves after a round
+    /// and the failed talks' notice, his logo shut; the other's talks
+    /// show his name, the offer rounded onto the steps, the demand and
+    /// the club's contract so far; a pause keeps the search, Annehmen
+    /// signs the offer rounded and the carousel opens 125.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_sponsor_search_talks_with_a_main_sponsor() {
+        use a3_core::finances::CLUB_TO_TEAM;
+        use a3_core::start_offers::{SponsorOffer, stepped, talks_most};
+        use crate::screens::playerinfo::money;
+        use crate::screens::season_start::{PREPARATION, TALKS};
+        let game = game();
+        let turn = format!(
+            "on 152 press 2594\non 417 ok\non 301 ok\non 22 ok\non 89 press 1875\non 287 ok\non 321 ok\non 25 ok\n\
+             on 341 ok\non 364 ok\non 120 ok\non 51 ok\non 392 ok\non 435 ok\non 360 ok\non 96 ok\non 161 ok\nuntil dialog {TALKS}"
+        );
+        let Some(row) = game.save_games().iter().position(|s| s.name == "SeasonEnd364") else {
+            eprintln!("no SeasonEnd364 among the saves; the oracle's copy has it");
+            return;
+        };
+        let load = LOAD.replace("row 5144 0", &format!("row 5144 {row}")).replace("until dialog 147", &turn);
+        let (mut runner, result) = Runner::play(&game, &Script::parse(&load).unwrap());
+        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        };
+        let text = |runner: &Runner, id: u16| runner.host.view().text(control(&game.dialogs[&248], id).unwrap()).to_owned();
+        run(&mut runner, &format!("now ok\nuntil dialog {PREPARATION}\nnow press 5052\nuntil dialog 417"));
+        let sums = [1_234_567, 2_750_000, 1_250_000, 1_400_000, 123_456, 3_499_999, 151_234];
+        let first = SponsorOffer {
+            number: 41,
+            years: 2,
+            cut: 20,
+            talks: 21,
+            sums,
+            gate: 25_000,
+            demand: sums.map(|v| v * 15 / 10),
+            demand_years: 3,
+            twice: sums.map(|v| (v * 2 + 10_000) / 10_000 * 10_000),
+            ..Default::default()
+        };
+        let leaving = SponsorOffer { number: 43, talks: 1, rounds: 4, demand: sums.map(|v| v * 3), ..first };
+        let (index, name, contract) = {
+            let mut state = runner.host.state();
+            let records = state.records.as_mut().unwrap();
+            let manager = records.humans().next().unwrap();
+            let index = records.team_index(manager.country(), manager.team()).unwrap();
+            records.teams[index].put::<u8>(0x509 + CLUB_TO_TEAM, 0);
+            assert!(records.teams[index].linked()[0] < 0, "a first team");
+            records.start_offers.sponsors = vec![first, SponsorOffer { years: 0, ..first }, leaving];
+            let contract = records.teams[index].get::<i32>(0x510 + CLUB_TO_TEAM);
+            (index, records.sponsor_name(41).unwrap(), contract)
+        };
+        let logo = |runner: &Runner, id: u16| {
+            runner.host.view().controls[control(&game.dialogs[&124], id).unwrap()].state.as_bitmap().unwrap().clickable
+        };
+        run(&mut runner, "now press 5770\nuntil dialog 124");
+        assert!(logo(&runner, 2328) && logo(&runner, 2329));
+        // The second sponsor at his limit after a round: gone, his logo shut.
+        run(&mut runner, "now click 2329\nuntil dialog 248\nnow press 3527\nuntil dialog 102\nnow ok\nuntil dialog 124");
+        assert!(logo(&runner, 2328) && !logo(&runner, 2329));
+        run(&mut runner, "now click 2328\nuntil dialog 248");
+        assert_eq!(text(&runner, 3504), name);
+        assert!(text(&runner, 3530).contains(&name), "{}", text(&runner, 3530));
+        assert!(text(&runner, 3484).contains("25000"), "{}", text(&runner, 3484));
+        let shown = stepped(&sums);
+        assert_eq!(text(&runner, 3507), money(&game, shown[0].into()));
+        assert_eq!(text(&runner, 3509), money(&game, shown[6].into()), "the attendance bonus's row");
+        let demand = stepped(&first.demand);
+        assert_eq!(text(&runner, 3508), money(&game, demand[0].into()));
+        assert_eq!((text(&runner, 3515), text(&runner, 3523), text(&runner, 3524)), ("20 %".to_owned(), "2".to_owned(), "3".to_owned()));
+        assert_eq!(text(&runner, 3525), money(&game, talks_most(&shown, false).into()));
+        assert_eq!(text(&runner, 3494), money(&game, contract.into()), "the contract so far");
+        assert_eq!(runner.host.state().records.as_ref().unwrap().start_offers.sponsors[0].demand, demand);
+        // A pause keeps the search; Annehmen signs the offer rounded.
+        run(&mut runner, "now press 3528\nuntil dialog 124\nnow click 2328\nuntil dialog 248\nnow press 3529\nuntil dialog 125");
+        let state = runner.host.state();
+        let team = &state.records.as_ref().unwrap().teams[index];
+        assert_eq!(team.get::<i16>(0x4ea + CLUB_TO_TEAM), 41);
+        assert_eq!((team.get::<u8>(0x509 + CLUB_TO_TEAM), team.get::<u8>(0x50a + CLUB_TO_TEAM)), (2, 20));
+        assert_eq!(team.get::<i32>(0x510 + CLUB_TO_TEAM), shown[0]);
+        assert_eq!(team.get::<i32>(0x52c + CLUB_TO_TEAM), 25_000);
+    }
 }

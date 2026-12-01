@@ -481,6 +481,12 @@ impl Screen for Finances {
             return Outcome::Stay;
         }
         if let Some(row) = self.calculation.take() {
+            // The sponsor search signed a contract: the row's dialog anew,
+            // now 125 (the carousel's `r = 100`).
+            if reply == Reply::Choice(kalkulation::AGAIN) {
+                self.calculation = Some(row);
+                return Outcome::Popup(self.calculation_request(cx, row));
+            }
             if let Reply::Choice(choice @ (kalkulation::NEXT | kalkulation::PREVIOUS)) = reply
                 && let Some(next) = kalkulation::step(cx, row, choice, self.plan)
             {

@@ -12,21 +12,30 @@ use crate::records::{Records, Team};
 
 /// A main sponsor's offer, forty bytes (`DAT_01be10b8`, at most four):
 /// its number (from one), its years (+2), the cut on relegation (+3),
-/// the talks' figure at +6 (21), the money, the extras for the title, a
-/// European place, the cup's final, a cup round and +0x1c, the
+/// the sponsor's annoyance in the talks (+4) and their rounds (+5), the
+/// annoyance at which he leaves (+6, 21), the money, the extras for the
+/// title, a European place, the cup's final, a cup round and +0x1c, the
 /// attendance bonus, then the gate it asks (+0x24). Beside each the
-/// start keeps two bounds the talks go by: half again of each sum with
-/// three years (`DAT_01be1018`), and twice each sum and ten thousand,
-/// down to ten thousands (`DAT_01be0ed8`).
+/// start keeps the manager's demand the talks (dialog 248) go by: half
+/// again of each sum with three years (`DAT_01be1018`, its cut at +3
+/// never cleared, so nought after loading), the demand of the last round
+/// (`DAT_01be0f78`, never written by the start) and the spinners' tops,
+/// twice each sum and ten thousand, down to ten thousands
+/// (`DAT_01be0ed8`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SponsorOffer {
     pub number: i16,
     pub years: u8,
     pub cut: u8,
+    pub annoyance: u8,
+    pub rounds: u8,
     pub talks: u8,
     pub sums: [i32; 7],
     pub gate: i32,
-    pub most: [i32; 7],
+    pub demand: [i32; 7],
+    pub demand_years: u8,
+    pub demand_cut: u8,
+    pub asked: [i32; 7],
     pub twice: [i32; 7],
 }
 
@@ -62,6 +71,8 @@ const SPONSORS_PER_SYSTEM: i32 = 40;
 const NO_SPONSOR_NUMBER: u16 = 500;
 const SPONSOR_TRIES: usize = 10;
 const SPONSOR_TALKS: u8 = 21;
+/// The years the manager's demand starts at (`DAT_01be101a`).
+const DEMAND_YEARS: u8 = 3;
 /// `DAT_00a3b3bc`, `DAT_00a3b3cc`, `DAT_00a3b37c`.
 const TEN_THOUSAND: i32 = 10_000;
 const FIVE_THOUSAND: i32 = 5_000;
@@ -195,7 +206,8 @@ pub fn draw(records: &mut Records, i: usize, system: usize, second: bool, skill:
             let mut offer = crate::settlement::sponsor_offer(team, system, held, crowd, capacity, second, random);
             offer.number = (number + 1) as i16;
             offer.talks = SPONSOR_TALKS;
-            offer.most = offer.sums.map(|v| v.wrapping_mul(15) / 10);
+            offer.demand = offer.sums.map(|v| v.wrapping_mul(15) / 10);
+            offer.demand_years = DEMAND_YEARS;
             offer.twice = offer.sums.map(|v| TEN_THOUSAND.wrapping_add(v.wrapping_mul(2)) / TEN_THOUSAND * TEN_THOUSAND);
             offers.sponsors.push(offer);
             number = -1;
@@ -316,12 +328,24 @@ const COMPARED_STEPS: [(i64, i64); 7] =
 /// An offer's seven sums as the comparison shows them (`FUN_00574212`):
 /// each in its unit, rounded down onto the steps.
 pub fn compared_sums(offer: &SponsorOffer) -> [i32; 7] {
-    use crate::finances::{amount_at, step_of};
-    std::array::from_fn(|k| {
-        let unit = COMPARED_UNITS[k];
-        let at = step_of(&COMPARED_STEPS, i64::from(offer.sums[k]) / unit);
-        (amount_at(&COMPARED_STEPS, at) * unit) as i32
-    })
+    stepped(&offer.sums)
+}
+
+/// Seven sums each in its unit, rounded down onto the steps (the talks'
+/// `FUN_00575711`, the comparison's `FUN_00574212`).
+pub fn stepped(sums: &[i32; 7]) -> [i32; 7] {
+    std::array::from_fn(|k| demand_at(k, demand_place(k, sums[k])))
+}
+
+/// Where a sum stands on its spinner in the talks (`FUN_005c690b` of the
+/// sum in its unit).
+pub fn demand_place(k: usize, sum: i32) -> i32 {
+    crate::finances::step_of(&COMPARED_STEPS, i64::from(sum) / COMPARED_UNITS[k])
+}
+
+/// The sum a spinner's place stands for (`FUN_005c69c9` times the unit).
+pub fn demand_at(k: usize, place: i32) -> i32 {
+    (crate::finances::amount_at(&COMPARED_STEPS, place) * COMPARED_UNITS[k]) as i32
 }
 
 /// The most an offer pays a year as the comparison counts it
@@ -351,9 +375,319 @@ pub fn compared_most(sums: &[i32; 7], comparison: &Comparison, amateurs: bool) -
     })
 }
 
+/// The talks' tops for the cut (in hundredths) and the years.
+pub const MOST_CUT: i32 = 40;
+pub const YEARS_RANGE: (i32, i32) = (1, 5);
+/// The rounds of talks counted (+5 stops at twenty).
+const MOST_ROUNDS: u8 = 20;
+
+/// The most a column of the talks pays a year (`FUN_00575797`,
+/// `FUN_0057593a`, the demand's `FUN_00575b00`): the sums, of the title
+/// and a European place the larger alone (the title where it is larger),
+/// a cup round five times; an amateur side neither of those two.
+pub fn talks_most(sums: &[i32; 7], amateurs: bool) -> i32 {
+    (0..7).fold(0i32, |most, k| match k {
+        TITLE_SUM | EUROPEAN_PLACE_SUM if amateurs => most,
+        TITLE_SUM if sums[EUROPEAN_PLACE_SUM] < sums[TITLE_SUM] => most.wrapping_add(sums[k]),
+        EUROPEAN_PLACE_SUM if sums[TITLE_SUM] <= sums[EUROPEAN_PLACE_SUM] => most.wrapping_add(sums[k]),
+        TITLE_SUM | EUROPEAN_PLACE_SUM => most,
+        CUP_ROUND_SUM => most.wrapping_add(sums[k].wrapping_mul(5)),
+        _ => most.wrapping_add(sums[k]),
+    })
+}
+
+/// Whether the sponsor's offer meets the demand (`FUN_00576844`): no sum
+/// below it (an amateur side's title and European place aside), the same
+/// years and a cut no higher. Verhandeln is shut while it does.
+pub fn meets(offer: &SponsorOffer, amateurs: bool) -> bool {
+    let counted = |k: usize| !(amateurs && (k == TITLE_SUM || k == EUROPEAN_PLACE_SUM));
+    (0..7).all(|k| !counted(k) || offer.sums[k] >= offer.demand[k])
+        && offer.years == offer.demand_years
+        && offer.cut <= offer.demand_cut
+}
+
+/// A round of talks with a main sponsor (`FUN_00575d4b`, dialog 248's
+/// Verhandeln). Each sum (an amateur side's title and European place
+/// aside) is weighed by the demand in hundredths of the offer, ftol'd
+/// into a word: from 101 the sponsor is asked for more by that less 90,
+/// below 100 for less by 110 less it, an offer of nothing for more by 60.
+/// The money, and a cup round asked above 10 000, are weighed three
+/// times, the rest once:
+/// - asked for less, the offer falls to the demand and each time the
+///   annoyance (+4) eases by one, below 80 only by a draw of a hundred
+///   under the weight;
+/// - asked for more up to 60, a draw below the weight and five raises
+///   the annoyance (later times only while none did), an offer of
+///   nothing becomes a quarter of the demand and one, then the offer
+///   rises by four to eight hundredths; above 60 each hundred over a
+///   hundred raises it on nine draws of ten, the rest by a draw below
+///   five times it, and the offer rises by 7–15 hundredths, from a
+///   weight of 150 (as the last time began) by 16–26;
+/// - asked for exactly it, the offer comes up to the demand;
+///
+/// and no sum rises past the demand. Then each sum whose demand rose
+/// since the last round raises the annoyance, after easing it once for
+/// each other of the first six asked for less by more than 14 (below 100
+/// by a draw). The first round points the last round's demand at the
+/// demand itself (`*(this+0x3f88) = *(this+0x3f84)`, a pointer, so for
+/// as long as the dialog stays open nothing counts as raised;
+/// `aliased`), a round of a dialog opened again compares with
+/// `DAT_01be0f78`. From the third round the years come one nearer the
+/// demand on a draw below 80; a cut above the demand falls by ten (at an
+/// annoyance from 6, a draw below 30) or five (above 10, a draw below
+/// 50), and one then below the demand clears the demand's cut. From the
+/// fourth round the annoyance rises at least by one, and when it rose a
+/// draw below three times the manager's negotiating (`skill`, his
+/// level's first ability, mgr +0x17fa) eases it by one.
+pub fn talk(offer: &mut SponsorOffer, amateurs: bool, aliased: &mut bool, skill: i32, random: &mut Random) {
+    let mut times = [1u8; 7];
+    times[0] = 3;
+    if offer.demand[CUP_ROUND_SUM] > TEN_THOUSAND {
+        times[CUP_ROUND_SUM] = 3;
+    }
+    if offer.rounds == 0 {
+        *aliased = true;
+    }
+    if offer.rounds < MOST_ROUNDS {
+        offer.rounds += 1;
+    }
+    let before = offer.annoyance;
+    let mut way = [0i8; 7];
+    let mut weight = [0i16; 7];
+    for k in 0..7 {
+        if offer.sums[k] < 1 {
+            (weight[k], way[k]) = (60, 1);
+            continue;
+        }
+        let share = (i64::from(offer.demand[k]) * 100 / i64::from(offer.sums[k])) as i16;
+        weight[k] = share;
+        if share >= 101 {
+            (weight[k], way[k]) = (share.wrapping_sub(90), 1);
+        } else if share < 100 {
+            (weight[k], way[k]) = (110i16.wrapping_sub(share), -1);
+        }
+    }
+    let counted = |k: usize| !(amateurs && (k == TITLE_SUM || k == EUROPEAN_PLACE_SUM));
+    let ease = |offer: &mut SponsorOffer, random: &mut Random, w: i16, by_draw: bool| {
+        if (!by_draw || (random.below(100) as i16) < w) && offer.annoyance != 0 {
+            offer.annoyance -= 1;
+        }
+    };
+    let raise = |offer: &mut SponsorOffer, k: usize, hundredths: i64| {
+        offer.sums[k] = offer.sums[k].wrapping_add((hundredths * i64::from(offer.sums[k]) / 100) as i32);
+    };
+    for k in (0..7).filter(|&k| counted(k)) {
+        match way[k] {
+            -1 => {
+                offer.sums[k] = offer.demand[k];
+                for _ in 0..times[k] {
+                    ease(offer, random, weight[k], weight[k] < 80);
+                }
+            }
+            0 => offer.sums[k] = offer.sums[k].max(offer.demand[k]),
+            _ if weight[k] < 61 => {
+                let mut raised = 0;
+                for n in 1..=times[k] {
+                    if (raised == 0 || n == 1) && (random.below(100) as i32) < i32::from(weight[k]) + 5 {
+                        offer.annoyance = offer.annoyance.wrapping_add(1);
+                        raised += 1;
+                    }
+                }
+                if offer.sums[k] == 0 {
+                    offer.sums[k] = offer.demand[k] / 4 + 1;
+                }
+                let by = i64::from(random.below(5)) + 4;
+                raise(offer, k, by);
+            }
+            _ => {
+                let mut last = weight[k];
+                for _ in 0..times[k] {
+                    last = weight[k];
+                    while weight[k] > 100 {
+                        if random.below(10) != 0 {
+                            offer.annoyance = offer.annoyance.wrapping_add(1);
+                        }
+                        weight[k] -= 100;
+                    }
+                    if (random.below(100) as i32) < i32::from(weight[k]) * 5 {
+                        offer.annoyance = offer.annoyance.wrapping_add(1);
+                    }
+                }
+                let by = if last < 150 { i64::from(random.below(9)) + 7 } else { i64::from(random.below(11)) + 16 };
+                raise(offer, k, by);
+            }
+        }
+        offer.sums[k] = offer.sums[k].min(offer.demand[k]);
+    }
+    for k in (0..7).filter(|&k| counted(k)) {
+        for _ in 0..times[k] {
+            let last = if *aliased { offer.demand[k] } else { offer.asked[k] };
+            if last >= offer.demand[k] {
+                continue;
+            }
+            for l in (0..6).filter(|&l| l != k && way[l] < 0 && weight[l] > 14) {
+                ease(offer, random, weight[l], weight[l] < 100);
+            }
+            offer.annoyance = offer.annoyance.wrapping_add(1);
+            offer.asked[k] = offer.demand[k];
+        }
+    }
+    if offer.rounds > 2 && random.below(100) < 80 {
+        if offer.demand_years < offer.years {
+            offer.years -= 1;
+        } else if offer.years < offer.demand_years {
+            offer.years += 1;
+        }
+    }
+    if offer.demand_cut < offer.cut {
+        let by = if offer.annoyance >= 6 && random.below(100) <= 29 {
+            10
+        } else if offer.annoyance > 10 && random.below(100) < 50 {
+            5
+        } else {
+            0
+        };
+        if by < offer.cut {
+            offer.cut -= by;
+        }
+        if offer.cut < offer.demand_cut {
+            offer.demand_cut = 0;
+        }
+    }
+    if offer.rounds > 3 {
+        offer.annoyance = if before < offer.annoyance { offer.annoyance.wrapping_add(1) } else { before.wrapping_add(1) };
+    }
+    if before < offer.annoyance && random.below(100) < skill.wrapping_mul(3) as u32 && offer.annoyance != 0 {
+        offer.annoyance -= 1;
+    }
+}
+
+/// The contract signed (`FUN_00671bce` on the club's +0x210, then dialog
+/// 124's `0x4efd47`): the sponsor's number at club +0x4ea, the years,
+/// cut, annoyance, rounds and limit at +0x509…+0x50d, the seven sums from
+/// +0x510 and the gate at +0x52c; an amateur side has neither the title's
+/// nor a European place's extra.
+pub fn sign(team: &mut Team, offer: &SponsorOffer, amateurs: bool) {
+    let club = |o: usize| o + CLUB_TO_TEAM;
+    team.put::<i16>(club(SPONSOR_NUMBER), offer.number);
+    team.put::<u8>(club(SPONSOR_YEARS), offer.years);
+    for (k, v) in [offer.cut, offer.annoyance, offer.rounds, offer.talks].into_iter().enumerate() {
+        team.put::<u8>(club(SPONSOR_YEARS + 1 + k), v);
+    }
+    for (k, &v) in offer.sums.iter().enumerate() {
+        team.put::<i32>(club(SPONSOR_SUMS + 4 * k), v);
+    }
+    team.put::<i32>(club(SPONSOR_GATE), offer.gate);
+    if amateurs {
+        for k in [TITLE_SUM, EUROPEAN_PLACE_SUM] {
+            team.put::<i32>(club(SPONSOR_SUMS + 4 * k), 0);
+        }
+    }
+}
+
+const SPONSOR_SUMS: usize = 0x510;
+const SPONSOR_GATE: usize = 0x52c;
+const ATTENDANCE_BONUS: usize = 0x528;
+/// The sponsor every main sponsor leaving the talks leaves the club
+/// with (`FUN_0071684e`), for a year.
+const FALLBACK_SPONSOR: i16 = 500;
+const FALLBACK_EXTRA: i32 = 10;
+const THOUSAND: i32 = 1000;
+/// The team's home games of the season and their gates (club +0xd24,
+/// +0xd28), at most 23 kept.
+const HOME_GAMES: usize = 0x260;
+const HOME_GATES: usize = 0x264;
+const GATES_KEPT: u8 = 23;
+const FALLBACK_GATE_UP: i32 = 2000;
+const FALLBACK_BELOW_CAPACITY: i32 = 500;
+
+/// The sponsor a club falls back on when the last main sponsor left the
+/// talks (`FUN_0071684e`): number 500 for a year, no cut, each sum a third
+/// of the first offer's and ten, down to thousands; the gate the season's
+/// home average (the league's figure without a home game) and two
+/// thousand, down to thousands, within 500 below the stadium, down to
+/// 500s, and with none the bonus nought. (A human club's
+/// `FUN_00418035`, a standing's change, is not built.)
+pub fn fall_back(records: &mut Records, i: usize) {
+    let first = records.start_offers.sponsors.iter().find(|o| o.years != 0).map_or([0; 7], |o| o.sums);
+    let capacity = crate::settlement::stadium_capacity(records, i);
+    let Some(team) = records.teams.get_mut(i) else { return };
+    let club = |o: usize| o + CLUB_TO_TEAM;
+    team.put::<i16>(club(SPONSOR_NUMBER), FALLBACK_SPONSOR);
+    team.put::<u8>(club(SPONSOR_YEARS), 1);
+    team.put::<u8>(club(SPONSOR_YEARS + 1), 0);
+    for (k, &v) in first.iter().enumerate() {
+        team.put::<i32>(club(SPONSOR_SUMS + 4 * k), (v / 3 + FALLBACK_EXTRA) / THOUSAND * THOUSAND);
+    }
+    let games = team.get::<u8>(HOME_GAMES);
+    let mut gate = if games == 0 {
+        crate::settlement::FIRST_CROWDS[usize::from(team.level().min(2))]
+    } else {
+        let sum = (0..usize::from(games.min(GATES_KEPT))).fold(0i32, |s, k| s.wrapping_add(team.get::<i32>(HOME_GATES + 4 * k)));
+        sum / i32::from(games)
+    };
+    gate = (gate + FALLBACK_GATE_UP) / THOUSAND * THOUSAND;
+    if capacity - FALLBACK_BELOW_CAPACITY < gate {
+        gate = (capacity - FALLBACK_BELOW_CAPACITY) / FALLBACK_BELOW_CAPACITY * FALLBACK_BELOW_CAPACITY;
+    }
+    if gate < 1 {
+        team.put::<i32>(club(ATTENDANCE_BONUS), 0);
+        gate = 0;
+    }
+    team.put::<i32>(club(SPONSOR_GATE), gate);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A round of talks: asked for less the offer falls to the demand and
+    /// the sponsor calms; asked for far more he rises and so does his
+    /// annoyance, the offer never past the demand; the first round's
+    /// demand counts as never raised while the dialog stays open, one
+    /// opened again counts the demand raised since `DAT_01be0f78`.
+    #[test]
+    fn a_round_of_talks_with_a_main_sponsor() {
+        let base = SponsorOffer {
+            number: 41,
+            years: 2,
+            cut: 20,
+            annoyance: 5,
+            talks: SPONSOR_TALKS,
+            sums: [1_000_000, 500_000, 400_000, 300_000, 50_000, 600_000, 100_000],
+            gate: 20_000,
+            demand_years: 2,
+            demand_cut: 20,
+            ..Default::default()
+        };
+        for seed in 1..30 {
+            let mut lower = SponsorOffer { demand: base.sums.map(|v| v / 2), ..base };
+            let mut aliased = false;
+            talk(&mut lower, false, &mut aliased, 0, &mut Random::new(seed));
+            assert!(aliased && lower.rounds == 1);
+            assert_eq!(lower.sums, lower.demand);
+            assert!(lower.annoyance <= 5, "{lower:?}");
+            assert!(meets(&lower, false));
+            let mut more = SponsorOffer { demand: base.sums.map(|v| v * 3), ..base };
+            let mut aliased = false;
+            talk(&mut more, false, &mut aliased, 0, &mut Random::new(seed));
+            assert!(more.annoyance > 5, "{more:?}");
+            assert!((0..7).all(|k| more.sums[k] > base.sums[k] && more.sums[k] <= more.demand[k]), "{more:?}");
+            assert!(!meets(&more, false));
+            // A dialog opened again: each raised demand annoys him once more.
+            let resumed = SponsorOffer { rounds: 1, ..more };
+            let (mut once, mut again) = (resumed, SponsorOffer { asked: resumed.demand, ..resumed });
+            let (mut a, mut b) = (false, false);
+            talk(&mut once, false, &mut a, 0, &mut Random::new(seed));
+            talk(&mut again, false, &mut b, 0, &mut Random::new(seed));
+            assert!(!a && once.asked == once.demand);
+            assert_eq!(once.annoyance, again.annoyance.wrapping_add(7), "{once:?} {again:?}");
+        }
+        // The column's most: the larger of the title and a European place.
+        assert_eq!(talks_most(&base.sums, false), 1_000_000 + 500_000 + 300_000 + 250_000 + 600_000 + 100_000);
+        assert_eq!(talks_most(&base.sums, true), 1_000_000 + 300_000 + 250_000 + 600_000 + 100_000);
+        assert_eq!(stepped(&[1_234_567, 0, 0, 0, 123_456, 0, 0])[..1], [1_200_000]);
+    }
 
     /// The comparison rounds each sum onto its steps in its unit and
     /// counts the larger of the title and a European place, a cup round
@@ -402,7 +736,7 @@ mod tests {
                 assert!((first + 1..=first + 40).contains(&s.number), "{s:?}");
                 assert!(o.sponsors[..k].iter().all(|t| t.number != s.number) || records.teams[i].get::<u16>(FLAGS_AT) & 5 != 0);
                 assert!((1..=6).contains(&s.years) && s.talks == SPONSOR_TALKS);
-                assert_eq!(s.most, s.sums.map(|v| v * 15 / 10));
+                assert_eq!((s.demand, s.demand_years), (s.sums.map(|v| v * 15 / 10), 3));
                 assert_eq!(s.twice, s.sums.map(|v| (v * 2 + 10_000) / 10_000 * 10_000));
             }
             assert!((15..=19).contains(&o.boards.len()));
