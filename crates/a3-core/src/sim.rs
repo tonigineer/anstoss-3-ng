@@ -474,6 +474,9 @@ pub struct Side {
     pub idle_regulars: i16,
 }
 
+/// The goals a match's log keeps, more than any match scores.
+pub const GOAL_LOG: usize = 32;
+
 /// A match as the original keeps it: the 0x498-byte record, one of the
 /// day's row. Offsets are from the record's start.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -489,6 +492,15 @@ pub struct Match {
     /// +0x12,+0x13: the score at half time, which the break copies from
     /// the goals (`FUN_0064987a`) and the settlement reads as the half's.
     pub half: [u8; 2],
+    /// Each goal the walk's minutes scored: its minute and side, 1 the
+    /// first and 2 the second, in the order they fell; the rest nought.
+    /// The match screen replays them (it reads the engine's record as the
+    /// minutes pass, `CSpielBildschirm`); the penalties' kicks log none.
+    pub goal_log: [(u8, u8); GOAL_LOG],
+    /// Both sides' way of playing (their +0x30) as each half kicks off,
+    /// which the match screen's pages show (`FUN_006fa448` copying the
+    /// record's +0x8c and +0x280 to the live block's +0x26 and +0x28).
+    pub tilts: [[u8; 2]; 2],
     /// +0x14..+0x1b: the score at the clock's marks — 90, 10, 75, 85 —
     /// each kept in two bytes, one per side.
     pub score90: [u8; 2],
@@ -703,6 +715,9 @@ pub fn play_matches(
             }
         }
     }
+    for m in matches.iter_mut() {
+        m.tilts[0] = [m.sides[0].tilt, m.sides[1].tilt];
+    }
     let mut minute = 1;
     while minute < 0x31 && tick(matches, live, minute, &mut clock, records.as_deref_mut(), data, random)
     {
@@ -725,6 +740,7 @@ pub fn play_matches(
     for m in matches.iter_mut() {
         m.ends_at = added_time(m, random) + 90;
         m.flags &= !MINUTE_UP;
+        m.tilts[1] = [m.sides[0].tilt, m.sides[1].tilt];
     }
     clock.half2 = 1;
     let mut minute = 46;
@@ -2683,7 +2699,7 @@ fn tick(
                 if minute == 10 {
                     m.score10 = [m.goals[0] as u8, m.goals[1] as u8];
                 }
-                minute_play(m, clock, records.as_deref_mut(), data, random);
+                minute_logged(m, clock, records.as_deref_mut(), data, random);
                 if minute < m.ends_at.max(45) {
                     run = true;
                 } else {
@@ -2698,7 +2714,7 @@ fn tick(
         for m in matches.iter_mut() {
             if live || m.nat_bits == 0 {
                 if m.flags & FINISHED == 0 {
-                    minute_play(m, clock, records.as_deref_mut(), data, random);
+                    minute_logged(m, clock, records.as_deref_mut(), data, random);
                     if minute < m.ends_at.max(90) {
                         run = true;
                     } else {
@@ -2723,7 +2739,7 @@ fn tick(
         let mut run = false;
         for m in matches.iter_mut() {
             if (live || m.nat_bits == 0) && m.flags & FINISHED == 0 && m.flags & EXTRA != 0 {
-                minute_play(m, clock, records.as_deref_mut(), data, random);
+                minute_logged(m, clock, records.as_deref_mut(), data, random);
                 if minute < m.ends_at.max(120) {
                     run = true;
                 } else {
@@ -5039,6 +5055,37 @@ fn score(m: &mut Match, which: usize) {
     let drift = (m.sides[which].nerve - m.sides[1 - which].nerve) / 6;
     m.sides[which].morale += drift as i16;
     m.goals[which] += 1;
+}
+
+/// The goals a minute of the walk scored, booked with the clock's minute
+/// on the match's log ([`Match::goal_log`]) in the order they fell.
+fn log_goals(m: &mut Match, before: [i16; 2], minute: i16) {
+    for which in 0..2 {
+        for _ in before[which]..m.goals[which] {
+            if let Some(slot) = m.goal_log.iter_mut().find(|g| g.1 == 0) {
+                *slot = (u8::try_from(minute).unwrap_or(u8::MAX), which as u8 + 1);
+            }
+        }
+    }
+}
+
+/// [`minute_play`] with the goals it scored logged at the clock's minute,
+/// a half's added time at its last (45, 90).
+fn minute_logged(
+    m: &mut Match,
+    clock: &Clock,
+    records: Option<&mut Records>,
+    data: Option<&crate::data::Data>,
+    random: &mut Random,
+) {
+    let before = m.goals;
+    minute_play(m, clock, records, data, random);
+    let minute = match (clock.extra, clock.half2) {
+        (0, 0) => clock.minute.min(45),
+        (0, _) => clock.minute.min(90),
+        _ => clock.minute,
+    };
+    log_goals(m, before, minute);
 }
 
 /// What a man did in the match, kept on the record beside his entry slot

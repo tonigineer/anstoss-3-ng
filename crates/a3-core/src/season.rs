@@ -499,6 +499,10 @@ pub struct Season {
     /// one dialogs 93 and 499 show (`FUN_0064987a`'s blocks).
     pub halftime: Vec<crate::halftime::Break>,
     pub halftime_at: usize,
+    /// The day's human matches while the match screen shows them
+    /// (dialog 203, [`crate::live`]), and the minute it stands at.
+    pub live: Vec<crate::live::LiveMatch>,
+    pub live_minute: i16,
     /// Whether the turns are the ones before the clubs' matches, which close
     /// the money's and the club's screens (`FUN_00652a86`).
     pub before_match: bool,

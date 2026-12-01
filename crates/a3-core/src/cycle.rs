@@ -253,6 +253,8 @@ pub mod dialogs {
     /// The last information before the match, `CInfoseiteHaupt`
     /// (`IDD_INFOSEITE_HAUPT`), with a page `CInfoseiteSpiel` a match.
     pub const PREMATCH: u16 = 96;
+    /// The match screen, `CSpielBildschirm` ([`crate::live`]).
+    pub const MATCH_SCREEN: u16 = 203;
     /// Half time of a human club's match, `CHalbzeitpause`
     /// (`IDD_HALBZEIT`), and the talk behind it, `CHalbzeitAnsprache`
     /// (`IDD_HALBZEIT_ANSPRACHE`).
@@ -1879,6 +1881,13 @@ impl Cycle {
                         // The breaks at half time likewise, one for
                         // each human side (`FUN_0064987a`).
                         let breaks = crate::halftime::breaks(records, season.day, &fixtures);
+                        // The match screen's matches likewise, where the
+                        // display shows them (`FUN_006f3b7a`).
+                        let live = if crate::prematch::live(records, season.day) && crate::live::shown(records) {
+                            crate::live::before(records, &fixtures)
+                        } else {
+                            Vec::new()
+                        };
                         // A camp booked before the match works on
                         // each side as the day's matches begin, home
                         // first (`FUN_006ef296`'s `FUN_0059a2ea`).
@@ -1894,7 +1903,7 @@ impl Cycle {
                                 );
                             }
                         }
-                        walk = Some((listed, nations, pages, breaks));
+                        walk = Some((listed, nations, pages, breaks, live));
                     }
                 }
                 // The national coaches' turns before their matches come
@@ -1906,7 +1915,7 @@ impl Cycle {
                 {
                     let mut guard = self.state();
                     let state = &mut *guard;
-                    if let (Some(season), Some(records), Some((listed, nations, mut pages, mut breaks))) =
+                    if let (Some(season), Some(records), Some((listed, nations, mut pages, mut breaks, mut live))) =
                         (state.season.as_mut(), state.records.as_mut(), walk.take())
                     {
                         let mut played = crate::matches::play_day(records, &self.data, season, &listed, nations);
@@ -1916,6 +1925,9 @@ impl Cycle {
                         crate::halftime::scores(&mut breaks, &played.faced);
                         season.halftime = breaks;
                         season.halftime_at = 0;
+                        crate::live::after(&mut live, &played.logs, &played.faced);
+                        season.live = live;
+                        season.live_minute = 0;
                         // The matchday's end lists the leagues for
                         // the table after it (`FUN_007108d3`'s
                         // `FUN_00729216`), once the results stand.
@@ -2033,6 +2045,13 @@ impl Cycle {
                         season.prematch.clear();
                     }
                 }
+                // The match screen's first half (dialog 203), where the
+                // display shows the day's matches: it stands at the
+                // 45th minute for the breaks and plays on behind them.
+                let live = self.state().season.as_ref().is_some_and(|s| !s.live.is_empty());
+                if live {
+                    self.ask(Request::new(MATCH_SCREEN))?;
+                }
                 // Half time of each human side's match (event 0xb6,
                 // `FUN_0064a816`): the break until it is done, then the
                 // talk, whose line OK keeps.
@@ -2047,6 +2066,10 @@ impl Cycle {
                             }
                         });
                     }
+                }
+                if live {
+                    self.ask(Request::new(MATCH_SCREEN))?;
+                    self.season(|s| s.live.clear());
                 }
                 // The doping control's results (event 0xcb, dialog 41),
                 // one for each human club tested.

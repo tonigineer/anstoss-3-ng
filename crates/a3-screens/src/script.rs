@@ -16169,4 +16169,67 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// Walking on from A with "Spieldarstellung" in text mode (503's 6336
+    /// three times on from "Aus"), Union's 4th matchday shows its match
+    /// on dialog 203 behind the last information: the one match's page
+    /// with the matchday, the crowd, both clubs at 0:0, Union's tactic
+    /// with its button and Leipzig's dash, both elevens graded "-" with
+    /// no goals, the league's name over the sidebar. It stands to the
+    /// 45th minute for the break, the half's score on it, and is asked
+    /// for again behind the talk, to the 90th, before the report.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_match_screen_shows_the_match_in_text_mode() {
+        let game = game();
+        let ways = "now click bar 17\nuntil dialog 302\nnow choose 4035 6\nuntil dialog 503\n\
+                    now press 6336\nnow press 6336\nnow press 6336\nnow press 1\nuntil dialog 302\n\
+                    on 89 press 1875\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\n\
+                    on 120 ok\non 51 ok\non 392 ok\non 435 ok\non 360 ok\non 419 ok\non 380 press 4731\non 381 wait\n\
+                    on 2 wait\non 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 270 ok\non 461 ok\n\
+                    on 308 choose 4095 0\non 96 ok\non 41 ok";
+        let Some(runner) = on_save(&game, "A", &format!("{ways}\nuntil dialog 203")) else { return };
+        assert_eq!((seen(&runner, 96), seen(&runner, 93)), (1, 0), "{}", runner.log.join("\n"));
+        let dialog = &game.dialogs[&203];
+        let at = |id: u16| dialog.controls.iter().position(|c| c.id == Some(id)).unwrap();
+        let view = runner.host.view();
+        let state = runner.host.state();
+        let records = state.records.as_ref().unwrap();
+        let season = state.season.as_ref().unwrap();
+        assert_eq!(records.globals.game_options()[0x10], 0x1b);
+        assert_eq!(season.live.len(), 1, "{:?}", season.live);
+        let m = &season.live[0];
+        assert_eq!(m.sides[0], (14, 84));
+        assert_eq!(m.humans, [true, false]);
+        assert_eq!(view.text(at(6402)), "4. Spieltag ");
+        assert!(view.text(at(6407)).starts_with("Zuschauer: "), "{}", view.text(at(6407)));
+        assert_eq!(view.text(at(6049)), game.club_name(Some(records), 14, 84));
+        assert_eq!(view.text(at(6063)), "0:0");
+        assert_eq!(view.text(at(6114)), "1. Bundesliga");
+        let away = view.controls[at(6089)].state.as_button().unwrap();
+        assert_eq!((away.text.as_deref(), away.disabled), (Some("-"), true));
+        assert!(!view.controls[at(6094)].hidden && view.controls[at(6092)].hidden);
+        for list in [6064, 6065] {
+            let rows = &view.controls[at(list)].state.as_list().unwrap().rows;
+            assert_eq!(rows.len(), 11, "{rows:?}");
+            assert!(rows.iter().all(|r| r.ends_with("\t-\t0")), "{rows:?}");
+        }
+        assert_eq!(view.controls[at(6065)].state.as_list().unwrap().rows[10], "Rômulo\t-\t0");
+        let half = m.score_at(45);
+        drop(state);
+        drop(runner);
+        let Some(runner) = on_save(&game, "A", &format!("{ways}\non 203 wait\nuntil dialog 93")) else { return };
+        assert_eq!(seen(&runner, 203), 1);
+        {
+            let state = runner.host.state();
+            let season = state.season.as_ref().unwrap();
+            assert_eq!(season.live_minute, 45);
+            assert_eq!(season.halftime[0].goals, half, "the break's score is the screen's");
+        }
+        drop(runner);
+        let then = format!("{ways}\non 203 wait\non 93 press 1943\non 499 ok\nuntil dialog 332");
+        let Some(runner) = on_save(&game, "A", &then) else { return };
+        assert_eq!(seen(&runner, 203), 2, "{}", runner.log.join("\n"));
+        assert!(runner.host.state().season.as_ref().unwrap().live.is_empty());
+    }
 }

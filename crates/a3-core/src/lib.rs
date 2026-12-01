@@ -61,6 +61,7 @@ pub mod image;
 pub mod individual;
 pub mod internationals;
 pub mod halftime;
+pub mod live;
 pub mod interview;
 pub mod joining;
 pub mod judging;

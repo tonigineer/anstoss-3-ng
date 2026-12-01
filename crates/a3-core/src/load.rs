@@ -83,6 +83,8 @@ pub fn season(records: &Records, data: &Data, random: Random) -> Season {
         prematch: Vec::new(),
         halftime: Vec::new(),
         halftime_at: 0,
+        live: Vec::new(),
+        live_minute: 0,
         // A game saved in the middle of a matchday goes on with the turns
         // before its matches.
         before_match: records.globals.resume() == MATCHES_RESUMED,
