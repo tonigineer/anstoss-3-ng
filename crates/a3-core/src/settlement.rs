@@ -2629,6 +2629,11 @@ pub fn open_season_with(records: &mut Records, random: &mut Random, rules: Optio
     if let Some(rules) = rules {
         crate::merchandise::open_weeks(records, &rules.merchandise, random);
     }
+    // Then `FUN_0065e659`'s close: past the first season the national
+    // teams' year (`FUN_006bbee3`, even start years) and the stars' refill
+    // (`FUN_0077841a`, [`crate::stars::pick`], drawing nothing), the
+    // lottery (0x65eb36), all before the managers' year (`FUN_00775219`).
+    draw_lottery(&mut records.globals, random);
     open_managers(records, random);
     crate::europe_entry::open_season(records, random);
     crate::cup_draw::draw(records, random);
@@ -2662,7 +2667,6 @@ pub fn open_season_with(records: &mut Records, random: &mut Random, rules: Optio
         crate::season_odds::open_national_teams(records, random);
         crate::stock::open(records, random);
     }
-    draw_lottery(&mut records.globals, random);
     count_down_contracts(records);
     number_shirts(records, random);
     clear_human_season(records);
@@ -3676,6 +3680,26 @@ mod club_season_tests {
             let want = if kind.weeks_fixed { 1 } else { run.next().unwrap().result as i16 + 1 };
             assert_eq!(weeks[n], want, "kind {n}");
         }
+    }
+
+    /// Past the first season the lottery is `FUN_0065e659`'s last draw
+    /// (0x65eb36), right behind the merchandises' weeks and before the
+    /// managers' year (`FUN_00775219`): the draw after the run of
+    /// sixty-two below 4 is the season's lottery below 1000.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_lottery_follows_the_merchandise_weeks() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut ours = Records::from_save(Save::read(&keeps.join("SeasonEnd364.an3")).unwrap()).unwrap();
+        let data = crate::data::Data::load(&dir).unwrap();
+        crate::random::record(true);
+        open_season_with(&mut ours, &mut Random::new(7), Some(&data.rules));
+        let draws = crate::random::recorded();
+        crate::random::record(false);
+        let end = (62..draws.len()).find(|&k| draws[k - 62..k].iter().all(|d| d.range == 4)).expect("the weeks' run");
+        assert_eq!((draws[end].range, draws[end].result as u16), (1000, ours.globals.lottery()));
     }
 
     /// Past the first season the clubs of the countries not played open
