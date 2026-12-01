@@ -148,7 +148,7 @@ pub(crate) fn walk_day(
     listed: &[Listed],
     random: &mut Random,
 ) -> (Vec<sim::Match>, Spans, CupSpans, Vec<crate::event_text::Posted>) {
-    let (mut row, spans, cups) = walk_row(records, &data.calendar, day, listed);
+    let (mut row, spans, cups) = walk_row(records, &data.calendar, day, listed, false);
     let mut posted = Vec::new();
     // A qualifiers' day's row holds the nations' matches alone
     // (`FUN_0067d891`): the walk's first loops mark and number them and
@@ -360,9 +360,12 @@ fn cup_ties_listed(records: &Records, calendar: &Calendar, country: u16, day: us
 
 /// The row the day's listing lays out ([`walk_row`]), as the week's start
 /// reads it for the betting shop's offer of the day six on
-/// ([`crate::betting::make_offer`]).
+/// ([`crate::betting::make_offer`]): each league's pairs of the
+/// calendar's matchday, though a midweek round still lies between —
+/// on day 301 the German and French leagues' 32nd of day 307, their
+/// 31st not played until day 304.
 pub fn listed_row(records: &Records, calendar: &Calendar, day: usize, listed: &[Listed]) -> Vec<sim::Match> {
-    walk_row(records, calendar, day, listed).0
+    walk_row(records, calendar, day, listed, true).0
 }
 
 /// The day's row as the listing fills it (`FUN_00692045`'s
@@ -377,7 +380,10 @@ pub fn listed_row(records: &Records, calendar: &Calendar, day: usize, listed: &[
 /// bytes +0x01/+0x05 (`FUN_0063e2df`) are left nought, as the walk's
 /// trace reads its ids. A country whose first row holds a national cup's
 /// day lists the cup's ties there instead ([`cup_listing`]).
-fn walk_row(records: &Records, calendar: &Calendar, day: usize, listed: &[Listed]) -> (Vec<sim::Match>, Spans, CupSpans) {
+/// The replica plays a league's matchday only where it comes next (a
+/// save set back holds it played); `ahead`, listing a day to come, takes
+/// the calendar's matchday as the original's listing does.
+fn walk_row(records: &Records, calendar: &Calendar, day: usize, listed: &[Listed], ahead: bool) -> (Vec<sim::Match>, Spans, CupSpans) {
     let mut row = Vec::new();
     let mut spans = Vec::new();
     let mut cups = Vec::new();
@@ -397,8 +403,8 @@ fn walk_row(records: &Records, calendar: &Calendar, day: usize, listed: &[Listed
         let Some(at) = calendar.row(country, usize::from(level)) else { continue };
         let Some(matchday) = calendar.matchday(at, day) else { continue };
         let Some(league) = League::of(records, country, level) else { continue };
-        let games = league.open_games();
-        if league.played() + 1 != matchday || games.is_empty() {
+        let games = if ahead { league.games_of(matchday - 1) } else { league.open_games() };
+        if !ahead && league.played() + 1 != matchday || games.is_empty() {
             continue;
         }
         let regular = league.regular_matchdays();
@@ -3332,7 +3338,7 @@ mod listing_tests {
         let mut random = Random::from_state(4711, 815);
         let listed = list_day(&records, &data.calendar, day, &mut random);
         let picks = listed.iter().find(|(l, _)| *l == (nation, level)).map(|(_, p)| p.clone()).unwrap();
-        let (mut row, spans, _) = walk_row(&records, &data.calendar, day, &listed);
+        let (mut row, spans, _) = walk_row(&records, &data.calendar, day, &listed, false);
         let span = spans.iter().find(|(l, _)| *l == (nation, level)).map(|(_, s)| s.clone()).unwrap();
         assert_eq!(span.len(), games.len());
         for (k, (m, ids)) in row[span.clone()].iter().zip(&pairs).enumerate() {
@@ -3383,7 +3389,7 @@ mod listing_tests {
             (usize::from(records.globals.day())..365).find(|&d| data.calendar.matchday(at, d) == Some(played + 1)).unwrap();
         let mut random = Random::from_state(4711, 815);
         let listed = list_day(&records, &data.calendar, day, &mut random);
-        let (mut row, spans, _) = walk_row(&records, &data.calendar, day, &listed);
+        let (mut row, spans, _) = walk_row(&records, &data.calendar, day, &listed, false);
         let span = spans.iter().find(|(l, _)| *l == (nation, level)).map(|(_, s)| s.clone()).unwrap();
         sim::pre_match_walk(&mut row, &mut records, &data, &mut random);
         sim::play_matches(&mut row, true, Some(&mut records), None, Some(&data), &mut random);

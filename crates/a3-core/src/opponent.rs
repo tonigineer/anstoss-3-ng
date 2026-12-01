@@ -278,8 +278,15 @@ impl<'a> League<'a> {
     /// the game of a pair of its schedule: the home place, the away place,
     /// and where the game stands — 0xff in all four while it is unplayed.
     pub fn open_games(&self) -> Vec<(usize, usize, usize)> {
+        self.games_of(self.played())
+    }
+
+    /// The same of any matchday counted from 0, played or not: the
+    /// schedule's row for it (`FUN_00690a9e` reads the pairs at the
+    /// calendar's matchday, whatever the league has played).
+    pub fn games_of(&self, matchday: usize) -> Vec<(usize, usize, usize)> {
         let n = self.teams();
-        let (mut matchday, mut offset) = (self.played(), 0);
+        let (mut matchday, mut offset) = (matchday, 0);
         if self.four_rounds() && n >= 1 && matchday >= 2 * n - 2 {
             matchday -= 2 * n - 2;
             offset = n;

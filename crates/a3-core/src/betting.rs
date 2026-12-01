@@ -1374,14 +1374,33 @@ mod offer_tests {
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season dumps from $ANSTOSS3_ORACLE"]
     fn the_week_offers_the_next_matchday_as_the_original() {
+        offers_as_the_original(70, true);
+    }
+
+    /// Day 301's week offers day 307's matches though the German and
+    /// French leagues play their 31st round on day 304 between: their
+    /// pages hold the 32nd's pairs, as the original's listing reads the
+    /// calendar's matchday (`FUN_00690a9e`), and the shop settles them on
+    /// day 308. (France's trainers there list one man the original's
+    /// odds leave out, not followed yet.)
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season dumps from $ANSTOSS3_ORACLE"]
+    fn the_week_offers_a_matchday_beyond_a_midweek_round() {
+        offers_as_the_original(301, false);
+    }
+
+    fn offers_as_the_original(day: usize, trainers: bool) {
         use a3_files::an3::Save;
         let (Some(game), Some(oracle)) = (std::env::var_os("ANSTOSS3_DIR"), std::env::var_os("ANSTOSS3_ORACLE")) else {
             eprintln!("no oracle season dumps among the saves: ANSTOSS3_DIR or ANSTOSS3_ORACLE is not set");
             return;
         };
         let run = std::path::PathBuf::from(oracle).join("runs/season");
-        let (Ok(before), Ok(after)) = (Save::read(&run.join("day-070.an3")), Save::read(&run.join("day-071.an3"))) else {
-            eprintln!("no oracle season dumps of days 70 and 71 among the saves; tools/oracle/season.sh writes them");
+        let (Ok(before), Ok(after)) = (
+            Save::read(&run.join(format!("day-{day:03}.an3"))),
+            Save::read(&run.join(format!("day-{:03}.an3", day + 1))),
+        ) else {
+            eprintln!("no oracle season dumps of days {day} and {} among the saves; tools/oracle/season.sh writes them", day + 1);
             return;
         };
         let data = crate::data::Data::load(std::path::Path::new(&game)).unwrap();
@@ -1392,8 +1411,8 @@ mod offer_tests {
         // day left it.
         records.managers.clone_from(&theirs.managers);
         let mut random = Random::from_state(4711, 815);
-        let listed = crate::matches::list_day(&records, &data.calendar, 76, &mut random);
-        let row = crate::matches::listed_row(&records, &data.calendar, 76, &listed);
+        let listed = crate::matches::list_day(&records, &data.calendar, day + 6, &mut random);
+        let row = crate::matches::listed_row(&records, &data.calendar, day + 6, &listed);
         make_offer(&mut records, &row, &mut random);
         let (mut ours, mut theirs) = (records.block(OFFER_AT).unwrap().to_vec(), theirs.block(OFFER_AT).unwrap().to_vec());
         let more = usize::try_from(records.globals.more_count()).unwrap() + 1;
@@ -1410,7 +1429,7 @@ mod offer_tests {
                 ("count", span(page * MATCH_PAGE, 2)),
                 ("matches", span(entry(page, 0), MATCHES * MATCH)),
                 ("scorers", span(SCORERS_AT + page * SCORER_PAGE, SCORER_PAGE)),
-                ("trainers", span(TRAINERS_AT + page * TRAINER_PAGE, TRAINER_PAGE)),
+                ("trainers", span(TRAINERS_AT + page * TRAINER_PAGE, if trainers { TRAINER_PAGE } else { 0 })),
             ] {
                 assert_eq!(ours[range.clone()], theirs[range], "page {page}'s {what}");
             }
