@@ -16283,4 +16283,72 @@ mod tests {
         let (_, before) = &season.live_day.tables[0];
         assert_eq!(sum(&season.live_day.table(records, (14, 0), 45)), sum(before) + points, "{games:?}");
     }
+
+    /// The match screen's cup sidebar on A set back before the first
+    /// round of the DFB-Pokal (the patch of the cup's days: day 56, the
+    /// round's scores wiped, the second's rows emptied) in text mode: on
+    /// the round's day the league's sidebar hides and the cup's list
+    /// stands on its own picture, the day's German ties with Union's
+    /// first, each 0:0 at the kick-off, in the cup's columns.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_match_screen_shows_the_cup_live() {
+        use a3_core::opponent::{CUPS_AT, PAIRING, PAIRINGS};
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        let root = patched(&dir, "A", "cup-live", |records| {
+            records.globals.set_day(56);
+            if let Some(slot) = records.human_slot(0)
+                && let Some(planner) = records.planners.get_mut(slot)
+            {
+                for day in 56..=66 {
+                    if matches!(planner.entry(day)[0], 0x19 | 0x0b) {
+                        planner.set_entry(day, [0; a3_core::records::PLANNER_ENTRY]);
+                    }
+                }
+            }
+            let nation = usize::try_from(records.globals.main_country()).unwrap();
+            let cup = format!("{CUPS_AT:#x}[{}]", records.countries.slot(nation));
+            let block = records.block_mut(&cup).expect("the save's cup block");
+            for q in 0..32 {
+                block[PAIRINGS + q * PAIRING + 8..PAIRINGS + q * PAIRING + 14].fill(0);
+            }
+            for q in 32..48 {
+                block[PAIRINGS + q * PAIRING] = 0;
+            }
+            block[0x28 - 0x20] = 1;
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let ways = "now click bar 17\nuntil dialog 302\nnow choose 4035 6\nuntil dialog 503\n\
+                    now press 6336\nnow press 6336\nnow press 6336\nnow press 1\nuntil dialog 302\n\
+                    on 89 press 1875\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\n\
+                    on 120 ok\non 51 ok\non 392 ok\non 435 ok\non 360 ok\non 419 ok\non 380 press 4731\non 381 wait\n\
+                    on 2 wait\non 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 270 ok\non 461 ok\n\
+                    on 308 choose 4095 0\non 96 ok\non 41 ok\non 427 ok\non 218 click bar 0\non 332 ok\non 161 ok\non 371 ok\n\
+                    on 93 press 1943\non 499 ok";
+        let Some(runner) = on_save(&game, "cup-live", &format!("{ways}\nuntil dialog 203")) else { return };
+        let dialog = &game.dialogs[&203];
+        let lists: Vec<usize> = (0..dialog.controls.len()).filter(|&c| dialog.controls[c].id == Some(2996)).collect();
+        let view = runner.host.view();
+        let state = runner.host.state();
+        let records = state.records.as_ref().unwrap();
+        let season = state.season.as_ref().unwrap();
+        assert!(
+            matches!(season.live[0].fixture, Some(a3_core::matches::Fixture::Cup { .. })),
+            "day {}: {:?}",
+            season.day,
+            season.live[0].fixture
+        );
+        let union = game.club_name(Some(records), 14, 84);
+        let cup = view.controls[lists[1]].state.as_list().unwrap();
+        assert!(!view.controls[lists[1]].hidden && view.controls[lists[0]].hidden);
+        let at = |id: u16| dialog.controls.iter().position(|c| c.id == Some(id)).unwrap();
+        assert!(view.controls[at(6067)].hidden && view.controls[at(9948)].hidden && !view.controls[at(9947)].hidden);
+        assert!(cup.rows[0].starts_with(&format!("{union}\t-\t")), "{:?}", cup.rows);
+        assert!(cup.rows.iter().all(|r| r.ends_with("\t0\t:\t0")), "{:?}", cup.rows);
+        let ties = season.live_day.row.iter().filter(|w| w.sides[0].0 == 14).count();
+        assert_eq!(cup.rows.len(), ties);
+        assert!(ties >= 29, "{ties}");
+        assert_eq!(cup.tabs, [0.0, 100.0, 103.0, 203.0, 216.0, 218.0]);
+    }
 }
