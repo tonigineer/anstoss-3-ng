@@ -2516,9 +2516,8 @@ fn clear_club(team: &mut Team, first: Option<usize>) {
 /// nought; the club's season in Europe opens again (measured on the pair:
 /// the stage at 0, the round at -1). The July calendar is set for the new
 /// year — the first day, the date, the day of the year and the year's
-/// length, 366 when the new year is a leap year (`FUN_00675e65`). A
-/// season after the first draws its lottery below 1000, the first
-/// keeps 1. The bank sets the year's rates and the funds' deposits settle at
+/// length, 366 when the new year is a leap year (`FUN_00675e65`). The
+/// bank sets the year's rates and the funds' deposits settle at
 /// their closing worth, the funds back at 1000 ([`crate::finances::new_rates`],
 /// [`crate::finances::settle_funds`]). Then the leagues of the countries
 /// played stand open again, every
@@ -2530,7 +2529,8 @@ fn clear_club(team: &mut Team, first: Option<usize>) {
 /// ([`crate::promotion::place`]), the played countries' players open their
 /// season ([`crate::rollover::open_played`]) and the national cups draw
 /// their first rounds ([`crate::cup_draw`]) after the European cups open
-/// ([`crate::europe_entry::open_season`]). Beside it the original
+/// ([`crate::europe_entry::open_season`]). Last a season after the first
+/// draws its lottery below 1000, the first keeps 1. Beside it the original
 /// fills the played countries' computer squads with youth and sets their
 /// line-ups (the rest of `FUN_0077655c`) and refills the stars, the best
 /// players and much money — unwritten here. (`FUN_0065eb48`, which walks every squad
@@ -2551,7 +2551,7 @@ pub fn open_season(records: &mut Records, random: &mut Random) {
 /// [`crate::first_season::open_country`] instead, goals and all.
 pub fn open_season_with(records: &mut Records, random: &mut Random, rules: Option<&crate::season::Rules>) {
     let tables = rules.map(|r| (&r.contract, &r.value));
-    roll_globals(&mut records.globals, random);
+    roll_globals(&mut records.globals);
     // Every played club's youth counts its classes by the new year
     // (`FUN_00774088`'s walk, `FUN_00772bee`'s youth store).
     for country in crate::opponent::played_nations(records) {
@@ -2654,6 +2654,7 @@ pub fn open_season_with(records: &mut Records, random: &mut Random, rules: Optio
         crate::season_odds::open_national_teams(records, random);
         crate::stock::open(records, random);
     }
+    draw_lottery(&mut records.globals, random);
     count_down_contracts(records);
     number_shirts(records, random);
     clear_human_season(records);
@@ -3354,9 +3355,17 @@ fn clear_human_season(records: &mut Records) {
     }
 }
 
+/// The season's lottery (`DAT_00b5d174`, `FUN_0065e659`): the very first
+/// season keeps 1; every one after draws it below 1000 as the opening's
+/// last draw (0x65eb36, behind the stars' refill `FUN_0077841a`), long
+/// after the bank's rates (`FUN_00648a99`) that open the season's draws.
+fn draw_lottery(globals: &mut Globals, random: &mut Random) {
+    globals.set_lottery(if globals.seasons() == 1 { 1 } else { random.below(1000) as u16 });
+}
+
 /// The counters and the July calendar of the new season, as the original
 /// writes them (`FUN_0065e659` and `FUN_00675c1c`).
-fn roll_globals(globals: &mut Globals, random: &mut Random) {
+fn roll_globals(globals: &mut Globals) {
     globals.set_seasons(globals.seasons() + 1);
     let (year, y) = (globals.start_year() + 1, i32::from(globals.start_year()) + 1);
     globals.set_start_year(year);
@@ -3365,7 +3374,6 @@ fn roll_globals(globals: &mut Globals, random: &mut Random) {
     globals.set_half_weeks(0);
     globals.set_europe_stage(0);
     globals.set_uefa_round(-1);
-    globals.set_lottery(if globals.seasons() == 1 { 1 } else { random.below(1000) as u16 });
     let start = crate::calendar::season_start(y);
     let july = NaiveDate::from_ymd_opt(y, 7, 1).expect("a day early in July");
     let first_day = start.signed_duration_since(july).num_days() as i16;
@@ -4124,7 +4132,8 @@ mod tests {
         let mut g = Globals::new(&vec![0; Globals::SIZE]).unwrap();
         g.set_seasons(0);
         g.set_start_year(1997);
-        roll_globals(&mut g, &mut Random::new(7));
+        roll_globals(&mut g);
+        draw_lottery(&mut g, &mut Random::new(7));
         assert_eq!((g.seasons(), g.lottery()), (1, 1), "the first season keeps its 1");
         for (seasons, start, first_day, date, day_of_year, year_days) in [
             (1u16, 2025u16, 5i16, [6u16, 7, 2026], 186u16, 365u16),
@@ -4137,7 +4146,8 @@ mod tests {
             g.set_half_weeks(2);
             g.set_europe_stage(4);
             g.set_uefa_round(7);
-            roll_globals(&mut g, &mut Random::new(7));
+            roll_globals(&mut g);
+            draw_lottery(&mut g, &mut Random::new(7));
             assert_eq!((g.seasons(), g.start_year()), (seasons + 1, start + 1));
             assert_eq!((g.day(), g.week_start(), g.half_weeks()), (0, 0, 0));
             assert_eq!(
