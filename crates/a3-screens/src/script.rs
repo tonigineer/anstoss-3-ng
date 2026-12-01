@@ -15190,4 +15190,141 @@ mod tests {
         assert_eq!(runner.host.view().id, 302);
         assert_eq!(runner.host.state().season.as_ref().unwrap().random, expected);
     }
+
+    /// The generator's state where the trace's draws `original` start,
+    /// from the state `(s1, s2)` a dump taken a few draws later holds: the
+    /// line-up the season's walk stops at is shown with the week still
+    /// running behind it (the week end's presale roll, 0x78ac2a, comes
+    /// before the dump), so the dump's state is found among the first
+    /// draws and stepped back over them. L'Ecuyer's halves
+    /// (`FUN_0078a8f4`) run backwards by their multipliers' inverses.
+    fn before(original: &[(u32, u32, u32)], s1: i64, s2: i64) -> (i64, i64) {
+        use a3_core::random::Random;
+        const HALVES: [(i128, i128); 2] = [(40_014, 2_147_483_563), (40_692, 2_147_483_399)];
+        let ahead = (0..original.len().min(1000))
+            .find(|&k| {
+                let mut random = Random::from_state(s1, s2);
+                original[k..].iter().take(12).all(|&(range, result, _)| random.below(range) == result)
+            })
+            .expect("the dump's generator among the trace's first draws");
+        let back = |state: i64, (a, m): (i128, i128)| {
+            // a^(m-2) is a's inverse modulo the prime m.
+            let (mut inverse, mut base, mut power) = (1i128, a, m - 2);
+            while power > 0 {
+                if power & 1 == 1 {
+                    inverse = inverse * base % m;
+                }
+                base = base * base % m;
+                power >>= 1;
+            }
+            (0..ahead).fold(i128::from(state), |s, _| s * inverse % m) as i64
+        };
+        (back(s1, HALVES[0]), back(s2, HALVES[1]))
+    }
+
+    /// The season of save A, week after week to its last day, with its
+    /// events in their windows (`tools/oracle/season.sh`, whose script is
+    /// `tools/oracle/scripts/season.txt`): the replica starts at the line-up
+    /// with the generator as the dump taken there left it
+    /// (`runs/season/first-turn.an3`, blocks `0x89dcc0`/`0x89dcc4`) and
+    /// walks on unaided to day 364; its recorded draws are held against the
+    /// probe's trace of the original's (`runs/season/draws.bin`, the main
+    /// generator's draws of range 2 or more), past the `offset` of them the
+    /// trace kept before that line-up (`runs/season/offset`). Where they
+    /// part, the replica's line that drew and the day reached say so.
+    /// On the way the event windows come up as in the original: the text
+    /// windows 51 and 435, and 392 with a value beside its text (day 98's
+    /// refused proposal, text 0x452). The recording holds the draws of
+    /// this test's thread and its game cycle alone.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's season trace from $ANSTOSS3_ORACLE"]
+    fn a_recorded_season_replays_with_its_events() {
+        let Some(oracle) = std::env::var_os("ANSTOSS3_ORACLE") else {
+            eprintln!("no oracle season trace among the saves: ANSTOSS3_ORACLE is not set");
+            return;
+        };
+        let run = PathBuf::from(oracle).join("runs/season");
+        let (Ok(trace), Ok(offset)) = (
+            std::fs::read(run.join("draws.bin")),
+            std::fs::read_to_string(run.join("offset")),
+        ) else {
+            eprintln!("no oracle season trace in runs/season among the saves; tools/oracle/season.sh writes it");
+            return;
+        };
+        let offset: usize = offset.trim().parse().unwrap();
+        let first = a3_files::an3::Save::read(&run.join("first-turn.an3")).unwrap();
+        let word = |name: &str| i64::from(i32::from_le_bytes(first.block(name).unwrap().data[..4].try_into().unwrap()));
+        // The original's own draws: the main generator's (byte 12 of each
+        // 48-byte record, tools/probe/draws.py) of range 2 or more, past
+        // those the trace kept before the line-up.
+        let original: Vec<(u32, u32, u32)> = trace
+            .chunks(48)
+            .filter(|d| d[12] == 0 && u32::from_le_bytes(d[4..8].try_into().unwrap()) >= 2)
+            .skip(offset)
+            .map(|d| {
+                let word = |at: usize| u32::from_le_bytes(d[at..at + 4].try_into().unwrap());
+                (word(4), word(8), word(0))
+            })
+            .collect();
+        let (s1, s2) = before(&original, word("0x89dcc0"), word("0x89dcc4"));
+        let game = game();
+        let Some(row) = game.save_games().iter().position(|s| s.name == "A") else {
+            eprintln!("no A among the saves; the oracle's copy has it");
+            return;
+        };
+        let script: String = include_str!("../../../tools/oracle/scripts/season.txt")
+            .lines()
+            .filter(|line| !line.starts_with("until"))
+            .map(|line| line.replace("row 5144 0", &format!("row 5144 {row}")) + "\n")
+            .collect();
+        let (mut runner, result) = Runner::play(
+            &game,
+            &Script::parse(&format!("{script}until dialog 147\nnow random {s1} {s2}")).unwrap(),
+        );
+        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        // Day by day, so that a replay that parts stops there: the draws
+        // of each day against the trace's next ones. The trace ends on
+        // day 364 at the new season's overviews (dialog 420), where ours
+        // draws on; what lies past it is not held.
+        a3_core::random::record(true);
+        let mut checked = 0;
+        let today = runner.host.state().season.as_ref().unwrap().day;
+        let steps: Vec<_> = (today + 1..=364)
+            .map(|day| (day, format!("until day {day}")))
+            .chain(std::iter::once((365, "until season".to_owned())))
+            .collect();
+        for (day, step) in steps {
+            let walked = runner.run(&Script::parse(&step).unwrap());
+            let ours = a3_core::random::recorded();
+            let apart = ours[checked..]
+                .iter()
+                .zip(original.get(checked..).unwrap_or_default())
+                .position(|(a, b)| (a.range, a.result) != (b.0, b.1))
+                .map(|n| checked + n);
+            if let Some(draw) = apart {
+                let sites: Vec<String> = ours[draw.saturating_sub(3)..ours.len().min(draw + 2)]
+                    .iter()
+                    .map(|d| format!("{} below {} at {}:{}", d.result, d.range, d.at.file(), d.at.line()))
+                    .collect();
+                let theirs: Vec<String> = original[draw.saturating_sub(3)..original.len().min(draw + 2)]
+                    .iter()
+                    .map(|(range, result, caller)| format!("{result} below {range} from {caller:#x}"))
+                    .collect();
+                let log = &runner.log[runner.log.len().saturating_sub(30)..];
+                a3_core::random::record(false);
+                panic!("the season's draws part at draw {draw} on day {}: ours {sites:?}, not {theirs:?}\n{}",
+                    day - 1, log.join("\n"));
+            }
+            checked = ours.len().min(original.len());
+            if checked == original.len() {
+                break;
+            }
+            walked.unwrap_or_else(|err| panic!("{err}\n{}", runner.log[runner.log.len().saturating_sub(30)..].join("\n")));
+        }
+        a3_core::random::record(false);
+        assert_eq!(checked, original.len(), "the replay drew {checked} but the original {}", original.len());
+        for dialog in [51u16, 392, 435] {
+            assert!(seen(&runner, dialog) > 0, "the season showed no event window {dialog}");
+        }
+    }
 }

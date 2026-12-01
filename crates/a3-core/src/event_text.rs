@@ -187,6 +187,20 @@ pub enum Fill {
     /// `CEreignis1Wert` stands the number the part stood at and stands
     /// at now (player events 10 to 14 and 16).
     Value(u16, Value),
+    /// `%1` a man's name and `%2` his partner's first name
+    /// (`FUN_00601043` with `FUN_0070173f`), the value pair beside the
+    /// text: a day with his girlfriend that cost him private content.
+    PartnerValue(u16, Value),
+    /// `%1` a man's name and `%2` his ex's first name (`FUN_00601043`
+    /// with `FUN_0070185c`), the value pair beside the text.
+    ExValue(u16, Value),
+    /// `%1` and `%2` two men's names (`FUN_00601043` with
+    /// `FUN_006feb4d`), the value pair of the first beside the text.
+    NumberedValue(u16, u16, Value),
+    /// `%1` a man's name, `%2` his ex's first name, `%3` the team-mate's
+    /// name and `%4` nothing (`FUN_006012df` with `FUN_0070185c` and
+    /// `FUN_006feb4d`), the value pair beside the text.
+    ExAndMateValue(u16, u16, Value),
     /// Its `%s` the name of a market row, by its place in the market
     /// block (`FUN_00406917`'s news of an entry pushed to the floor of
     /// five euros, the name at `DAT_008be43c`).
@@ -422,6 +436,12 @@ pub fn make(
             format!("{}, {}, {}", body.replacen("%s", &last(id), 1), saq(part), saq(0xf9))
         }
         Fill::Value(player, _) => numbered(body, &[name(player), String::new()]),
+        Fill::PartnerValue(id, _) => numbered(body, &[name(id), partner(id)]),
+        Fill::ExValue(id, _) => numbered(body, &[name(id), first_name(id, 0x285)]),
+        Fill::NumberedValue(one, other, _) => numbered(body, &[name(one), name(other)]),
+        Fill::ExAndMateValue(id, mate, _) => {
+            numbered(body, &[name(id), first_name(id, 0x285), name(mate), String::new()])
+        }
         Fill::Market(row) => {
             // The row's name as the market block carries it, from the
             // entry's start up to the next nought (`DAT_008be43c`).
@@ -459,7 +479,11 @@ pub fn make(
         _ => None,
     };
     let value = match posted.fill {
-        Fill::Value(_, value) => Some(value),
+        Fill::Value(_, value)
+        | Fill::PartnerValue(_, value)
+        | Fill::ExValue(_, value)
+        | Fill::NumberedValue(_, _, value)
+        | Fill::ExAndMateValue(_, _, value) => Some(value),
         _ => None,
     };
     let (country, number) = posted.club;

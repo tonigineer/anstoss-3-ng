@@ -7,9 +7,10 @@
 //! draws.py --replica`): where the two first part is where the replica's
 //! order of draws leaves the original's.
 
+use std::cell::Cell;
 use std::panic::Location;
-#[cfg(not(test))]
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 const M1: i64 = 2_147_483_563;
 const M2: i64 = 2_147_483_399;
@@ -31,11 +32,7 @@ impl Random {
     /// recording starts afresh here: the run to compare starts where both
     /// generators were set alike.
     pub fn from_state(s1: i64, s2: i64) -> Self {
-        with_draws(|draws| {
-            if let Some(draws) = draws.as_mut() {
-                draws.clear();
-            }
-        });
+        with_draws(|draws| draws.clear());
         Self { s1, s2 }
     }
 
@@ -61,11 +58,7 @@ impl Random {
         }
         let result = ((self.next() >> 16) as i32 % n as i32) as u32;
         let at = Location::caller();
-        with_draws(|draws| {
-            if let Some(draws) = draws.as_mut() {
-                draws.push(Draw { range: n, result, at });
-            }
-        });
+        with_draws(|draws| draws.push(Draw { range: n, result, at }));
         result
     }
 
@@ -97,35 +90,60 @@ pub struct Draw {
     pub at: &'static Location<'static>,
 }
 
-/// The draws recorded, while a recording runs.
-#[cfg(not(test))]
-static DRAWS: Mutex<Option<Vec<Draw>>> = Mutex::new(None);
+/// The recordings running, each a group's: a thread records for its
+/// group, its own unless it [`join`]ed another's — the game cycle's
+/// thread joins the group of the thread that started it, so a recording
+/// started on the screens' side holds the cycle's draws too, and the
+/// recordings of tests running side by side stay apart.
+static DRAWS: Mutex<Vec<(u64, Vec<Draw>)>> = Mutex::new(Vec::new());
+/// How many recordings run; with none, a draw takes no lock.
+static RECORDINGS: AtomicUsize = AtomicUsize::new(0);
+static NEXT_GROUP: AtomicU64 = AtomicU64::new(1);
 
-#[cfg(not(test))]
-fn with_draws<R>(f: impl FnOnce(&mut Option<Vec<Draw>>) -> R) -> Option<R> {
-    DRAWS.lock().ok().map(|mut draws| f(&mut draws))
-}
-
-// The crate's own tests run side by side, each recording on its thread
-// only.
-#[cfg(test)]
 thread_local! {
-    static DRAWS: std::cell::RefCell<Option<Vec<Draw>>> = const { std::cell::RefCell::new(None) };
+    static GROUP: Cell<u64> = const { Cell::new(0) };
 }
 
-#[cfg(test)]
-fn with_draws<R>(f: impl FnOnce(&mut Option<Vec<Draw>>) -> R) -> Option<R> {
-    Some(DRAWS.with(|draws| f(&mut draws.borrow_mut())))
+/// This thread's recording group.
+pub fn group() -> u64 {
+    GROUP.with(|g| {
+        if g.get() == 0 {
+            g.set(NEXT_GROUP.fetch_add(1, Ordering::Relaxed));
+        }
+        g.get()
+    })
 }
 
-/// Starts recording every draw, or stops and forgets them.
+/// Records this thread's draws with the group `group` from now on.
+pub fn join(group: u64) {
+    GROUP.with(|g| g.set(group));
+}
+
+/// `f` on the draws this thread's group records, while it records.
+fn with_draws<R>(f: impl FnOnce(&mut Vec<Draw>) -> R) -> Option<R> {
+    if RECORDINGS.load(Ordering::Relaxed) == 0 {
+        return None;
+    }
+    let group = group();
+    let mut recordings = DRAWS.lock().ok()?;
+    recordings.iter_mut().find(|(g, _)| *g == group).map(|(_, draws)| f(draws))
+}
+
+/// Starts recording every draw of this thread's group, or stops and
+/// forgets them.
 pub fn record(on: bool) {
-    with_draws(|draws| *draws = on.then(Vec::new));
+    let group = group();
+    let Ok(mut recordings) = DRAWS.lock() else { return };
+    recordings.retain(|(g, _)| *g != group);
+    if on {
+        recordings.push((group, Vec::new()));
+    }
+    RECORDINGS.store(recordings.len(), Ordering::Relaxed);
 }
 
 /// The draws recorded so far, the recording going on.
 pub fn recorded() -> Vec<Draw> {
-    with_draws(|draws| draws.clone()).flatten().unwrap_or_default()
+    with_draws(|draws| draws.clone()).unwrap_or_default()
 }
 
 /// The recorded draws as text, a line each: range, result and the line

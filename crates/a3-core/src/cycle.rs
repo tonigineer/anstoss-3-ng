@@ -767,9 +767,14 @@ pub fn spawn(
     let (requests, from_cycle) = channel();
     let (to_cycle, replies) = channel();
     let mut cycle = Cycle { data, state, seed, requests, replies };
+    // Its draws are recorded with those of the thread that started it.
+    let group = crate::random::group();
     thread::Builder::new()
         .name("game cycle".into())
-        .spawn(move || cycle.run())
+        .spawn(move || {
+            crate::random::join(group);
+            cycle.run()
+        })
         .expect("a thread for the game cycle");
     Link { requests: from_cycle, replies: to_cycle }
 }

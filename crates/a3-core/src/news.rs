@@ -4131,18 +4131,22 @@ pub fn with_girlfriend(
 /// `FUN_00702c12`). Rows, a mocked compliment, a refused proposal, one
 /// before the whole stadium, her pressing to marry, her visit home: less
 /// pleased with his private life by 5 and a draw of 6 (1 and 3), 10 and
-/// of 10, 6 and of 8, 15 and of 5, or 5 — told with values (0x44f to
-/// 0x454, 0x45a), not posted. A team-mate takes her: one of the squad's
+/// of 10, 6 and of 8, 15 and of 5, or 5 (0x44f to 0x454, 0x45a, her
+/// first name in `%2`). A team-mate takes her: one of the squad's
 /// free men drawn first (`FUN_005fa981`), then, while he is less pleased
 /// with his private life than 0x5f and no child is coming, she goes to
-/// the mate (`FUN_00702668`), both three more pleased (0x450). Calling
+/// the mate (`FUN_00702668`), both three more pleased (0x450, the mate
+/// in `%2`). Calling
 /// her by his ex's name within a year of their start (0x455): back with
 /// the ex (`FUN_00702762`), unless bit 0x2000000 of +0x1b4 stands; the
 /// ex calling him (0x456). A man not engaged (+0x170) and with no
 /// children: a new girlfriend from the disco (0x457); she leaves him,
-/// 15 less (0x458, not posted); or she leaves him for a free team-mate,
-/// the two each other's rival (`FUN_00703ce5`), 15 less (0x459, not
-/// posted).
+/// 15 less (0x458, her name now his ex's); or she leaves him for a free
+/// team-mate, the two each other's rival (`FUN_00703ce5`), 15 less
+/// (0x459, `FUN_006012df` with her and the mate). Each of the happenings
+/// that move his private life tells it with the value beside the text
+/// (`FUN_00601043`/`FUN_006012df` with art 2, the byte +0x293 before
+/// and after, [`private_value`]), so their window is `CEreignis1Wert`.
 fn girlfriend_day(
     records: &mut Records,
     club: (u16, u16),
@@ -4174,7 +4178,8 @@ fn girlfriend_day(
                     _ => (15, 5),
                 };
                 let by = -less - random.below(spread) as i32;
-                change(records, id, PRIVATE, by);
+                let value = private_value(records, id, by);
+                posted.push(Posted { club, code: PRIVATE_NEWS, text: 0x44e + happening, fill: Fill::PartnerValue(id, value) });
             }
             return true;
         }
@@ -4185,7 +4190,8 @@ fn girlfriend_day(
                 take_partner(records, mate, id);
                 crate::first_season::part(records, id);
                 change(records, mate, PRIVATE, 3);
-                change(records, id, PRIVATE, 3);
+                let value = private_value(records, id, 3);
+                posted.push(Posted { club, code: PRIVATE_NEWS, text: 0x450, fill: Fill::NumberedValue(id, mate, value) });
             }
             return true;
         }
@@ -4212,7 +4218,8 @@ fn girlfriend_day(
         10 => {
             if unbound {
                 crate::first_season::part(records, id);
-                change(records, id, PRIVATE, -15);
+                let value = private_value(records, id, -15);
+                posted.push(Posted { club, code: PRIVATE_NEWS, text: 0x458, fill: Fill::ExValue(id, value) });
             }
             return true;
         }
@@ -4225,12 +4232,14 @@ fn girlfriend_day(
             take_partner(records, mate, id);
             crate::first_season::part(records, id);
             rivals(records, id, mate);
-            change(records, id, PRIVATE, -15);
+            let value = private_value(records, id, -15);
+            posted.push(Posted { club, code: PRIVATE_NEWS, text: 0x459, fill: Fill::ExAndMateValue(id, mate, value) });
             return true;
         }
         _ => {
             if calm {
-                change(records, id, PRIVATE, -5);
+                let value = private_value(records, id, -5);
+                posted.push(Posted { club, code: PRIVATE_NEWS, text: 0x45a, fill: Fill::PartnerValue(id, value) });
             }
             return true;
         }
@@ -4238,6 +4247,19 @@ fn girlfriend_day(
     posted.push(Posted { club, code: PRIVATE_NEWS, text, fill: Fill::PartnerAndEx(id) });
     true
 }
+
+/// His private life moved by `by` (`FUN_007010d9`) as the value an event
+/// stands beside its text: art 2, the byte +0x293 (`FUN_007011f1`)
+/// before and as the setter left it after.
+fn private_value(records: &mut Records, id: u16, by: i32) -> crate::event_text::Value {
+    let part = |records: &Records| records.player(id).map_or(0, |p| i16::from(p.contentment()[PRIVATE]));
+    let before = part(records);
+    change(records, id, PRIVATE, by);
+    crate::event_text::Value { art: PRIVATE_ART, before, after: part(records) }
+}
+/// The label of a value event's private life (the game text 4771
+/// "Trainer" two further).
+const PRIVATE_ART: u16 = 2;
 
 /// The picked category 5 (`case 5` with `FUN_005fb634`): nothing while
 /// the club stands in a camp of its trainer's calendar (`FUN_005eab71`,
@@ -9194,11 +9216,34 @@ mod tests {
         after.below(1);
         after.below(12);
         after.below(1);
-        assert!(posted.is_empty() && random == after);
+        let value = crate::event_text::Value { art: PRIVATE_ART, before: 0, after: 3 };
+        assert_eq!(posted, [Posted { club, code: PRIVATE_NEWS, text: 0x450, fill: Fill::NumberedValue(man, mate, value) }]);
+        assert_eq!(random, after);
         let (p, q) = (r.player(man).unwrap(), r.player(mate).unwrap());
         assert_eq!((p.partner() & 3, p.get::<u8>(EX_NAME)), (0, girl));
         assert_eq!((q.partner() & 3, q.partner_name()), (GIRLFRIEND, girl));
         assert_eq!((p.contentment()[PRIVATE], q.contentment()[PRIVATE]), (3, (mate_private + 3).min(120)));
+        assert!(told(&r, &posted[0], man).contains(&r.known_as(mate).unwrap()));
+        // A refused proposal before the whole stadium (day 98 of A's
+        // season): ten and a draw of ten off his private life, told with
+        // her name and the value beside it, in CEreignis1Wert's window.
+        let (mut r, club, man, _) = load(0, GIRLFRIEND, 0);
+        crate::mood::change(r.player_mut(man).unwrap(), PRIVATE, 120);
+        let mut posted = Vec::new();
+        let s = seed(&alike, 4);
+        assert!(with_girlfriend(&mut r, club, &mut Vec::new(), &tables, &mut posted, &mut Random::new(s)));
+        let mut drawn = Random::new(s);
+        drawn.below(1);
+        drawn.below(12);
+        let after = 120 - 10 - drawn.below(10) as i16;
+        let value = crate::event_text::Value { art: PRIVATE_ART, before: 120, after };
+        assert_eq!(posted, [Posted { club, code: PRIVATE_NEWS, text: 0x452, fill: Fill::PartnerValue(man, value) }]);
+        let p = r.player(man).unwrap();
+        assert_eq!(i16::from(p.contentment()[PRIVATE]), after);
+        let girl = words.first_names[usize::from(p.names_nation()) * 100 + usize::from(p.partner_name())].clone();
+        assert!(told(&r, &posted[0], man).contains(&girl));
+        let event = crate::event_text::make(&r, &texts, &|_| String::new(), &words.first_names, &posted[0]);
+        assert_eq!((event.value, event.dialog()), (Some(value), crate::event_text::EVENT_VALUE));
 
         // A married man's affair talked of in his sleep.
         let (mut r, club, man, _) = load(0, WIFE, 0);

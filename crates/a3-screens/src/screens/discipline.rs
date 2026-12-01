@@ -516,10 +516,10 @@ impl Screen for Change {
                 (text, before, after, 0, format!("{} {who} ({club})", cx.dialog.title))
             }
             Args::Event(posted) => {
-                let event_text::Fill::Value(_, value) = posted.fill else { return };
                 let Some(records) = cx.state.records.as_ref() else { return };
                 let Some(texts) = a3_files::saq::EventTexts::load(&cx.game.dir) else { return };
                 let event = event_text::make(records, &texts, &|id| cx.game.text(id).to_owned(), &cx.game.rules.words.first_names, &posted);
+                let Some(value) = event.value else { return };
                 let who = event_caption(cx, records, event.manager, event.club);
                 (event.text, value.before, value.after, value.art, format!("{} {who}", cx.dialog.title))
             }
