@@ -17,8 +17,14 @@
 //! (`FUN_007204b1`), or over the minute before when nothing came since.
 //! The rows stand 16 pixels apart, twelve kept above the one written
 //! (the commentary's +0x1ce8), the older scrolled off (`FUN_00720a01`).
+//!
+//! The pieces come one by one ([`Step`]): behind each piece of text the
+//! page waits `strlen·(speed + 1)·8 + 30` milliseconds, 2 at the speed
+//! 100, behind a pause (0xb, alone or behind a lamp) 400, behind a sound
+//! 10; the minute writes at once (the speed 0x65, `FUN_00543802`), and
+//! the walk waits until the post's pieces are all out.
 
-use a3_core::live::Post;
+use a3_core::live::{Post, Posted};
 
 use super::finances::printf;
 use crate::controls::text::Run;
@@ -55,6 +61,73 @@ const ORDINALS: [u16; 25] = [
 /// The codes of the goal's line: the caption style (`%c%c` with 7, 3).
 const STYLE: char = '\u{7}';
 const NEW_LINE: char = '\n';
+/// The lamps' marks, the pause, the sounds a "}" leaves (9 behind a
+/// flag, 10 else).
+const LAMPS: [char; 2] = ['\u{2}', '\u{3}'];
+const PAUSE: char = '\u{b}';
+const SOUNDS: [char; 2] = ['\t', '\n'];
+/// The speeds (`DAT_01bae6e8`): the called texts' (`FUN_0073f1a6`), the
+/// slowest a text speed gives (`10 - speed`, from nought to ten); the
+/// waits behind a pause, a sound, a piece of text at the speed 100, and
+/// a piece's per character and speed step and its least
+/// (`CSpiel1::OnUser7E8`).
+const CALLED_SPEED: u32 = 100;
+const SLOWEST: u8 = 10;
+const PAUSE_MS: u32 = 400;
+const SOUND_MS: u32 = 10;
+const CALLED_MS: u32 = 2;
+const CHAR_MS: u32 = 8;
+const PIECE_MS: u32 = 0x1e;
+
+/// What a piece does when its turn comes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Piece {
+    /// The minute (`FUN_007204b1`).
+    Minute(String),
+    /// A piece of text (`FUN_00720631`).
+    Text(Vec<char>),
+    /// A lamp, a pause, a sound or nothing: it only waits, if at all.
+    Still,
+}
+
+/// A step of the page's writing: a piece of a post at the minute the
+/// screen shows it, and the milliseconds the page waits behind it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub at: i16,
+    pub ms: u32,
+    piece: Piece,
+}
+
+/// The steps of the posts in order, the duels' at the text speed.
+pub fn steps(game: &Game, records: Option<&a3_core::records::Records>, posts: &[Posted]) -> Vec<Step> {
+    let speed = u32::from(SLOWEST.saturating_sub(records.map_or(0, a3_core::live::text_speed)));
+    let mut steps = Vec::new();
+    for p in posts {
+        match p.post {
+            Post::Minute(minute) => steps.push(Step { at: p.at, ms: 0, piece: Piece::Minute(printf(game.text(MINUTE), &[&minute])) }),
+            Post::Called(_) => steps.extend(post_steps(&buffer(game, records, &p.post), p.at, CALLED_SPEED)),
+            _ => steps.extend(post_steps(&buffer(game, records, &p.post), p.at, speed)),
+        }
+    }
+    steps
+}
+
+/// The steps of a post's buffer at the speed (`FUN_00543802`), each
+/// piece's wait as `CSpiel1::OnUser7E8` sets it.
+fn post_steps(buffer: &str, at: i16, speed: u32) -> impl Iterator<Item = Step> {
+    pieces(buffer).into_iter().map(move |piece| {
+        let (ms, piece) = match piece.first() {
+            None => (0, Piece::Still),
+            Some(c) if LAMPS.contains(c) => (if piece.get(1) == Some(&PAUSE) { PAUSE_MS } else { 0 }, Piece::Still),
+            Some(&PAUSE) => (PAUSE_MS, Piece::Still),
+            Some(c) if SOUNDS.contains(c) => (SOUND_MS, Piece::Still),
+            Some(_) if speed == CALLED_SPEED => (CALLED_MS, Piece::Text(piece)),
+            Some(_) => (piece.len() as u32 * (speed + 1) * CHAR_MS + PIECE_MS, Piece::Text(piece)),
+        };
+        Step { at, ms, piece }
+    })
+}
 
 /// The commentary as written so far.
 #[derive(Clone, Debug, Default)]
@@ -74,17 +147,14 @@ pub struct Commentary {
 }
 
 impl Commentary {
-    /// The posts in order.
-    pub fn of(game: &Game, records: Option<&a3_core::records::Records>, posts: &[&Post]) -> Self {
+    /// The steps shown so far.
+    pub fn of(steps: &[Step]) -> Self {
         let mut c = Self::default();
-        for post in posts {
-            match post {
-                Post::Minute(minute) => c.minute(&printf(game.text(MINUTE), &[minute])),
-                post => {
-                    for piece in pieces(&buffer(game, records, post)) {
-                        c.write(&piece);
-                    }
-                }
+        for step in steps {
+            match &step.piece {
+                Piece::Minute(text) => c.minute(text),
+                Piece::Text(piece) => c.write(piece),
+                Piece::Still => {}
             }
         }
         c
@@ -244,33 +314,42 @@ fn buffer(game: &Game, records: Option<&a3_core::records::Records>, post: &Post)
     }
 }
 
-/// The pieces of text of a post (`FUN_0054331b`), the lamps', pauses' and
-/// sounds' left out.
+/// The pieces of a post (`FUN_0054331b`): cut at each new line, around
+/// the lamps' marks (2, 3, a pause behind kept with them) and the pauses
+/// (0xb), at a "|" that opens a piece in the italic style, at a "}" whose
+/// piece is its sound; an empty piece last.
 fn pieces(buffer: &str) -> Vec<Vec<char>> {
     let chars: Vec<char> = buffer.chars().collect();
     let mut pieces = Vec::new();
     let mut piece = Vec::new();
     let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
+    loop {
+        let c = chars.get(i).copied().unwrap_or('\0');
+        i += 1;
         match c {
-            '\u{1}' => {}
             '\0' => break,
-            '\u{2}' | '\u{3}' | '\u{b}' | NEW_LINE => {
+            '\u{1}' => {}
+            c if LAMPS.contains(&c) => {
                 pieces.push(std::mem::take(&mut piece));
-                if c != NEW_LINE && chars.get(i + 1) == Some(&'\u{b}') && c != '\u{b}' {
+                let mut lamp = vec![c];
+                if chars.get(i) == Some(&PAUSE) {
+                    lamp.push(PAUSE);
                     i += 1;
                 }
+                pieces.push(lamp);
             }
+            PAUSE => {
+                pieces.push(std::mem::take(&mut piece));
+                pieces.push(vec![PAUSE]);
+            }
+            NEW_LINE => pieces.push(std::mem::take(&mut piece)),
             STYLE => {
                 piece.push(c);
-                if let Some(&n) = chars.get(i + 1) {
-                    piece.push(n);
-                }
+                piece.extend(chars.get(i).copied());
                 i += 1;
             }
             '|' => {
-                if chars.get(i + 1).is_some_and(|&n| (1..0x80).contains(&(n as u32))) {
+                if chars.get(i).is_some_and(|&n| (1..0x80).contains(&(n as u32))) {
                     pieces.push(std::mem::take(&mut piece));
                     piece.extend([STYLE, char::from(ITALIC)]);
                     i += 1;
@@ -278,14 +357,14 @@ fn pieces(buffer: &str) -> Vec<Vec<char>> {
             }
             '}' => {
                 pieces.push(std::mem::take(&mut piece));
+                pieces.push(vec![SOUNDS[usize::from(chars.get(i) != Some(&'\u{1}'))]]);
                 i += 1;
             }
             c => piece.push(c),
         }
-        i += 1;
     }
     pieces.push(piece);
-    pieces.retain(|p| !p.is_empty());
+    pieces.push(Vec::new());
     pieces
 }
 
@@ -297,6 +376,14 @@ mod tests {
         c.runs.iter().filter(|r| !r.text.trim().is_empty()).map(|r| (r.row, r.text.trim_end(), r.ink, r.font)).collect()
     }
 
+    fn write(c: &mut Commentary, buffer: &str) {
+        for step in post_steps(buffer, 0, 5) {
+            if let Piece::Text(piece) = step.piece {
+                c.write(&piece);
+            }
+        }
+    }
+
     /// The kick-off bold and green on the first row; the minute green in
     /// the caption font a row below the empty one, over itself while
     /// nothing comes; the goal's line under it, the next minute after an
@@ -304,14 +391,10 @@ mod tests {
     #[test]
     fn the_commentary_writes_the_minutes_and_lines_in_rows() {
         let mut c = Commentary::default();
-        for piece in pieces("\u{7}\u{5}\u{8}Anpfiff 1. Halbzeit!\u{7}\u{1}") {
-            c.write(&piece);
-        }
+        write(&mut c, "\u{7}\u{5}\u{8}Anpfiff 1. Halbzeit!\u{7}\u{1}");
         c.minute("1. Minute");
         c.minute("2. Minute");
-        for piece in pieces("\u{7}\u{3}1:0 Foo Bar (2.,1. Tor)\nVorlage: Baz Qux\n") {
-            c.write(&piece);
-        }
+        write(&mut c, "\u{7}\u{3}1:0 Foo Bar (2.,1. Tor)\nVorlage: Baz Qux\n");
         c.minute("3. Minute");
         assert_eq!(
             written(&c),
@@ -331,9 +414,7 @@ mod tests {
     #[test]
     fn the_commentary_writes_the_pass_in_colour() {
         let mut c = Commentary::default();
-        for piece in pieces("\u{2}\u{4}Müller\u{6} flankt.\n\u{5}Kahn\u{6} fängt}\u{1}") {
-            c.write(&piece);
-        }
+        write(&mut c, "\u{2}\u{4}Müller\u{6} flankt.\n\u{5}Kahn\u{6} fängt}\u{1}");
         assert_eq!(
             written(&c),
             vec![(0, "Müller", RED, PLAIN), (0, " flankt.", BLACK, PLAIN), (1, "Kahn", BLUE, PLAIN), (1, " fängt", BLACK, PLAIN)]
@@ -355,5 +436,21 @@ mod tests {
         }
         assert_eq!(c.runs.iter().map(|r| r.row).max(), Some(ROWS - 1));
         assert_eq!(written(&c).last().map(|r| r.1), Some("x"));
+    }
+
+    /// The pieces' waits: a piece of text `strlen·(speed + 1)·8 + 30`
+    /// milliseconds, its colour codes counted, 2 at the speed 100; a lamp
+    /// with its pause 400, without none; a pause 400, a sound 10; the
+    /// empty piece behind the post none.
+    #[test]
+    fn the_commentary_waits_behind_each_piece() {
+        let waits = |buffer: &str, speed: u32| post_steps(buffer, 7, speed).map(|s| (s.ms, matches!(s.piece, Piece::Text(_)))).collect::<Vec<_>>();
+        assert_eq!(
+            waits("\u{2}\u{b}\u{4}Müller\u{6} flankt.\nTor!}\u{1}\u{3}", 5),
+            vec![(0, false), (400, false), (16 * 6 * 8 + 30, true), (4 * 6 * 8 + 30, true), (10, false), (0, false), (0, false), (0, false), (0, false)]
+        );
+        assert_eq!(waits("Kahn\u{b}", 0), vec![(4 * 8 + 30, true), (400, false), (0, false), (0, false)]);
+        assert_eq!(waits("\u{7}\u{5}\u{8}Anpfiff!\u{7}\u{1}", CALLED_SPEED), vec![(2, true), (0, false)]);
+        assert!(post_steps("x", 7, 5).all(|s| s.at == 7));
     }
 }

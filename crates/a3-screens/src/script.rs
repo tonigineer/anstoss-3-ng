@@ -45,9 +45,11 @@ use crate::screens::calendar::{WEEK, is_week};
 use crate::screens::control;
 
 /// Time passes in steps this long while a script waits, for at most this
-/// long before it gives up.
+/// long before it gives up — a screen that moves on by itself longer, as
+/// a half of the match screen does.
 const STEP_SECS: f32 = 0.05;
 const MOST_SECS: f32 = 60.0;
+const WAIT_SECS: f32 = 900.0;
 const DEFAULT_SEED: u64 = 1;
 
 /// A parsed script.
@@ -110,6 +112,9 @@ pub(crate) enum Action {
     /// a list's row, which the game takes for a choice.
     Dbl(Box<Action>),
     Wait,
+    /// Time passes, so many milliseconds, on a screen that runs by itself
+    /// (the match screen mid-half).
+    WaitFor(u32),
     /// The game's random numbers set to a state, both halves.
     Random(i64, i64),
 }
@@ -256,6 +261,7 @@ fn parse_action(action: &str) -> Option<Action> {
         ["ok", "if", "open"] => Action::OkIfOpen,
         ["cancel"] => Action::Cancel,
         ["wait"] => Action::Wait,
+        ["wait", ms, "ms"] => Action::WaitFor(ms.parse().ok()?),
         ["random", s1, s2] => Action::Random(s1.parse().ok()?, s2.parse().ok()?),
         ["press", button] => Action::Press(id(button)?),
         ["click", "bar", symbol] => Action::Bar(symbol.parse().ok()?),
@@ -449,6 +455,15 @@ impl<'a> Runner<'a> {
                 return Ok(());
             }
             Action::Wait => return self.wait(shown),
+            Action::WaitFor(ms) => {
+                let mut left = ms as f32 / 1000.0;
+                while left > 0.0 && self.host.view().id == shown {
+                    let change = self.host.tick(game, STEP_SECS.min(left));
+                    self.change(change);
+                    left -= STEP_SECS;
+                }
+                return Ok(());
+            }
             // The bar shown: the national team's stands in the line-up's
             // place of the club's in its coach's turns.
             Action::Bar(item) => {
@@ -594,7 +609,7 @@ impl<'a> Runner<'a> {
     fn wait(&mut self, shown: u16) -> Result<(), Error> {
         let mut waited = 0.0;
         while self.host.waiting() && self.host.view().id == shown {
-            if waited > MOST_SECS {
+            if waited > WAIT_SECS {
                 return Err(Error::Stuck(named(shown)));
             }
             let change = self.host.tick(self.game, STEP_SECS);
@@ -660,7 +675,7 @@ pub(crate) fn target_of(controls: &Dialog, dialog: u16, action: &Action) -> Resu
         }
         Action::RightClick(spot) => Target::Menu(grip(controls, dialog, spot)?),
         Action::Type(id, _) => Target::Edit(find(id)?),
-        Action::Wait => return Err(Error::Unsupported(dialog, "wait on a control".into())),
+        Action::Wait | Action::WaitFor(_) => return Err(Error::Unsupported(dialog, "wait on a control".into())),
         Action::Random(..) => return Err(Error::Unsupported(dialog, "random numbers".into())),
         // A double click acts twice; the runner does that, not this.
         Action::Dbl(_) => return Err(Error::Unsupported(dialog, "a double click".into())),
@@ -16429,8 +16444,18 @@ mod tests {
         };
         assert!(told.iter().any(|t| named(t)), "{told:?}");
         let records = state.records.as_ref();
-        let posts: Vec<&Post> = m.posts.iter().map(|p| &p.post).collect();
-        let commentary = crate::screens::commentary::Commentary::of(&game, records, &posts);
+        let steps = crate::screens::commentary::steps(&game, records, &m.posts);
+        let commentary = crate::screens::commentary::Commentary::of(&steps);
         assert!(commentary.runs.iter().any(|r| r.ink == [255, 0, 0] || r.ink == [0, 0, 255]), "{:?}", commentary.runs);
+        // At the text speed 5 a told chance's pieces wait 48 milliseconds
+        // a character; the kick-off's 2 and the minute none.
+        assert_eq!(a3_core::live::text_speed(records.unwrap()), 5);
+        let told = m.posts.iter().find(|p| matches!(&p.post, Post::Pass(t) if t.contains('\n'))).unwrap();
+        let Post::Pass(text) = &told.post else { unreachable!() };
+        let waited: u32 = crate::screens::commentary::steps(&game, records, std::slice::from_ref(told)).iter().map(|s| s.ms).sum();
+        let shown = text.chars().filter(|c| !c.is_control()).count() as u32;
+        assert!(waited >= shown * 48, "{waited} {shown} {text:?}");
+        let kick_off = crate::screens::commentary::steps(&game, records, &m.posts[..2]);
+        assert!(kick_off.iter().all(|s| s.ms <= 2), "{kick_off:?}");
     }
 }

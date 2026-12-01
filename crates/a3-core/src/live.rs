@@ -45,10 +45,13 @@ const CLUB_SWITCH: usize = 1;
 /// the screen's +0x1994).
 pub const MOST: usize = 4;
 /// A human's settings of the live display (the four objects at
-/// `0x1bdd618`, 0x28 apart): the speed of play at +0x23 on a day with a
-/// human's match (+0x24 without), which the screen's slider sets
-/// (`OnClicked_IDC_SPIEL_SCHIEBER_SPIELGESCHWINDIGKEIT`).
+/// `0x1bdd618`, 0x28 apart, the save keeping their bytes from +0x20):
+/// the text speed at +0x20 (`DAT_01bdd638`), the speed of play at +0x23
+/// on a day with a human's match (+0x24 without), which the screen's
+/// sliders set (`OnClicked_IDC_SPIEL_SCHIEBER_SPIELGESCHWINDIGKEIT`).
 const SETTINGS: &str = "0x1bdd618";
+const SETTINGS_FROM: usize = 0x20;
+const TEXT_SPEED: usize = 0x20;
 const SPEED: usize = 0x23;
 /// A minute of the walk waits `1200 - 30·speed` milliseconds, five at
 /// least (`FUN_006f46bd`).
@@ -81,11 +84,20 @@ pub(crate) fn told(records: &Records, row: &[sim::Match]) -> bool {
 /// How long a minute of the walk stands for the human `number` (1 to 4),
 /// in seconds.
 pub fn minute_secs(records: &Records, number: usize) -> f32 {
-    let speed = records
-        .block(&format!("{SETTINGS}[{}]", number.clamp(1, MOST) - 1))
-        .and_then(|b| b.get(SPEED).copied())
-        .map_or(0, i32::from);
+    let speed = setting(records, number, SPEED).map_or(0, i32::from);
     (MINUTE_MS.0 - MINUTE_MS.1 * speed).max(MINUTE_MS.2) as f32 / 1000.0
+}
+
+/// The text speed the commentary writes the duels' posts at: the
+/// duel's +0x20 (`DAT_01bae6e8`) as `FUN_0073fa05` sets it, outside a
+/// network game (`FUN_006c0e76`) the first human's.
+pub fn text_speed(records: &Records) -> u8 {
+    setting(records, 1, TEXT_SPEED).unwrap_or(0)
+}
+
+/// A byte of the human `number`'s settings (1 to 4).
+fn setting(records: &Records, number: usize, at: usize) -> Option<u8> {
+    records.block(&format!("{SETTINGS}[{}]", number.clamp(1, MOST) - 1))?.get(at - SETTINGS_FROM).copied()
 }
 
 /// The texts of the game's table the walk calls out (`FUN_0073f1a6`): the

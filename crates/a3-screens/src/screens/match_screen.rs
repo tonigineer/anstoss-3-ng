@@ -20,10 +20,12 @@
 //!
 //! The screen stands from the kick-off to the 45th minute, where the
 //! breaks at half time come up, and is asked for again for the second
-//! half, to the 90th; each minute stands as long as the human's speed of
-//! play has it (`FUN_006f46bd`), the last of the half too. The chances'
-//! text, the choice of another competition, the pages for two to four
-//! matches, the sliders and buttons wait.
+//! half, to the 90th. Each minute's posts come piece by piece at the
+//! human's text speed ([`super::commentary::Step`]), the walk waiting
+//! until they are out (`FUN_00733717`); then the minute stands as long
+//! as the human's speed of play has it (`FUN_006f46bd`), the last of the
+//! half too. The choice of another competition, the pages for two to
+//! four matches, the sliders and buttons wait.
 
 use std::collections::HashMap;
 
@@ -34,7 +36,7 @@ use a3_files::rch::{Align, Control, Dialog, Kind};
 use bevy_math::{Rect, Vec2};
 
 use super::announcement::{MATCHDAY_TEXT, ROUNDS, ordinal};
-use super::commentary::Commentary;
+use super::commentary::{Commentary, Step};
 use super::finances::count;
 use super::{Args, Cx, Outcome, Reply, Screen, control, mark_inert, set};
 use crate::controls::bitmap::Picture;
@@ -221,12 +223,19 @@ fn man(cx: &Cx, id: u16) -> String {
 
 #[derive(Default)]
 pub struct MatchScreen {
-    /// The minute played, and the time since; the half's last.
+    /// The minute played, and the time since the last step; the half's
+    /// last.
     minute: i16,
     timer: f32,
     end: i16,
     /// How long a minute stands.
     minute_secs: f32,
+    /// The commentary's steps, those shown, the wait behind the last one,
+    /// and whether the minute's own wait came.
+    steps: Vec<Step>,
+    shown: usize,
+    wait: f32,
+    rested: bool,
 }
 
 impl MatchScreen {
@@ -238,8 +247,7 @@ impl MatchScreen {
         let [home, away] = m.score_at(self.minute);
         set(view, dialog, SCORE, format!("{home}:{away}"));
         set(view, dialog, CLOCK, ordinal(self.minute.max(1)));
-        let posts: Vec<_> = m.posts.iter().filter(|p| p.at <= self.minute).map(|p| &p.post).collect();
-        let commentary = Commentary::of(cx.game, cx.state.records.as_ref(), &posts);
+        let commentary = Commentary::of(&self.steps[..self.shown]);
         if let Some(text) = control(dialog, TEXT).and_then(|c| view.static_mut(c)) {
             text.runs = commentary.runs;
         }
@@ -381,6 +389,11 @@ impl Screen for MatchScreen {
             .records
             .as_ref()
             .map_or(1.2, |r| a3_core::live::minute_secs(r, season.current + 1));
+        // What came up to the minute stands at once; then it waits.
+        self.steps = season.live.first().map_or(Vec::new(), |m| super::commentary::steps(cx.game, cx.state.records.as_ref(), &m.posts));
+        self.shown = self.steps.iter().take_while(|s| s.at <= self.minute).count();
+        self.wait = self.minute_secs;
+        self.rested = true;
         if let Some(c) = control(dialog, PAGE_BACKDROP) {
             view.set_picture(c, Some(Picture::graphic(PAGE_PICTURE)));
         }
@@ -410,17 +423,31 @@ impl Screen for MatchScreen {
 
     fn tick(&mut self, cx: &mut Cx, view: &mut View, seconds: f32) -> Outcome {
         self.timer += seconds;
-        let end = self.end;
-        let before = self.minute;
-        while self.timer >= self.minute_secs && self.minute < end {
-            self.timer -= self.minute_secs;
-            self.minute += 1;
+        let before = (self.minute, self.shown);
+        let mut over = false;
+        while self.timer >= self.wait {
+            self.timer -= self.wait;
+            self.wait = 0.0;
+            // The minute's pieces one by one, each with its wait.
+            if let Some(step) = self.steps.get(self.shown).filter(|s| s.at <= self.minute) {
+                self.wait = step.ms as f32 / 1000.0;
+                self.shown += 1;
+            } else if !self.rested {
+                self.wait = self.minute_secs;
+                self.rested = true;
+            } else if self.minute < self.end {
+                self.minute += 1;
+                self.rested = false;
+            } else {
+                // The half's last minute stood its time as well.
+                over = true;
+                break;
+            }
         }
-        if self.minute != before {
+        if (self.minute, self.shown) != before {
             self.show_minute(cx, view);
         }
-        // The half's last minute stands its time as well.
-        if self.minute < end || self.minute != before || self.timer < self.minute_secs {
+        if !over {
             return Outcome::Stay;
         }
         if let Some(season) = cx.state.season.as_mut() {

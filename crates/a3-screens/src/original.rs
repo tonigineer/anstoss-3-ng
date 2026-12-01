@@ -337,6 +337,10 @@ impl<'a> Original<'a> {
         if let Action::Wait = action {
             return self.wait(up);
         }
+        if let Action::WaitFor(ms) = *action {
+            sleep(std::time::Duration::from_millis(u64::from(ms)));
+            return Ok(());
+        }
         if let Action::Random(s1, s2) = *action {
             for (at, half) in [(RANDOM, s1), (RANDOM + 4, s2)] {
                 let bytes = (half as i32).to_le_bytes();
