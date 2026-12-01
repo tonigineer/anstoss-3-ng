@@ -215,7 +215,7 @@ pub fn open_country(records: &mut Records, rules: &crate::season::Rules, country
 /// (`FUN_00772bee(club, 0, 0)`: goals one and one, no president), then
 /// its ticket prices' five rows at the start's (`DAT_00a3b41c` 15,
 /// `DAT_00a3b414` 25, `DAT_00a3b408` 50, `DAT_00a3b3fc` 100).
-const KEPT_COUNTRIES: u16 = 0x75;
+pub(crate) const KEPT_COUNTRIES: u16 = 0x75;
 const KEPT_PRICES: [(usize, i16); 4] = [(0x49c, 15), (0x4a6, 25), (0x4b0, 50), (0x4ba, 100)];
 
 pub fn open_kept(records: &mut Records, rules: &crate::season::Rules, random: &mut Random) {
@@ -227,12 +227,19 @@ pub fn open_kept(records: &mut Records, rules: &crate::season::Rules, random: &m
             let Some(team) = records.team_mut(country, number) else { continue };
             team.set_level(TOP);
             open_club(records, rules, &rules.first_season, (country, number), TOP, None, random);
-            let Some(team) = records.team_mut(country, number) else { continue };
-            for (at, price) in KEPT_PRICES {
-                for k in 0..5 {
-                    team.put::<i16>(at + crate::finances::CLUB_TO_TEAM + 2 * k, price);
-                }
+            if let Some(team) = records.team_mut(country, number) {
+                kept_prices(team);
             }
+        }
+    }
+}
+
+/// The ticket prices' five rows of a club of a country not played, at the
+/// start's.
+pub(crate) fn kept_prices(team: &mut crate::records::Team) {
+    for (at, price) in KEPT_PRICES {
+        for k in 0..5 {
+            team.put::<i16>(at + crate::finances::CLUB_TO_TEAM + 2 * k, price);
         }
     }
 }

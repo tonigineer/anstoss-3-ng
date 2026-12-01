@@ -2599,6 +2599,11 @@ pub fn open_season_with(records: &mut Records, random: &mut Random, rules: Optio
     crate::rollover::restart_form(records);
     crate::promotion::place(records);
     open_tactics(records, rules.filter(|_| !first), random);
+    // Then, past the first season, the clubs of the countries not played
+    // (`FUN_00774963`, right after `FUN_00774088`'s last country).
+    if !first && let Some(rules) = rules {
+        open_kept(records, rules, random);
+    }
     crate::statistics::open_fielded(records);
     crate::rollover::open_played(records, tables, random);
     // The played countries' top scorers and trainers take their odds
@@ -3154,8 +3159,50 @@ const STADIUM_OWN: usize = 0x67;
 pub(crate) fn open_tactics(records: &mut Records, rules: Option<&crate::season::Rules>, random: &mut Random) {
     for country in crate::opponent::played_nations(records) {
         for (number, _, _) in crate::first_season::opening_order(records, country) {
+            open_club_season(records, rules, (country, number), false, random);
+        }
+    }
+}
+
+/// Past the first season the countries not played (1 to 0x74,
+/// `FUN_00676c03` false) open their clubs' season right after the played
+/// ones' (`FUN_00774963`, called at 0x65e78f): each club at the first
+/// level (club +0x105 nought) by `FUN_00772bee(club, 0, 0)` — its cash set
+/// to five million (`DAT_00a3b2e8`, no trim), its tactics, goals one and
+/// one with no draw, its class, its standing as of a league of 24, its
+/// shirts and search plan —, then its ticket prices' five rows at the
+/// start's.
+pub(crate) fn open_kept(records: &mut Records, rules: &crate::season::Rules, random: &mut Random) {
+    for country in 1..crate::first_season::KEPT_COUNTRIES {
+        if records.globals.played(country as i16) {
+            continue;
+        }
+        for number in 0..records.countries.team_count(usize::from(country)).max(0) as u16 {
             let Some(team) = records.team_mut(country, number) else { continue };
-            if rules.is_some() && team.humans() == [0, 0] {
+            team.set_level(0);
+            open_club_season(records, Some(rules), (country, number), true, random);
+            if let Some(team) = records.team_mut(country, number) {
+                crate::first_season::kept_prices(team);
+            }
+        }
+    }
+}
+
+/// One club's season opened past its first (`FUN_00772bee`); `kept` for a
+/// club of a country not played, which `FUN_00774963` opens with no
+/// league (`param_2`, `param_3` nought).
+fn open_club_season(
+    records: &mut Records,
+    rules: Option<&crate::season::Rules>,
+    (country, number): (u16, u16),
+    kept: bool,
+    random: &mut Random,
+) {
+    {
+            let Some(team) = records.team_mut(country, number) else { return };
+            if kept {
+                put::<i64>(team, CASH, CASH_WELL);
+            } else if rules.is_some() && team.humans() == [0, 0] {
                 trim_cash(team, random);
             }
             let mut setting = TACTICS_TOP - i32::from(team.league_place()) / TACTICS_PLACES;
@@ -3168,11 +3215,15 @@ pub(crate) fn open_tactics(records: &mut Records, rules: Option<&crate::season::
             for at in TACTIC_BYTES {
                 team.put::<u8>(at, setting as u8);
             }
-            if let Some(rules) = rules {
+            if kept {
+                // No league: goals one and one (club +0x10c, +0x10d).
+                team.put::<u8>(KEPT_GOALS[0], 1);
+                team.put::<u8>(KEPT_GOALS[1], 1);
+            } else if let Some(rules) = rules {
                 crate::season::open_club_goals(records, rules, (country, number), random);
             }
             set_class(records, country, number);
-            open_standing(records, country, number, random);
+            open_standing(records, country, number, !kept, random);
             if rules.is_some() {
                 // A club no human manages gets its shirt numbers again
                 // (0x773a55, `FUN_006d924a(club, 0, 0)`), then the
@@ -3185,9 +3236,11 @@ pub(crate) fn open_tactics(records: &mut Records, rules: Option<&crate::season::
                 }
                 crate::search_plan::plan_season(records, random, (country as u8, number as i16));
             }
-        }
     }
 }
+
+/// The goals of a club opened with no league (team +0x135, +0x136).
+const KEPT_GOALS: [usize; 2] = [0x135, 0x136];
 
 /// What a computer club's cash is brought to as its season opens
 /// (`FUN_00772bee`'s start, club +0x210, for a club of a played country
@@ -3241,10 +3294,10 @@ fn situation(team: &Team, stadium: Option<u8>) -> u8 {
 
 /// One club's standing for the new season, right after its class: the
 /// draw in 41 at 0x7736aa and the one in 100 at 0x773a12.
-fn open_standing(records: &mut Records, country: u16, number: u16, random: &mut Random) {
+fn open_standing(records: &mut Records, country: u16, number: u16, in_league: bool, random: &mut Random) {
     let Some(team) = records.team(country, number) else { return };
     let level = team.level();
-    let clubs = if level < 10 {
+    let clubs = if in_league && level < 10 {
         crate::opponent::League::of(records, country, level).map_or(NO_LEAGUE_CLUBS, |l| l.teams() as i32)
     } else {
         NO_LEAGUE_CLUBS
@@ -3556,6 +3609,44 @@ mod club_season_tests {
         assert!(!same(&ours));
         keep_club_money(&mut ours);
         assert!(same(&ours));
+    }
+
+    /// Past the first season the clubs of the countries not played open
+    /// their season as the original's turn (SeasonEnd364 → NewSeason000)
+    /// leaves them: five million in cash, goals one and one, their class
+    /// and their ticket prices; each club draws its tactics in 3, its mood
+    /// in 41 and its draw in 100 first (`FUN_00774963`).
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_clubs_not_played_open_their_season_as_the_original() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let load = |name: &str| Records::from_save(Save::read(&keeps.join(name)).unwrap()).unwrap();
+        let (mut ours, theirs) = (load("SeasonEnd364.an3"), load("NewSeason000.an3"));
+        let exe = a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap();
+        let rules = crate::season::Rules::load(&exe).unwrap();
+        crate::random::record(true);
+        let mut random = Random::from_state(1, 1);
+        open_kept(&mut ours, &rules, &mut random);
+        let draws = crate::random::recorded();
+        crate::random::record(false);
+        assert_eq!(draws.iter().take(3).map(|d| d.range).collect::<Vec<_>>(), [3, 41, 100]);
+        let mut clubs = 0;
+        for country in 1..crate::first_season::KEPT_COUNTRIES {
+            if ours.globals.played(country as i16) {
+                continue;
+            }
+            for number in 0..ours.countries.team_count(usize::from(country)).max(0) as u16 {
+                let (x, y) = (ours.team(country, number).unwrap(), theirs.team(country, number).unwrap());
+                assert_eq!(club::<i64>(x, CASH), CASH_WELL, "{country}/{number}");
+                for at in KEPT_GOALS.into_iter().chain([CLASS_AT, 0x49c + crate::finances::CLUB_TO_TEAM, 0x4ba + crate::finances::CLUB_TO_TEAM]) {
+                    assert_eq!(x.get::<u8>(at), y.get::<u8>(at), "{country}/{number} +{at:#x}");
+                }
+                clubs += 1;
+            }
+        }
+        assert!(clubs > 100, "{clubs} clubs");
     }
 
     /// Over the original's turn (SeasonEnd364 → NewSeason000) the clears
