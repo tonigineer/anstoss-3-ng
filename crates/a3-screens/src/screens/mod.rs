@@ -234,6 +234,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(kalkulation::AgencySigned),
         Box::new(kalkulation::BoardsCalc::default()),
         Box::new(kalkulation::OutfitterCalc::default()),
+        Box::new(kalkulation::TeamBonuses::default()),
         Box::new(merchandise::MerchandiseRange::default()),
         Box::new(merchandise::Article::default()),
         Box::new(merchandise::Info),

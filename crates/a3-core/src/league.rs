@@ -64,7 +64,7 @@ pub(crate) fn teams(records: &Records, country: u8, level: u8) -> i32 {
 }
 
 /// How much the country's league counts (`FUN_00424050`).
-fn ranking(records: &Records, country: u8) -> i32 {
+pub fn ranking(records: &Records, country: u8) -> i32 {
     let key = i16::from(country);
     let row = (0..RANK_ROWS)
         .find(|&i| records.globals.get::<i16>(RANK_AT + i * 0x24) == key)

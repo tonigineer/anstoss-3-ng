@@ -16003,4 +16003,91 @@ mod tests {
         assert_eq!(team.get::<i32>(0x510 + CLUB_TO_TEAM), shown[0]);
         assert_eq!(team.get::<i32>(0x52c + CLUB_TO_TEAM), 25_000);
     }
+
+    /// The plan's players (454) open the team bonuses (118): last season's
+    /// and the new season's figures, the bands' places, the season's
+    /// target; a band's bonus stops at the band above's, a sum steps by
+    /// its unit, the surcharge follows its slider, and the total is what
+    /// the settings come to. OK writes them with the plan's bonuses, the
+    /// players showing the new sum; the players' cancel takes them back.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_plans_team_bonuses_set_the_bonuses_by_place() {
+        use a3_core::finances::CLUB_TO_TEAM;
+        use crate::screens::playerinfo::money;
+        use crate::screens::season_start::{PREPARATION, TALKS};
+        let game = game();
+        let turn = format!(
+            "on 152 press 2594\non 417 ok\non 301 ok\non 22 ok\non 89 press 1875\non 287 ok\non 321 ok\non 25 ok\n\
+             on 341 ok\non 364 ok\non 120 ok\non 51 ok\non 392 ok\non 435 ok\non 360 ok\non 96 ok\non 161 ok\nuntil dialog {TALKS}"
+        );
+        let Some(row) = game.save_games().iter().position(|s| s.name == "SeasonEnd364") else {
+            eprintln!("no SeasonEnd364 among the saves; the oracle's copy has it");
+            return;
+        };
+        let load = LOAD.replace("row 5144 0", &format!("row 5144 {row}")).replace("until dialog 147", &turn);
+        let (mut runner, result) = Runner::play(&game, &Script::parse(&load).unwrap());
+        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        };
+        fn with<R>(runner: &Runner, f: impl FnOnce(&a3_core::records::Records, &a3_core::records::Team) -> R) -> R {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let manager = records.humans().next().unwrap();
+            f(records, records.team(manager.country(), manager.team()).unwrap())
+        }
+        let text = |runner: &Runner, dialog: u16, id: u16| {
+            runner.host.view().text(control(&game.dialogs[&dialog], id).unwrap()).to_owned()
+        };
+        let value = |runner: &Runner, id: u16| {
+            let view = runner.host.view();
+            let c = control(&game.dialogs[&118], id).unwrap();
+            assert!(!view.controls[c].hidden, "118's {id} shows for the plan");
+            view.value(c).unwrap().value
+        };
+        let rows = |t: &a3_core::records::Team| -> Vec<i32> {
+            (0..5).map(|k| i32::from(t.get::<u16>(0x5ba + 2 * k + CLUB_TO_TEAM))).collect()
+        };
+        let sum = |t: &a3_core::records::Team, at: usize| t.get::<i32>(at + CLUB_TO_TEAM);
+        let planned = |runner: &Runner| {
+            with(runner, |r, t| a3_core::finances::planned_bonuses(r, t, a3_core::tickets::league_teams(r, t).into()))
+        };
+        run(&mut runner, &format!("now ok\nuntil dialog {PREPARATION}\nnow press 5052\nuntil dialog 417"));
+        run(&mut runner, "now press 5775\nuntil dialog 454\nnow press 5732\nuntil dialog 118");
+        let (before, level, title) = with(&runner, |_, t| (rows(t), t.level(), sum(t, 0x5c8)));
+        assert_eq!(level, 0, "a first-league club");
+        for k in 0..5 {
+            assert_eq!(text(&runner, 118, 2244 + k as u16), money(&game, before[k].into()));
+            assert_eq!(value(&runner, 2228 + k as u16), before[k] / 100);
+        }
+        assert_eq!(text(&runner, 118, 2249), game.text(1011));
+        assert_eq!(text(&runner, 118, 2253), "Platz 16 - 18");
+        assert_eq!(text(&runner, 118, 2260), money(&game, title.into()));
+        assert_eq!(value(&runner, 2233), title / 5000);
+        assert_eq!(text(&runner, 118, 2268), money(&game, planned(&runner).into()));
+        let goal = with(&runner, |_, t| t.get::<i8>(0x135));
+        assert_eq!(text(&runner, 118, 2266), game.text(1069 + goal as u16));
+        // The second band up past the first stops at the first's; the
+        // title a step up; the surcharge at ten.
+        let steps = (before[0] - before[1]) / 100 + 2;
+        run(&mut runner, &"now spin 2229 up\n".repeat(steps as usize));
+        assert_eq!(text(&runner, 118, 2245), money(&game, before[0].into()));
+        assert_eq!(value(&runner, 2229), before[0] / 100);
+        run(&mut runner, "now spin 2233 up\nnow slide 2269 10");
+        let title2 = (title / 5000 + 1) * 5000;
+        assert_eq!(text(&runner, 118, 2260), money(&game, title2.into()));
+        assert_eq!(text(&runner, 118, 2270), "10%");
+        assert_eq!(with(&runner, |_, t| rows(t)), before, "nothing written before OK");
+        let shown = text(&runner, 118, 2268);
+        run(&mut runner, "now ok\nuntil dialog 454");
+        let (after, title_now, away) = with(&runner, |_, t| (rows(t), sum(t, 0x5c8), t.get::<i16>(0x5c4 + CLUB_TO_TEAM)));
+        assert_eq!((after[1], title_now, away), (before[0], title2, 10));
+        assert_eq!(shown, money(&game, planned(&runner).into()));
+        assert_eq!(with(&runner, |_, t| t.get::<i32>(0x180 + CLUB_TO_TEAM)), planned(&runner), "the plan's bonuses");
+        assert_eq!(text(&runner, 454, 2941), shown);
+        // The players' cancel takes the bonuses back.
+        run(&mut runner, "now cancel\nuntil dialog 417");
+        assert_eq!(with(&runner, |_, t| (rows(t), sum(t, 0x5c8))), (before, title));
+    }
 }

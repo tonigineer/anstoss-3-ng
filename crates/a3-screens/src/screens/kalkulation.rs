@@ -85,6 +85,7 @@ pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
         OUTFITTER_CALC,
         SPONSOR_COMPARISON,
         SPONSOR_TALKS,
+        BONUS_CALC,
     ];
     for id in FIGURE_DIALOGS.into_iter().chain(more).chain(titled) {
         if let Some(dialog) = dialogs.get_mut(&id) {
@@ -637,6 +638,10 @@ pub struct Players {
     fines: i32,
     pre_contracts: i32,
     wage_span: (i32, i32),
+    /// The team bonuses and the plan's bonuses as the dialog found them:
+    /// the team bonuses' calculation (118) writes into the club, which a
+    /// cancel here takes back, as the original's copies drop it.
+    bonuses: Option<(BonusSettings, i32)>,
 }
 
 const WAGES_FIGURES: (u16, u16) = (5729, 5731);
@@ -657,7 +662,7 @@ const PLAYER_SLIDERS: [u16; 3] = [WAGES_SLIDER, FINES_SLIDER, PRE_CONTRACT_SLIDE
 const WAGE_STEPS: i32 = 100;
 const WAGE_ROUND: i32 = 1000;
 const FINES_MOST: i64 = 1_000_000;
-/// The team bonuses' dialog (118), not built.
+/// The team bonuses' calculation (118, `0x4eeb34`, `0x4ed5a2`).
 const DETAILS: u16 = 5732;
 const PLANNED_WAGES: usize = 0x5c;
 const FINES: usize = 0x64;
@@ -685,6 +690,7 @@ impl Screen for Players {
         open_calculation(cx, view, &PLAYER_SLIDERS);
         let (Some(team), Some(records)) = (own_team(cx), cx.state.records.as_ref()) else { return };
         let (plan, booked) = (Accounts::plan(team), Accounts::booked(team));
+        self.bonuses = Some((BonusSettings::of(team), plan.i32_(TEAM_BONUSES)));
         let teams = i32::from(a3_core::tickets::league_teams(records, team));
         let mut bill = a3_core::finances::wage_bill(records, team, teams);
         let capped = team.get::<u8>(CAP_FLAGS) & CAPPED != 0;
@@ -763,8 +769,15 @@ impl Screen for Players {
                 self.write_plan(cx, view.id);
             } else if write && view.id == PLAYERS {
                 self.write(cx);
+            } else if !write && let (Some((settings, planned)), Some(team)) = (self.bonuses, own_team_mut(cx)) {
+                settings.put(team);
+                team.put(plan_at(TEAM_BONUSES), planned);
             }
             return outcome;
+        }
+        if is_button(dialog, target, DETAILS) {
+            let args = if self.plan { Args::Plan } else { Args::None };
+            return Outcome::Popup(a3_core::cycle::Request::with(BONUS_CALC, args));
         }
         let id = |c: usize| dialog.controls[c].id;
         let (Target::SliderStep { control: c, .. } | Target::SliderAt { control: c, .. } | Target::SliderTrack(c)) =
@@ -803,9 +816,22 @@ impl Screen for Players {
         self.show(cx, view);
         Outcome::Stay
     }
+
+    fn answer(&mut self, cx: &mut Cx, view: &mut View, _: Reply) -> Outcome {
+        self.show_bonuses(cx, view);
+        Outcome::Stay
+    }
 }
 
 impl Players {
+    /// Back from the team bonuses: 2941 anew (`FUN_0061f64f`).
+    fn show_bonuses(&self, cx: &Cx, view: &mut View) {
+        let (Some(team), Some(records)) = (own_team(cx), cx.state.records.as_ref()) else { return };
+        let teams = i32::from(a3_core::tickets::league_teams(records, team));
+        let v = a3_core::finances::planned_bonuses(records, team, teams);
+        set(view, cx.dialog, BONUSES_FIGURES.0, money(cx.game, v.into()));
+    }
+
     fn show(&self, cx: &Cx, view: &mut View) {
         let dialog = cx.dialog;
         set(view, dialog, AMATEUR_FIGURES.0, money(cx.game, self.amateurs.into()));
@@ -3749,6 +3775,331 @@ impl Screen for OutfitterCalc {
             return Outcome::Close(ending);
         }
         self.fill(cx, view);
+        Outcome::Stay
+    }
+}
+
+/// The team bonuses' calculation (dialog 118,
+/// `CKalkulationMannschaftspraemie`), from the players' Details: the
+/// points bonuses of the five place bands, the away surcharge, the sums
+/// each man gets for the title (a promotion below the first league), a
+/// European place and the last one, last season's beside the new
+/// season's, the season's target and what the bonuses come to. For the
+/// plan the spinners and the slider set them and OK writes them with the
+/// plan's bonuses; from the finances they are hidden and OK writes
+/// nothing.
+#[derive(Default)]
+pub struct TeamBonuses {
+    /// Whether this is for the plan (`DAT_0089f034` set).
+    plan: bool,
+    /// The settings as the dialog's copy holds them (+0x2e78).
+    settings: BonusSettings,
+    /// The club below the first league (club +0x105 set).
+    lower: bool,
+    /// The club an amateur side (`FUN_0063e793`): the first two sums'
+    /// spinners disabled.
+    amateurs: bool,
+}
+
+pub(crate) const BONUS_CALC: u16 = 118;
+/// The points bonuses' spinners (+0x520 to +0xb80), the new season's and
+/// last season's figures and the bands' labels (`0x88387c`).
+const ROW_SPINS: [u16; 5] = [2228, 2229, 2230, 2231, 2232];
+const ROW_FIGURES: [u16; 5] = [2244, 2245, 2246, 2247, 2248];
+const LAST_ROW_FIGURES: [u16; 5] = [2239, 2240, 2241, 2242, 2243];
+const ROW_LABELS: [u16; 5] = [2249, 2250, 2251, 2252, 2253];
+/// The three sums' spinners (+0xd18, +0xeb0, +0x1048), figures and last
+/// season's; the first one's label.
+const SUM_SPINS: [u16; 3] = [2233, 2234, 2235];
+const SUM_FIGURES: [u16; 3] = [2260, 2261, 2262];
+const LAST_SUM_FIGURES: [u16; 3] = [2257, 2258, 2259];
+const TITLE_LABEL: u16 = 2254;
+const SURCHARGE_SLIDER: u16 = 2269;
+const SURCHARGE_FIGURE: u16 = 2270;
+const GOAL_FIGURE: u16 = 2266;
+const BONUS_TOTAL: u16 = 2268;
+/// A points bonus counts in hundreds over a hundred steps
+/// (`DAT_00a3b3fc`); the title's and the European place's in 5 000s, the
+/// last one in thousands, over a hundred (`DAT_00a3b3cc`, `DAT_00a3b3e4`);
+/// the surcharge in percent up to a hundred.
+const ROW_UNIT: i32 = 100;
+const ROW_STEPS: i32 = 99;
+const SUM_UNITS: [i32; 3] = [5_000, 5_000, 1_000];
+const SUM_STEPS: i32 = 100;
+const SURCHARGE_MOST: i32 = 100;
+/// "Platz %1 - %2", "Platz 1", "Aufstieg", the season targets' names.
+const PLACES_TEXT: u16 = 1010;
+const FIRST_PLACE_TEXT: u16 = 1011;
+const PROMOTION_TEXT: u16 = 1096;
+const GOAL_TEXTS: u16 = 1069;
+const GOALS: i8 = 12;
+/// The season's target (club +0x10c) in the team record.
+const GOAL_AT: usize = 0x135;
+/// Last season's block (club +0x5f8) holds the season block's fields
+/// (club +0x210 on) this much further, in the club's extra data.
+const LAST_BLOCK: usize = 0x5f8 - 0x210;
+/// The place bands' first table row by the country's league system
+/// (`DAT_0089dd50`), the level added (`DAT_00ae5d0c`, club +0x105).
+const BAND_TABLE_ROWS: [usize; 12] = [0, 6, 10, 12, 14, 16, 17, 18, 19, 20, 21, 22];
+/// Each row's five bands, first and last place (`DAT_008836b0`): -5 the
+/// league's size, -4 and -3 two and three less, -2 and -1 past the
+/// country's European places (`FUN_00424050`).
+const PLACE_BANDS: [[(i16, i16); 5]; 23] = {
+    const A: [(i16, i16); 5] = [(1, 1), (2, -1), (-2, 10), (11, 15), (16, 18)];
+    const B: [(i16, i16); 5] = [(1, 3), (4, 6), (7, 10), (11, 14), (15, 18)];
+    const C: [(i16, i16); 5] = [(1, 1), (2, 5), (6, 10), (11, 14), (15, 18)];
+    const D: [(i16, i16); 5] = [(1, 2), (3, 6), (6, 12), (13, 21), (22, 24)];
+    const E: [(i16, i16); 5] = [(1, 1), (2, -1), (-2, 10), (11, 14), (16, 18)];
+    const F: [(i16, i16); 5] = [(1, 1), (2, -1), (-2, 12), (13, 19), (20, 22)];
+    const G: [(i16, i16); 5] = [(1, 1), (2, -1), (-2, 8), (9, 10), (11, 12)];
+    [
+        A,
+        B,
+        C,
+        C,
+        C,
+        C,
+        [(1, 1), (2, -1), (-2, 11), (12, 17), (18, 20)],
+        [(1, 2), (3, 6), (7, 12), (13, 21), (22, 24)],
+        D,
+        D,
+        A,
+        B,
+        E,
+        E,
+        F,
+        F,
+        A,
+        A,
+        G,
+        G,
+        G,
+        A,
+        [(1, 1), (2, -1), (-2, 12), (13, -3), (-4, -5)],
+    ]
+};
+
+/// The team bonuses' settings (club +0x5ba to +0x5d7): the five bands'
+/// points bonuses, the away surcharge in percent, and the sums for the
+/// title, a European place, a promotion and the last one.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct BonusSettings {
+    rows: [u16; 5],
+    away: i16,
+    sums: [i32; 4],
+}
+
+const BONUS_ROWS: usize = 0x5ba;
+const AWAY_SURCHARGE: usize = 0x5c4;
+const BONUS_SUMS: usize = 0x5c8;
+
+impl BonusSettings {
+    fn of(team: &a3_core::records::Team) -> Self {
+        let at = |c: usize| c + CLUB_TO_TEAM;
+        Self {
+            rows: std::array::from_fn(|k| team.get::<u16>(at(BONUS_ROWS + 2 * k))),
+            away: team.get::<i16>(at(AWAY_SURCHARGE)),
+            sums: std::array::from_fn(|k| team.get::<i32>(at(BONUS_SUMS + 4 * k))),
+        }
+    }
+
+    fn put(&self, team: &mut a3_core::records::Team) {
+        let at = |c: usize| c + CLUB_TO_TEAM;
+        for (k, &v) in self.rows.iter().enumerate() {
+            team.put::<u16>(at(BONUS_ROWS + 2 * k), v);
+        }
+        team.put::<i16>(at(AWAY_SURCHARGE), self.away);
+        for (k, &v) in self.sums.iter().enumerate() {
+            team.put::<i32>(at(BONUS_SUMS + 4 * k), v);
+        }
+    }
+}
+
+impl TeamBonuses {
+    /// The sum a spinner sets: the first the title's, below the first
+    /// league the promotion's (+0x3230, +0x3238); a European place's; the
+    /// last one (+0x323c).
+    fn sum_at(&self, k: usize) -> usize {
+        match k {
+            0 if self.lower => 2,
+            0 => 0,
+            1 => 1,
+            _ => 3,
+        }
+    }
+
+    /// `FUN_004e9656` and `FUN_004e9afa`: the points bonuses, the three
+    /// sums, the surcharge and what they come to (`FUN_0061f64f` on the
+    /// dialog's copy).
+    fn show(&self, cx: &Cx, view: &mut View) {
+        let (game, dialog) = (cx.game, cx.dialog);
+        let m = |v: i32| money(game, v.into());
+        for (k, &id) in ROW_FIGURES.iter().enumerate() {
+            set(view, dialog, id, m(self.settings.rows[k].into()));
+        }
+        for (k, &id) in SUM_FIGURES.iter().enumerate() {
+            let v = if k == 1 && self.lower { 0 } else { self.settings.sums[self.sum_at(k)] };
+            set(view, dialog, id, m(v));
+        }
+        set(view, dialog, SURCHARGE_FIGURE, format!("{}%", self.settings.away));
+        let (Some(team), Some(records)) = (own_team(cx), cx.state.records.as_ref()) else { return };
+        let mut copy = team.clone();
+        self.settings.put(&mut copy);
+        let teams = i32::from(a3_core::tickets::league_teams(records, team));
+        set(view, dialog, BONUS_TOTAL, m(a3_core::finances::planned_bonuses(records, &copy, teams)));
+    }
+
+    /// A band's place as its label writes it (`0x4e8c65`).
+    fn place(v: i16, size: i32, europe: i32) -> String {
+        match v + 5 {
+            0 => size.to_string(),
+            1 => (size - 2).to_string(),
+            2 => (size - 3).to_string(),
+            3 | 4 => (europe - i32::from(v)).to_string(),
+            _ => v.to_string(),
+        }
+    }
+}
+
+impl Screen for TeamBonuses {
+    fn ids(&self) -> &[u16] {
+        &[BONUS_CALC]
+    }
+
+    /// `FUN_004e8aaa`.
+    fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
+        let (game, dialog) = (cx.game, cx.dialog);
+        *self = Self { plan: args == Args::Plan, ..Self::default() };
+        let (Some(team), Some(records)) = (own_team(cx), cx.state.records.as_ref()) else { return };
+        self.settings = BonusSettings::of(team);
+        self.lower = team.level() != 0;
+        self.amateurs = team.linked()[0] >= 0;
+        let m = |v: i32| money(game, v.into());
+        // Last season's, from the block kept with the club (+0x5f8).
+        let extra = super::finances::own_extra(game, cx).map(|(_, e)| e);
+        let last16 = |c: usize| extra.map_or(0, |e| i32::from(e.get::<u16>(c + LAST_BLOCK - CLUB_TO_EXTRA)));
+        let last32 = |c: usize| extra.map_or(0, |e| e.get::<i32>(c + LAST_BLOCK - CLUB_TO_EXTRA));
+        for (k, &id) in LAST_ROW_FIGURES.iter().enumerate() {
+            set(view, dialog, id, m(last16(BONUS_ROWS + 2 * k)));
+        }
+        // The bands by the country's league system and the level.
+        let country = team.country();
+        let system = usize::from(records.countries.cup_system(usize::from(country)));
+        let row = BAND_TABLE_ROWS.get(system).map(|&r| r + usize::from(team.level()));
+        let size = i32::from(a3_core::tickets::league_teams(records, team));
+        let europe = a3_core::league::ranking(records, country);
+        if let Some(bands) = row.and_then(|r| PLACE_BANDS.get(r)) {
+            for (k, &(from, to)) in bands.iter().enumerate() {
+                let text = if from == to {
+                    game.text(FIRST_PLACE_TEXT).to_owned()
+                } else {
+                    game.text(PLACES_TEXT)
+                        .replace("%1", &Self::place(from, size, europe))
+                        .replace("%2", &Self::place(to, size, europe))
+                };
+                set(view, dialog, ROW_LABELS[k], text);
+            }
+        }
+        let spin = |view: &mut View, id: u16, range: (i32, i32), at: i32| {
+            let Some(c) = control(dialog, id) else { return };
+            view.controls[c].hidden = !self.plan;
+            if let Some(bar) = view.value_mut(c) {
+                bar.range = range;
+                bar.set(at);
+            }
+        };
+        for (k, &id) in ROW_SPINS.iter().enumerate() {
+            spin(view, id, (0, ROW_STEPS), i32::from(self.settings.rows[k]) / ROW_UNIT);
+        }
+        spin(view, SURCHARGE_SLIDER, (0, SURCHARGE_MOST), self.settings.away.into());
+        // Below the first league the promotion's sum, no European place.
+        let lasts = if self.lower {
+            set(view, dialog, TITLE_LABEL, game.text(PROMOTION_TEXT).to_owned());
+            [last32(0x5d0), 0, last32(0x5d4)]
+        } else {
+            [last32(0x5c8), last32(0x5cc), last32(0x5d4)]
+        };
+        for (k, &id) in LAST_SUM_FIGURES.iter().enumerate() {
+            set(view, dialog, id, m(lasts[k]));
+        }
+        for (k, &id) in SUM_SPINS.iter().enumerate() {
+            spin(view, id, (0, SUM_STEPS), self.settings.sums[self.sum_at(k)] / SUM_UNITS[k]);
+        }
+        if self.lower && let Some(c) = control(dialog, SUM_SPINS[1]) {
+            view.controls[c].hidden = true;
+        }
+        let goal = team.get::<i8>(GOAL_AT);
+        let name = if (0..GOALS).contains(&goal) {
+            game.text(GOAL_TEXTS + goal as u16).to_owned()
+        } else {
+            goal.to_string()
+        };
+        set(view, dialog, GOAL_FIGURE, name);
+        self.show(cx, view);
+    }
+
+    fn input(&mut self, cx: &mut Cx, view: &mut View, target: Target, _: bool) -> Outcome {
+        let dialog = cx.dialog;
+        let id = |c: usize| dialog.controls[c].id;
+        match target {
+            // OK for the plan: the plan's bonuses (P +0x60) and the copy
+            // back (`OnClicked_IDOK_004e9b42`).
+            Target::Button(c) if crate::controls::button::is_ok(&dialog.controls[c]) => {
+                if self.plan {
+                    let (settings, total) = (self.settings, {
+                        let (Some(team), Some(records)) = (own_team(cx), cx.state.records.as_ref()) else {
+                            return Outcome::Close(Reply::Ok);
+                        };
+                        let mut copy = team.clone();
+                        self.settings.put(&mut copy);
+                        let teams = i32::from(a3_core::tickets::league_teams(records, team));
+                        a3_core::finances::planned_bonuses(records, &copy, teams)
+                    });
+                    if let Some(team) = own_team_mut(cx) {
+                        settings.put(team);
+                        team.put(plan_at(TEAM_BONUSES), total);
+                    }
+                }
+                return Outcome::Close(Reply::Ok);
+            }
+            Target::Button(c) if id(c) == Some(CANCEL) => return Outcome::Close(Reply::Cancel),
+            // A band's bonus in hundreds, no more than the band above's
+            // and no less than the band below's (`FUN_004e9896`).
+            Target::Spin { control: c, .. } if let Some(k) = ROW_SPINS.iter().position(|&s| id(c) == Some(s)) => {
+                let rows = self.settings.rows;
+                let mut v = view.value(c).map_or(0, |v| v.value) * ROW_UNIT;
+                if k > 0 && i32::from(rows[k - 1]) < v {
+                    v = rows[k - 1].into();
+                }
+                if k < 4 && v < i32::from(rows[k + 1]) {
+                    v = rows[k + 1].into();
+                }
+                self.settings.rows[k] = v as u16;
+                if let Some(bar) = view.value_mut(c) {
+                    bar.set(v / ROW_UNIT);
+                }
+            }
+            // A sum by its unit (`FUN_004e99ca`, `FUN_004e9a48`,
+            // `FUN_004e9aa1`); an amateur side's first two disabled.
+            Target::Spin { control: c, .. } if let Some(k) = SUM_SPINS.iter().position(|&s| id(c) == Some(s)) => {
+                let at = self.sum_at(k);
+                if self.amateurs && k < 2 {
+                    if let Some(bar) = view.value_mut(c) {
+                        bar.set(self.settings.sums[at] / SUM_UNITS[k]);
+                    }
+                    return Outcome::Stay;
+                }
+                self.settings.sums[at] = view.value(c).map_or(0, |v| v.value) * SUM_UNITS[k];
+            }
+            // The surcharge (`FUN_004e995c`).
+            Target::SliderStep { control: c, .. } | Target::SliderAt { control: c, .. } | Target::SliderTrack(c)
+                if id(c) == Some(SURCHARGE_SLIDER) =>
+            {
+                self.settings.away = view.value(c).map_or(0, |v| v.value) as i16;
+            }
+            _ => return Outcome::Stay,
+        }
+        self.show(cx, view);
         Outcome::Stay
     }
 }
