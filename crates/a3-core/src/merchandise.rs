@@ -187,6 +187,28 @@ pub fn open_weeks(records: &mut Records, tables: &MerchandiseTables, random: &mu
     }
 }
 
+/// The kinds the licence's day takes off (`FUN_00613f1c`).
+const SEASON_KINDS: [usize; 5] = [0x20, 0x21, 0x22, 0x23, 0x3e];
+/// The range's bits those kinds want, cleared with them.
+const SEASON_BITS: u16 = 0x1f;
+
+/// The licence's day takes the season's articles off all four human
+/// slots' ranges (`FUN_006144ad` behind [`crate::licence::verdict`]:
+/// `FUN_00613f1c` on each range at `0xa32880`): the five bits at +0xc94
+/// cleared, and an article of each of the kinds 0x20 to 0x23 and 0x3e
+/// given up ([`Range::give_up`]).
+pub fn licence_day(records: &mut Records, tables: &MerchandiseTables) {
+    for slot in 0..4 {
+        let Some(block) = records.block(&block_name(slot)) else { continue };
+        let mut range = Range(block.to_vec());
+        range.put_i16(BITS, (range.i16_(BITS) as u16 & !SEASON_BITS) as i16);
+        for kind in SEASON_KINDS {
+            range.give_up(tables, kind);
+        }
+        range.write(records, slot);
+    }
+}
+
 /// A copy of a human club's range.
 #[derive(Clone, Debug)]
 pub struct Range(Vec<u8>);

@@ -2128,6 +2128,16 @@ impl Cycle {
                                 let counts = a3_files::fort::load(&self.data.dir).map(|f| f.counts);
                                 season.exam = crate::exam::half_week(records, counts, &mut season.random);
                             }
+                            // The association's verdict on the licences
+                            // and the season's articles taken off the
+                            // ranges (0x54: `FUN_00693c19`, then
+                            // `FUN_006144ad`), behind the shop's redraw.
+                            if before < crate::licence::VERDICT_HALF_WEEK
+                                && records.globals.half_weeks() == crate::licence::VERDICT_HALF_WEEK
+                            {
+                                crate::licence::verdict(records, &mut season.random);
+                                crate::merchandise::licence_day(records, &self.data.rules.merchandise);
+                            }
                         }
                         // The day's match clears the load's hold
                         // (`DAT_00b5cc04 = 0` in `FUN_006da3a9`'s case
