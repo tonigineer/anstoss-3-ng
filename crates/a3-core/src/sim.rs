@@ -2577,8 +2577,8 @@ pub fn pre_match_walk(
     interview_rolls(row, records, random);
     kick_off_row(row, records, data, random);
     let posted = ready_row(row, records, data, random);
-    // the info page's tip reads it; the replica's page waits
-    let _tip = celebrity_tip(row, records, random);
+    // the info page's tip reads it (`CInfoseiteProminententip`)
+    records.celebrity_tip = celebrity_tip(row, records, random);
     posted
 }
 
@@ -2634,6 +2634,33 @@ pub fn celebrity_tip(row: &[Match], records: &Records, random: &mut Random) -> C
         tips.push((m.ids, [home, away]));
     }
     CelebrityTip { country, celebrity, tips }
+}
+
+/// The celebrities (`DAT_00bde1c8`, the save's object at `0xbde1a8`):
+/// twenty a country, 0x1e bytes each — the first name in 12, the
+/// surname in 16, a club number at +0x1c.
+const CELEBRITIES: &str = "0xbde1a8";
+const CELEBRITY_SIZE: usize = 0x1e;
+const CELEBRITY_SURNAME: usize = 0xc;
+const CELEBRITY_SURNAME_LEN: usize = 0x10;
+const CELEBRITIES_A_COUNTRY: usize = 0x14;
+
+impl CelebrityTip {
+    /// "Boris Becker" (`FUN_004cbed9`, "%s %s"): the celebrity among a
+    /// further country's twenty by its place among them (`DAT_00b5cbb4`,
+    /// `DAT_00b5cbae` of them), else among the first twenty — so the
+    /// first further country's are the main country's, as the original
+    /// counts them.
+    pub fn name(&self, records: &Records) -> Option<String> {
+        let globals = &records.globals;
+        let more = usize::try_from(globals.more_count()).unwrap_or(0).min(4);
+        let place = globals.more_countries()[..more].iter().position(|&c| c == self.country).unwrap_or(0);
+        let entry = self.celebrity as usize + place * CELEBRITIES_A_COUNTRY;
+        let bytes = records.block(CELEBRITIES)?.get(entry * CELEBRITY_SIZE..(entry + 1) * CELEBRITY_SIZE)?;
+        let first = crate::records::text(bytes, CELEBRITY_SURNAME);
+        let surname = crate::records::text(&bytes[CELEBRITY_SURNAME..], CELEBRITY_SURNAME_LEN);
+        Some(format!("{first} {surname}"))
+    }
 }
 
 /// One minute of the day's matches, `FUN_006f2d4f` without its

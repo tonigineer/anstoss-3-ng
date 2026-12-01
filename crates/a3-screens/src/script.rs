@@ -11841,6 +11841,45 @@ mod tests {
         assert_eq!(seen(&runner, 96), 1, "{}", runner.log.join("\n"));
     }
 
+    /// Walking on from A to the last information before Union's 4th
+    /// matchday, its button 2018 opens the celebrity's tip over it:
+    /// "Saison 2025/26" in the title's own words, the celebrity the walk
+    /// drew by name, and one row for Union's match with both clubs and
+    /// the goals tipped, which a one-leg league match leaves as drawn.
+    /// OK goes back to the page.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_celebrity_tips_the_match_from_the_last_information() {
+        let game = game();
+        let ways = "on 89 press 1875\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\non 120 ok\n\
+                    on 51 ok\non 392 ok\non 435 ok\non 360 ok\non 419 ok\non 380 press 4731\non 381 wait\non 2 wait\n\
+                    on 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 270 ok\non 461 ok\n\
+                    on 308 choose 4095 0\non 41 ok";
+        let Some(runner) = on_save(&game, "A", &format!("{ways}\non 96 press 2018\nuntil dialog 97")) else { return };
+        let dialog = &game.dialogs[&97];
+        let at = |id: u16| dialog.controls.iter().position(|c| c.id == Some(id)).unwrap();
+        let view = runner.host.view();
+        let state = runner.host.state();
+        let records = state.records.as_ref().unwrap();
+        let tip = &records.celebrity_tip;
+        assert_eq!(view.text(at(2020)), format!("Saison {}/{}", records.globals.start_year(), (records.globals.start_year() + 1) % 100));
+        let name = tip.name(records).unwrap();
+        assert!(name.contains(' ') && name.len() > 3, "{name:?}");
+        assert_eq!(view.text(at(2021)), name);
+        assert!(tip.celebrity < 20);
+        assert_eq!(tip.tips.len(), 1, "{tip:?}");
+        let ([hc, hn, ac, an], [home, away]) = tip.tips[0];
+        assert!([(hc, hn), (ac, an)].contains(&(14, 84)), "{tip:?}");
+        let rows = &view.list(at(2023)).unwrap().rows;
+        let (h, a) = (game.club_name(Some(records), hc as u8, hn as i16), game.club_name(Some(records), ac as u8, an as i16));
+        assert_eq!(rows, &[format!("{h}\t-\t{a}\t{home}\t:\t{away}")]);
+        drop(state);
+        drop(runner);
+        let back = format!("{ways}\nuntil dialog 96\nnow press 2018\nuntil dialog 97\nnow ok\nuntil dialog 96");
+        let runner = on_save(&game, "A", &back).unwrap();
+        assert_eq!((seen(&runner, 97), runner.host.view().id), (1, 96), "{}", runner.log.join("\n"));
+    }
+
     /// Walking on from A, Union's 4th matchday stops at half time behind
     /// the last information: dialog 93 opens on Union's match with both
     /// clubs, the half's score as the report keeps it and the 45th minute

@@ -6,8 +6,8 @@
 //! competition, both clubs with their crests, last results and places, the
 //! first leg, last season's game, the home side's record against the other,
 //! the strengths, the ground, the crowd, the visiting fans, the pitch and
-//! the referee. OK closes it (`OnClicked_IDOK`); the celebrity's tip (2018,
-//! `CInfoseiteProminententip`) is not built.
+//! the referee. OK closes it (`OnClicked_IDOK`); 2018 opens the
+//! celebrity's tip over it (dialog 97, [`super::celebrity_tip`]).
 //!
 //! The pages are taken before the replica plays the day's matches
 //! ([`a3_core::prematch`]); the crowd is the played match's.
@@ -21,7 +21,7 @@ use bevy_math::{Rect, Vec2};
 
 use super::announcement::{MATCHDAY_TEXT, ROUNDS, SEASON_TEXT, crest, goals, ordinal};
 use super::finances::count;
-use super::{Args, Cx, Outcome, Reply, Screen, control, mark_inert};
+use super::{Args, Cx, Outcome, Reply, Request, Screen, control, mark_inert};
 use crate::controls::bitmap::Picture;
 use crate::pointer::Target;
 use crate::view::View;
@@ -215,7 +215,7 @@ impl Screen for Prematch {
             view.controls[c].hidden = true;
         }
         mark_inert(view, dialog, |t| match t {
-            Target::Button(c) => dialog.controls[c].id == Some(OK),
+            Target::Button(c) => matches!(dialog.controls[c].id, Some(OK | TIP)),
             _ => false,
         });
     }
@@ -223,8 +223,10 @@ impl Screen for Prematch {
     fn input(&mut self, cx: &mut Cx, _: &mut View, target: Target, _: bool) -> Outcome {
         match target {
             Target::Button(c) if cx.dialog.controls[c].id == Some(OK) => Outcome::Close(Reply::Ok),
-            // The celebrity's tip (`CInfoseiteProminententip`) is not built.
-            Target::Button(c) if cx.dialog.controls[c].id == Some(TIP) => Outcome::Stay,
+            // `OnClicked_IDC_INFOSEITE_PROMITIP`: the tip, modal over the page.
+            Target::Button(c) if cx.dialog.controls[c].id == Some(TIP) => {
+                Outcome::Popup(Request::new(super::celebrity_tip::CELEBRITY_TIP))
+            }
             _ => Outcome::Stay,
         }
     }

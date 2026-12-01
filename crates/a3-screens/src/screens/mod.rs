@@ -42,6 +42,7 @@ pub mod jobs;
 pub mod kalkulation;
 pub mod match_report;
 pub mod prematch;
+pub mod celebrity_tip;
 pub mod halftime;
 pub mod licence;
 pub mod konfig3d;
@@ -343,6 +344,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::<event_text::EventText>::default(),
         Box::new(render::Render::default()),
         Box::new(prematch::Prematch),
+        Box::new(celebrity_tip::CelebrityTip),
         Box::new(halftime::Halftime::default()),
         Box::new(comparison::Comparison::default()),
         Box::new(comparison::OpponentSquad::default()),
@@ -421,6 +423,7 @@ pub fn compose(game: &mut Game) {
     youth_tables::compose(&mut game.dialogs);
     tables_after::compose(&mut game.dialogs);
     prematch::compose(&mut game.dialogs);
+    celebrity_tip::compose(&mut game.dialogs);
     halftime::compose(&mut game.dialogs, &game.data.rules);
     doping::compose(&mut game.dialogs);
     doping_report::compose(&mut game.dialogs);

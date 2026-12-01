@@ -1907,6 +1907,10 @@ pub struct Records {
     /// the last human season start made ([`crate::start_offers`]).
     /// Runtime only, like the agencies'.
     pub start_offers: crate::start_offers::StartOffers,
+    /// The celebrity's tip the last pre-match walk drew
+    /// ([`crate::sim::celebrity_tip`], `DAT_008ec6e8..`). Runtime only:
+    /// no save keeps it, so after a load it is empty.
+    pub celebrity_tip: crate::sim::CelebrityTip,
     pub luck: Luck,
     /// The pool of names the players' names point into.
     pub names: Vec<String>,
@@ -1993,6 +1997,7 @@ impl Records {
             abilities_week: (0..MANAGERS).map(|_| Vec::new()).collect(),
             agency_offers: Default::default(),
             start_offers: Default::default(),
+            celebrity_tip: Default::default(),
             manager_lists: HashMap::new(),
             luck,
             names,

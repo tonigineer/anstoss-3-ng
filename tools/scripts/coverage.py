@@ -34,7 +34,8 @@ STATUSES = ["traced", "ported", "function-tested", "run-tested", "screen-tested"
 #: its pages; the players' right-click menu (415) as a control of the line-up,
 #: its list and half time.
 COMPOSED = {1000: (2, 460), 1001: (2, 460), 1002: (2, 460), 1003: (2, 460), 1004: (2, 460),
-            399: (214, 399), 147: (147, 415), 429: (429, 415), 93: (93, 415)}
+            399: (214, 399), 147: (147, 415), 429: (429, 415), 93: (93, 415),
+            96: (96, 98)}
 #: How many routines outside classes the table lists, the largest first.
 ROUTINES = 60
 ORIGINAL = re.compile(r"Original:\s*((?:\w+::)?FUN_[0-9a-f]{8})")

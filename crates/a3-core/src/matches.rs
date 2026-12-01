@@ -177,7 +177,7 @@ pub(crate) fn walk_day(
         }
         sim::kick_off_nations(&mut row, records, data, random);
         posted = sim::ready_row(&mut row, records, data, random);
-        let _tip = sim::celebrity_tip(&row, records, random);
+        records.celebrity_tip = sim::celebrity_tip(&row, records, random);
         sim::play_matches(&mut row, true, Some(records), None, Some(data), random);
         // The matchday's end (`FUN_007108d3`, `FUN_0067dd06` a qualifier,
         // `FUN_0067e911` a tournament's match): the score in its group's
