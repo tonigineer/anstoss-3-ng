@@ -36,6 +36,8 @@ pub struct Data {
     /// match's chances tells and decides them by; none where the file is
     /// missing.
     pub texts: Option<a3_files::textmodus::Tree>,
+    /// The game's texts the live text puts into its blocks.
+    pub words: crate::live::Words,
 }
 
 impl Data {
@@ -44,8 +46,10 @@ impl Data {
         let world = World::load(&dir.join("Data.a3"))?;
         let exe = Exe::open(&dir.join("anstoss3.exe"))?;
         let mut rules = Rules::load(&exe)?;
+        let mut words = crate::live::Words::default();
         if let Ok(texts) = a3_files::rch::load_texts(&dir.join("deb/ListeDerTexte.rh")) {
             rules.training.name_originals(&texts);
+            words = crate::live::Words::of(&texts, &rules.club_phrases);
         }
         Ok(Self {
             dir: dir.to_owned(),
@@ -55,6 +59,7 @@ impl Data {
             presale: PresaleTables::load(&exe)?,
             nation_flags: crate::national::flag_names(&exe)?,
             texts: a3_files::textmodus::load(dir),
+            words,
             world,
         })
     }

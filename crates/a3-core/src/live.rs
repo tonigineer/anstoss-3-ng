@@ -35,6 +35,12 @@ const DISPLAY_ON: usize = 0x13;
 /// Text mode and the goal boxes run the match screen (`FUN_006f3b7a`).
 const TEXT_MODE: u8 = 0x1b;
 const GOAL_BOXES: u8 = 0x22;
+/// The switches that run the screen on any day the flag is up (bytes 0
+/// and 1 at `0xb5d13c`): the national sides' row's (its first match's
+/// club 200) and the clubs'.
+const NATIONAL: u16 = 200;
+const NATIONAL_SWITCH: usize = 0;
+const CLUB_SWITCH: usize = 1;
 /// The pages the screen has, one to four matches (`CSpiel1` to `CSpiel4`,
 /// the screen's +0x1994).
 pub const MOST: usize = 4;
@@ -53,6 +59,23 @@ const MINUTE_MS: (i32, i32, i32) = (1200, 30, 5);
 pub fn shown(records: &Records) -> bool {
     let options = records.globals.game_options();
     matches!(options[DISPLAY], TEXT_MODE | GOAL_BOXES) && options[DISPLAY_ON] == 1
+}
+
+/// Whether the day's walk tells its chances in the live text
+/// (`DAT_00b5d19c` at 0x1b, which every duel of the day reads, marked
+/// or not): the display in text mode with its switch on, on a day the
+/// screen runs (`DAT_01bad05c`, `FUN_006f38b0` at 0x6f38b0) — a row of
+/// national sides (club 200) with the switch 0, any other on a day whose
+/// human matches raise the live flag ([`crate::prematch::live`]) with the
+/// switch 1 or a marked match in the row ([`sim::Match::nat_bits`]). The
+/// option at 0x23 asks the day's mode (dialog 0x74), which waits.
+pub(crate) fn told(records: &Records, row: &[sim::Match]) -> bool {
+    let options = records.globals.game_options();
+    let live = crate::prematch::live(records, usize::from(records.globals.day()));
+    let national = row.first().is_some_and(|m| m.ids[1] == NATIONAL);
+    let switch = if national { options[NATIONAL_SWITCH] == 1 } else { live && options[CLUB_SWITCH] == 1 };
+    let watched = switch || live && row.iter().any(|m| m.nat_bits != 0);
+    options[DISPLAY] == TEXT_MODE && options[DISPLAY_ON] == 1 && watched
 }
 
 /// How long a minute of the walk stands for the human `number` (1 to 4),
@@ -92,6 +115,53 @@ pub enum Post {
     Goal { score: [i16; 2], scorer: u16, minute: i16, count: Option<u8>, assist: u16 },
     /// The goal off a man not of the scoring club (`FUN_0073944d`).
     OwnGoal { score: [i16; 2], man: u16, minute: i16 },
+    /// The pass's text as the duel told it (+0x55a, posted at the pass's
+    /// end, 0x73d5f0): its chosen blocks' texts with the men, clubs and
+    /// words put in, each on its line, the lamps' marks (2, 3) and the
+    /// goal's "}" among them — or, the chance not told in full, the lamps
+    /// alone, each with its pause (0xb).
+    Pass(String),
+}
+
+/// The game's texts the live text puts into its blocks
+/// (`FUN_00733f1e`, `FUN_0073ae43`'s +0x434, +0x438 and phrase 0x13).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Words {
+    /// The words of the left (0x12b0 to 0x12b6) and the right (0x12b7 to
+    /// 0x12bd): the blocks name the left (`DAT_01c44314`), their
+    /// mirror the right (`DAT_01c442f8`).
+    pub left: [String; WORDS],
+    pub right: [String; WORDS],
+    /// "dieser" (0x120f) and "und" (0x1210), which stand for the first
+    /// attacker once the pass is told.
+    pub this_one: String,
+    pub and: String,
+    /// The club's phrase 0x13 by the name's article ("den %c1%c"), empty
+    /// where the table names none.
+    pub club: [String; crate::season::ARTICLES],
+}
+
+/// The words of either side the blocks name.
+pub const WORDS: usize = 7;
+const LEFT: u16 = 0x12b0;
+const RIGHT: u16 = 0x12b7;
+const THIS_ONE: u16 = 0x120f;
+const AND: u16 = 0x1210;
+const CLUB_PHRASE: usize = 0x13;
+
+impl Words {
+    /// The words out of the game's texts and its table of club phrases.
+    pub fn of(texts: &std::collections::HashMap<u16, String>, club_phrases: &[u32]) -> Self {
+        let text = |id: u16| texts.get(&id).cloned().unwrap_or_default();
+        let at = (CLUB_PHRASE - 1) * crate::season::ARTICLES;
+        Words {
+            left: std::array::from_fn(|i| text(LEFT + i as u16)),
+            right: std::array::from_fn(|i| text(RIGHT + i as u16)),
+            this_one: text(THIS_ONE),
+            and: text(AND),
+            club: std::array::from_fn(|k| club_phrases.get(at + k).map_or(String::new(), |&id| if id == 0 { String::new() } else { text(id as u16) })),
+        }
+    }
 }
 
 /// A post and the minute the screen shows it at: the clock's, a half's

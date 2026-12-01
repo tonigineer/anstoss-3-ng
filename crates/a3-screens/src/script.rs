@@ -16399,4 +16399,38 @@ mod tests {
             assert_eq!(goals[k], (i16::from(minute), score));
         }
     }
+
+    /// Union's 4th matchday from A in text mode tells its chances in the
+    /// live text: the walk posted passes' texts, their men put in by name
+    /// in their side's colour and black behind, every placeholder filled,
+    /// each text on its lines; and the commentary writes a man in red or
+    /// blue.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_match_screen_tells_the_chances_in_the_live_text() {
+        use a3_core::live::Post;
+        let game = game();
+        let ways = "now click bar 17\nuntil dialog 302\nnow choose 4035 6\nuntil dialog 503\n\
+                    now press 6336\nnow press 6336\nnow press 6336\nnow press 1\nuntil dialog 302\n\
+                    on 89 press 1875\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\n\
+                    on 120 ok\non 51 ok\non 392 ok\non 435 ok\non 360 ok\non 419 ok\non 380 press 4731\non 381 wait\n\
+                    on 2 wait\non 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 270 ok\non 461 ok\n\
+                    on 308 choose 4095 0\non 96 ok\non 41 ok";
+        let Some(runner) = on_save(&game, "A", &format!("{ways}\nuntil dialog 203")) else { return };
+        let state = runner.host.state();
+        let m = &state.season.as_ref().unwrap().live[0];
+        let texts: Vec<&str> = m.posts.iter().filter_map(|p| if let Post::Pass(t) = &p.post { Some(t.as_str()) } else { None }).collect();
+        let told: Vec<&&str> = texts.iter().filter(|t| t.contains('\n')).collect();
+        assert!(told.len() >= 3, "{texts:?}");
+        let placeholder = |t: &str| t.as_bytes().windows(2).any(|w| w[0] == b'%' && w[1].is_ascii_digit());
+        assert!(!texts.iter().any(|t| placeholder(t)), "{texts:?}");
+        let named = |t: &str| {
+            t.split(['\u{4}', '\u{5}']).skip(1).any(|rest| rest.find('\u{6}').is_some_and(|end| rest[..end].chars().any(char::is_alphabetic)))
+        };
+        assert!(told.iter().any(|t| named(t)), "{told:?}");
+        let records = state.records.as_ref();
+        let posts: Vec<&Post> = m.posts.iter().map(|p| &p.post).collect();
+        let commentary = crate::screens::commentary::Commentary::of(&game, records, &posts);
+        assert!(commentary.runs.iter().any(|r| r.ink == [255, 0, 0] || r.ink == [0, 0, 255]), "{:?}", commentary.runs);
+    }
 }

@@ -1,7 +1,6 @@
 //! The pass's tail (`FUN_0073ae43` from 0x73d5dc, once its steps end)
 //! and the duel's end. The live view's messages (`FUN_0065c3fd`: 0xb9,
-//! 0xc4) and the pass's text (+0x55a, +0x155a, `FUN_00733717`) are
-//! display; so are the notices of the men shown red (+0x3e4,
+//! 0xc4) are display; so are the notices of the men shown red (+0x3e4,
 //! `FUN_0073ebb6`, their kinds at +0x3fa) and sent off (+0x3e0,
 //! `FUN_0073e963`, +0x3ee), which only a pass the live text did not tell
 //! in full gives, and the hurt men's lines (0x113a..0x113c). What the
@@ -11,20 +10,22 @@
 
 use super::effects::in_squad;
 use super::steps::Attack;
-use super::{standing, Duel};
+use super::{standing, told, Duel};
 use crate::random::Random;
 use crate::records::Records;
 use crate::sim::{duel_injury_kind, hurt_off, twin_names, Match};
 
-/// The pass's tail: each man hurt (+0x3d0, his id at +0x3d4 and the
+/// The pass's tail: its text posted ([`told::post_text`]); each man hurt (+0x3d0, his id at +0x3d4 and the
 /// cause at +0x3da) draws his injury's kind ([`duel_injury_kind`]) and
 /// goes off ([`hurt_off`]) — the attacker's man if the attacker's squad
 /// holds him (`FUN_006968c4`), else the defender's —, booked on the
 /// attacker's side either way, as the original's branch on +0x31c
-/// does. The marks they leave their clubs pass on after the tail
-/// ([`super::duel`]), and the live display's names (`FUN_0070c1a9`) wait
-/// for the duel's end.
+/// does; the goal's line the pass kept posted ([`told::post_goal`]). The
+/// marks they leave their clubs pass on after the tail ([`super::duel`]),
+/// and the live display's names (`FUN_0070c1a9`) wait for the duel's
+/// end.
 pub(super) fn tail(d: &mut Duel, a: &mut Attack, random: &mut Random) {
+    told::post_text(d, a);
     let attacker = usize::from(!d.first);
     for (id, cause) in d.hurt.clone() {
         let club = if in_squad(a.team, id) { attacker } else { 1 - attacker };
@@ -34,6 +35,7 @@ pub(super) fn tail(d: &mut Duel, a: &mut Attack, random: &mut Random) {
             hurt_off(a.m, attacker, club, id, a.clock.minute, records);
         }
     }
+    told::post_goal(d, a);
 }
 
 /// The duel's end (`FUN_0070c334`, the first side's club first): both

@@ -12,7 +12,7 @@
 use a3_files::textmodus::Block;
 
 use super::steps::Attack;
-use super::{effects, weights, Cell, Duel, CELLS, COUNTED, PLACES, SCENE_LENGTH};
+use super::{effects, told, weights, Cell, Duel, CELLS, COUNTED, PLACES, SCENE_LENGTH};
 use crate::random::Random;
 use crate::sim::{shot_quality, Match};
 
@@ -82,13 +82,6 @@ const HIGH: u32 = 2;
 /// bit).
 const TAKING: u16 = 11000;
 const NOT_TAKEN: u32 = 0x8000_0000;
-/// Whether the day is watched in the live text (`DAT_00b5d19c` at 0x1b,
-/// dialog 0x74's choice): the replica's watched days take the mode the
-/// oracle's runs take, whose trace holds no throw of `FUN_007385c7`.
-const LIVE_TEXT: bool = false;
-/// The scenes a short telling leaves untold until the live text has
-/// begun the pass (`FUN_007385c7`).
-const UNTOLD_SHORT: [i16; 3] = [6, 7, 8];
 /// The length a block with a length of its own (+0x18) spreads by: its
 /// +0x19 times a throw of three less one.
 const SPREAD: (u32, i16) = (3, 1);
@@ -377,7 +370,8 @@ pub(super) fn key(d: &Duel, a: &Attack) -> u32 {
 /// cell a run's men go to: the block's children weighed and one throw
 /// under the sum of their weights (a short); the child it falls in —
 /// none past them, nor below a block without children — sets the duel's
-/// length ([`length`]), throws for the way it puts its text ([`tell`]),
+/// length ([`length`]), throws for the way it puts its text
+/// ([`told::tell`]),
 /// is copied to the duel (+0x324, `FUN_0073fff0`), books its effects
 /// ([`effects::effects`]), sends its men to their
 /// cells ([`go`]) and, a foul the referee whistles ([`foul`]), ends the
@@ -403,7 +397,7 @@ pub(super) fn descend(d: &mut Duel, a: &mut Attack, from: usize, cell: i16, rand
         let Some(&child) = hit.map(|i| &children[i]) else { return chosen };
         let b = &tree.blocks[child];
         length(d, b, random);
-        tell(d, b, random);
+        told::tell(d, a, b, random);
         chosen = Some(child);
         // FUN_00739a03: the copy, the effects (FUN_00739a37), the men
         d.chosen = chosen;
@@ -431,24 +425,6 @@ fn length(d: &mut Duel, b: &Block, random: &mut Random) {
         let side = random.below(SPREAD.0) as i16 - SPREAD.1;
         i16::from(own).wrapping_add(spread.wrapping_mul(side))
     };
-}
-
-/// The way a chosen block puts its text (`FUN_007385c7`): one throw among
-/// its texts in the language (+0x36), unless it tells nothing
-/// ([`weights::NO_TEXT`]) or, the live text not yet begun on the pass,
-/// the chance goes untold or told short in the scenes 6 to 8 — and only
-/// on a day watched in the live text ([`LIVE_TEXT`]). The text itself is
-/// display.
-fn tell(d: &mut Duel, b: &Block, random: &mut Random) {
-    if b.text(weights::LANGUAGE).starts_with(weights::NO_TEXT) || !LIVE_TEXT {
-        return;
-    }
-    if !d.begun && (!d.told || d.short && UNTOLD_SHORT.contains(&d.scene)) {
-        return;
-    }
-    let ways = b.texts.get(weights::LANGUAGE).map_or(0, Vec::len);
-    random.below(ways as u32);
-    d.begun = true;
 }
 
 /// A chosen block's men going to their cells (`FUN_0073a69c`): each of

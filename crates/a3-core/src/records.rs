@@ -465,6 +465,9 @@ record! {
     0xc0 => squad_strength, set_squad_strength: i16;
     /// What the board is like (`FUN_007309a3`), 0 to 5.
     0x123 => board, set_board: u8;
+    /// The article its name takes in the club phrases, 0 to 3, any other
+    /// the fifth's (`FUN_0063e6d1`).
+    0x126 => article, set_article: u8;
     /// Its place among its league's teams, and in the table.
     0x12f => league_place, set_league_place: u8;
     0x132 => table_place, set_table_place: u8;
@@ -2393,6 +2396,13 @@ impl Records {
         } else {
             format!("{} {}", self.name(r.first_name()), self.name(r.last_name()))
         })
+    }
+
+    /// The name the live text calls a player by: his nickname if he has
+    /// one shown, else his last name (`FUN_006fed6d`).
+    pub fn called(&self, id: u16) -> Option<String> {
+        let r = self.player(id)?;
+        Some(self.name(if r.shown() & 0x8000_0000 != 0 { r.nickname() } else { r.last_name() }).to_owned())
     }
 
     /// The managers in play, in their slots.

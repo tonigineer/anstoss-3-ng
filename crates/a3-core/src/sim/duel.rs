@@ -28,6 +28,7 @@ mod goal;
 mod steps;
 mod tail;
 mod texts;
+mod told;
 mod turn;
 mod weights;
 
@@ -375,6 +376,16 @@ pub struct Duel {
     pub chosen: Option<usize>,
     /// +0x554: the live text has begun telling the pass.
     pub begun: bool,
+    /// +0x55a: the pass's text as the live text told it so far
+    /// ([`told`]), C's nought and all.
+    pub text: String,
+    /// +0x53c, +0x540: the lamps' marks the text lit, in turn; +0x544,
+    /// +0x548: the first side's lamp lit, the second's.
+    pub lamps: Vec<char>,
+    pub lit: [bool; 2],
+    /// +0x155a: the goal's line, posted behind the pass's text, and the
+    /// minute it shows at.
+    pub goal_line: Option<(i16, crate::live::Post)>,
     /// +0x3b4: the block chosen last ends the pass in a foul
     /// (`FUN_00737e57`).
     pub ends: bool,
@@ -1129,6 +1140,8 @@ fn pass_head(d: &mut Duel, m: &Match, records: Option<&Records>, random: &mut Ra
     // +0x554, +0x3b4, +0x3c0 and +0x430
     (d.moved, d.marks, d.steps, d.block_flags, d.chosen) = (-1, 0, 0, 0, None);
     (d.begun, d.ends, d.foul, d.whistled, d.follow) = (false, false, 0, false, 0);
+    // +0x55a, +0x155a, +0x53c to +0x548
+    (d.text, d.goal_line, d.lamps, d.lit) = (String::new(), None, Vec::new(), [false; 2]);
     // +0x428, +0x42c, +0x3d0, +0x3cc, +0x3bc, +0x3e0, +0x3e4, +0x400 to
     // +0x40e
     (d.fouler, d.fouled, d.goal, d.incident) = (0, 0, false, 0);

@@ -1,6 +1,8 @@
 //! The match page's commentary (control 6066 of dialog 478, the page's
 //! `CStaticKommentar` at +0x17a8): what the walk posts to a human's match
-//! ([`a3_core::live::Post`]), written out as the original writes it.
+//! ([`a3_core::live::Post`]), written out as the original writes it —
+//! the pass's text in the live text's words as the duel told it, its
+//! men in their side's colour.
 //!
 //! A post is one buffer (`DAT_01bae6ea`) the page cuts into pieces
 //! (`FUN_0054331b`): at its end, at each new line, around the lamps'
@@ -238,6 +240,7 @@ fn buffer(game: &Game, records: Option<&a3_core::records::Records>, post: &Post)
             let line = printf(game.text(OWN_GOAL), &[&STYLE, &style, &home, &away, &name(man), &minute]);
             format!("{line}\n")
         }
+        Post::Pass(ref text) => text.clone(),
     }
 }
 
@@ -319,6 +322,21 @@ mod tests {
                 (4, "Vorlage: Baz Qux", BLACK, PLAIN),
                 (6, "3. Minute", GREEN, CAPTION),
             ]
+        );
+    }
+
+    /// The pass's text: the lamp breaks the piece off, each man in his
+    /// side's colour and black behind him on the line's row, each line on
+    /// a row of its own; the goal's "}" breaks a piece off with its flag.
+    #[test]
+    fn the_commentary_writes_the_pass_in_colour() {
+        let mut c = Commentary::default();
+        for piece in pieces("\u{2}\u{4}Müller\u{6} flankt.\n\u{5}Kahn\u{6} fängt}\u{1}") {
+            c.write(&piece);
+        }
+        assert_eq!(
+            written(&c),
+            vec![(0, "Müller", RED, PLAIN), (0, " flankt.", BLACK, PLAIN), (1, "Kahn", BLUE, PLAIN), (1, " fängt", BLACK, PLAIN)]
         );
     }
 
