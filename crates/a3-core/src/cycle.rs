@@ -309,6 +309,31 @@ use self::dialogs::*;
 /// The season tickets sell and the boards are let while the half weeks
 /// since the season's start stand below this (`DAT_00b5cbd2 < 0xc`).
 const PRESEASON_HALF_WEEKS: u16 = 12;
+/// The half week the season ends at (`FUN_006da3a9`'s state 4: from
+/// `DAT_00b5cbd2 == 0x62` on, day 343, state 5 follows the tick), unless a
+/// tournament closes the year.
+const SEASON_END_HALF_WEEK: i32 = 0x62;
+/// The half week the season ends at in a year a tournament closes
+/// (`FUN_0067bbc7`: the start year odd): its weeks run in states 10 to
+/// 0xe, the last's tick to `0x68` (day 364) giving way to state 5.
+const TOURNAMENT_END_HALF_WEEK: i32 = 0x68;
+
+/// Whether the season's end is due as the season's day begins: the half
+/// weeks since its start (`DAT_00b5cbd2`) as the original ticks them on
+/// every day the week turns whole or half, here reckoned from the day — a
+/// game saved in the tournament's last half week holds the count before
+/// that day's tick (SeasonEnd364: 103 on day 364).
+fn season_end_due(season: &Season) -> bool {
+    !season.statement && season_ends_on(season.day, season.year)
+}
+
+/// Whether a season started in `year` has reached its end by `day`.
+fn season_ends_on(day: usize, year: i32) -> bool {
+    let day = day as i32;
+    let half_weeks = day / WEEK_DAYS as i32 * 2 + i32::from(day % WEEK_DAYS as i32 >= 4);
+    let end = if year % 2 == 1 { TOURNAMENT_END_HALF_WEEK } else { SEASON_END_HALF_WEEK };
+    half_weeks >= end
+}
 const NEW_GAME: usize = 0;
 const LOAD_GAME: usize = 1;
 const HOST_NEW: usize = 2;
@@ -1220,7 +1245,11 @@ impl Cycle {
             // the day boundary below, where the turns here keep counting
             // from — the saved week's own start stands until then.
             let mut stood_by = Vec::new();
-            if wait {
+            // The tick that ends the season leads to its end straight
+            // away, without the week's turn (state 5 behind state 4 or
+            // 0xe, not state 1).
+            let closing = self.season(|s| season_end_due(s)).unwrap_or(false);
+            if wait && !closing {
                 let mut guard = self.state();
                 let guard = &mut *guard;
                 if let Some(records) = guard.records.as_mut() {
@@ -2213,8 +2242,9 @@ impl Cycle {
     /// The season's end: the yearly statement for every manager with a
     /// club, dialog 417 opened by the event 0x12d the season end posts
     /// (`FUN_006742e0` in `FUN_006da3a9`'s season-end block, `FUN_004a141c`
-    /// for the dialog). It is due once the played country's top league has
-    /// no matchday ahead of the game. Every club of the countries played
+    /// for the dialog). It is due at the half week the season ends
+    /// ([`season_end_due`]), whatever matchdays the leagues have left
+    /// behind or the tournament ahead. Every club of the countries played
     /// settles its season before (`FUN_00621909`, [`crate::settlement`]),
     /// so that the statement tells the tax booked; behind the statements
     /// the new season opens ([`crate::settlement::open_season`]) and the
@@ -2223,24 +2253,7 @@ impl Cycle {
     /// the opening are not built here, and the statement shows once in a
     /// loaded game (`season.statement`).
     fn statement(&mut self) -> Result<(), Gone> {
-        let ready = {
-            let state = self.state();
-            state.season.as_ref().is_some_and(|season| {
-                !season.statement
-                    && self
-                        .data
-                        .world
-                        .country(season.main)
-                        .and_then(|country| {
-                            Some(self.data.calendar.row(u16::try_from(country.nation).ok()?, 0))
-                        })
-                        .flatten()
-                        .is_some_and(|row| {
-                            self.data.calendar.next_matchday(row, season.day + 1).is_none()
-                        })
-            })
-        };
-        if !ready {
+        if !self.season(|s| season_end_due(s)).unwrap_or(false) {
             return Ok(());
         }
         self.season(|s| s.statement = true);
@@ -3647,6 +3660,22 @@ fn clock_date() -> (u8, u8, u16) {
 
 #[cfg(test)]
 mod tests {
+    /// The season ends on day 343 at the 98th half week; in a year a
+    /// tournament closes (2025/26, the World Cup's) three weeks later, on
+    /// day 364 — not at the top league's last matchday (day 322 in A's
+    /// season).
+    #[test]
+    fn the_season_ends_at_its_half_week() {
+        use super::season_ends_on;
+        assert!(!season_ends_on(322, 2024));
+        assert!(!season_ends_on(342, 2024));
+        assert!(season_ends_on(343, 2024));
+        assert!(!season_ends_on(322, 2025));
+        assert!(!season_ends_on(343, 2025));
+        assert!(!season_ends_on(363, 2025));
+        assert!(season_ends_on(364, 2025));
+    }
+
     use super::*;
 
     #[test]

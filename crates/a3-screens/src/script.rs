@@ -9403,7 +9403,7 @@ mod tests {
     fn the_season_end_statements_the_tax() {
         let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
         let root = patched(&dir, "A", "season-statement", |records| {
-            records.globals.set_day(320);
+            records.globals.set_day(362);
         });
         let mut game = Game::load(&root).unwrap();
         compose(&mut game);
@@ -9454,7 +9454,7 @@ mod tests {
     fn the_statement_opens_the_new_season() {
         let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
         let root = patched(&dir, "A", "season-open", |records| {
-            records.globals.set_day(320);
+            records.globals.set_day(362);
         });
         let mut game = Game::load(&root).unwrap();
         compose(&mut game);
@@ -9589,7 +9589,7 @@ mod tests {
         let (mut eternal, mut running, mut closed) = (Vec::new(), 0, Vec::new());
         let mut moved: (Vec<i16>, Vec<i16>) = (Vec::new(), Vec::new());
         let root = patched(&dir, "A", "season-kept", |records| {
-            records.globals.set_day(320);
+            records.globals.set_day(362);
             let nation = u16::try_from(records.globals.main_country()).unwrap();
             eternal = a3_core::statistics::eternal(records, nation);
             let league = a3_core::opponent::League::of(records, nation, 0).unwrap();
@@ -12565,7 +12565,7 @@ mod tests {
     fn the_turn_tells_a_human_his_seasons_goal() {
         let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
         let root = patched(&dir, "A", "season-goal", |records| {
-            records.globals.set_day(320);
+            records.globals.set_day(362);
             for slot in 0..records.globals.slots().len() {
                 if records.globals.slots()[slot] > 0 {
                     records.managers[slot].set_unrest_count(2);
@@ -12595,7 +12595,7 @@ mod tests {
         use crate::screens::season_start::{OVERVIEWS, PREPARATION, TALKS};
         let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
         let root = patched(&dir, "A", "season-start", |records| {
-            records.globals.set_day(320);
+            records.globals.set_day(362);
         });
         let mut game = Game::load(&root).unwrap();
         compose(&mut game);
@@ -12646,7 +12646,7 @@ mod tests {
         use crate::screens::season_start::{OVERVIEWS, PREPARATION, SUMMARY};
         let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
         let root = patched(&dir, "A", "season-summary", |records| {
-            records.globals.set_day(320);
+            records.globals.set_day(362);
         });
         let mut game = Game::load(&root).unwrap();
         compose(&mut game);
@@ -12784,7 +12784,7 @@ mod tests {
         use crate::screens::season_start::{PREPARATION, SUMMARY};
         let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
         let root = patched(&dir, "A", "season-preparation", |records| {
-            records.globals.set_day(320);
+            records.globals.set_day(362);
         });
         let mut game = Game::load(&root).unwrap();
         compose(&mut game);
@@ -12898,7 +12898,7 @@ mod tests {
         use crate::screens::season_start::TALKS;
         let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
         let root = patched(&dir, "A", "national-offer", |records| {
-            records.globals.set_day(320);
+            records.globals.set_day(362);
             for slot in 0..records.globals.slots().len() {
                 if records.globals.slots()[slot] > 0 {
                     let m = &mut records.managers[slot];
@@ -14041,7 +14041,7 @@ mod tests {
         use crate::screens::season_start::{OVERVIEWS, PREPARATION, TALKS};
         let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
         let root = patched(&dir, "A", "season-overviews", |records| {
-            records.globals.set_day(320);
+            records.globals.set_day(362);
         });
         let mut game = Game::load(&root).unwrap();
         compose(&mut game);
