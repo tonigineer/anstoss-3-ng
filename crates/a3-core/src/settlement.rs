@@ -616,6 +616,9 @@ fn clear_club_bookings(records: &mut Records, i: usize, second: bool, holders: &
         let skill = manager_skill(records, &records.teams[i]);
         clear_drawn(&mut records.teams[i], skill, random);
         clear_stadium(&mut records.teams[i], second, skill, random);
+        if second {
+            refund_promoted(records, i, random);
+        }
         let carried = players_carried_on(records, &records.teams[i]);
         put::<i32>(&mut records.teams[i], 0x17c, carried);
         plan_bonuses(&mut records.teams[i], system);
@@ -676,6 +679,42 @@ fn clear_club_bookings(records: &mut Records, i: usize, second: bool, holders: &
             // (`FUN_00673566`: +0x22c := +0x124).
             put::<i32>(&mut records.teams[i], SEASON_TICKETS_BOOKED, target);
         }
+    }
+}
+
+/// Where Germany's promoted clubs come to fresh cash (`FUN_0042b589`,
+/// 0x42b602): from its third level on.
+const GERMANY: u8 = 14;
+const GERMAN_REFUNDED_FROM: u8 = 2;
+/// The fresh cash's unit (`DAT_00a3b37c`) and its draw: three to seven
+/// of them.
+const REFUND_UNIT: i32 = 100_000;
+const REFUND_DRAW: u32 = 5;
+const REFUND_LEAST: i32 = 3;
+
+/// A promoted club in debt starts the season with fresh cash
+/// (`FUN_0042b589` right after the clearing `FUN_00672839`, whose
+/// drawn +0x1a4 still weighs the debt, a season
+/// after the first, `DAT_00b5cbc8` over one): a club promoted (team
+/// +0x110 bit 4, `FUN_0069a1e1`) whose level (+0x105) is, in Germany
+/// (+0x104 14), the third or lower, elsewhere the word its country's
+/// leagues count (`DAT_00ae60c4`), and whose cash (club +0x210, eight
+/// bytes) has its high word below nought, has the cash put at a draw of
+/// five plus three, times 100 000 (`FUN_0042b53c`, 0x42b567).
+fn refund_promoted(records: &mut Records, i: usize, random: &mut Random) {
+    let team = &records.teams[i];
+    if team.get::<u16>(ACHIEVEMENTS) & PROMOTED == 0 {
+        return;
+    }
+    let (country, level) = (team.country(), team.level());
+    let refunded = if country == GERMANY {
+        level >= GERMAN_REFUNDED_FROM
+    } else {
+        i16::from(level) == records.countries.leagues(usize::from(country))
+    };
+    if refunded && club::<i64>(team, CASH) < 0 {
+        let cash = (random.below(REFUND_DRAW) as i32 + REFUND_LEAST).wrapping_mul(REFUND_UNIT);
+        put::<i64>(&mut records.teams[i], CASH, i64::from(cash));
     }
 }
 
@@ -4519,7 +4558,16 @@ mod tests {
         }
         for (k, &i) in played.iter().enumerate() {
             let (a, b) = (&closed.teams[i], &opened.teams[i]);
-            assert_eq!(club::<i64>(a, CASH), cash[k], "team {i} keeps its cash");
+            // A promoted club in debt gets fresh cash ([`refund_promoted`]),
+            // as the original's promoted clubs of the third and fourth level
+            // stand at 300 000 to 600 000.
+            let refunded = a.get::<u16>(FLAGS_AT) & PROMOTED != 0 && a.country() == GERMANY && a.level() >= 2;
+            if refunded && cash[k] < 0 {
+                let fresh = club::<i64>(a, CASH);
+                assert!(fresh % 100_000 == 0 && (300_000..=700_000).contains(&fresh), "team {i} fresh cash {fresh}");
+            } else {
+                assert_eq!(club::<i64>(a, CASH), cash[k], "team {i} keeps its cash");
+            }
             for at in [0x248, 0x288] {
                 assert_eq!(
                     (club::<i32>(a, at), club::<i32>(b, at)),
@@ -6000,5 +6048,43 @@ mod bonus_morale_tests {
         assert!((20..=60).contains(&lost), "the squad {lost} less content with the club");
         let last: Vec<u16> = draws[40..].iter().map(|d| squad[d.result as usize]).collect();
         assert!(last.iter().all(|&id| records.player(id).unwrap().flags() & CUT_BONUSES != 0));
+    }
+}
+
+#[cfg(test)]
+mod refund_tests {
+    use super::*;
+
+    /// A German club promoted into its third level with its cash a mark in
+    /// debt gets three to seven hundred thousand from one draw of five
+    /// (`FUN_0042b53c`); the same club unpromoted, or promoted with its
+    /// cash at nought, keeps it and draws nothing.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_promoted_club_in_debt_gets_fresh_cash() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut records = Records::from_save(Save::read(&keeps.join("SeasonEnd364.an3")).unwrap()).unwrap();
+        let i = (0..records.teams.len())
+            .find(|&i| records.teams[i].country() == GERMANY && records.teams[i].humans() == [0, 0])
+            .expect("a German computer club");
+        let mut try_with = |achieved: u16, level: u8, cash: i64| {
+            let team = &mut records.teams[i];
+            team.put::<u16>(ACHIEVEMENTS, achieved);
+            team.set_level(level);
+            put::<i64>(team, CASH, cash);
+            crate::random::record(true);
+            refund_promoted(&mut records, i, &mut Random::new(11));
+            let draws: Vec<u32> = crate::random::recorded().iter().map(|d| d.range).collect();
+            crate::random::record(false);
+            (draws, club::<i64>(&records.teams[i], CASH))
+        };
+        let (draws, cash) = try_with(PROMOTED, 2, -1);
+        assert_eq!(draws, [5]);
+        assert!(cash % 100_000 == 0 && (300_000..=700_000).contains(&cash), "fresh cash {cash}");
+        assert_eq!(try_with(0, 2, -1), (vec![], -1));
+        assert_eq!(try_with(PROMOTED, 1, -1), (vec![], -1));
+        assert_eq!(try_with(PROMOTED, 2, 0), (vec![], 0));
     }
 }
