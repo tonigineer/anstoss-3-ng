@@ -35,6 +35,9 @@ pub struct GameState {
     /// The merchandise range the club's dialog (56) works on, for the
     /// article's dialog (57) it opens; written back by 56's OK.
     pub merchandise: Option<crate::merchandise::Range>,
+    /// The name of the formation the formations dialog (244) renames: the
+    /// rename dialog (240) opens on it, and its OK puts the new one here.
+    pub formation_name: Option<String>,
     /// The stadium the views (249, 510) show.
     pub viewed: Option<crate::stadium::Sub>,
     /// What the stadium screen hands the grounds (466).

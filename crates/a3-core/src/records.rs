@@ -1220,9 +1220,15 @@ impl Manager {
     /// Writes one of his formations whole, its name and spots, as a new
     /// manager gets the game's own (`FUN_00696d87`).
     pub fn set_formation(&mut self, formation: usize, name: &str, spots: [(i16, i16); 11]) {
+        self.set_formation_name(formation, name);
+        self.set_formation_spots(formation, spots);
+    }
+
+    /// Renames one of his formations, as the formations dialog's OK keeps
+    /// the names its rename dialog gave (`FUN_0056e77a`).
+    pub fn set_formation_name(&mut self, formation: usize, name: &str) {
         let at = FORMATIONS_AT + formation * FORMATION_SIZE;
         put_text(&mut self.0[at..at + FORMATION_NAME], name);
-        self.set_formation_spots(formation, spots);
     }
 
     /// Writes one of his week templates, its name and sessions, as a new

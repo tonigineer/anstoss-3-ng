@@ -184,6 +184,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(calendar::Week::default()),
         Box::new(hub::MenuBar::default()),
         Box::new(formations::Formations::default()),
+        Box::new(formations::FormationName),
         Box::new(special::Special),
         Box::new(duties::Takers::default()),
         Box::new(medical::Medical::default()),

@@ -15669,4 +15669,31 @@ mod tests {
         let _ = runner.settle();
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// A right click on a formation of 244 opens 240 on its name; its OK
+    /// gives the formation the first nine letters typed, its other button
+    /// leaves the name be, and 244's OK keeps the names with the manager
+    /// and in his record.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_formation_renamed_keeps_nine_letters() {
+        let game = game();
+        let then = "now choose 5266 1\nuntil dialog 244\nnow rclick 3386 item 2\nuntil dialog 240";
+        let Some(mut runner) = on_save(&game, "A", then) else { return };
+        let before = runner.host.state().season.as_ref().unwrap().manager().unwrap().formations.clone();
+        let dialog = &game.dialogs[&240];
+        assert_eq!(runner.host.view().text(control(dialog, 3371).unwrap()), before[2].0);
+        let script = "now type 3371 Bollwerk-Abwehr\nnow press 2077\nuntil dialog 244\n\
+                      now rclick 3386 item 4\nuntil dialog 240\nnow type 3371 Anders\nnow press 3373\n\
+                      until dialog 244\nnow press 1\nuntil dialog 147";
+        runner.run(&Script::parse(script).unwrap()).unwrap();
+        let state = runner.host.state();
+        let season = state.season.as_ref().unwrap();
+        let names: Vec<String> = season.manager().unwrap().formations.iter().map(|f| f.0.clone()).collect();
+        assert_eq!(names[2], "Bollwerk-");
+        assert_eq!(names[4], before[4].0);
+        let records = state.records.as_ref().unwrap();
+        let record = &records.managers[records.human_slot(season.current).unwrap()];
+        assert_eq!(record.formations().into_iter().map(|f| f.0).collect::<Vec<_>>(), names);
+    }
 }
