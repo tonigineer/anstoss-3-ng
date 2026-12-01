@@ -2022,6 +2022,10 @@ impl Cycle {
                     let mut guard = self.state();
                     let state = &mut *guard;
                     if let (Some(season), Some(records)) = (state.season.as_mut(), state.records.as_mut()) {
+                        // The internationals' turn comes first
+                        // (`FUN_0062f34f`): behind the qualifiers' last
+                        // matchday the tournament is drawn.
+                        crate::national::tournament_day(records, &self.data, season.day, &mut season.random);
                         crate::abroad_day::lots(records, &self.data.calendar, season.day, &mut season.random);
                         crate::year::note_next_matches(records, &self.data, season.day, &mut season.random);
                     }

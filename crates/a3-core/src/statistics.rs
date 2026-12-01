@@ -2845,7 +2845,7 @@ const SEASON_CLEARS: [(usize, usize); 11] = [
     (0xb1300c, 0x1b8),
     (0xb1e290, 0x3c0),
 ];
-const LISTS_AT: usize = 0xb0b6b8;
+pub(crate) const LISTS_AT: usize = 0xb0b6b8;
 
 /// The new season's lists (`FUN_0065e659`): every table of the season
 /// cleared, then the fair-play and the referees' tables seeded with each

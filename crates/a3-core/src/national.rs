@@ -1442,6 +1442,240 @@ pub fn draw_qualifiers(records: &mut Records, european: &[bool], random: &mut cr
     }
 }
 
+/// The qualifiers' matchday behind which the tournament is drawn: the
+/// tenth, the last of the odd year's five.
+const LAST_QUALIFIER: i32 = 9;
+/// The tournament's calendar every group copies to its +0x9e
+/// (`DAT_008a32fc`, just behind the qualifiers'): three matchdays of two
+/// pairs of the group's four slots, the rest nought.
+const TOURNAMENT_SCHEDULE: [u8; 0x3c] = {
+    let head = [0, 1, 2, 3, 0, 0, 1, 2, 3, 0, 0, 0, 0, 2, 1, 3];
+    let mut schedule = [0; 0x3c];
+    let mut k = 0;
+    while k < head.len() {
+        schedule[k] = head[k];
+        k += 1;
+    }
+    schedule
+};
+/// A tournament's group: four nations (`FUN_006b7cb3(4)`).
+const TOURNAMENT_GROUP: usize = 4;
+/// A world cup's pots of the other continents (`FUN_0067bdb6`): the
+/// nation kind (`DAT_00ae5678`) and how many it sends, in the order they
+/// are filled. The places take from them in another: the winners' and
+/// the first kind's, the runners-up's, then the kinds 2, 4, 3 and 5.
+const WORLD_POTS: [(u8, usize); 5] = [(1, 5), (2, 3), (3, 5), (4, 4), (5, 1)];
+/// How many the winners' and runners-up's pots hold together with the best
+/// third-placed: a world cup's fourteen European nations, a European
+/// championship's sixteen.
+const WORLD_EUROPEANS: usize = 14;
+const CHAMPIONSHIP_NATIONS: usize = 16;
+/// The worst of a nation another continent may send (`DAT_00ae6223`
+/// above it).
+const WORLD_WEAKEST: u8 = 2;
+/// What a human coach's nation that qualifies earns him (`FUN_006dd987`
+/// with 100, the manager object's +0xd0).
+const QUALIFIED_MARKS: i32 = 100;
+/// The knockout ties the draw clears (`0x1ba13cc`, 0xd2 bytes) and the
+/// list it empties at `0xb1ea14` (`FUN_006b8821`, 0xb00 bytes).
+const KNOCKOUT_BYTES: usize = 0xd2;
+const TOURNAMENT_LIST: (usize, usize) = (0xb1ea14, 0xb00);
+
+/// The internationals' turn at the matchday's end (`FUN_0062f34f`, from
+/// `FUN_007108d3` at 0x712aa0 with the day): on a qualifiers' day of the
+/// international row whose matchday — the slot, five on in an odd year
+/// (`FUN_0067d772`) — is the last, the tournament is drawn, and every
+/// national team notes its next match anew (`FUN_007108c2` over the
+/// nations, `FUN_0062c90e`). The tournament's own days (0x02000000, the
+/// knockout rounds' draws `FUN_0067f215` and on), the windows of events
+/// 0xad and 0xc9, the cup results block's marks (`0xa3b4f4`) and the
+/// letter to a human whose nation stays at home (`FUN_005f0832`) are not
+/// built.
+pub fn tournament_day(records: &mut Records, data: &crate::data::Data, day: usize, random: &mut crate::random::Random) {
+    let entry = data.calendar.entry(INTERNATIONAL_ROW, day);
+    if entry & 0x7f00_0000 != QUALIFIER_FLAG {
+        return;
+    }
+    let year = i32::from(records.globals.start_year());
+    if (entry & 0x3f) as i32 + year % 2 * 5 != LAST_QUALIFIER {
+        return;
+    }
+    draw_tournament(records, &data.rules.pitch.european, &data.world.nation_kinds, random);
+    note_next_matches(records, &data.calendar, day);
+}
+
+/// The tournament's draw (`FUN_0067c6b1`). Each qualifying group's table
+/// (`FUN_006b7dac`) gives its winner to the first pot — behind the host
+/// of next year's tournament (`DAT_00ae6298[((year + 1) % 100) / 2]`)
+/// when that is European (`0x89e0b8`) —, its runner-up to the second and
+/// its third-placed to a list sorted by their rates ([`sort_thirds`]).
+/// In a world cup's year (`FUN_0067bb89`, the year's remainder by four
+/// nought or one) the runners-up take the best third-placed until both
+/// pots hold fourteen, the other continents' pots fill by lots
+/// ([`world_pot`]), and eight groups take a nation a place, the place
+/// first and the group inside it, each from the first pot of the order
+/// that gives one; else the third-placed make a pot of their own up to
+/// sixteen, and four groups take from the winners till they are out,
+/// then the runners-up, then the thirds. A drawn nation coached by a
+/// human earns him a hundred of the season's marks; the knockout round
+/// stands at the groups (`0xb5dfc0` nought) and the knockout ties and the
+/// list at `0xb1ea14` empty. The record of the nations left at home goes
+/// to the table at `0xa7c260` (`FUN_006414a9`), which no save keeps.
+fn draw_tournament(records: &mut Records, european: &[bool], kinds: &[u8], random: &mut crate::random::Random) {
+    use crate::statistics::{GroupLine, NationsGroup};
+    let year = i32::from(records.globals.start_year());
+    let host = i16::from(records.countries.get::<u8>(HOSTS_AT + usize::try_from((year + 1) % 100 / 2).unwrap_or(0)));
+    let nation = |n: i16| usize::try_from(n).ok();
+    let mut winners: Vec<i16> = Vec::new();
+    if nation(host).and_then(|n| european.get(n)).copied().unwrap_or(false) {
+        winners.push(host);
+    }
+    let mut runners: Vec<i16> = Vec::new();
+    let mut thirds: Vec<GroupLine> = Vec::new();
+    for g in 0..QUALIFYING_GROUPS {
+        let mut table = NationsGroup::of(records, g).map(|group| group.table()).unwrap_or_default();
+        table.resize(GROUP_SIZE, GroupLine::default());
+        winners.push(table[0].country as i16);
+        runners.push(table[1].country as i16);
+        thirds.push(table[2]);
+    }
+    sort_thirds(&mut thirds);
+    let mut thirds = thirds.iter().map(|l| l.country as i16);
+    let world_cup = matches!(year % 4, 0 | 1);
+    let groups = if world_cup { TOURNAMENT_GROUPS } else { TOURNAMENT_GROUPS / 2 };
+    let mut drawn = vec![[0i16; TOURNAMENT_GROUP]; groups];
+    if world_cup {
+        while winners.len() + runners.len() < WORLD_EUROPEANS {
+            runners.push(thirds.next().unwrap_or(0));
+        }
+        let [mut first, mut second, mut third, mut fourth, mut fifth] =
+            WORLD_POTS.map(|(kind, count)| world_pot(records, kinds, kind, count, host, random));
+        for place in 0..TOURNAMENT_GROUP {
+            for group in drawn.iter_mut() {
+                // The next pot only where the one before gave none.
+                group[place] = [&mut winners, &mut first, &mut runners, &mut second, &mut fourth, &mut third, &mut fifth]
+                    .into_iter()
+                    .map(|pot| take_from(pot, random))
+                    .find(|&n| n != 0)
+                    .unwrap_or(0);
+            }
+        }
+    } else {
+        let mut third: Vec<i16> = Vec::new();
+        while winners.len() + runners.len() + third.len() < CHAMPIONSHIP_NATIONS {
+            third.push(thirds.next().unwrap_or(0));
+        }
+        for place in 0..TOURNAMENT_GROUP {
+            for group in drawn.iter_mut() {
+                let pot = if !winners.is_empty() {
+                    &mut winners
+                } else if !runners.is_empty() {
+                    &mut runners
+                } else {
+                    &mut third
+                };
+                group[place] = take_from(pot, random);
+            }
+        }
+    }
+    if let Some(block) = records.block_mut(&format!("{DATE_ENTRIES:#x}")) {
+        for (g, nations) in drawn.iter().enumerate() {
+            let at = (QUALIFYING_GROUPS + g) * DATE_ENTRY;
+            let Some(e) = block.get_mut(at..at + DATE_ENTRY) else { break };
+            e.fill(0);
+            put16(e, 0, TOURNAMENT_GROUP as i16);
+            e[GROUP_RESULTS..GROUP_RESULTS + GROUP_RESULTS_LEN].fill(0xff);
+            e[DATE_PAIRS..DATE_PAIRS + TOURNAMENT_SCHEDULE.len()].copy_from_slice(&TOURNAMENT_SCHEDULE);
+            for (place, &n) in nations.iter().enumerate() {
+                put16(e, DATE_NATIONS + 2 * place, n);
+            }
+        }
+        if let Some(ties) = block.get_mut(KNOCKOUT_TIES..KNOCKOUT_TIES + KNOCKOUT_BYTES) {
+            ties.fill(0);
+        }
+    }
+    for &n in drawn.iter().flatten() {
+        if !human_coached(records, n) {
+            continue;
+        }
+        let coach = usize::from(coach_number(records, n));
+        if let Some(m) = coach.checked_sub(1).and_then(|k| records.managers.get_mut(k)) {
+            m.set_season_marks(m.season_marks().wrapping_add(QUALIFIED_MARKS));
+        }
+    }
+    records.globals.put::<u16>(KNOCKOUT_ROUND, 0);
+    let (at, len) = TOURNAMENT_LIST;
+    if let Some(list) = records
+        .block_mut(crate::statistics::LISTS)
+        .and_then(|b| b.get_mut(at - crate::statistics::LISTS_AT..at - crate::statistics::LISTS_AT + len))
+    {
+        list.fill(0);
+    }
+}
+
+/// One nation drawn from a pot (`FUN_0067bfc7`): a place below the pot's
+/// count, its nation taken and the pot's last moved into its place; none
+/// from an empty pot.
+fn take_from(pot: &mut Vec<i16>, random: &mut crate::random::Random) -> i16 {
+    if pot.is_empty() {
+        return 0;
+    }
+    pot.swap_remove(random.below(pot.len() as u32) as usize)
+}
+
+/// A world cup's pot of one continent (`FUN_0067bdb6`): the host first
+/// when he is of its kind, then of the other nations of that kind
+/// stronger than two (`DAT_00ae6223`), in their order, as many as the pot
+/// still wants at distinct places drawn among them (`FUN_00675698`).
+fn world_pot(records: &Records, kinds: &[u8], kind: u8, count: usize, host: i16, random: &mut crate::random::Random) -> Vec<i16> {
+    let kind_of = |n: usize| kinds.get(n).copied().unwrap_or(0);
+    let mut pot = Vec::new();
+    if usize::try_from(host).is_ok_and(|h| kind_of(h) == kind) {
+        pot.push(host);
+    }
+    if count < 1 {
+        return pot;
+    }
+    let candidates: Vec<i16> = (1..NATIONS)
+        .filter(|&n| n as i16 != host && records.countries.get::<u8>(NATION_STRENGTH + n) > WORLD_WEAKEST && kind_of(n) == kind)
+        .map(|n| n as i16)
+        .collect();
+    let want = count.saturating_sub(pot.len());
+    for k in crate::start_offers::distinct(want, candidates.len() as u32, random) {
+        pot.push(candidates.get(k as usize).copied().unwrap_or(0));
+    }
+    pot
+}
+
+/// The third-placed in order (`FUN_0072b9b9` with -1 and `FUN_0072bddb`):
+/// a bubble sort that moves a line up past one of fewer points, or past
+/// one whose rates stand below its own — the points, the goal difference
+/// and the goals per game, each a thousand times, then the games. A line
+/// of more points at a lower rate would trade places for ever there; the
+/// passes stop here at the most a sort can need.
+fn sort_thirds(lines: &mut [crate::statistics::GroupLine]) {
+    let rates = |l: &crate::statistics::GroupLine| {
+        let games = i32::from(l.games);
+        if games < 1 {
+            return (0, 0, 0, games);
+        }
+        let (points, goals, against) = (i32::from(l.points), i32::from(l.goals), i32::from(l.against));
+        (points * 1000 / games, (goals - against) * 1000 / games, goals * 1000 / games, games)
+    };
+    for _ in 0..lines.len() {
+        let mut swapped = false;
+        for k in 0..lines.len().saturating_sub(1) {
+            if lines[k].points < lines[k + 1].points || rates(&lines[k]) < rates(&lines[k + 1]) {
+                lines.swap(k, k + 1);
+                swapped = true;
+            }
+        }
+        if !swapped {
+            break;
+        }
+    }
+}
+
 /// Whether entry `entry` of the international dates names `nation`
 /// (`FUN_006b7d18`).
 fn entry_holds(records: &Records, entry: usize, nation: i16) -> bool {
@@ -2441,6 +2675,60 @@ mod tests {
         }
         assert_eq!(team(&records, 62).unwrap().pressing(), 1);
         assert!(pressing(&records, 62) > 2 || pressing(&records, 61) > 2);
+    }
+
+    /// The world cup drawn behind the qualifiers' last matchday as the
+    /// original drew it on day 311 of the oracle's season (its dump of day
+    /// 312, 2025): from the generator as it stood before `FUN_0067c6b1`
+    /// there (trace index 5,800,691, 947 draws behind the dump's), the
+    /// eight groups of four with their calendar and no result, the
+    /// knockout ties empty and the round at the groups, in the trace's 56
+    /// draws. The day before draws nothing.
+    #[test]
+    #[ignore = "reads the oracle's dumps from $ANSTOSS3_ORACLE"]
+    fn the_last_qualifiers_day_draws_the_world_cup_as_the_original() {
+        use crate::random::Random;
+        let (Some(oracle), Some(dir)) = (std::env::var_os("ANSTOSS3_ORACLE"), std::env::var_os("ANSTOSS3_DIR")) else {
+            eprintln!("no oracle dump of the season's day 312 among the saves: ANSTOSS3_ORACLE or ANSTOSS3_DIR is not set");
+            return;
+        };
+        let path = std::path::PathBuf::from(oracle).join("runs/season/day-312.an3");
+        if !path.exists() {
+            eprintln!("no oracle dump of the season's day 312 among the saves");
+            return;
+        }
+        let dump = a3_files::an3::Save::read(&path).unwrap();
+        let (mut ours, theirs) = (Records::from_save(dump.clone()).unwrap(), Records::from_save(dump).unwrap());
+        let data = crate::data::Data::load(std::path::Path::new(&dir)).unwrap();
+        let name = format!("{DATE_ENTRIES:#x}");
+        let drawn = QUALIFYING_GROUPS * DATE_ENTRY..KNOCKOUT_TIES + KNOCKOUT_BYTES;
+        ours.block_mut(&name).unwrap()[drawn.clone()].fill(0x55);
+        ours.globals.put::<u16>(KNOCKOUT_ROUND, 0xffff);
+        let start = Random::from_state(927_050_395, 1_504_356_482);
+        let mut random = start.clone();
+        tournament_day(&mut ours, &data, 310, &mut random);
+        assert_eq!(random, start, "no draw on day 310");
+        assert_eq!(ours.globals.get::<u16>(KNOCKOUT_ROUND), 0xffff);
+        tournament_day(&mut ours, &data, 311, &mut random);
+        let (a, b) = (ours.block(&name).unwrap(), theirs.block(&name).unwrap());
+        for g in 0..TOURNAMENT_GROUPS {
+            let at = (QUALIFYING_GROUPS + g) * DATE_ENTRY;
+            assert_eq!(a[at..at + DATE_ENTRY], b[at..at + DATE_ENTRY], "the tournament's group {g}");
+        }
+        assert_eq!(a[drawn.clone()], b[drawn], "the knockout ties");
+        assert_eq!(ours.globals.get::<u16>(KNOCKOUT_ROUND), 0);
+        let mut count = start;
+        let draws = (0..1000).position(|_| {
+            if count == random {
+                return true;
+            }
+            count.below(2);
+            false
+        });
+        // The trace's 56 draws: the five pots' lots (30) and the places'
+        // (26), the last nation of each of the seven pots taken with a
+        // range of one, which leaves the generator as it stands.
+        assert_eq!(draws, Some(56));
     }
 
     /// A qualifier's end on save A: the list's ban of one match leaves it
