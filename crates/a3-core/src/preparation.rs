@@ -73,8 +73,10 @@ pub struct Preparation {
     /// The co-trainer and the goalkeeping trainer proposed (+0x2a6e,
     /// +0x2a70), none where the club has one.
     pub proposals: [i16; 2],
-    /// How the shirt numbers go (+0x2a72): 1 as last season, 2 by
-    /// strength, 3 by position.
+    /// How the shirt numbers go (+0x2a72): 0 as the manager gave them
+    /// out himself ("selbst bestimmt", which the dialog 170 behind
+    /// "Rückennummern verteilen" sets), 1 as last season, 2 by strength,
+    /// 3 by position.
     pub shirts: u8,
     /// Whether the team elects its captain (+0x2a74 nought) or the
     /// manager names him.
@@ -144,7 +146,8 @@ impl Preparation {
     /// proposed trainer hired ([`crate::staff_market::hire`]), the shirt
     /// numbers given out — as last season the season's own way, by
     /// strength or by position all of them anew, the two the same
-    /// (`FUN_006d924a` with 0 or 1) —, the captain left to the team's
+    /// (`FUN_006d924a` with 0 or 1), as the manager gave them out not
+    /// at all —, the captain left to the team's
     /// election, and the plan written. Not built: the sponsor a club
     /// without one falls back on (`FUN_0071684e`) and the election itself
     /// (`FUN_006dc1fb`), which the summary reads as the duty list stands.
@@ -161,7 +164,9 @@ impl Preparation {
                 }
             }
         }
-        crate::settlement::renumber_shirts(records, index, self.shirts != 1, random);
+        if self.shirts != 0 {
+            crate::settlement::renumber_shirts(records, index, self.shirts != 1, random);
+        }
         done.elected = self.elected;
         if let Some(team) = records.teams.get_mut(index) {
             self.write_plan(team);

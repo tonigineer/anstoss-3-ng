@@ -29,7 +29,9 @@
 //! out the shirt numbers and writes the plan. Its button to the
 //! calculation writes the plan and opens the season's plan (dialog 417
 //! as `CKalkulationGuV`), and the preparation's figures anew behind it;
-//! its buttons to the shirts and the staff, and its two boxes, are
+//! "Rückennummern verteilen" opens their giving out by hand (dialog 170,
+//! [`super::shirts`]) and turns their way to "selbst bestimmt" behind
+//! it; its buttons to the kit and the staff, and its two boxes, are
 //! inert.
 //! The overviews' six items open their page and fall back unchosen: the
 //! national cups, the Intertoto (dimmed in the first season) and the
@@ -148,6 +150,10 @@ const NOBODY: &str = "-";
 /// (`DAT_0088cd1c`, `DAT_0088cd24`).
 const SHIRTS: u16 = 5815;
 const SHIRT_WAYS: [u16; 4] = [4085, 4080, 4081, 4082];
+/// "Rückennummern verteilen" (`OnClicked_IDC_SAISONS_EINST_RUECKENNR`),
+/// and the way it leaves behind: as given out by hand (+0x2a72 nought).
+const GIVE_SHIRTS: u16 = 5119;
+const BY_HAND: u8 = 0;
 const CAPTAIN: u16 = 5816;
 const CAPTAIN_WAYS: [u16; 2] = [4083, 4084];
 /// The statistics department's combo and the journeys' (`DAT_0088cd28`,
@@ -270,6 +276,8 @@ enum Pending {
     Overview,
     /// The season's plan.
     Calculation,
+    /// The shirt numbers given out by hand.
+    Shirts,
 }
 
 impl Screen for SeasonStart {
@@ -321,7 +329,7 @@ impl Screen for SeasonStart {
         }
         let id = |c: usize| dialog.controls[c].id.unwrap_or(0);
         mark_inert(view, dialog, |t| match t {
-            Target::Button(c) => id(c) == OK || id(c) == CALCULATION,
+            Target::Button(c) => id(c) == OK || id(c) == CALCULATION || id(c) == GIVE_SHIRTS,
             Target::Check(c) => TALK_BOXES.contains(&id(c)),
             Target::Option { control: c, item } if id(c) == OVERVIEW_ITEMS => {
                 OVERVIEW_DRAWS.iter().any(|&(k, _)| k == item)
@@ -372,6 +380,12 @@ impl Screen for SeasonStart {
                 self.pending = Pending::Calculation;
                 Outcome::Popup(Request::with(dialogs::FINANCES, Args::Plan))
             }
+            // The shirt numbers by hand: their dialog on the club as it
+            // stands; one with nobody to number ends at once.
+            Target::Button(c) if control(cx.dialog, GIVE_SHIRTS) == Some(c) && view.id == PREPARATION => {
+                self.pending = Pending::Shirts;
+                Outcome::Popup(Request::new(dialogs::SHIRT_NUMBERS))
+            }
             _ if view.id == PREPARATION => {
                 self.preparation_input(cx, view, target);
                 Outcome::Stay
@@ -417,6 +431,14 @@ impl Screen for SeasonStart {
                         label_insurance(cx, view);
                     }
                 }
+                self.show_preparation(cx, view);
+                Outcome::Stay
+            }
+            // Back from them, whatever the dialog answered, the way is the
+            // manager's own and the figures show anew
+            // (`OnClicked_IDC_SAISONS_EINST_RUECKENNR`, `FUN_005c9264`).
+            Pending::Shirts => {
+                self.preparation.shirts = BY_HAND;
                 self.show_preparation(cx, view);
                 Outcome::Stay
             }

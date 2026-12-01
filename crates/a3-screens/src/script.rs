@@ -15411,4 +15411,180 @@ mod tests {
         assert_eq!(at, crate::controls::menu::origin(click, m.entries.len()));
         runner.run(&Script::parse("now choose 9950 0\nuntil dialog 399").unwrap()).unwrap();
     }
+
+    /// A new signing without a number gets one at the turn (dialog 168,
+    /// `CRueckennummerNeuerSpieler`): two of A's men with none open it
+    /// one after the other before the line-up, the question naming the
+    /// manager and the man, the first number nobody wears his at once;
+    /// the slider gives him another of the free ones, and the second man
+    /// chooses from what is left.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_new_signing_gets_his_shirt_number_at_the_turn() {
+        use crate::screens::shirts::NEW_SHIRT;
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        let mut men = Vec::new();
+        let root = patched(&dir, "A", "new-shirt", |records| {
+            let (country, number) = a3_core::statistics::human_clubs(records)[0];
+            let squad = records.team(country.into(), number as u16).unwrap().players();
+            men = vec![squad[2], squad[5]];
+            for &id in &men {
+                records.player_mut(id).unwrap().set_shirt(0);
+            }
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let row = game.save_games().iter().position(|s| s.name == "new-shirt").unwrap();
+        let load = LOAD.replace("row 5144 0", &format!("row 5144 {row}"));
+        let first = load.replace("until dialog 147", &format!("until dialog {NEW_SHIRT}"));
+        let play = |script: &str| {
+            let (runner, result) = Runner::play(&game, &Script::parse(script).unwrap());
+            result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+            runner
+        };
+        let runner = play(&first);
+        let dialog = &game.dialogs[&NEW_SHIRT];
+        let text = |runner: &Runner, id: u16| runner.host.view().text(control(dialog, id).unwrap()).to_owned();
+        let free = |runner: &Runner| {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let (country, number) = a3_core::statistics::human_clubs(records)[0];
+            let squad = records.team(country.into(), number as u16).unwrap().players();
+            let shirt = |id: u16| records.player(id).unwrap().shirt();
+            let others: Vec<u16> = squad.iter().copied().filter(|&p| p != men[0] && p != men[1]).collect();
+            let worn: Vec<u8> = others.iter().map(|&p| shirt(p)).collect();
+            ((1..100u8).filter(|n| !worn.contains(n)).collect::<Vec<u8>>(), shirt(men[0]), shirt(men[1]))
+        };
+        {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let m = state.season.as_ref().unwrap().manager().unwrap();
+            let want = format!(
+                "{} {}, welche Rückennummer soll der Spieler {} bekommen?",
+                m.first_name,
+                m.last_name,
+                records.known_as(men[0]).unwrap()
+            );
+            assert_eq!(text(&runner, 2808), want);
+        }
+        let (open, now, other) = free(&runner);
+        assert_eq!(now, open[0], "the first free number his at once");
+        assert_eq!(other, 0);
+        assert_eq!(text(&runner, 2809), open[0].to_string());
+        drop(runner);
+        // The slider's fourth place, then OK: the second man's dialog.
+        let slid = format!("{first}\nnow slide 2810 3\nnow press 2811\nuntil dialog {NEW_SHIRT}");
+        let runner = play(&slid);
+        let (_, now, other) = free(&runner);
+        assert_eq!(now, open[3]);
+        let left: Vec<u8> = open.iter().copied().filter(|&n| n != open[3]).collect();
+        assert_eq!(other, left[0], "the second takes the first left");
+        assert_eq!(text(&runner, 2809), left[0].to_string());
+        drop(runner);
+        let done = format!("{slid}\nnow press 2811\nuntil dialog 147");
+        let runner = play(&done);
+        assert_eq!(runner.host.view().id, 147);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The preparation's "Rückennummern verteilen" (dialog 170,
+    /// `CRueckennummernZuweisen`): the squad listed with each man's
+    /// number, the first man at the slider; a row takes its man there, the
+    /// slider gives him a number, a number twice turns both rows red and
+    /// OK alerts (text 0xacd); once each is given only once OK closes,
+    /// the preparation's way reads "selbst bestimmt", and its own OK
+    /// leaves the numbers as given.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_preparation_gives_out_the_shirt_numbers_by_hand() {
+        use crate::screens::season_start::{PREPARATION, SUMMARY};
+        use crate::screens::shirts::SHIRT_NUMBERS;
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        let root = patched(&dir, "A", "shirts-by-hand", |records| {
+            records.globals.set_day(362);
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let to = format!(
+            "on 384 press 4741\non 2 wait\non 381 wait\non 379 ok\non 314 ok\non 356 press 4542\n\
+             now click bar 9\nuntil dialog 417\nnow click bar 18\n\
+             until dialog 417\nnow press 1\nuntil dialog {PREPARATION}\nnow press 5119\nuntil dialog {SHIRT_NUMBERS}"
+        );
+        let squad_of = |runner: &Runner| {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let (slot, number) = state.season.as_ref().unwrap().manager().unwrap().club.unwrap();
+            let nation = game.world.country(slot).unwrap().nation;
+            let squad = records.team(nation, number as u16).unwrap().players();
+            squad.iter().map(|&id| (id, records.player(id).unwrap().shirt())).collect::<Vec<(u16, u8)>>()
+        };
+        let Some(runner) = on_save(&game, "shirts-by-hand", &to) else {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        };
+        let dialog = &game.dialogs[&SHIRT_NUMBERS];
+        let text = |runner: &Runner, id: u16| runner.host.view().text(control(dialog, id).unwrap()).to_owned();
+        assert_eq!(runner.host.view().id, SHIRT_NUMBERS, "{}", runner.log.join("\n"));
+        let squad = squad_of(&runner);
+        let list = runner.host.view().list(control(dialog, 2819).unwrap()).unwrap().clone();
+        assert_eq!(list.rows.len(), squad.len());
+        assert!(list.selected.is_none());
+        let fields: Vec<&str> = list.rows[0].split('\t').collect();
+        assert_eq!(fields.len(), 5, "{}", list.rows[0]);
+        assert_eq!(fields[4], squad[0].1.to_string());
+        {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            assert_eq!(text(&runner, 2816), records.known_as(squad[0].0).unwrap());
+        }
+        assert_eq!(text(&runner, 2817), squad[0].1.to_string());
+        drop(runner);
+        // The fourth man takes the first's number: both rows red, and OK
+        // alerts.
+        let twice = format!("{to}\nnow row 2819 3\nnow slide 2818 {}\nnow press 2815\nuntil dialog 380", squad[0].1);
+        let Some(runner) = on_save(&game, "shirts-by-hand", &twice) else { return };
+        assert_eq!(runner.host.view().id, 380, "{}", runner.log.join("\n"));
+        drop(runner);
+        let back = format!("{twice}\nnow press 4731\nuntil dialog {SHIRT_NUMBERS}");
+        let Some(runner) = on_save(&game, "shirts-by-hand", &back) else { return };
+        assert_eq!(runner.host.view().id, SHIRT_NUMBERS);
+        assert_eq!(squad_of(&runner)[3].1, squad[0].1);
+        let list = runner.host.view().list(control(dialog, 2819).unwrap()).unwrap();
+        assert_eq!(list.inks[0], Some([255, 0, 0]));
+        assert_eq!(list.inks[3], Some([255, 0, 0]));
+        assert!(list.inks[1].is_none());
+        {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            assert_eq!(text(&runner, 2816), records.known_as(squad[3].0).unwrap());
+        }
+        // Every number once — the new season's numbers may wear one twice
+        // already —, each later man of a pair given one nobody wears: OK
+        // closes, the way is the manager's own, and the preparation's OK
+        // keeps the numbers.
+        let numbers: Vec<u8> = squad_of(&runner).iter().map(|&(_, n)| n).collect();
+        drop(runner);
+        let (mut want, mut fixes) = (Vec::new(), String::new());
+        for (k, &n) in numbers.iter().enumerate() {
+            if n == 0 || want.contains(&n) {
+                let free = (1..100u8).find(|f| !numbers.contains(f) && !want.contains(f)).unwrap();
+                fixes += &format!("\nnow row 2819 {k}\nnow slide 2818 {free}");
+                want.push(free);
+            } else {
+                want.push(n);
+            }
+        }
+        assert_ne!(want[3], numbers[3], "the fourth man's number was the first's");
+        let given = format!("{back}{fixes}\nnow press 2815\nuntil dialog {PREPARATION}");
+        let Some(runner) = on_save(&game, "shirts-by-hand", &given) else { return };
+        let preparation = &game.dialogs[&PREPARATION];
+        assert_eq!(runner.host.view().text(control(preparation, 5815).unwrap()), game.text(4085));
+        drop(runner);
+        let summary = format!("{given}\nnow press 1\nuntil dialog {SUMMARY}");
+        let Some(mut runner) = on_save(&game, "shirts-by-hand", &summary) else { return };
+        let after: Vec<u8> = squad_of(&runner).iter().map(|&(_, n)| n).collect();
+        assert_eq!(after, want);
+        let _ = runner.settle();
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

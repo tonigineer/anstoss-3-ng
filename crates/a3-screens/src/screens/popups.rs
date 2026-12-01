@@ -501,7 +501,7 @@ fn printed(cx: &Cx, text: u16, fills: [Fill; 2]) -> String {
 }
 
 /// The frames of a question's ball, played forth and back.
-fn question_frames() -> Vec<u16> {
+pub(crate) fn question_frames() -> Vec<u16> {
     let mut frames: Vec<u16> =
         QUESTION_BALL_FRAMES.chain(QUESTION_BALL_FRAMES.rev().skip(1)).collect();
     frames.pop();

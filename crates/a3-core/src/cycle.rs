@@ -91,6 +91,13 @@ pub mod dialogs {
     /// (`CFanartikelMarketing`); a turn opens it while the week's
     /// proposal stands in the club's merchandise range.
     pub const MERCH_OFFER: u16 = 371;
+    /// A new signing's shirt number (`CRueckennummerNeuerSpieler`); a
+    /// club manager's turn opens it for each man of his squad without
+    /// one.
+    pub const NEW_SHIRT: u16 = 168;
+    /// The shirt numbers given out by hand (`CRueckennummernZuweisen`),
+    /// from the season's preparation.
+    pub const SHIRT_NUMBERS: u16 = 170;
     /// The next match's announcements, a league match's
     /// (`CSpielankuendigungLiga`) and any other's (`CSpielAnkuendigung`),
     /// which a turn opens first when the match is within a week and the
@@ -3301,6 +3308,12 @@ impl Cycle {
         // text menu or line-up, all guarded by the same `strlen`
         // (`CMyStartDialog::FUN_00650b84`; behind it a further guard, a
         // manager field +0x2128 not yet known, may skip both).
+        // Each man of his squad without a number gets one, a dialog each
+        // in the squad's order (`FUN_00650b84`'s loop before the fan
+        // article windows); the dialog writes it.
+        for id in self.unnumbered() {
+            self.ask(Request::with(NEW_SHIRT, Args::Record(id)))?;
+        }
         if self.a_note_waits() {
             self.ask(Request::new(NOTEPAD))?;
         }
@@ -3551,6 +3564,22 @@ impl Cycle {
         }
         let Some(slot) = records.human_slot(season.current) else { return Vec::new() };
         crate::render::take_broken(records, slot)
+    }
+
+    /// The current club manager's men without a shirt number, as his
+    /// turn finds them ([`crate::shirts::unnumbered`]): the club's hub
+    /// alone looks here, as the turns before the matches are not built.
+    fn unnumbered(&self) -> Vec<u16> {
+        let state = self.state();
+        let (Some(season), Some(records)) = (state.season.as_ref(), state.records.as_ref()) else {
+            return Vec::new();
+        };
+        let Some((slot, number)) = season.manager().and_then(|m| m.club) else { return Vec::new() };
+        let Some(nation) = self.data.world.country(slot).map(|c| c.nation) else { return Vec::new() };
+        let Some(team) = u16::try_from(number).ok().and_then(|n| records.team(nation, n)) else {
+            return Vec::new();
+        };
+        crate::shirts::unnumbered(records, &team.players())
     }
 
     /// Whether the current manager left text on his notepad page: what
