@@ -2621,6 +2621,14 @@ pub fn open_season_with(records: &mut Records, random: &mut Random, rules: Optio
         crate::season_odds::nation_odds(records, &rules.pitch.european, random);
     }
     crate::statistics::open_lists(records, random);
+    // Every season, past the luck loop and its four calls that draw
+    // nothing (`FUN_0077d3d1`, `FUN_006db5fc`, `FUN_006dba70`,
+    // `FUN_006db582`), the merchandises' weeks of delivery
+    // (`FUN_00613f70` at 0x65ea26, before the `DAT_00b5cbc8` gate);
+    // `FUN_00614477`, `FUN_006753f4` and `FUN_006815cf` draw nothing.
+    if let Some(rules) = rules {
+        crate::merchandise::open_weeks(records, &rules.merchandise, random);
+    }
     open_managers(records, random);
     crate::europe_entry::open_season(records, random);
     crate::cup_draw::draw(records, random);
@@ -2629,16 +2637,12 @@ pub fn open_season_with(records: &mut Records, random: &mut Random, rules: Optio
     crate::staff_market::open_season(records, random);
     crate::tournament::open_preseason(records, random);
     // The first season's half of `FUN_0065e659` (`DAT_00b5cbc8` at one):
-    // the merchandises' weeks of delivery (`FUN_00613f70`; `FUN_00614477`,
-    // `FUN_006753f4` and `FUN_006815cf` draw nothing), the five lawyers'
+    // the five lawyers'
     // ranks with two swapped by a draw, the counters and player lists
     // cleared, the national teams rebuilt (`FUN_006b93f2`) and the market
     // opened (`FUN_00405f2f`); `FUN_006bc35f` and `FUN_00408fbd` between
     // them draw nothing.
     if first {
-        if let Some(rules) = rules {
-            crate::merchandise::open_weeks(records, &rules.merchandise, random);
-        }
         crate::court::open_ranks(records, random);
         // Sixty bytes at 0xb5df6c to nought, the season's player lists
         // (`0xb0b6b8`) to 0xff, the word at 0xb5dfc0 to 0xffff, the least
@@ -3640,6 +3644,37 @@ mod club_season_tests {
         for at in [0x1a94, 0x1c66] {
             assert!(count(&theirs, at) > 0, "{at:#x}");
             assert_eq!(count(&ours, at), count(&theirs, at), "{at:#x}");
+        }
+    }
+
+    /// Every new season, not the first only, draws the merchandises' weeks
+    /// of delivery (`FUN_00613f70` at 0x65ea26, before `FUN_0065e659`'s
+    /// first-season gate): opening the season after SeasonEnd364 draws a
+    /// run of sixty-two below 4, and every kind's weeks are its draw and
+    /// one, the fixed ones at one.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn every_new_season_draws_the_merchandise_weeks() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut ours = Records::from_save(Save::read(&keeps.join("SeasonEnd364.an3")).unwrap()).unwrap();
+        let data = crate::data::Data::load(&dir).unwrap();
+        crate::random::record(true);
+        open_season_with(&mut ours, &mut Random::new(7), Some(&data.rules));
+        let draws = crate::random::recorded();
+        crate::random::record(false);
+        let kinds = &data.rules.merchandise.kinds;
+        let drawn = kinds.iter().take(crate::merchandise::KINDS).filter(|k| !k.weeks_fixed).count();
+        assert_eq!(drawn, 62);
+        let start = (0..draws.len().saturating_sub(drawn))
+            .find(|&k| draws[k..k + drawn].iter().all(|d| d.range == 4))
+            .expect("a run of the weeks' draws");
+        let mut run = draws[start..start + drawn].iter();
+        let weeks = crate::merchandise::delivery_weeks(&ours);
+        for (n, kind) in kinds.iter().take(crate::merchandise::KINDS).enumerate() {
+            let want = if kind.weeks_fixed { 1 } else { run.next().unwrap().result as i16 + 1 };
+            assert_eq!(weeks[n], want, "kind {n}");
         }
     }
 
