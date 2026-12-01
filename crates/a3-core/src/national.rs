@@ -1760,8 +1760,9 @@ fn number_shirts(records: &mut Records, squad: &[u16], random: &mut crate::rando
 /// national team notes its next match anew (`FUN_007108c2` over the
 /// nations, `FUN_0062c90e`); on a tournament's day of a year that plays
 /// one (`FUN_0067bbed`, the start year odd) a world cup's third group
-/// matchday closes its groups ([`close_world_cup_groups`]). The
-/// tournament's other days (`FUN_0067f215`, `FUN_0067f4ba` and on, a
+/// matchday closes its groups ([`close_world_cup_groups`]) and the last
+/// sixteen's day closes that round ([`close_last_sixteen`]). The
+/// tournament's other days (`FUN_0067f215`, `FUN_0067f5bd` and on, a
 /// European championship's `FUN_0067f771` and on), the windows of events
 /// 0xad and 0xc9, the cup results block's marks (`0xa3b4f4`, `0xa3b4f0`)
 /// and the letter to a human whose nation stays at home (`FUN_005f0832`)
@@ -1778,6 +1779,9 @@ pub fn tournament_day(records: &mut Records, data: &crate::data::Data, day: usiz
         TOURNAMENT_FLAG if year % 2 == 1 && year % 4 == 1 && entry & 0x3f == WORLD_CUP_GROUPS_END => {
             close_world_cup_groups(records, &data.calendar, day, random);
         }
+        TOURNAMENT_FLAG if year % 2 == 1 && year % 4 == 1 && entry & 0x3f == WORLD_CUP_LAST_SIXTEEN_END => {
+            close_last_sixteen(records, &data.calendar, day, random);
+        }
         _ => {}
     }
 }
@@ -1792,6 +1796,16 @@ const LAST_SIXTEEN_PLACES: [u8; 16] = [2, 1, 0, 3, 4, 7, 6, 5, 10, 9, 8, 11, 12,
 /// The knockout round the closed groups leave (`FUN_0067f2bb`'s
 /// `DAT_00b5dfc0`).
 const LAST_SIXTEEN_ROUND: u16 = 4;
+/// The world cup's matchday whose end closes the last sixteen
+/// (`FUN_0062f34f`'s case 3).
+const WORLD_CUP_LAST_SIXTEEN_END: u32 = 3;
+/// The places in the quarter-finals each tie of the last sixteen gives its
+/// winner, tie by tie (`DAT_008a34f0`), counted as
+/// [`LAST_SIXTEEN_PLACES`] from the first tie's home side.
+const QUARTER_FINAL_PLACES: [u8; 8] = [16, 18, 17, 19, 22, 20, 23, 21];
+/// The knockout round the closed last sixteen leave (`FUN_0067f4ba`'s
+/// `DAT_00b5dfc0`).
+const QUARTER_FINAL_ROUND: u16 = 5;
 
 /// The world cup's groups closed (`FUN_0067f2bb`): each of the eight
 /// groups' tables (`FUN_006b7dac`) sends its first two into the last
@@ -1805,30 +1819,61 @@ const LAST_SIXTEEN_ROUND: u16 = 4;
 /// which no save keeps) are not built.
 fn close_world_cup_groups(records: &mut Records, calendar: &Calendar, day: usize, random: &mut crate::random::Random) {
     use crate::statistics::{GroupLine, NationsGroup};
-    let name = format!("{DATE_ENTRIES:#x}");
     for g in 0..TOURNAMENT_GROUPS {
         let mut table = NationsGroup::of(records, QUALIFYING_GROUPS + g).map(|group| group.table()).unwrap_or_default();
         table.resize(TOURNAMENT_GROUP, GroupLine::default());
         for (k, line) in table[..2].iter().enumerate() {
-            let place = usize::from(LAST_SIXTEEN_PLACES[g * 2 + k]);
-            let at = KNOCKOUT_TIES + place / 2 * KNOCKOUT_TIE + place % 2 * 4;
-            if let Some(side) = records.block_mut(&name).and_then(|b| b.get_mut(at..at + 4)) {
-                side[0] = line.country as u8;
-                side[2..4].copy_from_slice(&TEAM.to_le_bytes());
-            }
+            set_knockout_place(records, line.country as u8, LAST_SIXTEEN_PLACES[g * 2 + k]);
             qualified_marks(records, line.country as i16);
         }
         for line in &table[2..] {
             out_of_tournament(records, line.country as i16, random);
         }
     }
-    let ties = records.block(&name).and_then(|b| b.get(KNOCKOUT_TIES..KNOCKOUT_TIES + 8 * KNOCKOUT_TIE)).map(<[u8]>::to_vec).unwrap_or_default();
+    note_tie_sides(records, calendar, day, 0, 8);
+    records.globals.put::<u16>(KNOCKOUT_ROUND, LAST_SIXTEEN_ROUND);
+}
+
+/// A nation set at its knockout `place` (`FUN_0067f08e`): the place's
+/// half is its tie, an even place the home side; the land and 200.
+fn set_knockout_place(records: &mut Records, nation: u8, place: u8) {
+    let place = usize::from(place);
+    let at = KNOCKOUT_TIES + place / 2 * KNOCKOUT_TIE + place % 2 * 4;
+    if let Some(side) = records.block_mut(&format!("{DATE_ENTRIES:#x}")).and_then(|b| b.get_mut(at..at + 4)) {
+        side[0] = nation;
+        side[2..4].copy_from_slice(&TEAM.to_le_bytes());
+    }
+}
+
+/// Both sides of `count` ties from `first` note their next match
+/// (`FUN_0067f144(first, count)`, `FUN_0062c90e`), the home side first.
+fn note_tie_sides(records: &mut Records, calendar: &Calendar, day: usize, first: usize, count: usize) {
+    let from = KNOCKOUT_TIES + first * KNOCKOUT_TIE;
+    let ties = records.block(&format!("{DATE_ENTRIES:#x}")).and_then(|b| b.get(from..from + count * KNOCKOUT_TIE)).map(<[u8]>::to_vec).unwrap_or_default();
     for tie in ties.chunks(KNOCKOUT_TIE) {
         for side in [0, 4] {
             note_next_match(records, calendar, i16::from(tie[side]), day);
         }
     }
-    records.globals.put::<u16>(KNOCKOUT_ROUND, LAST_SIXTEEN_ROUND);
+}
+
+/// The world cup's last sixteen closed (`FUN_0067f4ba`): tie by tie, its
+/// winner (`FUN_00422a7c`, +0xd nought the home side) takes its place in
+/// the quarter-finals ([`QUARTER_FINAL_PLACES`]) and its loser
+/// (`FUN_00422ad8`) goes home ([`out_of_tournament`]); then the eight
+/// note their next match (`FUN_0067f144(8, 4)`) and the knockout round
+/// stands at five.
+fn close_last_sixteen(records: &mut Records, calendar: &Calendar, day: usize, random: &mut crate::random::Random) {
+    let name = format!("{DATE_ENTRIES:#x}");
+    for (k, &place) in QUARTER_FINAL_PLACES.iter().enumerate() {
+        let at = KNOCKOUT_TIES + k * KNOCKOUT_TIE;
+        let Some(tie) = records.block(&name).and_then(|b| b.get(at..at + KNOCKOUT_TIE)).map(<[u8]>::to_vec) else { continue };
+        let (winner, loser) = if tie[0xd] == 0 { (tie[0], tie[4]) } else { (tie[4], tie[0]) };
+        set_knockout_place(records, winner, place);
+        out_of_tournament(records, i16::from(loser), random);
+    }
+    note_tie_sides(records, calendar, day, 8, 4);
+    records.globals.put::<u16>(KNOCKOUT_ROUND, QUARTER_FINAL_ROUND);
 }
 
 /// A human coach's nation through earns him a hundred of the season's
@@ -3395,6 +3440,47 @@ mod tests {
         for &id in &made {
             assert!(pooled(&theirs, id), "the original pooled man {id}");
             assert!(pooled(&ours, id), "man {id} pooled");
+        }
+    }
+
+    /// On the day 350 dump with the last sixteen's ties as the day 354
+    /// dump holds them played, the day 353 end closes that round as the
+    /// original's: the quarter-finals' ties, the round at five, and the
+    /// losers gone home free of their absences.
+    #[test]
+    #[ignore = "reads the oracle's dumps from $ANSTOSS3_ORACLE"]
+    fn the_world_cups_last_sixteen_close_as_the_original() {
+        use crate::random::Random;
+        let (Some(oracle), Some(dir)) = (std::env::var_os("ANSTOSS3_ORACLE"), std::env::var_os("ANSTOSS3_DIR")) else {
+            eprintln!("no oracle dump of the season's day 354 among the saves: ANSTOSS3_ORACLE or ANSTOSS3_DIR is not set");
+            return;
+        };
+        let run = std::path::PathBuf::from(oracle).join("runs/season");
+        let (before, after) = (run.join("day-350.an3"), run.join("day-354.an3"));
+        if !before.exists() || !after.exists() {
+            eprintln!("no oracle dumps of the season's days 350 and 354 among the saves");
+            return;
+        }
+        let mut ours = Records::from_save(a3_files::an3::Save::read(&before).unwrap()).unwrap();
+        let theirs = Records::from_save(a3_files::an3::Save::read(&after).unwrap()).unwrap();
+        let data = crate::data::Data::load(std::path::Path::new(&dir)).unwrap();
+        assert_eq!(data.calendar.entry(INTERNATIONAL_ROW, 353), TOURNAMENT_FLAG | WORLD_CUP_LAST_SIXTEEN_END);
+        let name = format!("{DATE_ENTRIES:#x}");
+        let sixteen = KNOCKOUT_TIES..KNOCKOUT_TIES + 8 * KNOCKOUT_TIE;
+        let played = theirs.block(&name).unwrap()[sixteen.clone()].to_vec();
+        ours.block_mut(&name).unwrap()[sixteen].copy_from_slice(&played);
+        let gone: Vec<i16> = played.chunks(KNOCKOUT_TIE).map(|t| i16::from(if t[0xd] == 0 { t[4] } else { t[0] })).collect();
+        tournament_day(&mut ours, &data, 353, &mut Random::from_state(927_050_395, 1_504_356_482));
+        let eight = KNOCKOUT_TIES + 8 * KNOCKOUT_TIE..KNOCKOUT_TIES + 12 * KNOCKOUT_TIE;
+        assert_eq!(ours.block(&name).unwrap()[eight.clone()], theirs.block(&name).unwrap()[eight], "the quarter-finals");
+        assert_eq!(ours.globals.get::<u16>(KNOCKOUT_ROUND), theirs.globals.get::<u16>(KNOCKOUT_ROUND));
+        assert_eq!(ours.globals.get::<u16>(KNOCKOUT_ROUND), QUARTER_FINAL_ROUND);
+        for &n in &gone {
+            assert_eq!(squad_ids(&ours, n), squad_ids(&theirs, n), "nation {n}'s squad");
+            for id in squad_ids(&ours, n) {
+                let (a, b) = (ours.player(id).unwrap(), theirs.player(id).unwrap());
+                assert_eq!((a.away_to(), a.national_to()), (b.away_to(), b.national_to()), "man {id}");
+            }
         }
     }
 }
