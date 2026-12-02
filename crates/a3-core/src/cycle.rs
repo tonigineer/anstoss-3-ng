@@ -311,6 +311,9 @@ pub mod dialogs {
     pub const SEASON_SUMMARY: u16 = 421;
     /// The overviews of the season's start (`CSaisonstartAuslosungen`).
     pub const SEASON_OVERVIEWS: u16 = 420;
+    /// The European cups' entrants and the promoted and relegated clubs
+    /// (`IDD_EUROPAPOKALTEILNEHMER`, `CEuropapokalteilnehmer`).
+    pub const EURO_PARTICIPANTS: u16 = 55;
 }
 
 /// The option at `DAT_00b5d19a` that leaves the first season's

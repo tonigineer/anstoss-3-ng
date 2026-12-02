@@ -673,6 +673,23 @@ fn played_places(e: &mut Entrants, country: u16, new_game: bool) {
     }
 }
 
+/// A country's European clubs as its block books them, the club numbers
+/// of the Champions League's, the UEFA cup's and the Intertoto's — as
+/// many as their counts say, as many as each list holds at most
+/// (`FUN_0068099d` copies them with the block's object for
+/// `CEuropapokalteilnehmer::FUN_00499677`).
+pub fn booked(records: &Records, country: u16) -> [Vec<i16>; 3] {
+    const MOST: [usize; 3] = [6, 5, 4];
+    let slot = records.countries.slot(usize::from(country));
+    let Some(block) = records.block(&format!("0x19f7fd0[{slot}]")) else { return Default::default() };
+    let lists = [(BOOK_COUNTS[0], BOOK_CHAMPIONS), (BOOK_COUNTS[2], BOOK_UEFA), (BOOK_COUNTS[3], BOOK_INTERTOTO)];
+    std::array::from_fn(|k| {
+        let (count, at) = lists[k];
+        let n = usize::try_from(word(block, count)).unwrap_or(0).min(MOST[k]);
+        (0..n).map(|i| word(block, at + 2 * i)).collect()
+    })
+}
+
 /// Each played country's books of its European clubs (`FUN_006b3ca4`,
 /// `FUN_006b3b92`): every club in the Champions League's lists, then those
 /// of the UEFA cup's not booked already, and the Intertoto's.
@@ -1112,6 +1129,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// NewSeason000's books as the European entrants' page reads them:
+    /// Germany's Champions League clubs in the order the original booked
+    /// them, each at most as many as its list holds.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_countrys_european_books_read_as_the_block_keeps_them() {
+        let (_, theirs, _) = pair();
+        let [champions, uefa, intertoto] = booked(&theirs, 0xe);
+        let slot = theirs.countries.slot(0xe);
+        let block = theirs.block(&format!("0x19f7fd0[{slot}]")).unwrap();
+        assert!(!champions.is_empty() && champions.len() <= 6);
+        assert_eq!(champions.len(), word(block, BOOK_COUNTS[0]) as usize);
+        assert_eq!(champions[0], word(block, BOOK_CHAMPIONS));
+        assert!(uefa.len() <= 5 && intertoto.len() <= 4);
+        assert!(champions.iter().all(|t| !uefa.contains(t)), "{champions:?} {uefa:?}");
     }
 
     /// The new season's cups over the original's pair, opened by the

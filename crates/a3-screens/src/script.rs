@@ -14184,6 +14184,66 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The season start's overviews' first item opens the European cups'
+    /// entrants (dialog 55) on the main country: its Champions League
+    /// clubs as its block books them, its first league's relegated and
+    /// promoted, the cups' names and the country beside the bar; the bar
+    /// steps to the next played country, and OK leads back.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_season_starts_overviews_show_the_european_entrants() {
+        use crate::screens::euro_participants::EURO_PARTICIPANTS;
+        use crate::screens::season_start::{OVERVIEWS, PREPARATION, TALKS};
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        let root = patched(&dir, "A", "season-entrants", |records| {
+            records.globals.set_day(362);
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let then = format!(
+            "on 384 press 4741\non 2 wait\non 381 wait\non 379 ok\non 314 ok\non 356 press 4542\n\
+             now click bar 9\nuntil dialog 417\nnow click bar 18\nuntil dialog 417\nnow press 1\n\
+             until dialog {TALKS}\nnow press 1\nuntil dialog {PREPARATION}\nnow press 1\n\
+             until dialog {OVERVIEWS}\nnow choose 5124 0\nuntil dialog {EURO_PARTICIPANTS}"
+        );
+        let Some(mut runner) = on_save(&game, "season-entrants", &then) else {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        };
+        let dialog = &game.dialogs[&EURO_PARTICIPANTS];
+        let at = |id: u16| control(dialog, id).unwrap();
+        let more = {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let main = records.globals.main_country() as u16;
+            let [champions, _, _] = a3_core::europe_entry::booked(records, main);
+            let books = a3_core::promotion::moves(records, main);
+            assert!(!champions.is_empty() && !books.down[0].is_empty() && !books.up[0].is_empty());
+            let names = |teams: &[i16]| -> Vec<String> {
+                teams.iter().map(|&t| game.club_name(Some(records), main as u8, t)).collect()
+            };
+            let view = runner.host.view();
+            assert_eq!(view.list(at(1454)).unwrap().rows, names(&champions));
+            assert_eq!(view.list(at(5126)).unwrap().rows, names(&books.down[0]));
+            assert_eq!(view.list(at(5125)).unwrap().rows, names(&books.up[0]));
+            assert_eq!(view.text(at(5131)), game.world.nation(main));
+            assert_eq!(view.text(at(1486)), records.countries.cup_names()[0]);
+            records.globals.more_count()
+        };
+        if more > 0 {
+            runner.run(&Script::parse("now slide 6292 1").unwrap()).unwrap();
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let next = records.globals.more_countries()[0] as u16;
+            assert_eq!(runner.host.view().text(at(5131)), game.world.nation(next));
+        }
+        runner
+            .run(&Script::parse(&format!("now press 1\nuntil dialog {OVERVIEWS}")).unwrap())
+            .unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        drop(runner);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// SeasonEnd364's season start ends with the fans' word on the kits
     /// (`FUN_00671d57` after `FUN_00673566`): Union's home kit of pattern
     /// 2 in two colours never compares as it stood (`FUN_0075b6c0`), so

@@ -35,11 +35,12 @@
 //! the home kit stands drawn beside it; its button to the staff and its
 //! two boxes are inert.
 //! The overviews' six items open their page and fall back unchosen: the
-//! national cups, the Intertoto (dimmed in the first season) and the
-//! Champions League's qualifiers open the cup results' draw page at
-//! their first round ([`a3_core::cup_results::season_start`]); the
-//! European cups' entrants (dialog 55), the league and supercups and the
-//! European championship's qualifying groups are inert. The summary
+//! European cups' entrants open their page (dialog 55,
+//! [`super::euro_participants`]); the national cups, the Intertoto
+//! (dimmed in the first season) and the Champions League's qualifiers
+//! open the cup results' draw page at their first round
+//! ([`a3_core::cup_results::season_start`]); the league and supercups
+//! and the European championship's qualifying groups are inert. The summary
 //! names the seven lines the original fills: its sponsor with the
 //! Grundbetrag, the outfitter, the fan article agency, the co-trainer,
 //! the goalkeeping trainer and the captain, each as the contract or hire
@@ -81,6 +82,8 @@ pub const OVERVIEWS: u16 = dialogs::SEASON_OVERVIEWS;
 const OVERVIEW_ITEMS: u16 = 0x1404;
 const OVERVIEW_DRAWS: [(usize, SeasonDraw); 3] =
     [(1, SeasonDraw::National), (3, SeasonDraw::Intertoto), (4, SeasonDraw::Champions)];
+/// The European cups' entrants' item (`FUN_004991a0`).
+const ENTRANTS_ITEM: usize = 0;
 /// The Intertoto's item, dimmed in the first season (`FUN_0053ac75`).
 const INTERTOTO_ITEM: usize = 3;
 pub const EURO_TV: u16 = dialogs::EURO_TV_TALKS;
@@ -359,7 +362,7 @@ impl Screen for SeasonStart {
             Target::Button(c) => matches!(id(c), OK | CALCULATION | GIVE_SHIRTS | KITS),
             Target::Check(c) => TALK_BOXES.contains(&id(c)),
             Target::Option { control: c, item } if id(c) == OVERVIEW_ITEMS => {
-                OVERVIEW_DRAWS.iter().any(|&(k, _)| k == item)
+                item == ENTRANTS_ITEM || OVERVIEW_DRAWS.iter().any(|&(k, _)| k == item)
             }
             Target::Option { control: c, .. } => TV_GROUPS.contains(&id(c)),
             Target::Spin { control: c, .. } => INVESTMENT_SPINS.contains(&id(c)) || id(c) == HANDS_SPIN,
@@ -427,6 +430,10 @@ impl Screen for SeasonStart {
             Target::Option { control: c, item } if view.id == OVERVIEWS => {
                 if let Some(items) = view.options_mut(c) {
                     items.chosen = NONE;
+                }
+                if item == ENTRANTS_ITEM {
+                    self.pending = Pending::Overview;
+                    return Outcome::Popup(Request::new(dialogs::EURO_PARTICIPANTS));
                 }
                 let draw = OVERVIEW_DRAWS.iter().find(|&&(k, _)| k == item).map(|&(_, d)| d);
                 let Some(day) = draw.zip(cx.state.records.as_ref()).and_then(|(d, r)| season_start(r, d)) else {

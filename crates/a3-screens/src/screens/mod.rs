@@ -26,6 +26,7 @@ pub mod card_box;
 pub mod chance_box;
 pub mod duties;
 pub mod european_ranking;
+pub mod euro_participants;
 pub mod trophy_hall;
 pub mod event_text;
 pub mod event_question;
@@ -345,6 +346,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(kits::KitEditor::default()),
         Box::new(development::Development::default()),
         Box::new(european_ranking::EuropeanRanking),
+        Box::new(euro_participants::EuroParticipants::default()),
         Box::new(trophy_hall::TrophyHall),
         Box::new(court::Court),
         Box::new(season_terms::SeasonTerms::default()),
