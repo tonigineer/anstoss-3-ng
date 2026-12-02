@@ -73,6 +73,7 @@ pub mod planner;
 pub mod playerinfo;
 pub mod poaching;
 pub mod loan_contract;
+pub mod loan_endings;
 pub mod render;
 pub mod fee;
 pub mod popups;
@@ -362,6 +363,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(halftime_one::HalftimeOne::default()),
         Box::new(halftime_subs::NoMore),
         Box::new(halftime_subs::Why::default()),
+        Box::new(loan_endings::LoanEndings),
         Box::new(match_screen::MatchScreen::default()),
         Box::new(goal_box::GoalBoxScreen::default()),
         Box::new(penalty_box::PenaltyBoxScreen::default()),

@@ -288,6 +288,15 @@ pub mod dialogs {
     /// `FUN_00650669`); the camp group's choice shares this window
     /// (dialog 50).
     pub const EVENT_QUESTION: u16 = 50;
+    /// A loan's end at the options' half week (messages 0x101 to 0x104,
+    /// [`crate::deals::LoanEnd`]): the option taken up
+    /// (`IDD_LEIHE_KAUF`), let go (`IDD_LEIHE_KEIN_KAUF`), put to a human
+    /// borrower (`IDD_LEIHVERTRAG_AUSGELAUFEN`), a loan without one run
+    /// out (`IDD_LEIHVERTRAG_OHNE_OPTION_AUSGELAUFEN`).
+    pub const LOAN_BOUGHT: u16 = 141;
+    pub const LOAN_NOT_BOUGHT: u16 = 142;
+    pub const LOAN_ASKED: u16 = 145;
+    pub const LOAN_OVER: u16 = 146;
     /// The season's new goal at the turn
     /// (`IDD_VERTRAGSKONDITIONEN_SAISONWECHSEL`, `FUN_005bebe0`'s 0x17b).
     pub const SEASON_GOAL: u16 = 379;
@@ -560,6 +569,9 @@ pub enum Args {
     /// seen at it and his club (`FUN_005f29bc` kind 1, `CEreignisFrage`);
     /// the reply names the row chosen, the dialog's OK the first.
     EventQuestion(crate::fine_question::Question),
+    /// A loan's end its dialog shows (`DAT_00a321f4` …); dialog 145's OK
+    /// takes the option up.
+    LoanEnd(crate::deals::LoanEnd),
     /// A man's salary dispute put to his club's manager in the same
     /// window (`FUN_0060aa05`'s `FUN_005f2813`, question 0x11); the reply
     /// is [`crate::salary_dispute::Answer::reply`].
@@ -827,6 +839,32 @@ impl Cycle {
     fn ask(&self, request: Request) -> Result<Reply, Gone> {
         self.requests.send(request).map_err(|_| Gone)?;
         self.replies.recv().map_err(|_| Gone)
+    }
+
+    /// A loan's end before the manager of the club it goes to
+    /// (club +0x8b).
+    fn loan_end(&self, end: crate::deals::LoanEnd) -> Result<Reply, Gone> {
+        {
+            let mut guard = self.state();
+            let state = &mut *guard;
+            let (country, number) = end.told();
+            if let (Some(season), Some(records)) = (state.season.as_mut(), state.records.as_ref())
+                && let Some(slot) = u16::try_from(number)
+                    .ok()
+                    .and_then(|n| records.team(country.into(), n))
+                    .and_then(|t| usize::from(t.human()).checked_sub(1))
+                && let Some(n) = (0..season.managers.len()).find(|&n| records.human_slot(n) == Some(slot))
+            {
+                season.current = n;
+            }
+        }
+        let screen = match end.kind {
+            crate::deals::LoanEndKind::Bought => LOAN_BOUGHT,
+            crate::deals::LoanEndKind::NotBought => LOAN_NOT_BOUGHT,
+            crate::deals::LoanEndKind::Asked => LOAN_ASKED,
+            crate::deals::LoanEndKind::Over => LOAN_OVER,
+        };
+        self.ask(Request::with(screen, Args::LoanEnd(end)))
     }
 
     /// Asks for a screen that only needs OK; whether it got it.
@@ -2278,7 +2316,7 @@ impl Cycle {
                             if before < crate::deals::OPTIONS_HALF_WEEK
                                 && records.globals.half_weeks() == crate::deals::OPTIONS_HALF_WEEK
                             {
-                                crate::deals::decide_options(records, &self.data.rules.value);
+                                season.loan_ends = crate::deals::decide_options(records, &self.data.rules.value);
                             }
                             // The tournament's squads, last of the tick's
                             // steps (0x5e and an odd start year:
@@ -2309,6 +2347,17 @@ impl Cycle {
                         start.then_some(season.day / WEEK_DAYS)
                     })
                 };
+                // The loans' ends come up as the tick sends them, each
+                // waited for (`FUN_00650669`, messages 0x101 to 0x104):
+                // dialog 145's OK takes the option up, and a human lender
+                // hears of the answer.
+                for end in self.season(|s| std::mem::take(&mut s.loan_ends)).unwrap_or_default() {
+                    let reply = self.loan_end(end)?;
+                    let follow = self.state().records.as_mut().and_then(|r| crate::deals::answer(r, &end, reply == Reply::Ok));
+                    if let Some(follow) = follow {
+                        self.loan_end(follow)?;
+                    }
+                }
                 // The exam the half week drew comes up as the start
                 // dialog takes its message 0xd2 (`FUN_004a5fc7`): every
                 // human in turn sits dialog 65, his verdict going into his

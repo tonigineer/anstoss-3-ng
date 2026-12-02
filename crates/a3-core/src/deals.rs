@@ -984,25 +984,95 @@ const OPTION_CLEARS: u16 = 0x700;
 /// The pick value above which a borrower takes the option up.
 const OPTION_PICK: i32 = 0x5f;
 
-/// The computer clubs of the countries played decide on the men they
-/// have on loan with an option to buy (`FUN_00430ba5`, the main country
-/// first, then `FUN_00430bf0` club by club): one stronger than 3 whose
-/// pick value is above 95 (`FUN_00708b80`) is bought for good when his
-/// club's figure (`FUN_00621eac`, taken once before its squad) is not
-/// below nought and it has not 24 men for next season yet
-/// (`FUN_0070f125`); every other one goes home with the season as
-/// agreed. No decision draws. A human borrower is asked (`FUN_0043104f`,
-/// message 0x103) and a human lender told either way (`FUN_00430e59`,
-/// `FUN_00430dbd`, messages 0x101 and 0x102) — not ported: a human's
-/// men on loan go home.
-pub fn decide_options(records: &mut Records, values: &crate::value::ValueTables) {
+/// What a loan's end tells or asks a human manager, each its message to
+/// the start dialog, sent and waited for (`FUN_00650669`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoanEndKind {
+    /// The computer borrower took the option up; its lender is told
+    /// (0x101, `FUN_00430e59`, dialog 141 `CLeiheKauf`).
+    Bought,
+    /// The borrower let the option go; its lender is told (0x102,
+    /// `FUN_00430dbd`, dialog 142 `CLeiheKeinKauf`).
+    NotBought,
+    /// A human borrower is asked whether he takes the option up (0x103,
+    /// dialog 145 `CLeihevertragAusgelaufen`).
+    Asked,
+    /// A human borrower's loan without an option runs out and the man goes
+    /// back (0x104, dialog 146 `CLeiheOhneOptionAusgelaufen`).
+    Over,
+}
+
+/// A loan's end as its dialog shows it (`DAT_00a321f4`'s man, the clubs at
+/// `DAT_00a321f6`/`DAT_00a321f8` and `DAT_00a321fa`/`DAT_00a321fc`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoanEnd {
+    pub kind: LoanEndKind,
+    pub player: u16,
+    /// The lender (handle +0x70, +0x72) and the borrower (club +0x104,
+    /// +0x103).
+    pub lender: (u8, i16),
+    pub borrower: (u8, i16),
+    /// The option's price in thousands (handle +0x90).
+    pub price: u32,
+    /// The years his contract still runs (handle +0x94).
+    pub years: i32,
+}
+
+impl LoanEnd {
+    fn new(records: &Records, kind: LoanEndKind, player: u16, borrower: (u8, i16)) -> Option<Self> {
+        let p = records.player(player)?;
+        let lender = (p.get::<u8>(0x14c), p.get::<i16>(0x14e));
+        let price = p.get::<u32>(0x158);
+        let years = crate::free_agents::years_left(records, p);
+        Some(LoanEnd { kind, player, lender, borrower, price, years })
+    }
+
+    /// The club whose manager the message goes to (its +0x8b): the
+    /// lender for a decision, the borrower for his own loans.
+    pub fn told(&self) -> (u8, i16) {
+        match self.kind {
+            LoanEndKind::Bought | LoanEndKind::NotBought => self.lender,
+            LoanEndKind::Asked | LoanEndKind::Over => self.borrower,
+        }
+    }
+}
+
+/// Whether a human runs the club (`FUN_00677428`).
+fn human(records: &Records, (country, number): (u8, i16)) -> bool {
+    country != 0
+        && u16::try_from(number).ok().and_then(|n| records.team(country.into(), n)).is_some_and(|t| t.human() > 0)
+}
+
+/// The borrowers of the countries played decide on the men they have on
+/// loan with an option to buy (`FUN_00430ba5`, the main country first,
+/// then `FUN_00430bf0` club by club). A computer club (`FUN_00430ef5`):
+/// one stronger than 3 whose pick value is above 95 (`FUN_00708b80`) is
+/// bought for good when his club's figure (`FUN_00621eac`, taken once
+/// before its squad) is not below nought and it has not 24 men for next
+/// season yet (`FUN_0070f125`); every other one goes home with the season
+/// as agreed. No decision draws. A human lender is told either way
+/// (messages 0x101 and 0x102). A human club's men on loan
+/// (`FUN_0043104f`, the decided ones too) are put to its manager: one
+/// with an option asked (0x103, his answer then [`answer`]), one without
+/// told he goes back (0x104). The messages come back in their order.
+pub fn decide_options(records: &mut Records, values: &crate::value::ValueTables) -> Vec<LoanEnd> {
+    let mut told = Vec::new();
     let more = usize::try_from(records.globals.more_count()).unwrap_or(0).min(4);
     let countries: Vec<i16> =
         std::iter::once(records.globals.main_country()).chain(records.globals.more_countries()[..more].iter().copied()).collect();
     for country in countries.into_iter().filter_map(|c| u16::try_from(c).ok()) {
         for number in 0..records.countries.team_count(usize::from(country)).max(0) as u16 {
             let Some(team) = records.team(country, number) else { continue };
+            let borrower = (country as u8, number as i16);
             if team.humans()[1] != 0 {
+                for id in team.players() {
+                    let Some(p) = records.player(id) else { continue };
+                    if p.terms() & ON_LOAN == 0 {
+                        continue;
+                    }
+                    let kind = if p.terms() & OPTION == 0 { LoanEndKind::Over } else { LoanEndKind::Asked };
+                    told.extend(LoanEnd::new(records, kind, id, borrower));
+                }
                 continue;
             }
             let broke = crate::finances::figure(team, records.globals.fund_prices()) < 0;
@@ -1011,17 +1081,33 @@ pub fn decide_options(records: &mut Records, values: &crate::value::ValueTables)
                 if p.terms() & (ON_LOAN | OPTION) != ON_LOAN | OPTION || p.terms() & OPTION_DONE != 0 {
                     continue;
                 }
-                let borrower = (country as u8, number as i16);
-                if !broke
+                let bought = !broke
                     && p.strength() > 3
                     && values.pick_value(p) > OPTION_PICK
-                    && !crate::bids::next_squad_full(records, borrower)
-                {
+                    && !crate::bids::next_squad_full(records, borrower);
+                let end = LoanEnd::new(records, if bought { LoanEndKind::Bought } else { LoanEndKind::NotBought }, id, borrower);
+                if bought {
                     take_option(records, borrower, id);
                 }
+                told.extend(end.filter(|e| human(records, e.lender)));
             }
         }
     }
+    told
+}
+
+/// A human borrower's answer to dialog 145 (`DAT_00a321ee`, 1 its OK): his
+/// yes takes the option up; a human lender is then told either way, as by
+/// a computer borrower.
+pub fn answer(records: &mut Records, end: &LoanEnd, buy: bool) -> Option<LoanEnd> {
+    if end.kind != LoanEndKind::Asked {
+        return None;
+    }
+    if buy {
+        take_option(records, end.borrower, end.player);
+    }
+    let kind = if buy { LoanEndKind::Bought } else { LoanEndKind::NotBought };
+    Some(LoanEnd { kind, ..*end }).filter(|e| human(records, e.lender))
 }
 
 /// The option taken up (`FUN_00430c73`): his contract runs the years his
@@ -1242,7 +1328,9 @@ mod tests {
             .filter(|&id| ours.player(id).is_some_and(|p| p.terms() & (ON_LOAN | OPTION) == ON_LOAN | OPTION))
             .collect();
         assert!(lent.len() > 2, "loans with an option at day 329: {lent:?}");
-        decide_options(&mut ours, &rules.value);
+        let told = decide_options(&mut ours, &rules.value);
+        // No human club lends or borrows in the run.
+        assert_eq!(told, []);
         let state = |r: &Records, id: u16| {
             let p = r.player(id).unwrap();
             (p.contract(), p.terms() & OPTION_CLEARS, r.agreed().iter().any(|d| d.player == id))

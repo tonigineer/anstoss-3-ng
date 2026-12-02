@@ -9567,7 +9567,8 @@ mod tests {
                         on 65 click at 165 330; press 1650\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 384 press 4741\non 2 wait\n\
                         on 381 wait\non 356 press 4542\non 22 press 1306\non 152 press 2594\n\
-                        on 379 ok\non 314 ok\non 50 click at 300 303; ok if open\non 371 ok\non 319 press 4153\n";
+                        on 379 ok\non 314 ok\non 50 click at 300 303; ok if open\non 371 ok\non 319 press 4153\n\
+                        on 141 press 2493\non 142 press 2496\non 145 press 2503\non 146 press 2507\n";
         let turns = "until dialog 417\nnow press 1\n".repeat(5);
         let then = format!(
             "{handlers}now click bar 9\nuntil dialog 417\nnow click bar 18\nuntil dialog 417\n\
@@ -11374,6 +11375,7 @@ mod tests {
                         on 99 press 2\non 307 click at 320 240\non 310 click at 320 240\non 331 press 4303\n\
                         on 65 click at 165 330; press 1650\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 2 wait\non 381 wait\non 270 ok\n\
+                        on 141 press 2493\non 142 press 2496\non 145 press 2503\non 146 press 2507\n\
                         on 356 press 4542\non 379 ok\non 314 ok\non 50 click at 300 303; ok\non 371 ok\non 319 press 4153\n";
         let turns = "until dialog 417\nnow press 1\n".repeat(TURNS);
         let turns = "until dialog 417\nnow press 1\n".repeat(TURNS);
@@ -17474,5 +17476,79 @@ mod tests {
         runner.host.tick(&game, 0.05);
         runner.host.tick(&game, 0.05);
         assert_eq!(runner.dialog(), Some(203));
+    }
+
+    /// The options' half week (S2late3 walked to day 329, Union's squad
+    /// given two men on loan from SC Verl, 14/13, one with an option at 1.5
+    /// million, one without, and one of Verl's own on loan from Union with
+    /// an option): Verl lets its option go and Union's manager
+    /// is told in dialog 142 with Verl's phrases; then he is asked about
+    /// his first man in dialog 145, the years his contract runs written
+    /// out, and told of the second in dialog 146 with the lender's
+    /// phrases. 145's OK takes the option up, the man's loan bits gone;
+    /// the second stays on loan till the season's end.
+    #[test]
+    #[ignore = "needs the kept save S2late3"]
+    fn the_options_half_week_asks_and_tells_the_human_managers() {
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        if !dir.parent().unwrap().join("saves-kept/S2late3.an3").exists() {
+            eprintln!("no S2late3 among the kept saves");
+            return;
+        }
+        const VERL: (u8, i16) = (14, 13);
+        let men = std::cell::Cell::new([0u16; 3]);
+        let root = patched(&dir, "S2late3", "loan-ends", |records| {
+            let manager = records.humans().next().unwrap();
+            let union = (manager.country() as u8, manager.team() as i16);
+            let squad = records.team(union.0.into(), union.1 as u16).unwrap().players();
+            let theirs = records.team(VERL.0.into(), VERL.1 as u16).unwrap().players()[0];
+            let picked = [squad[0], squad[1], theirs];
+            for (k, &id) in picked.iter().enumerate() {
+                let p = records.player_mut(id).unwrap();
+                p.set_terms((p.terms() & !0x700) | 0x100 | if k == 1 { 0 } else { 0x200 });
+                let lender = if k == 2 { union } else { VERL };
+                p.put::<u8>(0x14c, lender.0);
+                p.put::<i16>(0x14e, lender.1);
+                p.put::<u32>(0x158, 1500);
+            }
+            men.set(picked);
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let row = game.save_games().iter().position(|s| s.name == "loan-ends").unwrap();
+        let load = LOAD.replace("row 5144 0", &format!("row 5144 {row}")).replace("until dialog 147", "");
+        let days = "on 89 press 1875\non 302 click bar 18\non 147 click bar 18\non 384 press 4741\non 270 ok\n\
+                    on 461 ok\non 308 choose 4095 0\non 41 ok\non 203 wait\non 136 wait\non 332 ok\non 269 ok\n\
+                    on 383 click at 460 210\non 161 ok\non 99 press 2\non 319 press 4153";
+        let script = format!("{}\n{days}\nuntil dialog 142", load.trim_end());
+        let (mut runner, result) = Runner::play(&game, &Script::parse(&script).unwrap());
+        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let [asked, over, theirs] = men.get();
+        let text = |runner: &Runner, dialog: u16, id: u16| {
+            runner.host.view().text(control(&game.dialogs[&dialog], id).unwrap()).to_owned()
+        };
+        let name = |id: u16| runner.host.state().records.as_ref().unwrap().known_as(id).unwrap();
+        let (asked_name, over_name, their_name) = (name(asked), name(over), name(theirs));
+        assert_eq!(
+            text(&runner, 142, 2495),
+            format!("Der Leihvertrag von {their_name} ist ausgelaufen. Der SC Verl hat sich entschlossen, die Kaufoption nicht wahrzunehmen.")
+        );
+        runner.run(&Script::parse("now press 2496\nuntil dialog 145").unwrap()).unwrap();
+        assert_eq!(
+            text(&runner, 145, 2501),
+            format!(
+                "Der Leihvertrag von {asked_name} ist ausgelaufen. Sie können nun Ihre Kaufoption wahrnehmen und ihn für 1.50 Mio € erwerben. Der Vertrag läuft noch zwei Jahre."
+            )
+        );
+        runner.run(&Script::parse("now press 2502\nuntil dialog 146").unwrap()).unwrap();
+        assert_eq!(
+            text(&runner, 146, 2506),
+            format!("Der Leihvertrag von {over_name} ist damit ausgelaufen. Er geht damit wieder zurück zum SC Verl.")
+        );
+        let state = runner.host.state();
+        let records = state.records.as_ref().unwrap();
+        assert_eq!(records.player(asked).unwrap().terms() & 0x700, 0);
+        assert_eq!(records.player(over).unwrap().terms() & 0x700, 0x100);
+        assert_eq!(records.player(theirs).unwrap().terms() & 0x700, 0x300);
     }
 }

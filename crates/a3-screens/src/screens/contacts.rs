@@ -1991,7 +1991,7 @@ fn years_short(game: &Game, years: i32) -> String {
 
 /// One to ten years as the compromise's words say them, and more than
 /// those (`FUN_00730bdc`).
-fn years_word(game: &Game, years: i32) -> String {
+pub(crate) fn years_word(game: &Game, years: i32) -> String {
     match u32::try_from(years) {
         Ok(y @ 1..=10) => game.text(YEARS_TEXTS + u16::try_from(y - 1).unwrap_or(0)).to_owned(),
         _ => game.text(YEARS_MANY).replacen("%d", &years.to_string(), 1),

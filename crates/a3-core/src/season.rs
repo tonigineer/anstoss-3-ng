@@ -528,6 +528,9 @@ pub struct Season {
     /// The questions the half week's exam drew for the humans
     /// ([`crate::exam`]), waiting for dialog 65, which sits it.
     pub exam: Option<crate::exam::Exam>,
+    /// The loans' ends the options' half week told or asked the humans
+    /// ([`crate::deals::decide_options`]), waiting for their dialogs.
+    pub loan_ends: Vec<crate::deals::LoanEnd>,
     /// Whether the season's statement — dialog 417 as the season end
     /// posts it — has come up in this game.
     pub statement: bool,
