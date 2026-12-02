@@ -6,11 +6,19 @@
 //! playing — a computer side's without its spinner, its label a dash —
 //! and both elevens with their grades and goals. Two matches share
 //! dialog 479 (`CSpiel2`, each half filled by `FUN_00544ee7`) alike,
-//! without the commentary; each half's button for its text mode
-//! (`CSpielTextmodus`, dialog 480) waits. Three share dialog 481
+//! without the commentary. Three share dialog 481
 //! (`CSpiel3`, each third filled by `FUN_00547b89`) likewise, the
 //! elevens kept where they were scrolled to, and four dialog 482
-//! (`CSpiel4`, each quarter filled by `FUN_0054b020`) as three do. On
+//! (`CSpiel4`, each quarter filled by `FUN_0054b020`) as three do. Each
+//! part of these has a text mode (dialog 480, `CSpielTextmodus`): its
+//! button (`OnClicked_IDC_SPIEL2_BUT_TEXTMODUS1`, `FUN_00548be8`,
+//! `FUN_0054c024`) shows it over the part's elevens, their headers on the
+//! page of two, and hides it again; it starts hidden. Its commentary
+//! takes the part's match's posts as the page of one's does
+//! ([`super::commentary`]), eight rows kept on the page of two, four on
+//! those of three and four, cut to its window. On the page of two a
+//! hidden text mode writes them all the same, on the pages of three and
+//! four it drops them (`FUN_005495fa`). On
 //! its right the competition the sidebar shows (6114), the clock (3012)
 //! and the display's sliders and buttons. Under these the sidebar of a league
 //! (dialog 485, `CSpielRechtsLiga`, filled by `FUN_0056d32f` each time
@@ -33,8 +41,10 @@
 //! until they are out (`FUN_00733717`); then the minute stands as long
 //! as the human's speed of play has it (`FUN_006f46bd`), the last of the
 //! half too; on the pages of two, three and four, the pieces of all
-//! their matches. The choice of another competition, the sliders and
-//! buttons wait.
+//! their matches at their text modes' waits, which are few while they
+//! stand hidden. The choice of another competition, the sliders and
+//! buttons wait; so does the choice a text mode's button keeps for its
+//! manager (`FUN_006fb811`, +0x10).
 
 use std::collections::HashMap;
 
@@ -81,6 +91,22 @@ const PAGES: [(u16, u16, u16); 4] = [
     (PAGE_FOUR, PAGE_FOUR_BACKDROP, PAGE_FOUR_PICTURE),
 ];
 
+/// The text mode (dialog 480, `CSpielTextmodus::FUN_00570509`): its
+/// commentary (6069, `FUN_0057063a`) on its own picture.
+const TEXT_MODE: u16 = 480;
+const TEXT_MODE_TEXT: u16 = 6069;
+const TEXT_MODE_BACKDROP: u16 = 9943;
+const TEXT_MODE_PICTURE: u16 = 3014;
+/// Where the pages of two, three and four move their parts' text modes
+/// (`FUN_00544a93`, `FUN_00547599`, `FUN_0054a847`: left, top, width,
+/// height), and the rows their commentary keeps above the one written
+/// (`FUN_005706a0`).
+const TEXT_MODES: [(&[[f32; 4]], usize); 3] = [
+    (&[[0.0, 70.0, 382.0, 172.0], [0.0, 306.0, 382.0, 172.0]], 8),
+    (&[[0.0, 70.0, 382.0, 86.0], [0.0, 224.0, 382.0, 86.0], [0.0, 383.0, 382.0, 88.0]], 4),
+    (&[[0.0, 55.0, 382.0, 65.0], [0.0, 174.0, 382.0, 65.0], [0.0, 293.0, 382.0, 65.0], [0.0, 412.0, 382.0, 65.0]], 4),
+];
+
 /// A match's controls on its page: `CSpiel1`'s (`FUN_00542270`),
 /// `CSpiel2`'s for each half as its `OnInitDialog` (`FUN_00544a93`) lays
 /// their pointers from +0x54f0, 0x48 apart, `CSpiel3`'s for each
@@ -107,6 +133,11 @@ struct Ids {
     /// `FUN_007aa0ce`) rather than at their top (`FUN_005429b2`,
     /// `FUN_005458d6`).
     kept: bool,
+    /// The button of the part's text mode (its pointers' first), and the
+    /// elevens' headers it hides with them (the page of two's 15th and
+    /// 16th).
+    toggle: Option<u16>,
+    headers: Option<[u16; 2]>,
 }
 
 const ONE: Ids = Ids {
@@ -122,6 +153,8 @@ const ONE: Ids = Ids {
     elevens: [6064, 6065],
     text: Some(6066),
     kept: false,
+    toggle: None,
+    headers: None,
 };
 const TWO: [Ids; 2] = [
     Ids {
@@ -137,6 +170,8 @@ const TWO: [Ids; 2] = [
         elevens: [6078, 6079],
         text: None,
         kept: false,
+        toggle: Some(6070),
+        headers: Some([6425, 6427]),
     },
     Ids {
         matchday: 6404,
@@ -151,12 +186,14 @@ const TWO: [Ids; 2] = [
         elevens: [6080, 6081],
         text: None,
         kept: false,
+        toggle: Some(6071),
+        headers: Some([6426, 6428]),
     },
 ];
 /// The first two thirds have the halves' ids.
 const THREE: [Ids; 3] = [
-    Ids { kept: true, ..TWO[0] },
-    Ids { kept: true, ..TWO[1] },
+    Ids { kept: true, headers: None, ..TWO[0] },
+    Ids { kept: true, headers: None, ..TWO[1] },
     Ids {
         matchday: 6405,
         crowd: 6409,
@@ -170,6 +207,8 @@ const THREE: [Ids; 3] = [
         elevens: [6272, 6273],
         text: None,
         kept: true,
+        toggle: Some(6112),
+        headers: None,
     },
 ];
 /// The first three quarters have the thirds' ids; their elevens stay
@@ -191,6 +230,8 @@ const FOUR: [Ids; 4] = [
         elevens: [6274, 6275],
         text: None,
         kept: true,
+        toggle: Some(6113),
+        headers: None,
     },
 ];
 /// The frame's: the competition's name, the clock, "Bitte warten!".
@@ -236,12 +277,15 @@ const FULL: i16 = 90;
 
 /// The page of one match follows the frame's controls in its place, its
 /// picture under it, and the league's sidebar likewise, then the cup's;
-/// the pages of two, three and four last, over the page of one.
+/// the text modes of the pages of two, three and four, each on its
+/// picture and cut to its window; the pages of two, three and four last,
+/// over the page of one.
 pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
     let Some(pages) = PAGES.iter().map(|&(id, under, _)| Some((dialogs.get(&id).cloned()?, under))).collect::<Option<Vec<_>>>() else {
         return;
     };
     let sidebars = [(SIDEBAR, SIDEBAR_BACKDROP), (CUP_SIDEBAR, CUP_BACKDROP)].map(|(id, under)| (dialogs.get(&id).cloned(), under));
+    let text_mode = dialogs.get(&TEXT_MODE).cloned();
     let Some(dialog) = dialogs.get_mut(&MATCH_SCREEN) else { return };
     for (sidebar, under) in sidebars {
         let Some(sidebar) = sidebar else { continue };
@@ -251,6 +295,18 @@ pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
             c.rect = Rect::from_corners(c.rect.min + shift, c.rect.max + shift);
             c
         }));
+    }
+    if let Some(text_mode) = text_mode {
+        let origin = text_mode.frame.map_or(Vec2::ZERO, |frame| frame.min);
+        for &[x, y, w, h] in TEXT_MODES.iter().flat_map(|(at, _)| at.iter()) {
+            let window = Rect::new(x, y, x + w, y + h);
+            dialog.controls.push(backdrop(TEXT_MODE_BACKDROP, window));
+            dialog.controls.extend(text_mode.controls.iter().cloned().map(|mut c| {
+                let shift = window.min - origin;
+                c.rect = Rect::from_corners(c.rect.min + shift, c.rect.max + shift).intersect(window);
+                c
+            }));
+        }
     }
     for (page, under) in pages {
         let origin = page.frame.map_or(Vec2::ZERO, |frame| frame.min);
@@ -278,6 +334,21 @@ fn pages(cx: &Cx) -> [std::ops::Range<usize>; 4] {
     ranges
 }
 
+/// Where the text modes' controls lie in the screen's, each a picture
+/// and its commentary: before the pages, those of the page of two first.
+fn text_modes(cx: &Cx, pages: &[std::ops::Range<usize>; 4]) -> Vec<(usize, Option<usize>)> {
+    let Some(text_mode) = cx.game.dialogs.get(&TEXT_MODE) else { return Vec::new() };
+    let each = text_mode.controls.len() + 1;
+    let count: usize = TEXT_MODES.iter().map(|(at, _)| at.len()).sum();
+    let start = pages[0].start.saturating_sub(each * count);
+    (0..count)
+        .map(|k| {
+            let under = start + k * each;
+            (under, (under + 1..under + each).find(|&c| cx.dialog.controls[c].id == Some(TEXT_MODE_TEXT)))
+        })
+        .collect()
+}
+
 /// A match's controls on its page, by their place in the screen's.
 #[derive(Clone, Debug, Default)]
 struct Slots {
@@ -293,6 +364,10 @@ struct Slots {
     elevens: [Option<usize>; 2],
     text: Option<usize>,
     kept: bool,
+    toggle: Option<usize>,
+    headers: [Option<usize>; 2],
+    /// The text mode's picture and commentary.
+    mode: Option<(usize, Option<usize>)>,
 }
 
 impl Slots {
@@ -311,6 +386,21 @@ impl Slots {
             elevens: ids.elevens.map(at),
             text: ids.text.and_then(at),
             kept: ids.kept,
+            toggle: ids.toggle.and_then(at),
+            headers: ids.headers.map_or([None; 2], |h| h.map(at)),
+            mode: None,
+        }
+    }
+
+    /// Shows the text mode over the elevens and their headers, or them
+    /// again (`OnClicked_IDC_SPIEL2_BUT_TEXTMODUS1`, `FUN_00548be8`).
+    fn show_text_mode(&self, view: &mut View, on: bool) {
+        let Some((under, text)) = self.mode else { return };
+        for c in [Some(under), text].into_iter().flatten() {
+            view.controls[c].hidden = !on;
+        }
+        for c in self.elevens.iter().chain(&self.headers).flatten() {
+            view.controls[*c].hidden = on;
         }
     }
 }
@@ -424,14 +514,20 @@ pub struct MatchScreen {
     end: i16,
     /// How long a minute stands.
     minute_secs: f32,
-    /// The commentary's steps, those shown, the wait behind the last one,
-    /// and whether the minute's own wait came.
-    steps: Vec<Step>,
+    /// The commentary's steps with their match's place, those shown, the
+    /// wait behind the last one, and whether the minute's own wait came.
+    steps: Vec<(usize, Step)>,
     shown: usize,
     wait: f32,
     rested: bool,
     /// Each shown match's controls, in the order of the day's matches.
     slots: Vec<Slots>,
+    /// The page shown (0 for one match to 3 for four), each part's text
+    /// mode shown, the steps its commentary wrote, the rows it keeps.
+    page: usize,
+    modes: Vec<bool>,
+    written: Vec<Vec<usize>>,
+    rows: usize,
 }
 
 impl MatchScreen {
@@ -448,8 +544,14 @@ impl MatchScreen {
             if let Some(lined) = m.lined_at(self.minute) {
                 Self::elevens(cx, view, slots, lined);
             }
+        }
+        for (slots, written) in self.slots.iter().zip(&self.written) {
+            let steps = written.iter().map(|&s| &self.steps[s].1);
             if let Some(text) = slots.text.and_then(|c| view.static_mut(c)) {
-                text.runs = Commentary::of(&self.steps[..self.shown]).runs;
+                text.runs = Commentary::of(steps.clone()).runs;
+            }
+            if let Some(text) = slots.mode.and_then(|(_, text)| text).and_then(|c| view.static_mut(c)) {
+                text.runs = Commentary::in_text_mode(steps, self.rows).runs;
             }
         }
         set(view, dialog, CLOCK, ordinal(self.minute.max(1)));
@@ -623,12 +725,50 @@ impl Screen for MatchScreen {
                 view.controls[c].hidden = true;
             }
         }
-        // What came up to the minute stands at once; then it waits: the
-        // pieces of every match shown, minute by minute in their order.
+        // The text modes: those of the page shown in its parts, all
+        // hidden, each on its picture cut to its window.
+        let modes = text_modes(cx, &pages);
+        for &(under, text) in &modes {
+            for c in [Some(under), text].into_iter().flatten() {
+                view.controls[c].hidden = true;
+            }
+            let rect = dialog.controls[under].rect;
+            let part = [0, 0, rect.width() as u32, rect.height() as u32];
+            view.set_picture(under, Some(Picture { part: Some(part), ..Picture::graphic(TEXT_MODE_PICTURE) }));
+        }
+        self.page = shown;
+        self.rows = if shown == 0 { 0 } else { TEXT_MODES[shown - 1].1 };
+        let first: usize = TEXT_MODES[..shown.saturating_sub(1)].iter().map(|(at, _)| at.len()).sum();
+        for (k, slots) in self.slots.iter_mut().enumerate().filter(|_| shown > 0) {
+            slots.mode = modes.get(first + k).copied();
+        }
+        // Each part's button starts on its item, the text mode hidden
+        // (`FUN_007a71f7` reading +0x2e8 nought); a click on it lets it go.
+        self.modes = vec![false; self.slots.len()];
+        for slots in &self.slots {
+            if let Some(options) = slots.toggle.and_then(|c| view.options_mut(c)) {
+                options.chosen = 0;
+                options.toggle = true;
+            }
+            slots.show_text_mode(view, false);
+        }
+        // What came up to the minute stands at once, on the pages of
+        // three and four dropped by the hidden text modes; then it waits:
+        // the pieces of every match shown, minute by minute in their order.
         let records = cx.state.records.as_ref();
-        self.steps = season.live.iter().take(self.slots.len()).flat_map(|m| super::commentary::steps(cx.game, records, &m.posts)).collect();
-        self.steps.sort_by_key(|s| s.at);
-        self.shown = self.steps.iter().take_while(|s| s.at <= self.minute).count();
+        self.steps = season
+            .live
+            .iter()
+            .take(self.slots.len())
+            .enumerate()
+            .flat_map(|(k, m)| super::commentary::steps(cx.game, records, &m.posts).into_iter().map(move |s| (k, s)))
+            .collect();
+        self.steps.sort_by_key(|(_, s)| s.at);
+        self.shown = self.steps.iter().take_while(|(_, s)| s.at <= self.minute).count();
+        self.written = vec![Vec::new(); self.slots.len()];
+        for s in (0..self.shown).filter(|_| shown <= 1) {
+            self.written[self.steps[s].0].push(s);
+        }
         self.wait = self.minute_secs;
         self.rested = true;
         let (_, under, picture) = PAGES[shown];
@@ -652,14 +792,28 @@ impl Screen for MatchScreen {
             set(view, dialog, COMPETITION, competition(cx, m));
         }
         self.show_minute(cx, view);
-        // A computer side's tactic stands disabled, not idle.
+        // A computer side's tactic stands disabled, not idle; the text
+        // modes' buttons answer.
         let shut: Vec<usize> = (0..dialog.controls.len())
             .filter(|&c| view.controls[c].state.as_button().is_some_and(|b| b.disabled))
             .collect();
-        mark_inert(view, dialog, |t| matches!(t, Target::Button(c) if shut.contains(&c)));
+        let toggles: Vec<usize> = self.slots.iter().filter_map(|s| s.toggle).collect();
+        mark_inert(view, dialog, |t| match t {
+            Target::Button(c) => shut.contains(&c),
+            Target::Option { control, .. } => toggles.contains(&control),
+            _ => false,
+        });
     }
 
-    fn input(&mut self, _: &mut Cx, _: &mut View, _: Target, _: bool) -> Outcome {
+    fn input(&mut self, _: &mut Cx, view: &mut View, target: Target, _: bool) -> Outcome {
+        // A part's text mode shows while its button is let go.
+        if let Target::Option { control, .. } = target
+            && let Some(k) = self.slots.iter().position(|s| s.toggle == Some(control))
+        {
+            let on = view.options_mut(control).is_some_and(|o| o.chosen != 0);
+            self.modes[k] = on;
+            self.slots[k].show_text_mode(view, on);
+        }
         Outcome::Stay
     }
 
@@ -670,9 +824,21 @@ impl Screen for MatchScreen {
         while self.timer >= self.wait {
             self.timer -= self.wait;
             self.wait = 0.0;
-            // The minute's pieces one by one, each with its wait.
-            if let Some(step) = self.steps.get(self.shown).filter(|s| s.at <= self.minute) {
-                self.wait = step.ms as f32 / 1000.0;
+            // The minute's pieces one by one, each with its wait: the
+            // page of one's, or its part's text mode's as it stands; on
+            // the pages of three and four a hidden one drops them.
+            if let Some((k, step)) = self.steps.get(self.shown).filter(|(_, s)| s.at <= self.minute) {
+                let (k, on) = (*k, self.modes.get(*k).copied().unwrap_or(false));
+                let ms = match self.page {
+                    0 => step.ms,
+                    1 => step.mode_ms[usize::from(on)],
+                    _ if on => step.mode_ms[1],
+                    _ => 0,
+                };
+                if self.page <= 1 || on {
+                    self.written[k].push(self.shown);
+                }
+                self.wait = ms as f32 / 1000.0;
                 self.shown += 1;
             } else if !self.rested {
                 self.wait = self.minute_secs;

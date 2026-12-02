@@ -16818,4 +16818,77 @@ mod tests {
         drop(runner);
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// Two059's cup day on the page of two: each half's button shows its
+    /// text mode (dialog 480) over its elevens and their headers, the
+    /// commentary written as the minutes pass, and hides it again; the
+    /// other half's, hidden, writes its match all the same. The text modes
+    /// lie where the pages move them, the thirds' cut to their windows.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_match_screen_shows_a_halfs_text_mode_at_its_button() {
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        if !dir.parent().unwrap().join("saves-kept/Two059.an3").exists() {
+            eprintln!("no Two059 among the saves; the oracle's saves-kept has it");
+            return;
+        }
+        let root = patched(&dir, "Two059", "two-text-modes", |_| {});
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let ways = "on 201 ok\non 89 press 1875\non 147 click bar 18\non 302 click bar 18\non 270 ok\non 461 ok\n\
+                    on 308 choose 4095 0\non 41 ok\non 358 ok";
+        let load = LOAD.replace("until dialog 147", "");
+        let script = Script::parse(&format!("{load}{ways}\nuntil dialog 203")).unwrap();
+        let (mut runner, result) = Runner::play(&game, &script);
+        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let dialog = &game.dialogs[&203];
+        let len = |id: u16| game.dialogs[&id].controls.len();
+        let end = dialog.controls.len() - len(481) - len(482);
+        let start = end - len(479);
+        let at = |id: u16| (start..end).find(|&c| dialog.controls[c].id == Some(id)).unwrap();
+        // The nine text modes before the pages: a picture and 6069 each.
+        let modes = start - len(478) - 9 * (len(480) + 1);
+        let mode = |k: usize| (modes + k * (len(480) + 1), modes + k * (len(480) + 1) + 1);
+        let rect = |c: usize| {
+            let r = dialog.controls[c].rect;
+            [r.min.x, r.min.y, r.max.x, r.max.y]
+        };
+        assert_eq!(dialog.controls[mode(0).1].id, Some(6069));
+        assert_eq!(rect(mode(0).0), [0.0, 70.0, 382.0, 242.0]);
+        assert_eq!(rect(mode(0).1), [9.0, 75.0, 376.0, 239.0]);
+        assert_eq!(rect(mode(1).1), [9.0, 311.0, 376.0, 475.0]);
+        assert_eq!(rect(mode(2).1), [9.0, 75.0, 376.0, 156.0]);
+        assert_eq!(rect(mode(8).1), [9.0, 417.0, 376.0, 477.0]);
+        let halves = [(6070, [6078, 6079, 6425, 6427]), (6071, [6080, 6081, 6426, 6428])];
+        {
+            let view = runner.host.view();
+            for k in 0..9 {
+                assert!(view.controls[mode(k).0].hidden && view.controls[mode(k).1].hidden, "{k}");
+            }
+            for (toggle, lists) in halves {
+                assert!(!view.inert.iter().any(|t| matches!(t, Target::Option { control, .. } if *control == at(toggle))));
+                assert!(lists.iter().all(|&id| !view.controls[at(id)].hidden));
+            }
+        }
+        runner.host.input(&game, Target::Option { control: at(6070), item: 0 }, false);
+        for _ in 0..400 {
+            runner.host.tick(&game, 0.05);
+        }
+        {
+            let view = runner.host.view();
+            assert!(!view.controls[mode(0).0].hidden && !view.controls[mode(0).1].hidden);
+            assert!(halves[0].1.iter().all(|&id| view.controls[at(id)].hidden));
+            assert!(view.controls[mode(1).1].hidden && halves[1].1.iter().all(|&id| !view.controls[at(id)].hidden));
+            for k in 0..2 {
+                let runs = &view.controls[mode(k).1].state.as_static().unwrap().runs;
+                assert!(runs.iter().any(|r| r.text.contains("Minute")), "{k} {runs:?}");
+                assert!(runs.iter().all(|r| r.row <= 8), "{k} {runs:?}");
+            }
+        }
+        runner.host.input(&game, Target::Option { control: at(6070), item: 0 }, false);
+        let view = runner.host.view();
+        assert!(view.controls[mode(0).1].hidden && halves[0].1.iter().all(|&id| !view.controls[at(id)].hidden));
+        drop(runner);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

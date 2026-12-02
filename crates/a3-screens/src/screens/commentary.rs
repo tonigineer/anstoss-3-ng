@@ -23,6 +23,13 @@
 //! 100, behind a pause (0xb, alone or behind a lamp) 400, behind a sound
 //! 10; the minute writes at once (the speed 0x65, `FUN_00543802`), and
 //! the walk waits until the post's pieces are all out.
+//!
+//! A text mode (`CSpielTextmodus`, dialog 480, its posts cut alike by
+//! `FUN_005706bf`) writes them likewise (its `OnUser7E8`), with the rows
+//! kept above the one written its page sets (`FUN_005706a0`), and waits
+//! as the page does only while it shows: behind a lamp it waits 400 when
+//! a pause follows or it stands hidden, a lone pause it writes as text,
+//! and a piece of text hidden it writes without a wait.
 
 use a3_core::live::{Post, Posted};
 
@@ -86,7 +93,9 @@ enum Piece {
     Minute(String),
     /// A piece of text (`FUN_00720631`).
     Text(Vec<char>),
-    /// A lamp, a pause, a sound or nothing: it only waits, if at all.
+    /// A lone pause: the page only waits, a text mode writes it as text.
+    Pause,
+    /// A lamp, a sound or nothing: it only waits, if at all.
     Still,
 }
 
@@ -96,6 +105,8 @@ enum Piece {
 pub struct Step {
     pub at: i16,
     pub ms: u32,
+    /// A text mode's wait behind it, hidden and shown.
+    pub mode_ms: [u32; 2],
     piece: Piece,
 }
 
@@ -105,7 +116,9 @@ pub fn steps(game: &Game, records: Option<&a3_core::records::Records>, posts: &[
     let mut steps = Vec::new();
     for p in posts {
         match p.post {
-            Post::Minute(minute) => steps.push(Step { at: p.at, ms: 0, piece: Piece::Minute(printf(game.text(MINUTE), &[&minute])) }),
+            Post::Minute(minute) => {
+                steps.push(Step { at: p.at, ms: 0, mode_ms: [0; 2], piece: Piece::Minute(printf(game.text(MINUTE), &[&minute])) })
+            }
             Post::Called(_) => steps.extend(post_steps(&buffer(game, records, &p.post), p.at, CALLED_SPEED)),
             _ => steps.extend(post_steps(&buffer(game, records, &p.post), p.at, speed)),
         }
@@ -114,25 +127,33 @@ pub fn steps(game: &Game, records: Option<&a3_core::records::Records>, posts: &[
 }
 
 /// The steps of a post's buffer at the speed (`FUN_00543802`), each
-/// piece's wait as `CSpiel1::OnUser7E8` sets it.
+/// piece's wait as `CSpiel1::OnUser7E8` sets it, and as
+/// `CSpielTextmodus::OnUser7E8` does hidden and shown.
 fn post_steps(buffer: &str, at: i16, speed: u32) -> impl Iterator<Item = Step> {
+    let text = move |len: usize| if speed == CALLED_SPEED { CALLED_MS } else { len as u32 * (speed + 1) * CHAR_MS + PIECE_MS };
     pieces(buffer).into_iter().map(move |piece| {
-        let (ms, piece) = match piece.first() {
-            None => (0, Piece::Still),
-            Some(c) if LAMPS.contains(c) => (if piece.get(1) == Some(&PAUSE) { PAUSE_MS } else { 0 }, Piece::Still),
-            Some(&PAUSE) => (PAUSE_MS, Piece::Still),
-            Some(c) if SOUNDS.contains(c) => (SOUND_MS, Piece::Still),
-            Some(_) if speed == CALLED_SPEED => (CALLED_MS, Piece::Text(piece)),
-            Some(_) => (piece.len() as u32 * (speed + 1) * CHAR_MS + PIECE_MS, Piece::Text(piece)),
+        let (ms, mode_ms, piece) = match piece.first() {
+            None => (0, [0, 0], Piece::Still),
+            Some(c) if LAMPS.contains(c) => {
+                let ms = if piece.get(1) == Some(&PAUSE) { PAUSE_MS } else { 0 };
+                (ms, [PAUSE_MS, ms], Piece::Still)
+            }
+            Some(&PAUSE) => (PAUSE_MS, [0, text(1)], Piece::Pause),
+            Some(c) if SOUNDS.contains(c) => (SOUND_MS, [SOUND_MS; 2], Piece::Still),
+            Some(_) => (text(piece.len()), [0, text(piece.len())], Piece::Text(piece)),
         };
-        Step { at, ms, piece }
+        Step { at, ms, mode_ms, piece }
     })
 }
 
 /// The commentary as written so far.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Commentary {
     pub runs: Vec<Run>,
+    /// The rows kept above the one written (+0x1ce8), and whether it is a
+    /// text mode's, which writes a lone pause.
+    rows: usize,
+    text_mode: bool,
     /// The row written (+0x1ce0 in rows).
     row: usize,
     /// The minute stands last (+0x1cf0).
@@ -146,18 +167,45 @@ pub struct Commentary {
     written: bool,
 }
 
+impl Default for Commentary {
+    fn default() -> Self {
+        Self {
+            runs: Vec::new(),
+            rows: ROWS,
+            text_mode: false,
+            row: 0,
+            minute: false,
+            text: String::new(),
+            on_row: 0,
+            ink: BLACK,
+            font: PLAIN,
+            written: false,
+        }
+    }
+}
+
 impl Commentary {
     /// The steps shown so far.
-    pub fn of(steps: &[Step]) -> Self {
-        let mut c = Self::default();
+    pub fn of<'a>(steps: impl IntoIterator<Item = &'a Step>) -> Self {
+        Self::default().with(steps)
+    }
+
+    /// The steps a text mode wrote, keeping so many rows above the one
+    /// written.
+    pub fn in_text_mode<'a>(steps: impl IntoIterator<Item = &'a Step>, rows: usize) -> Self {
+        Self { rows, text_mode: true, ..Self::default() }.with(steps)
+    }
+
+    fn with<'a>(mut self, steps: impl IntoIterator<Item = &'a Step>) -> Self {
         for step in steps {
             match &step.piece {
-                Piece::Minute(text) => c.minute(text),
-                Piece::Text(piece) => c.write(piece),
-                Piece::Still => {}
+                Piece::Minute(text) => self.minute(text),
+                Piece::Text(piece) => self.write(piece),
+                Piece::Pause if self.text_mode => self.write(&[PAUSE]),
+                Piece::Pause | Piece::Still => {}
             }
         }
-        c
+        self
     }
 
     /// The piece of text kept so far onto the row (`FUN_007202a1`).
@@ -179,12 +227,12 @@ impl Commentary {
         self.row += 1;
     }
 
-    /// The rows past twelve scrolled off.
+    /// The rows past those kept scrolled off.
     fn scroll(&mut self) {
-        if self.row <= ROWS {
+        if self.row <= self.rows {
             return;
         }
-        let by = self.row - ROWS;
+        let by = self.row - self.rows;
         self.runs.retain(|r| r.row >= by);
         for r in &mut self.runs {
             r.row -= by;
