@@ -534,6 +534,9 @@ pub struct Season {
     /// A human club's men the list's closing for loans took off
     /// ([`crate::transfer_week::close_loans`]), waiting for dialog 288.
     pub loans_withdrawn: Vec<crate::transfer_week::LoanWithdrawn>,
+    /// The men struck from the transfer list as the day's start copied
+    /// them for dialog 321 (`FUN_007cfb84`, read back by `FUN_007cfa73`).
+    pub struck: Vec<crate::transfer_week::Struck>,
     /// Whether the season's statement — dialog 417 as the season end
     /// posts it — has come up in this game.
     pub statement: bool,

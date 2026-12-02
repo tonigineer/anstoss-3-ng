@@ -756,7 +756,11 @@ fn carry_out(
     change_squads(records, id, seller, buyer);
     book_fee(records, seller, buyer, fee);
     settle_owed(records, seller, id);
-    crate::transfers::take_off(records, id);
+    // A man who stood on the list is noted struck from it, the seller
+    // his old club, the buyer his new (`FUN_00759697`, `FUN_0075a0f2`).
+    if crate::transfers::take_off(records, id) {
+        crate::transfer_week::strike(records, id, crate::transfer_week::STRUCK_MOVED, seller, buyer);
+    }
     if let Some(p) = records.player_mut(id) {
         p.set_terms(p.terms() | MOVED);
     }
@@ -830,7 +834,11 @@ pub(crate) fn agree(
 ) -> bool {
     let booked = enter(records, id, seller, buyer, fee, terms, false);
     settle_owed(records, seller, id);
-    crate::transfers::take_off(records, id);
+    // noted struck from the list if he stood on it, as at once
+    // (`FUN_0070ca69`'s second `FUN_0075a0f2`).
+    if crate::transfers::take_off(records, id) {
+        crate::transfer_week::strike(records, id, crate::transfer_week::STRUCK_MOVED, seller, buyer);
+    }
     if let Some(p) = records.player_mut(id) {
         p.put::<u8>(0x14c, buyer.0);
         p.put::<i16>(0x14e, buyer.1);
@@ -977,7 +985,11 @@ pub(crate) fn lend(
     }
     book_fee(records, lender, borrower, fee);
     next_club(records);
-    crate::transfers::take_off(records, id);
+    // noted struck from the list if he stood on it, the lender his old
+    // club (`FUN_0070d5ef`'s `FUN_0075a0f2`).
+    if crate::transfers::take_off(records, id) {
+        crate::transfer_week::strike(records, id, crate::transfer_week::STRUCK_MOVED, lender, borrower);
+    }
     if let Some(p) = records.player_mut(id) {
         p.set_shirt(0);
     }

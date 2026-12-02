@@ -76,6 +76,7 @@ pub mod loan_contract;
 pub mod loan_endings;
 pub mod transfer_moves;
 pub mod loan_withdrawn;
+pub mod struck;
 pub mod render;
 pub mod fee;
 pub mod popups;
@@ -368,6 +369,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(loan_endings::LoanEndings),
         Box::new(transfer_moves::TransferMoves),
         Box::new(loan_withdrawn::LoanWithdrawn),
+        Box::new(struck::Struck),
         Box::new(match_screen::MatchScreen::default()),
         Box::new(goal_box::GoalBoxScreen::default()),
         Box::new(penalty_box::PenaltyBoxScreen::default()),
@@ -443,6 +445,7 @@ pub fn compose(game: &mut Game) {
     planner::compose(&mut game.dialogs, &game.data.rules);
     notepad::compose(&mut game.dialogs);
     loan_withdrawn::compose(&mut game.dialogs);
+    struck::compose(&mut game.dialogs);
     konfig3d::compose(&mut game.dialogs);
     musik::compose(&mut game.dialogs);
     optionen::compose(&mut game.dialogs);

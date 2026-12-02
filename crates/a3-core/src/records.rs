@@ -1904,6 +1904,12 @@ pub struct Records {
     /// it reads them (`FUN_0040a31f`) — but for the new season's hiring,
     /// which takes them as the season's end left them.
     pub manager_lists: HashMap<u8, Vec<i16>>,
+    /// The men struck from the transfer list since the day's start
+    /// (`CDatenVonTransferliste` at `0x1c48c10`: a count at +0x20, up to
+    /// a hundred entries of 0x10 bytes at +0x22,
+    /// [`crate::transfer_week::Struck`]), shown by dialog 321. Runtime
+    /// only: no save keeps them.
+    pub struck: Vec<crate::transfer_week::Struck>,
     /// The two fan article agencies' offers the last human season start
     /// made ([`crate::agencies`], `DAT_01be0e18`, `DAT_01be0e20`).
     /// Runtime only: no save keeps them, so after a load they are nought.
@@ -2004,6 +2010,7 @@ impl Records {
             start_offers: Default::default(),
             celebrity_tip: Default::default(),
             manager_lists: HashMap::new(),
+            struck: Vec::new(),
             luck,
             names,
             persons,

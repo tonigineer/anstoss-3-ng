@@ -103,12 +103,15 @@ pub fn sorted(mut list: Vec<Listing>) -> Vec<Listing> {
 }
 
 /// A player taken off the transfer list: the entries after his move up
-/// (`FUN_00758f42`), and his record's mark goes (`FUN_0075a636`).
-pub fn take_off(records: &mut Records, id: u16) {
+/// (`FUN_00758f42`), and his record's mark goes (`FUN_0075a636`). Whether
+/// he stood on it (`FUN_00759697`).
+pub fn take_off(records: &mut Records, id: u16) -> bool {
+    let mut stood = false;
     if let Some(b) = records.block_mut(&list_name()) {
         let count = usize::try_from(word(b, 0)).unwrap_or(0).min(LIST_SIZE);
         let at = (0..count).find(|&k| word(b, LIST_FIRST + k * LIST_ENTRY) as u16 == id);
         if let Some(k) = at {
+            stood = true;
             let from = LIST_FIRST + (k + 1) * LIST_ENTRY;
             let end = (LIST_FIRST + LIST_SIZE * LIST_ENTRY).min(b.len());
             if from < end {
@@ -120,6 +123,7 @@ pub fn take_off(records: &mut Records, id: u16) {
     if let Some(r) = records.players.get_mut(usize::from(id)) {
         r.set_retiring(r.retiring() & !LISTED);
     }
+    stood
 }
 
 /// A record's mark of a player on the transfer list (R+0x26f bit 0).

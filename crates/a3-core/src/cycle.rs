@@ -301,6 +301,10 @@ pub mod dialogs {
     /// (`IDD_TRANSFERLISTE_KEIN_INTERESSENT_FUER_LEIHE`, event 0xa4,
     /// [`crate::transfer_week::LoanWithdrawn`]).
     pub const LOAN_WITHDRAWN: u16 = 288;
+    /// The men struck from the transfer list since the day's start
+    /// (`IDD_VON_TRANSFERLISTE_GESTRICHEN`, event 0x84,
+    /// [`crate::transfer_week::Struck`]).
+    pub const STRUCK: u16 = 321;
     /// A purchase talk's end told (messages 0x11c, 0x11b, 0x112,
     /// [`crate::transfers::MoveNotice`]): the man goes for his release fee
     /// at the season's end (`IDD_SPIELERWECHSEL_FIXE_ABLOESE_SAISONENDE`)
@@ -451,6 +455,11 @@ const CONTRACT_TALK_TEXT: u16 = 5048;
 /// The visit tells how he took it with the preparation at "normal", or
 /// from this day of the season on.
 const NORMAL_PREPARATION: u8 = 5;
+/// Past this day the struck men are shown whatever the preparation
+/// (`FUN_006da3a9`'s state 1, `0x29 < DAT_00b5cbd4`).
+const STRUCK_FROM: u16 = 0x29;
+/// The option byte "Von Transferliste gestrichen" (`DAT_00b5d140`).
+const STRUCK_SWITCH: usize = 4;
 const TOLD_FROM: usize = 42;
 
 /// A screen to open, with what it is to show.
@@ -1355,6 +1364,7 @@ impl Cycle {
             // away, without the week's turn (state 5 behind state 4 or
             // 0xe, not state 1).
             let closing = self.season(|s| season_end_due(s)).unwrap_or(false);
+            let mut struck_shown = false;
             if wait && !closing {
                 let mut guard = self.state();
                 let guard = &mut *guard;
@@ -1408,6 +1418,24 @@ impl Cycle {
                             let _ = crate::career::put_offers(records, &self.data.rules, &offers, &mut season.random);
                         }
                     }
+                    // The men struck from the transfer list since the last
+                    // start are copied for their dialog (`FUN_007cfb84`,
+                    // event 0x84) with the preparation 5 or from day 42 —
+                    // in the tournament's weeks always (state 0xb) —, and
+                    // the list is emptied either way (`FUN_007cff4b`). The
+                    // start dialog opens 321 with "Von Transferliste
+                    // gestrichen" on (byte 4 of the options,
+                    // `DAT_00b5d140`) and anyone on it (`FUN_005c71bf`).
+                    let struck = std::mem::take(&mut records.struck);
+                    let told = tournament
+                        || records.globals.preparation() == NORMAL_PREPARATION
+                        || records.globals.day() > STRUCK_FROM;
+                    if told && records.globals.game_options()[STRUCK_SWITCH] == 1 && !struck.is_empty() {
+                        if let Some(season) = guard.season.as_mut() {
+                            season.struck = struck;
+                            struck_shown = true;
+                        }
+                    }
                     // Last in the block the nations call their squads
                     // (`FUN_006bd31f`).
                     if let Some(season) = guard.season.as_mut().filter(|_| !tournament) {
@@ -1418,6 +1446,9 @@ impl Cycle {
             // The board's word for a trainer it stands by, shown as the
             // walk posts it (`FUN_005f1dfa`).
             self.day_events(stood_by)?;
+            if struck_shown {
+                self.ask(Request::new(dialogs::STRUCK))?;
+            }
             if wait {
                 self.newcomers()?;
             }

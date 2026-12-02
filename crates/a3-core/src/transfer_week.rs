@@ -199,6 +199,52 @@ pub struct LoanWithdrawn {
     pub club: (u8, i16),
 }
 
+/// A man struck from the transfer list, as the day's list notes him
+/// (`FUN_00759eb9`, `FUN_00759f98`: 0x10 bytes): his names (+0, +2,
+/// `FUN_00637d5c`, `FUN_00637d72`), why (+4), his main position (+5),
+/// strength (+6) and age (+7, `FUN_006ff01b`) as they stood, his club
+/// (+8 the country, +0xa the number) and the one he went to (+0xc,
+/// +0xe; nought for none).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Struck {
+    pub names: [u16; 2],
+    pub kind: u8,
+    pub position: u8,
+    pub strength: u8,
+    pub age: u8,
+    pub from: (u8, i16),
+    pub to: (u8, i16),
+}
+
+/// Why a man was struck: he moved to another club (`FUN_00759eb9`), a
+/// stale listing with no year left sent him away for good
+/// (`FUN_00428c9f`), a club abroad sent him away (`FUN_00428dc7`).
+pub const STRUCK_MOVED: u8 = 0;
+pub const STRUCK_LEFT: u8 = 1;
+pub const STRUCK_ABROAD: u8 = 3;
+/// The list holds this many (`FUN_00759eb9`: past it nothing is noted).
+const STRUCK_MOST: usize = 100;
+
+/// Notes a man struck from the transfer list (`FUN_0075a0f2` →
+/// `FUN_00759eb9` for a move, `FUN_0075a10d` → `FUN_00759f98` with no
+/// second club), while the list holds fewer than a hundred.
+pub(crate) fn strike(records: &mut Records, id: u16, kind: u8, from: (u8, i16), to: (u8, i16)) {
+    if records.struck.len() >= STRUCK_MOST {
+        return;
+    }
+    let Some(p) = records.player(id) else { return };
+    let struck = Struck {
+        names: [p.first_name(), p.last_name()],
+        kind,
+        position: p.positions()[0],
+        strength: p.strength(),
+        age: u8::try_from(age(records, p)).unwrap_or(0),
+        from,
+        to,
+    };
+    records.struck.push(struck);
+}
+
 /// A listing stands this long before its club takes it off: a kept
 /// country's, a played country's (`FUN_00428e4d`).
 const STALE_KEPT: i32 = 30;
@@ -240,6 +286,8 @@ pub(crate) fn stale_listings(records: &mut Records, season_end: bool, random: &m
             if squad.contains(&l.id) {
                 let rest: Vec<u16> = squad.into_iter().filter(|&q| q != l.id).collect();
                 records.set_abroad_squad(l.country, l.number, &rest);
+                // noted struck first (`FUN_0075a10d`, kind 3)
+                strike(records, l.id, STRUCK_ABROAD, club, (0, 0));
                 leave(records, club, l.id, random);
             }
             continue;
@@ -252,7 +300,11 @@ pub(crate) fn stale_listings(records: &mut Records, season_end: bool, random: &m
         let Some(p) = records.player(l.id).filter(|_| in_squad) else { continue };
         let (years, old) = (years_left(records, p), age_of(records, p) > OLD);
         match years {
-            0 => leave(records, club, l.id, random),
+            // noted struck first (`FUN_0075a10d`, kind 1)
+            0 => {
+                strike(records, l.id, STRUCK_LEFT, club, (0, 0));
+                leave(records, club, l.id, random);
+            }
             1 => {
                 if old {
                     crate::rollover::delist_transfer(records, l.id);
@@ -1171,6 +1223,45 @@ mod tests {
         assert_eq!(p.retiring() & !LISTED, 8);
         assert_eq!(i32::from(p.contract() & 0xfff), i32::from(records.globals.start_year()) + 2);
         assert_eq!(crate::transfers::listed_terms(&records, id), Some(crate::transfers::FOR_A_FEE));
+    }
+
+    /// A computer club's man listed with no year left whose listing
+    /// stood past 140 days (save A): the stale listings send him away for
+    /// good and note him struck first (`FUN_0075a10d`, kind 1), his names,
+    /// strength and club as they stood, no second club.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_stale_listing_sent_away_is_noted_struck() {
+        let mut records = kept("A.an3");
+        let rules = rules();
+        let club = crate::opponent::played_nations(&records)
+            .into_iter()
+            .flat_map(|c| (0..records.countries.team_count(usize::from(c)).max(0) as u16).map(move |n| (c, n)))
+            .find(|&(c, n)| records.team(c, n).is_some_and(|t| t.humans() == [0, 0] && t.players().len() > 2))
+            .unwrap();
+        let listed: Vec<u16> = crate::transfers::listings(&records).iter().map(|l| l.id).collect();
+        let man = records.team(club.0, club.1).unwrap().players().into_iter()
+            .find(|&id| !listed.contains(&id) && !crate::transfers::pending(&records, id))
+            .unwrap();
+        let year = records.globals.start_year();
+        let p = records.player_mut(man).unwrap();
+        p.set_contract((p.contract() & !0xfff) | year);
+        assert!(crate::transfers::list_for_sale(&mut records, &rules.value, man, false));
+        crate::transfers::shift_days(&mut records, 200);
+        let p = records.player(man).unwrap();
+        let want = Struck {
+            names: [p.first_name(), p.last_name()],
+            kind: STRUCK_LEFT,
+            position: p.positions()[0],
+            strength: p.strength(),
+            age: age(&records, p) as u8,
+            from: (club.0 as u8, club.1 as i16),
+            to: (0, 0),
+        };
+        records.struck.clear();
+        stale_listings(&mut records, false, &mut Random::new(3));
+        assert!(records.struck.contains(&want), "{:?}", records.struck);
+        assert!(!records.team(club.0, club.1).unwrap().players().contains(&man));
     }
 
     /// Day 217's half week, the 62nd, closes the list for loans (save A
