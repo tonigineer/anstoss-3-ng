@@ -640,13 +640,15 @@ impl Match {
 /// The day's clock, `DAT_01bad044` and its state globals: minute (+0xe),
 /// extra-time state (+0x10: none, extra time, penalties) and second-half
 /// flag (+0x12); and whether the day's chances are told in the live text
-/// (`DAT_00b5d19c` at 0x1b, [`crate::live::told`]).
+/// (`DAT_00b5d19c` at 0x1b, [`crate::live::told`]) or handed to the
+/// boxes (at 0x22, [`crate::live::boxed`]).
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Clock {
     minute: i16,
     extra: i16,
     half2: u16,
     live_text: bool,
+    boxed: bool,
 }
 
 /// Play the day's matches minute by minute, as `FUN_006f352e` does: both
@@ -683,7 +685,11 @@ pub fn play_matches(
     data: Option<&crate::data::Data>,
     random: &mut Random,
 ) {
-    let mut clock = Clock { live_text: live && records.as_deref().is_some_and(|r| crate::live::told(r, matches)), ..Clock::default() };
+    let mut clock = Clock {
+        live_text: live && records.as_deref().is_some_and(|r| crate::live::told(r, matches)),
+        boxed: live && records.as_deref().is_some_and(|r| crate::live::boxed(r, matches)),
+        ..Clock::default()
+    };
     // The walk's substitutions and its standings anew write the club
     // object's formation ([`restand_side`], `come_on`, `duel`), which the
     // day's close never copies back: the season's saves keep each side's

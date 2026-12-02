@@ -97,6 +97,25 @@ pub struct GoalBox {
     pub assist: u16,
 }
 
+/// A chance in its box (dialog 368, `CTorboxChance`) as the pass's end
+/// posts it (`FUN_0065c3fd`): both clubs, the one the title names
+/// (`DAT_00b6218e`, nought the second), the man (`DAT_00b62194`) and the
+/// one who laid it on (`DAT_00b62196`), the line's kind (`DAT_00b621a8`:
+/// 0xe66, 0xe60, 0xe61, 0xe62); a goal's box follows it (0xb9,
+/// `FUN_00590f69`), else the no-goal box (dialog 369, `CTorboxKeinTor`,
+/// 0xc4 `FUN_0058f9c9`), whose "Kein Tor!" gives way to 0xe65 where
+/// `said`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChanceBox {
+    pub sides: [(u8, i16); 2],
+    pub named: usize,
+    pub man: u16,
+    pub assist: u16,
+    pub kind: u8,
+    pub goal: bool,
+    pub said: bool,
+}
+
 /// Whether the day's walk tells its chances in the live text
 /// (`DAT_00b5d19c` at 0x1b, which every duel of the day reads, marked
 /// or not): the display in text mode with its switch on, on a day the
@@ -107,11 +126,24 @@ pub struct GoalBox {
 /// option at 0x23 asks the day's mode (dialog 0x74), which waits.
 pub(crate) fn told(records: &Records, row: &[sim::Match]) -> bool {
     let options = records.globals.game_options();
+    options[DISPLAY] == TEXT_MODE && options[DISPLAY_ON] == 1 && watched(records, row)
+}
+
+/// Whether the day's duels hand their chances and goals to the boxes
+/// (`DAT_00b5d19c` at 0x22, which `FUN_0065c772` and `FUN_0065c446`
+/// ask): the display with the goal boxes on a day the screen runs, as
+/// [`told`] asks it.
+pub(crate) fn boxed(records: &Records, row: &[sim::Match]) -> bool {
+    goal_boxes(records) && watched(records, row)
+}
+
+/// Whether the screen runs on the day of the row (`DAT_01bad05c`).
+fn watched(records: &Records, row: &[sim::Match]) -> bool {
+    let options = records.globals.game_options();
     let live = crate::prematch::live(records, usize::from(records.globals.day()));
     let national = row.first().is_some_and(|m| m.ids[1] == NATIONAL);
     let switch = if national { options[NATIONAL_SWITCH] == 1 } else { live && options[CLUB_SWITCH] == 1 };
-    let watched = switch || live && row.iter().any(|m| m.nat_bits != 0);
-    options[DISPLAY] == TEXT_MODE && options[DISPLAY_ON] == 1 && watched
+    switch || live && row.iter().any(|m| m.nat_bits != 0)
 }
 
 /// How long a minute of the walk stands for the human `number` (1 to 4),
@@ -349,6 +381,7 @@ pub(crate) struct Log {
     pub posts: Vec<(Sides, Posted)>,
     pub lined: Vec<(Sides, Lined)>,
     pub chances: Vec<(Sides, i16, [u8; 2])>,
+    pub boxes: Vec<(Sides, i16, ChanceBox)>,
 }
 
 thread_local! {
@@ -373,6 +406,11 @@ fn log(m: &sim::Match, write: impl FnOnce(&mut Log, Sides)) {
 /// A post to the match's commentary.
 pub(crate) fn post(m: &sim::Match, at: i16, post: Post) {
     log(m, |log, sides| log.posts.push((sides, Posted { at, post })));
+}
+
+/// A chance's box at the pass's end, the minute the screen shows it.
+pub(crate) fn chance_box(m: &sim::Match, at: i16, c: ChanceBox) {
+    log(m, |log, sides| log.boxes.push((sides, at, c)));
 }
 
 /// Whether the walk running logs this match.
@@ -426,6 +464,8 @@ pub struct LiveMatch {
     pub lined: Vec<Lined>,
     /// Both sides' plain chances at the end of each minute, in order.
     pub chances: Vec<(i16, [u8; 2])>,
+    /// With the goal boxes on, the chances' boxes by the minute posted.
+    pub chance_boxes: Vec<(i16, ChanceBox)>,
 }
 
 impl LiveMatch {
@@ -512,6 +552,7 @@ pub struct Walked {
     pub posts: Vec<Posted>,
     pub lined: Vec<Lined>,
     pub chances: Vec<(i16, [u8; 2])>,
+    pub boxes: Vec<(i16, ChanceBox)>,
 }
 
 impl Walked {
@@ -528,10 +569,11 @@ impl Walked {
             posts: Vec::new(),
             lined: Vec::new(),
             chances: Vec::new(),
+            boxes: Vec::new(),
         }
     }
 
-    fn of_sides(m: &sim::Match) -> Sides {
+    pub(crate) fn of_sides(m: &sim::Match) -> Sides {
         [(m.ids[0] as u8, m.ids[1] as i16), (m.ids[2] as u8, m.ids[3] as i16)]
     }
 
@@ -676,6 +718,7 @@ pub fn after(live: &mut [LiveMatch], walked: &[Walked], faced: &[crate::matches:
             m.posts = w.posts.clone();
             m.lined = w.lined.clone();
             m.chances = w.chances.clone();
+            m.chance_boxes = w.boxes.clone();
         }
         if let Some(f) = faced.iter().find(|f| f.sides == m.sides) {
             m.attendance = f.attendance;

@@ -58,10 +58,12 @@ const PASS_OVER: u32 = 0x8000_0000;
 const TIME_UP: u32 = 0x4000_0000;
 const SHOWN: u16 = 0x200;
 /// The shown chance's throw, always under it (`FUN_0073ae43` at
-/// 0x73d43c): the chance itself (`FUN_0065c772`) goes to the live view
-/// 0x22 only, which the oracle's runs never take (no throw of its own in
-/// their trace).
+/// 0x73d43c); the chance itself (`FUN_0065c772`) goes to the boxes
+/// (0x22) only.
 const SHOWN_ODDS: u32 = 100;
+/// The chance box's line by a throw of a hundred (`FUN_0065c772`): under
+/// 20 the kind 0, under 50 the kind 1, under 80 the kind 2, else 3.
+const CHANCE_KINDS: [u32; 3] = [20, 50, 80];
 
 /// The turn after a step whose descent chose `b` (the copy at +0x324): a
 /// whistled foul goes on to its decision, else the block's next state
@@ -117,8 +119,8 @@ pub(super) fn tail(d: &mut Duel, a: &mut Attack, b: &Block, random: &mut Random)
     let flags = b.flags();
     if goal::books(b) {
         goal::book(d, a, b, random);
-    } else if b.second_flags() & SHOWN != 0 {
-        random.below(SHOWN_ODDS);
+    } else if b.second_flags() & SHOWN != 0 && random.below(SHOWN_ODDS) < SHOWN_ODDS {
+        chance(d, a, random);
     }
     if flags & PASS_OVER != 0 || d.called_off {
         return false;
@@ -129,6 +131,27 @@ pub(super) fn tail(d: &mut Duel, a: &mut Attack, b: &Block, random: &mut Random)
         return false;
     }
     !d.next_pass
+}
+
+/// The shown chance into its box (`FUN_0065c772`), with the goal boxes
+/// on and in a marked match (+0x474): the scoring side's latest who had
+/// the ball (+0x404, the others' +0x40a once the ball went the other
+/// way, +0x3a8) where his club's squad holds him (`FUN_006968c4`), the
+/// one before him laying it on (`FUN_0073a9ae`, `FUN_0073a9c3`); the
+/// title names the attacker's club (+0x31c) either way. Its line's kind
+/// throws a hundred ([`CHANCE_KINDS`]).
+fn chance(d: &mut Duel, a: &Attack, random: &mut Random) {
+    if !a.clock.boxed || a.m.nat_bits == 0 {
+        return;
+    }
+    let (men, club) = if d.countered { (d.others, a.foe) } else { (d.carriers, a.team) };
+    if men[0] == 0 || !super::effects::in_squad(club, men[0]) {
+        return;
+    }
+    let throw = random.below(SHOWN_ODDS);
+    let kind = CHANCE_KINDS.iter().position(|&k| throw < k).unwrap_or(CHANCE_KINDS.len()) as u8;
+    let sides = crate::live::Walked::of_sides(a.m);
+    d.chance = Some(crate::live::ChanceBox { sides, named: usize::from(!d.first), man: men[0], assist: men[1], kind, ..Default::default() });
 }
 
 /// The men of the cells about the box gathering in it (`FUN_0073a823`),

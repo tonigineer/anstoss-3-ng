@@ -26,6 +26,7 @@ use crate::sim::{duel_injury_kind, hurt_off, twin_names, Match};
 /// and the live display's names (`FUN_0070c1a9`) wait for the duel's
 /// end.
 pub(super) fn tail(d: &mut Duel, a: &mut Attack, random: &mut Random) {
+    boxes(d, a, random);
     if !told::post_text(d, a) {
         told::notices(d, a);
     }
@@ -39,6 +40,35 @@ pub(super) fn tail(d: &mut Duel, a: &mut Attack, random: &mut Random) {
         }
     }
     told::post_goal(d, a);
+}
+
+/// The throws of a hundred the boxes' messages draw while the walk
+/// waits for them: before a goal's box (0xb9, `FUN_00590f69`) the chance
+/// box shows under 0x50, its line's kind by a second throw
+/// ([`GOAL_KINDS`]); the no-goal box (0xc4, `FUN_0058f9c9` into
+/// `CTorboxKeinTor::FUN_00590c06`) says 0xe65 under 0x14.
+const BOX_ODDS: u32 = 100;
+const CHANCE_SHOWN: u32 = 0x50;
+const GOAL_KINDS: [u32; 3] = [0x32, 0x50, 0x5f];
+const SAID: u32 = 0x14;
+
+/// The pass's end posting its chance to the boxes (`FUN_0065c3fd` at
+/// 0x73d5dc, before the pass's text), the chance cleared behind it
+/// (`FUN_007cff4b` on 0xb62160): a goal's 0xb9, any other's 0xc4. The
+/// goal's own box goes by its post ([`crate::live::LiveMatch::goal_boxes`]);
+/// a penalty's (`FUN_0065c545`, `FUN_0065c662`) waits.
+pub(super) fn boxes(d: &mut Duel, a: &Attack, random: &mut Random) {
+    let Some(mut c) = d.chance.take() else { return };
+    if c.goal {
+        if random.below(BOX_ODDS) >= CHANCE_SHOWN {
+            return;
+        }
+        let throw = random.below(BOX_ODDS);
+        c.kind = GOAL_KINDS.iter().position(|&k| throw < k).unwrap_or(GOAL_KINDS.len()) as u8;
+    } else {
+        c.said = random.below(BOX_ODDS) < SAID;
+    }
+    crate::live::chance_box(a.m, crate::sim::shown_at(&a.clock), c);
 }
 
 /// The duel's end (`FUN_0070c334`, the first side's club first): both

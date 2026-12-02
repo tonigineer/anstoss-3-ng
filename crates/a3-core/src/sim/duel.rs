@@ -417,6 +417,11 @@ pub struct Duel {
     /// +0x3cc: a chosen block puts the ball in the net (the second
     /// flags' 0x2000).
     pub goal: bool,
+    /// With the goal boxes on, the pass's chance for its box
+    /// (`DAT_00b62180`.., `FUN_0065c772`) and whether a goal filled it
+    /// (`DAT_00b62182`, `FUN_0065c446`), until the pass's end posts it
+    /// ([`tail::boxes`]).
+    pub chance: Option<crate::live::ChanceBox>,
     /// +0x428, +0x42c: the man who fouls and the man fouled, the
     /// blocks' player objects (`FUN_0073ab1b`, `FUN_0073abe6`), nought
     /// for none.

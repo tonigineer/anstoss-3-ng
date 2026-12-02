@@ -78,6 +78,11 @@ pub(super) fn book(d: &mut Duel, a: &mut Attack, b: &Block, random: &mut Random)
     let count = count(a.m, a.records, scoring, man);
     let post = Post::Goal { score: a.m.goals, scorer: man, minute: a.clock.minute, count, assist: d.carriers[1] };
     d.goal_line = Some((shown_at(&a.clock), post));
+    // FUN_0065c446: the goal fills the boxes' chance, a goal's.
+    if a.clock.boxed && a.m.nat_bits != 0 {
+        let sides = crate::live::Walked::of_sides(a.m);
+        d.chance = Some(crate::live::ChanceBox { sides, named: scoring, man, assist: d.carriers[1], goal: true, ..Default::default() });
+    }
     if d.goal {
         let month = a.records.map_or(0, |r| r.globals.date()[1]);
         let played = club.zip(a.records).is_some_and(|(t, r)| r.globals.played(i16::from(t.country())));
