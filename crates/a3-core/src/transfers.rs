@@ -1158,8 +1158,38 @@ pub struct PurchaseTalk {
     /// What computer clubs settled on without a dialog (`FUN_0076d021`,
     /// and `FUN_00768638` asm 0x769797 after the rounds).
     pub settled: Option<Settled>,
+    /// What the talk's end tells the managers (messages 0x11b, 0x11c,
+    /// 0x112 by `FUN_006505fb`), once the rounds are through.
+    pub notice: Option<MoveNotice>,
     /// Where the bidders' rounds over his contract stand.
     pub rounds: PurchaseRounds,
+}
+
+/// A purchase talk's end as the start dialog tells it, to no manager in
+/// particular (`FUN_006505fb(code, 1, 1)`), from the globals at
+/// `DAT_00a321f4`: the player, the buyer (+0x2, +0x4), the seller (+0x6,
+/// +0x8) and the fee (`DAT_00a32200`, in the game's money).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct MoveNotice {
+    pub kind: MoveNoticeKind,
+    pub player: u16,
+    pub buyer: Side,
+    pub seller: Side,
+    pub fee: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MoveNoticeKind {
+    /// He goes for his release fee at once (0x11b, `FUN_00767e3a`, dialog
+    /// 231 `CSpielerwechselFixSofort`) — whenever the season is not past
+    /// day 216 (`FUN_0075827a`), whatever the bid said.
+    FixedAtOnce,
+    /// For it at the season's end (0x11c, `FUN_00767dc9`, dialog 230
+    /// `CSpielerwechselFixeAbloese`).
+    FixedSeasonEnd,
+    /// The seller's own terms won and he stays (0x112, `FUN_00767f8e`,
+    /// dialog 237 `CSpielerwechselVerbesserte`).
+    Stays,
 }
 
 impl PurchaseTalk {
@@ -1713,8 +1743,9 @@ fn partners(records: &Records, seller: Side, buyer: Side) -> bool {
 /// between clubs of one country, `FUN_0069d8b2` … `FUN_00708836`, is not
 /// built; they go on the same bounds.) Then the move (`FUN_0070ca69`)
 /// with the seller's money (`FUN_007062ad`) and both clubs' books
-/// (`FUN_0063df96`). The seller's own frame winning — his contract's
-/// renewal at asm 0x7691a6 — stays not built.
+/// (`FUN_0063df96`). A release fee paid tells the managers first
+/// (asm 0x7697f4: 0x11b before day 217, else 0x11c; [`MoveNotice`]). The
+/// seller's own frame winning is [`renewal`].
 fn computer_fee(
     records: &mut Records,
     random: &mut crate::random::Random,
@@ -1832,6 +1863,7 @@ fn purchase_bidders(
         best: 1,
         fee: None,
         settled: None,
+        notice: None,
         rounds: PurchaseRounds::default(),
     };
     if talk.asking.manager == 0 && talk.offers.iter().all(|f| f.manager == 0) {
@@ -1865,11 +1897,40 @@ pub fn purchase_rounds(
     if let Some(k) = contract_rounds(records, random, tables, talk) {
         return Some(k);
     }
+    if talk.winner == Some(0) {
+        renewal(records, talk);
+        return None;
+    }
     talk.fee = fee_opening(records, random, tables, medical, talk, day);
     if talk.fee.is_none() {
+        let fixed = records.player(talk.player).map_or(0, |p| u32::from(p.fixed_fee()) * RELEASE_UNIT as u32);
         talk.settled = computer_fee(records, random, tables, medical, talk, day);
+        talk.notice = talk.settled.filter(|s| fixed > 0 && s.fee == fixed).map(|s| MoveNotice {
+            kind: if day > LATE_SEASON { MoveNoticeKind::FixedSeasonEnd } else { MoveNoticeKind::FixedAtOnce },
+            player: talk.player,
+            buyer: s.buyer,
+            seller: talk.seller,
+            fee: s.fee,
+        });
     }
     None
+}
+
+/// The seller's own frame taken (`FUN_00768638` asm 0x76942d–0x7694c7):
+/// his contract takes its terms (`FUN_006fe7c8`), the managers are told
+/// he stays (0x112), he leaves the transfer list (`FUN_0075a71f`) and the
+/// signing fee is paid him ([`crate::deals::renew`]).
+fn renewal(records: &mut Records, talk: &mut PurchaseTalk) {
+    let terms = talk.asking.terms;
+    crate::deals::renew(records, talk.player, talk.seller, &terms);
+    take_off(records, talk.player);
+    talk.notice = Some(MoveNotice {
+        kind: MoveNoticeKind::Stays,
+        player: talk.player,
+        buyer: talk.seller,
+        seller: talk.seller,
+        fee: 0,
+    });
 }
 
 /// What a club of the second league down pays one of the first or the

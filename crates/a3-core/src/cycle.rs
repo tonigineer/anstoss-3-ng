@@ -297,6 +297,14 @@ pub mod dialogs {
     pub const LOAN_NOT_BOUGHT: u16 = 142;
     pub const LOAN_ASKED: u16 = 145;
     pub const LOAN_OVER: u16 = 146;
+    /// A purchase talk's end told (messages 0x11c, 0x11b, 0x112,
+    /// [`crate::transfers::MoveNotice`]): the man goes for his release fee
+    /// at the season's end (`IDD_SPIELERWECHSEL_FIXE_ABLOESE_SAISONENDE`)
+    /// or at once (`IDD_SPIELERWECHSEL_FIXE_ABLOESE_SOFORT`), or stays on
+    /// his club's new terms (`IDD_SPIELERWECHSEL_VERBESSERTE_BEZUEGE`).
+    pub const FIXED_FEE_SEASON_END: u16 = 230;
+    pub const FIXED_FEE_AT_ONCE: u16 = 231;
+    pub const STAYS: u16 = 237;
     /// The season's new goal at the turn
     /// (`IDD_VERTRAGSKONDITIONEN_SAISONWECHSEL`, `FUN_005bebe0`'s 0x17b).
     pub const SEASON_GOAL: u16 = 379;
@@ -572,6 +580,8 @@ pub enum Args {
     /// A loan's end its dialog shows (`DAT_00a321f4` …); dialog 145's OK
     /// takes the option up.
     LoanEnd(crate::deals::LoanEnd),
+    /// A purchase talk's end its dialog tells (`DAT_00a321f4` …).
+    MoveNotice(crate::transfers::MoveNotice),
     /// A man's salary dispute put to his club's manager in the same
     /// window (`FUN_0060aa05`'s `FUN_005f2813`, question 0x11); the reply
     /// is [`crate::salary_dispute::Answer::reply`].
@@ -3085,6 +3095,16 @@ impl Cycle {
                     day,
                 );
                 talk = Some(t);
+            }
+            // The talk's end told, to no manager in particular, and
+            // waited for (`FUN_006505fb`, messages 0x11b, 0x11c, 0x112).
+            if let Some(notice) = talk.as_ref().and_then(|t| t.notice) {
+                let screen = match notice.kind {
+                    crate::transfers::MoveNoticeKind::FixedAtOnce => FIXED_FEE_AT_ONCE,
+                    crate::transfers::MoveNoticeKind::FixedSeasonEnd => FIXED_FEE_SEASON_END,
+                    crate::transfers::MoveNoticeKind::Stays => STAYS,
+                };
+                self.ask(Request::with(screen, Args::MoveNotice(notice)))?;
             }
             if let Some(talk) = talk.filter(|t| t.fee.is_some()) {
                 let fee = talk.fee.clone().expect("fee talk");

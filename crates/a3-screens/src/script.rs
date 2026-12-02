@@ -17551,4 +17551,34 @@ mod tests {
         assert_eq!(records.player(over).unwrap().terms() & 0x700, 0x100);
         assert_eq!(records.player(theirs).unwrap().terms() & 0x700, 0x300);
     }
+
+    /// Nsoki's purchase talk on A, day 64 (the fee talk's above), with a
+    /// release fee of 50 (500 000 €) poked into him: no fee is talked
+    /// over, the start dialog tells that he goes to 59/3 for it at once
+    /// (0x11b, dialog 231: day 64 is not past 216) with the buyer's
+    /// phrases, and its OK lets the day go on with him moved.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_release_fee_paid_is_told_in_dialog_231() {
+        let game = game();
+        let ways = "now random 12345 67890\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\n\
+                    on 341 ok\non 120 ok\non 51 ok\non 392 ok\non 435 ok\non 360 ok\non 96 ok\non 93 press 1943\non 499 ok\non 161 ok\non 422 ok\n\
+                    on 419 ok\non 419 ok\non 477 ok\non 380 press 4731\non 381 wait\non 2 wait\n\
+                    on 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 270 ok";
+        const NSOKI: u16 = 3262;
+        let Some(mut runner) = on_save(&game, "A", "") else { return };
+        runner.host.state().records.as_mut().unwrap().player_mut(NSOKI).unwrap().set_fixed_fee(50);
+        let to = format!("{ways}\nuntil dialog 231");
+        runner.run(&Script::parse(&to).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let text = runner.host.view().text(control(&game.dialogs[&231], 3349).unwrap()).to_owned();
+        let club = game.world.slot_of(59).unwrap();
+        let fill = game.with_club("%s wechselt damit ab sofort für die fixe Ablösesumme von %s v6.", (club, 3));
+        let fee = crate::screens::playerinfo::money(&game, 500_000);
+        assert_eq!(text, fill.replacen("%s", "Stanley Nsoki", 1).replacen("%s", &fee, 1));
+        assert!(!text.contains("v6"), "{text}");
+        runner.run(&Script::parse("now ok\nuntil day 65").unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let state = runner.host.state();
+        let nsoki = state.records.as_ref().unwrap().player(NSOKI).unwrap();
+        assert_eq!((nsoki.club()[0], nsoki.club()[1]), (59, 3));
+    }
 }

@@ -549,6 +549,30 @@ fn settle_owed(records: &mut Records, seller: (u8, i16), id: u16) {
     }
 }
 
+/// His club keeps him on its own terms from a purchase talk
+/// (`FUN_00768638` asm 0x76942d): salary, bonuses and release fee
+/// become the terms' and their years are added to his contract's
+/// (`FUN_006fe7c8`: its low byte), the bits the terms' with his own
+/// moved and no-Europe kept; the signing fee, in thousands, goes into
+/// the club's +0x284 and his earnings (`FUN_007062ad`).
+pub(crate) fn renew(records: &mut Records, id: u16, club: (u8, i16), terms: &[u8; 0x14]) {
+    let word = |at: usize| u16::from_le_bytes([terms[at], terms[at + 1]]);
+    let fee = i32::from_le_bytes(terms[8..12].try_into().unwrap()).wrapping_mul(THOUSAND as i32);
+    let Some(p) = records.player_mut(id) else { return };
+    p.set_salary(word(0));
+    p.set_appearance_bonus(word(2));
+    p.set_goal_bonus(word(4));
+    p.set_fixed_fee(word(6));
+    let contract = p.contract();
+    p.set_contract((contract & 0xff00) | u16::from((contract as u8).wrapping_add(terms[0xc])));
+    p.set_terms(word(0xe) | (p.terms() & (MOVED | NO_EUROPE)));
+    p.set_earned(p.earned().wrapping_add(fee));
+    if let Some(team) = u16::try_from(club.1).ok().and_then(|n| records.team_mut(u16::from(club.0), n)) {
+        let at = OWED_PAID + CLUB_TO_TEAM;
+        team.put::<i32>(at, team.get::<i32>(at).wrapping_add(fee));
+    }
+}
+
 /// The number a computer club gives him (`FUN_006d98a0`): the first free
 /// of his position's three, else one to forty drawn and the next free
 /// from there.
@@ -1347,6 +1371,42 @@ mod tests {
     /// end (SeasonEnd364) still holds his return as the loan left it —
     /// the entry byte for byte, his loan's bits, his next club, Union's
     /// history noting him lent in week 9, entry for entry.
+    /// Union keeping Nsoki (3262) on its own frame's terms from a
+    /// purchase talk (`FUN_006fe7c8`, `FUN_007062ad`): salary, bonuses and
+    /// release fee are the terms', two years go onto his contract, his
+    /// moved and no-Europe bits stay beside the terms' own, and the
+    /// signing fee of 50 thousand is in his earnings and Union's +0x284.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_club_keeping_its_man_from_a_talk_renews_his_contract() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let Ok(save) = Save::read(&keeps.join("A.an3")) else {
+            eprintln!("no A among the saves in saves-kept");
+            return;
+        };
+        let mut records = Records::from_save(save).unwrap();
+        const NSOKI: u16 = 3262;
+        const UNION: (u8, i16) = (14, 84);
+        let paid = |r: &Records| r.team(14, 84).unwrap().get::<i32>(OWED_PAID + CLUB_TO_TEAM);
+        records.player_mut(NSOKI).unwrap().set_terms(MOVED | 0x20);
+        let (before, earned, contract) = {
+            let p = records.player(NSOKI).unwrap();
+            (paid(&records), p.earned(), p.contract())
+        };
+        let mut terms = [0u8; 0x14];
+        terms[0..8].copy_from_slice(&[0xf4, 1, 10, 0, 20, 0, 0x2c, 1]);
+        terms[8..12].copy_from_slice(&50i32.to_le_bytes());
+        terms[0xc] = 2;
+        terms[0xe..0x10].copy_from_slice(&0x0081u16.to_le_bytes());
+        renew(&mut records, NSOKI, UNION, &terms);
+        let p = records.player(NSOKI).unwrap();
+        assert_eq!((p.salary(), p.appearance_bonus(), p.goal_bonus(), p.fixed_fee()), (500, 10, 20, 300));
+        assert_eq!((p.contract(), p.terms()), (contract + 2, 0x0081 | MOVED));
+        assert_eq!((p.earned(), paid(&records)), (earned + 50_000, before + 50_000));
+    }
+
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn a_loan_won_by_a_computer_club_books_his_return_as_the_original() {
