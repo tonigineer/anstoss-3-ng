@@ -845,6 +845,20 @@ pub fn after_poaching(
 /// A listing's terms after a poaching talk the player agreed to.
 pub const POACHED: u8 = 3;
 
+/// What the talk's other clubs just did, which its dialog splashes over
+/// itself: the interested clubs (307 `CVerhandlungListeTeilnehmer`, at
+/// the talk's open), a club that bid past its limit and left (309
+/// `CVerhandlungVereinSteigtAus`) and a club that bid better (310
+/// `CVerhandlungVereinVerbessertesAngebot`). The number is the talk's
+/// news frame: a loan's k-th bidder; a purchase's frame 0 the seller's,
+/// else its k-th bidder's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TalkNews {
+    Bidders,
+    Dropped(usize),
+    Raised(usize),
+}
+
 /// A loan talk on its day: the player, the lending club, the clubs still
 /// bidding, in the appointment's order, the computer club that gets him,
 /// and the frames as the talk left them: the lender's (`0x1c5bf60`) and
@@ -860,6 +874,8 @@ pub struct LoanTalk {
     /// The listing he moves on: its fee E+0x10, option E+0x14, kind E+0xc.
     pub listing: Listing,
     pub rounds: LoanRounds,
+    /// The club news its dialog splashes over itself, oldest first.
+    pub news: Vec<TalkNews>,
 }
 
 /// Where a loan talk's rounds stand (`FUN_00681ae6`): the bidder in turn
@@ -1008,7 +1024,10 @@ pub fn next_loan_talk(
         }
         let winner = if offers.iter().all(|f| f.manager == 0) { loan_winner(&t, &bidders) } else { None };
         let rounds = LoanRounds::default();
-        return Some(LoanTalk { player: t.player, lender, bidders, winner, asking, offers, listing, rounds });
+        // More than one club bidding: the talk opens with its list of
+        // them splashed over the human bidder's dialog.
+        let news = if bidders.len() > 1 { vec![TalkNews::Bidders] } else { Vec::new() };
+        return Some(LoanTalk { player: t.player, lender, bidders, winner, asking, offers, listing, rounds, news });
     }
     None
 }
@@ -1110,14 +1129,23 @@ pub fn loan_turn(
             let k = talk.rounds.at;
             let had_turn = talk.rounds.turn.take() == Some(k);
             let side = talk.bidders[k];
-            let frame = &mut talk.offers[k];
-            if !frame.out {
-                if frame.manager == 0 {
+            let opened = talk.offers[k];
+            if !opened.out {
+                if opened.manager == 0 {
                     let level = records.team(u16::from(side.0), side.1 as u16).map_or(0, |t| t.level());
                     let bid = Bid { level, signing_too: false, share: LOAN_SHARE, best: talk.rounds.best };
-                    if let Some(at) = bid_until_taken(records, random, tables, talk.player, side, bid, frame) {
+                    if let Some(at) = bid_until_taken(records, random, tables, talk.player, side, bid, &mut talk.offers[k]) {
                         talk.rounds.taken = Some(k);
                         talk.rounds.best = at;
+                    }
+                    // What it did stands for the talk's dialog to
+                    // splash: past its own limit it is out (309), else
+                    // its terms are better than they were (310).
+                    let frame = talk.offers[k];
+                    if frame.out {
+                        talk.news.push(TalkNews::Dropped(k));
+                    } else if frame.terms != opened.terms {
+                        talk.news.push(TalkNews::Raised(k));
                     }
                 } else if !had_turn {
                     talk.rounds.turn = Some(k);
@@ -1167,6 +1195,8 @@ pub struct PurchaseTalk {
     pub notice: Option<MoveNotice>,
     /// Where the bidders' rounds over his contract stand.
     pub rounds: PurchaseRounds,
+    /// The club news its dialog splashes over itself, oldest first.
+    pub news: Vec<TalkNews>,
 }
 
 /// A purchase talk's end as the start dialog tells it, to no manager in
@@ -1856,6 +1886,9 @@ fn purchase_bidders(
     if bidders.is_empty() {
         return None;
     }
+    // More than one club bidding: the talk opens with its list of
+    // them splashed over the human frame's dialog.
+    let news = if bidders.len() > 1 { vec![TalkNews::Bidders] } else { Vec::new() };
     let mut talk = PurchaseTalk {
         player: t.player,
         seller,
@@ -1869,6 +1902,7 @@ fn purchase_bidders(
         settled: None,
         notice: None,
         rounds: PurchaseRounds::default(),
+        news,
     };
     if talk.asking.manager == 0 && talk.offers.iter().all(|f| f.manager == 0) {
         talk.settled = computer_settlement(records, random, tables, medical, t, &talk, day);
@@ -2188,12 +2222,21 @@ fn contract_rounds(
         if !had_turn && !out(talk, k) {
             if !human(talk, k) {
                 let side = if k == 0 { talk.seller } else { talk.bidders[k - 1] };
-                let mut frame = *talk.frame(k)?;
+                let opened = *talk.frame(k)?;
+                let mut frame = opened;
                 if let Some(at) = computer_bid(records, random, tables, talk, side, &mut frame) {
                     talk.winner = Some(k);
                     talk.best = at;
                 }
                 *talk.frame_mut(k)? = frame;
+                // What it did stands for the talk's dialog to splash:
+                // past its own limit it is out (309), else its terms
+                // are better than they were (310).
+                if frame.out {
+                    talk.news.push(TalkNews::Dropped(k));
+                } else if frame.terms != opened.terms {
+                    talk.news.push(TalkNews::Raised(k));
+                }
             } else if talk.rounds.human {
                 talk.rounds.turn = Some(k);
                 return Some(k);
@@ -3116,6 +3159,65 @@ mod tests {
             None => assert_eq!(p.club(), [lender.0, lender.1 as u8]),
         }
     }
+    /// The same talk's news for its dialog to splash over itself
+    /// (`FUN_005c05aa`'s popups on the talk's own dialog): the list of
+    /// interested clubs as it opens, then the computer club raising its
+    /// bid past the human's each round — each raise shown as it happens,
+    /// until at last it bids past its own limit and its leaving is the
+    /// news to end on.
+    #[test]
+    #[ignore = "reads the kept saves next to $ANSTOSS3_DIR"]
+    fn the_loan_talk_splashes_its_clubs_news() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let save = dir.parent().unwrap().join("saves-kept").join("A.an3");
+        let mut records = Records::from_save(Save::read(&save).unwrap()).unwrap();
+        let rules = crate::season::Rules::load(&a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap();
+        let tables = (&rules.contract, &rules.value);
+        let human = records.teams.iter().find(|t| t.human() != 0).map(|t| (t.country(), i16::from(t.number()))).unwrap();
+        let l = listings(&records)
+            .into_iter()
+            .find(|l| {
+                records.team(u16::from(l.country), l.number).is_some_and(|t| t.human() == 0)
+                    && !appointments(&records).iter().any(|t| t.player == l.id)
+            })
+            .unwrap();
+        let lender = (l.country, l.number as i16);
+        let fee: i32 = 1000;
+        let prices = records.globals.fund_prices();
+        let agreed = records.agreed();
+        let computer = records
+            .teams
+            .iter()
+            .find(|t| {
+                t.human() == 0
+                    && (t.country(), i16::from(t.number())) != lender
+                    && t.player_count() < FULL_SQUAD
+                    && crate::finances::Balance::of(t, prices, &agreed).investable() >= i64::from(fee)
+            })
+            .map(|t| (t.country(), i16::from(t.number())))
+            .unwrap();
+        let k = listings(&records).iter().position(|x| x.id == l.id).unwrap();
+        let b = records.block_mut(&list_name()).unwrap();
+        b[LIST_FIRST + k * LIST_ENTRY + 0x10..][..4].copy_from_slice(&fee.to_le_bytes());
+        let day = records.globals.day() as i16 + 1;
+        purchases_off(&mut records, day);
+        assert!(book(&mut records, LOAN_TALK, day, l.id, lender, human, [0; TERMS]));
+        assert!(join(&mut records, l.id, computer));
+        let mut random = crate::random::Random::new(1);
+        let talks = loan_day(&mut records, &mut random, tables, day, &mut Vec::new());
+        let talk = talks.into_iter().find(|t| t.player == l.id).expect("no loan talk");
+        assert_eq!(talk.bidders, vec![human, computer]);
+        assert_eq!(talk.news.first(), Some(&TalkNews::Bidders));
+        assert_eq!(talk.news.last(), Some(&TalkNews::Dropped(1)), "the club out is told last");
+        assert!(talk.news.len() > 2, "its raises show before it goes");
+        assert!(
+            talk.news[1..talk.news.len() - 1].iter().all(|n| *n == TalkNews::Raised(1)),
+            "{:?}",
+            talk.news
+        );
+    }
+
     /// A purchase booked on save A for the human club with a listed player
     /// of another: on its day it leaves the list; the human club bids with
     /// no release fee and drops out when the fee is beyond it.

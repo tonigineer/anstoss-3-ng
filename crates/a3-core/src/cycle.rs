@@ -236,6 +236,18 @@ pub mod dialogs {
     /// A human bidder's turn in a loan talk, `CSpielerVertragLeihe`
     /// ("Vertragsverhandlung", resource 0xce).
     pub const LOAN_CONTRACT: u16 = 206;
+    /// The clubs still interested in a talk's player, splashed over its
+    /// dialog as it opens (`CVerhandlungListeTeilnehmer`,
+    /// `IDD_VERHANDLUNG_LISTE_TEILNEHMER`).
+    pub const TALK_BIDDERS: u16 = 307;
+    /// A club that bid past its own limit and left a talk, splashed over
+    /// its dialog (`CVerhandlungVereinSteigtAus`,
+    /// `IDD_VERHANDLUNG_VEREIN_STEIGT_AUS`).
+    pub const TALK_DROPPED: u16 = 309;
+    /// A club's improved offer in a talk, splashed over its dialog
+    /// (`CVerhandlungVereinVerbessertesAngebot`,
+    /// `IDD_VERHANDLUNG_VEREIN_VERBESSERTES_ANGEBOT`).
+    pub const TALK_IMPROVED: u16 = 310;
     /// The year calendar's open day, `IDD_TAG_DER_OFFENEN_TUER`.
     pub const OPEN_DAY: u16 = 270;
     /// The tables after the matchday, `CTabelleNachDemSpiel`
@@ -565,6 +577,10 @@ pub enum Args {
     /// A notice's text for a club, its caption "ANSTOSS 3 - Achtung! -
     /// <club>" (`FUN_0043e49f`).
     TextAtClub(u16, u8, i16),
+    /// The talk's news frame a splash over its dialog names: a loan's
+    /// k-th bidder, a purchase's frame 0 the seller's and its k-th
+    /// bidder's else (the talk itself the state keeps).
+    TalkFrame(usize),
     /// The week's appointments as the week start shows them, for all
     /// humans at once (25 with +0xd94 set).
     WeekStart,
@@ -3120,10 +3136,18 @@ impl Cycle {
                         s.purchase_talk = Some(t.clone());
                     });
                     let reply = self.ask(Request::new(POACHING_TALK))?;
-                    self.season(|s| {
-                        s.purchase_talk = None;
+                    // The dialog's copy comes back with it, its splashed
+                    // news already shown, as the loan's turn writes its
+                    // talk back (`FUN_0076fddd`): what was shown is not
+                    // shown again at the next turn.
+                    let back = self.season(|s| {
+                        let back = s.purchase_talk.take();
                         s.current = 0;
+                        back
                     });
+                    if let Some(back) = back.flatten() {
+                        t = back;
+                    }
                     if reply == Reply::Cancel
                         && let Some(frame) = t.frame_mut(k)
                     {

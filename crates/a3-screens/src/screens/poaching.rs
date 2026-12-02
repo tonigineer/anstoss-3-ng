@@ -11,8 +11,10 @@
 //! (`CVertragsverhandlungMitSpieler`, message 0x9a code 3 by
 //! `FUN_0076a19b`): the player's contract beside the terms his frame
 //! stands on. Its "Abbrechen" (`FUN_005c23a3`) puts the frame out of the
-//! rounds; the rest of it — the bidders' news (`FUN_005c05aa`), its own
-//! "Verhandeln" (`FUN_005c1f8c`) and the offer's spins — is not built.
+//! rounds; its own "Verhandeln" (`FUN_005c1f8c`) and the offer's spins
+//! are not built. The bidders' news (`FUN_005c05aa`) is: while a talk
+//! stands in the state, the host dialog splashes it over itself, one at
+//! a time (`super::talk_news`).
 
 use a3_core::cycle::dialogs::POACHING_TALK;
 use a3_core::transfers::TERMS;
@@ -309,9 +311,22 @@ impl Screen for PoachingTalk {
         Outcome::Stay
     }
 
+    /// As it opens and stands, and as each splash over it closes: in a
+    /// purchase talk's turn, the next club news of the talk splashed
+    /// over the dialog (`super::talk_news`).
+    fn shown(&mut self, cx: &mut Cx, _: &mut View) -> Outcome {
+        super::talk_news::next(cx).map_or(Outcome::Stay, Outcome::Popup)
+    }
+
     /// The agreement's or the breaking off's notice taken in: the dialog
-    /// ends, with OK on an agreement (`FUN_007a0d0e`, else `FUN_007a0d23`).
-    fn answer(&mut self, _: &mut Cx, _: &mut View, _: Reply) -> Outcome {
+    /// ends, with OK on an agreement (`FUN_007a0d0e`, else `FUN_007a0d23`);
+    /// a splash taken in only asks for the talk's next news.
+    fn answer(&mut self, cx: &mut Cx, _: &mut View, _: Reply) -> Outcome {
+        if self.purchase {
+            if let Some(request) = super::talk_news::next(cx) {
+                return Outcome::Popup(request);
+            }
+        }
         self.ending.take().map_or(Outcome::Stay, Outcome::Close)
     }
 }

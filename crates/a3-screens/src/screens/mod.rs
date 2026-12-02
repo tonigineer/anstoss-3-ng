@@ -73,6 +73,7 @@ pub mod planner;
 pub mod playerinfo;
 pub mod poaching;
 pub mod loan_contract;
+pub mod talk_news;
 pub mod loan_endings;
 pub mod transfer_moves;
 pub mod loan_withdrawn;
@@ -338,6 +339,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(poaching::PoachingTalk::default()),
         Box::new(fee::FeeTalkScreen::default()),
         Box::new(loan_contract::LoanContract::default()),
+        Box::new(talk_news::Splash::default()),
         Box::new(tactics::TacticsScreen::default()),
         Box::new(tables_after::TablesAfter::default()),
         Box::new(interview::InterviewScreen::default()),
@@ -445,6 +447,7 @@ pub fn compose(game: &mut Game) {
     planner::compose(&mut game.dialogs, &game.data.rules);
     notepad::compose(&mut game.dialogs);
     loan_withdrawn::compose(&mut game.dialogs);
+    talk_news::compose(&mut game.dialogs);
     struck::compose(&mut game.dialogs);
     konfig3d::compose(&mut game.dialogs);
     musik::compose(&mut game.dialogs);

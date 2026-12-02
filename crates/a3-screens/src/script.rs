@@ -9563,7 +9563,7 @@ mod tests {
                         on 120 ok\non 51 ok\non 392 ok\non 435 ok\non 360 ok\non 96 ok\non 161 ok\non 419 ok\n\
                         on 477 ok\non 380 press 4731\non 147 click bar 18\non 302 click bar 18\n\
                         on 308 choose 4095 0\non 332 ok\non 269 ok\non 93 press 1943\non 499 ok\non 41 ok\non 383 click at 460 210\non 99 press 2\n\
-                        on 307 click at 320 240\non 310 click at 320 240\non 331 press 4303\n\
+                        on 307 click at 320 240\non 309 wait\non 310 click at 320 240\non 331 press 4303\n\
                         on 65 click at 165 330; press 1650\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 384 press 4741\non 2 wait\n\
                         on 381 wait\non 356 press 4542\non 22 press 1306\non 152 press 2594\n\
@@ -11372,7 +11372,7 @@ mod tests {
                         on 364 ok\non 120 ok\non 51 ok\non 392 ok\non 435 ok\non 360 ok\non 96 ok\non 161 ok\non 419 ok\n\
                         on 477 ok\non 380 press 4731\non 384 press 4741\non 218 click bar 0\non 147 click bar 18\n\
                         on 302 click bar 18\non 308 choose 4095 0\non 332 ok\non 269 ok\non 93 press 1943\non 499 ok\non 41 ok\non 383 click at 460 210\n\
-                        on 99 press 2\non 307 click at 320 240\non 310 click at 320 240\non 331 press 4303\n\
+                        on 99 press 2\non 307 click at 320 240\non 309 wait\non 310 click at 320 240\non 331 press 4303\n\
                         on 65 click at 165 330; press 1650\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 2 wait\non 381 wait\non 270 ok\n\
                         on 141 press 2493\non 142 press 2496\non 145 press 2503\non 146 press 2507\n\
@@ -13876,7 +13876,7 @@ mod tests {
             assert!(transfers::join(records, l.id, computer));
             (l.id, own)
         };
-        let then = "on 302 click bar 18\non 384 press 4741\non 2 wait\nnow click bar 18\nuntil dialog 206";
+        let then = "on 302 click bar 18\non 384 press 4741\non 2 wait\non 307 wait\nnow click bar 18\nuntil dialog 206";
         runner.run(&Script::parse(then).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
         let text = |runner: &Runner, id: u16| runner.host.view().text(crate::screens::control(dialog, id).unwrap()).to_owned();
         let (name, club, salary) = {
@@ -13944,7 +13944,7 @@ mod tests {
             assert!(transfers::join(records, l.id, computer));
             l.id
         };
-        let then = "on 302 click bar 18\non 384 press 4741\non 2 wait\nnow click bar 18\nuntil dialog 206";
+        let then = "on 302 click bar 18\non 384 press 4741\non 2 wait\non 307 wait\nnow click bar 18\nuntil dialog 206";
         runner.run(&Script::parse(then).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
         let (salary, appearance, goal, stamm) = {
             let state = runner.host.state();
@@ -14047,7 +14047,7 @@ mod tests {
             assert!(transfers::join(records, l.id, computer));
             (l.id, lender)
         };
-        let then = "on 302 click bar 18\non 384 press 4741\non 2 wait\nnow click bar 18\nuntil dialog 206";
+        let then = "on 302 click bar 18\non 384 press 4741\non 2 wait\non 307 wait\nnow click bar 18\nuntil dialog 206";
         runner.run(&Script::parse(then).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
         let run = |runner: &mut Runner, steps: &str| {
             runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")))
@@ -17519,7 +17519,8 @@ mod tests {
         let load = LOAD.replace("row 5144 0", &format!("row 5144 {row}")).replace("until dialog 147", "");
         let days = "on 89 press 1875\non 302 click bar 18\non 147 click bar 18\non 384 press 4741\non 270 ok\n\
                     on 461 ok\non 308 choose 4095 0\non 41 ok\non 203 wait\non 136 wait\non 332 ok\non 269 ok\n\
-                    on 383 click at 460 210\non 161 ok\non 99 press 2\non 319 press 4153";
+                    on 383 click at 460 210\non 161 ok\non 99 press 2\non 319 press 4153\n\
+                    on 307 wait\non 309 wait\non 310 wait";
         let script = format!("{}\n{days}\nuntil dialog 142", load.trim_end());
         let (mut runner, result) = Runner::play(&game, &Script::parse(&script).unwrap());
         result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
@@ -17634,5 +17635,138 @@ mod tests {
         assert!(!a3_core::transfers::listings(state.records.as_ref().unwrap()).iter().any(|l| l.id == man));
         drop(state);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The talk's own dialogs splashed over the loan talk's dialog 206
+    /// (`FUN_005c05aa`): as it opens, the bidders' list (307) names the
+    /// player in its header, lists the bidding clubs under its title and
+    /// closes on a click; a club that bid past its limit and left (309)
+    /// and one that bid better (310) — put into the talk's queue in the
+    /// order its rounds leave them — each show their club's phrase and
+    /// crest, 309 ending on its 1.5 s and 310 on a click, and 206 stands
+    /// with the talk still open under it all.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_loan_talk_splashes_its_clubs_news_over_its_dialog_206() {
+        use a3_core::transfers::{self, TalkNews};
+        let game = game();
+        let bidders307 = &game.dialogs[&307];
+        let out309 = &game.dialogs[&309];
+        let raised310 = &game.dialogs[&310];
+        let Some(mut runner) = on_save(&game, "Probe1", "") else { return };
+        let (player, lender, clubs) = {
+            let mut state = runner.host.state();
+            let records = state.records.as_mut().unwrap();
+            let manager = records.humans().next().unwrap();
+            let own = (manager.country() as u8, manager.team() as i16);
+            let prices = records.globals.fund_prices();
+            let agreed = records.agreed();
+            let can = |records: &a3_core::records::Records, c: (u8, i16), fee: i32| {
+                records.team(u16::from(c.0), c.1 as u16).is_some_and(|t| {
+                    t.player_count() < 34
+                        && a3_core::finances::Balance::of(t, prices, &agreed).investable() >= i64::from(fee)
+                })
+            };
+            let l = transfers::listings(records)
+                .into_iter()
+                .find(|l| {
+                    records.team(u16::from(l.country), l.number).is_some_and(|t| t.human() == 0)
+                        && can(records, own, l.fee)
+                        && transfers::talk_day(records, l.id).is_none()
+                })
+                .expect("no listing the human club can bid for");
+            let lender = (l.country, l.number as i16);
+            let computers: Vec<(u8, i16)> = records
+                .teams
+                .iter()
+                .map(|t| (t.country(), i16::from(t.number())))
+                .filter(|&c| {
+                    c != lender
+                        && c != own
+                        && records.team(u16::from(c.0), c.1 as u16).is_some_and(|t| t.human() == 0)
+                        && can(records, c, l.fee)
+                })
+                .take(2)
+                .collect();
+            assert_eq!(computers.len(), 2, "Probe1 needs two bidding computer clubs");
+            let day = records.globals.day() as i16 + 1;
+            assert!(transfers::book(records, transfers::LOAN_TALK, day, l.id, lender, own, [0; transfers::TERMS]));
+            for c in computers.clone() {
+                assert!(transfers::join(records, l.id, c));
+            }
+            (l.id, lender, [own, computers[0], computers[1]])
+        };
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")))
+        };
+        let text = |runner: &Runner, dialog: &a3_files::rch::Dialog, id: u16| {
+            runner.host.view().text(control(dialog, id).unwrap()).to_owned()
+        };
+        // Its open splashes the bidders' list (307) over its own 206.
+        run(&mut runner, "on 302 click bar 18\non 384 press 4741\non 2 wait\nnow click bar 18\nuntil dialog 307");
+        assert_eq!(runner.dialog(), Some(307));
+        let name = runner.host.state().records.as_ref().unwrap().known_as(player).unwrap();
+        let head = control(bidders307, 4067).unwrap();
+        let fill = crate::screens::finances::printf(&bidders307.controls[head].text, &[&name]);
+        assert_eq!(text(&runner, bidders307, 4067), fill, "307's header names the player");
+        {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let want: Vec<String> = std::iter::once(lender)
+                .chain(clubs.iter().copied())
+                .map(|(country, number)| game.club_name(Some(records), country, number))
+                .collect();
+            let rows = runner.host.view().list(control(bidders307, 4068).unwrap()).unwrap().rows.clone();
+            assert_eq!(rows, want, "307's list names the bidding clubs");
+        }
+        assert_eq!(text(&runner, bidders307, crate::screens::discipline::CAPTION_ID), bidders307.title, "307's caption");
+        let ball = |runner: &Runner, dialog: &a3_files::rch::Dialog, id: u16| {
+            let anim = runner.host.view().anim(control(dialog, id).unwrap()).unwrap();
+            assert!(anim.playing && anim.frames.first() == Some(&1762), "{id} plays no ball");
+        };
+        ball(&runner, bidders307, 4069);
+        // The news its rounds leave behind, in their order: bidder 1 past
+        // its limit, bidder 2 having raised.
+        {
+            let mut state = runner.host.state();
+            let talk = state.season.as_mut().unwrap().loan_talk.as_mut().unwrap();
+            assert_eq!(talk.bidders, clubs.to_vec());
+            assert!(talk.news.is_empty(), "307 took the talk's first news");
+            talk.news = vec![TalkNews::Dropped(1), TalkNews::Raised(2)];
+        }
+        // A click closes 307, and the leaving club's 309 stands in its
+        // place with the club's phrases.
+        run(&mut runner, "now press 4067");
+        assert_eq!(runner.dialog(), Some(309));
+        let club_words = |runner: &Runner, dialog: &a3_files::rch::Dialog, id: u16, club: (u8, i16)| {
+            let at = control(dialog, id).unwrap();
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let name = game.club_name(Some(records), club.0, club.1);
+            assert!(!name.is_empty(), "club {club:?} has no name");
+            let fill = game.with_club_side(&dialog.controls[at].text, records, club);
+            assert_ne!(fill, dialog.controls[at].text, "{id} still shows its template");
+            assert!(fill.contains(&name), "{fill} does not name {name}");
+            fill
+        };
+        assert_eq!(text(&runner, out309, 4098), club_words(&runner, out309, 4098, clubs[1]), "309 speaks of the club that left");
+        assert_eq!(text(&runner, out309, crate::screens::discipline::CAPTION_ID), out309.title, "309's caption");
+        ball(&runner, out309, 4099);
+        // It ends on its own 1.5 s, and the better bid's 310 stands up.
+        run(&mut runner, "on 309 wait\nuntil dialog 310");
+        assert_eq!(runner.dialog(), Some(310));
+        assert_eq!(text(&runner, raised310, 4100), club_words(&runner, raised310, 4100, clubs[2]), "310 speaks of the club that raised");
+        ball(&runner, raised310, 4101);
+        // A click closes it too, and the talk's dialog stands, the talk
+        // still open and nobody out.
+        run(&mut runner, "now press 4100");
+        assert_eq!(runner.dialog(), Some(206));
+        {
+            let state = runner.host.state();
+            let talk = state.season.as_ref().unwrap().loan_talk.as_ref().unwrap();
+            assert!(talk.news.is_empty(), "the talk showed all its news");
+            assert_eq!(talk.rounds.turn, Some(0), "the human bidder still has his turn");
+            assert!(talk.offers.iter().all(|f| !f.out), "no splash ends the talk");
+        }
     }
 }

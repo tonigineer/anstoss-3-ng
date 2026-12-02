@@ -195,9 +195,20 @@ impl Screen for LoanContract {
         }
     }
 
-    /// The popup over the dialog taken in: his breaking off ends it.
-    fn answer(&mut self, _: &mut Cx, _: &mut View, _: Reply) -> Outcome {
-        self.ending.take().map_or(Outcome::Stay, Outcome::Close)
+    /// As it opens and stands, and as each splash over it closes, the
+    /// talk's next club news: the interested clubs (307), a club that
+    /// left (309), a club that bid better (310).
+    fn shown(&mut self, cx: &mut Cx, _: &mut View) -> Outcome {
+        super::talk_news::next(cx).map_or(Outcome::Stay, Outcome::Popup)
+    }
+
+    /// The popup over the dialog taken in: the talk's next news splash,
+    /// else his breaking off ends it.
+    fn answer(&mut self, cx: &mut Cx, _: &mut View, _: Reply) -> Outcome {
+        match super::talk_news::next(cx) {
+            Some(request) => Outcome::Popup(request),
+            None => self.ending.take().map_or(Outcome::Stay, Outcome::Close),
+        }
     }
 }
 
