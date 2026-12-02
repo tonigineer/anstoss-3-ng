@@ -131,6 +131,25 @@ pub struct PenaltyBox {
     pub missed: bool,
 }
 
+/// A card in its box (dialog 136, `CKarteImSpiel`) as a marked match's
+/// card posts it on a day with the goal boxes (`FUN_0073e712` the yellow,
+/// `FUN_0073e963` the second yellow, `FUN_0073ebb6` the red: at
+/// `DAT_00b5d19c` 0x22 the message 0xba where the text settings tell the
+/// card): his side's club (`DAT_00b62154`, `DAT_00b62156`), the card
+/// (`DAT_00b62150`: 8, 0x10, 0x20), the man (`DAT_00b62152`), the reason's
+/// text of the foul's kind (`DAT_00b6215a` through `DAT_008aa040`, nought
+/// none) and which of the season's cards it is in the match's competition
+/// (`DAT_00b62158`, `FUN_00657d5a`; [`crate::sim`] counts it as the walk
+/// posts it), none where the box leaves that line empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CardBox {
+    pub club: (u8, i16),
+    pub card: Card,
+    pub man: u16,
+    pub reason: u16,
+    pub count: Option<u16>,
+}
+
 /// Whether the day's walk tells its chances in the live text
 /// (`DAT_00b5d19c` at 0x1b, which every duel of the day reads, marked
 /// or not): the display in text mode with its switch on, on a day the
@@ -398,6 +417,7 @@ pub(crate) struct Log {
     pub chances: Vec<(Sides, i16, [u8; 2])>,
     pub boxes: Vec<(Sides, i16, ChanceBox)>,
     pub penalties: Vec<(Sides, i16, PenaltyBox)>,
+    pub cards: Vec<(Sides, i16, CardBox)>,
 }
 
 thread_local! {
@@ -432,6 +452,11 @@ pub(crate) fn chance_box(m: &sim::Match, at: i16, c: ChanceBox) {
 /// A shootout's kick's box at the shootout's minute.
 pub(crate) fn penalty_box(m: &sim::Match, at: i16, b: PenaltyBox) {
     log(m, |log, sides| log.penalties.push((sides, at, PenaltyBox { sides, ..b })));
+}
+
+/// A card's box at the minute shown, the man of the side `which`.
+pub(crate) fn card_box(m: &sim::Match, at: i16, which: usize, b: CardBox) {
+    log(m, |log, sides| log.cards.push((sides, at, CardBox { club: sides[which], ..b })));
 }
 
 /// Whether the walk running logs this match.
@@ -489,6 +514,8 @@ pub struct LiveMatch {
     pub chance_boxes: Vec<(i16, ChanceBox)>,
     /// With the goal boxes on, the shootout's kicks' boxes.
     pub penalty_boxes: Vec<(i16, PenaltyBox)>,
+    /// With the goal boxes on, the cards' boxes by the minute posted.
+    pub card_boxes: Vec<(i16, CardBox)>,
 }
 
 impl LiveMatch {
@@ -577,6 +604,7 @@ pub struct Walked {
     pub chances: Vec<(i16, [u8; 2])>,
     pub boxes: Vec<(i16, ChanceBox)>,
     pub penalties: Vec<(i16, PenaltyBox)>,
+    pub cards: Vec<(i16, CardBox)>,
 }
 
 impl Walked {
@@ -595,6 +623,7 @@ impl Walked {
             chances: Vec::new(),
             boxes: Vec::new(),
             penalties: Vec::new(),
+            cards: Vec::new(),
         }
     }
 
@@ -745,6 +774,7 @@ pub fn after(live: &mut [LiveMatch], walked: &[Walked], faced: &[crate::matches:
             m.chances = w.chances.clone();
             m.chance_boxes = w.boxes.clone();
             m.penalty_boxes = w.penalties.clone();
+            m.card_boxes = w.cards.clone();
         }
         if let Some(f) = faced.iter().find(|f| f.sides == m.sides) {
             m.attendance = f.attendance;

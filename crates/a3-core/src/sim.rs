@@ -3680,17 +3680,52 @@ pub(crate) fn stood_minutes(side: &Side, started: &[u16], id: u16, full: u8) -> 
 /// day told in the live text (`DAT_00b5d19c` at 0x1b) whose text settings
 /// tell the card ([`crate::live::Card`]): the man of the side `which` in
 /// its colour ([`crate::live::in_red`]) and the reason of the foul's
-/// `kind`. The goal boxes' notices (0x22) are the 3D view's.
+/// `kind`. On a day with the goal boxes (0x22) the card goes to its box
+/// instead ([`crate::live::CardBox`]), with the count [`card_count`] gives.
 fn card_notice(m: &Match, clock: &Clock, records: &Records, card: crate::live::Card, which: usize, man: u16, kind: i16) {
     // The card lays the live display's elevens anew (`FUN_0070c0da`).
     show_line_up(m, clock, Some(records));
-    if !clock.live_text || records.globals.told_scenes() & card.told_bit() == 0 {
+    if records.globals.told_scenes() & card.told_bit() == 0 {
+        return;
+    }
+    let reason = crate::live::reason(kind);
+    if clock.boxed {
+        let count = card_count(m, records, card, man);
+        let b = crate::live::CardBox { club: (0, 0), card, man, reason, count };
+        crate::live::card_box(m, shown_at(clock), which, b);
+        return;
+    }
+    if !clock.live_text {
         return;
     }
     let first_human = club_object(m, 0, records).is_some_and(|t| t.human() != 0);
     let red = crate::live::in_red(which, first_human);
-    let post = crate::live::Post::Card { card, man, red, reason: crate::live::reason(kind) };
+    let post = crate::live::Post::Card { card, man, red, reason };
     crate::live::post(m, shown_at(clock), post);
+}
+
+/// Which of the man's cards of its colour this season the card is, as
+/// its box counts it (`CKarteImSpiel::FUN_004f69aa` over the competition
+/// `DAT_00b62158` the post took, `FUN_00657d5a`, 0xffff for a game of the
+/// day's own list): in the league the live man's yellows (+0x32), second
+/// yellows (+0x34) or reds (+0x33), in the cup (+0x37) and the European
+/// cups (+0x39) the yellows alone, one added — the season's books take
+/// the match's cards once the day is over. None in any other case.
+fn card_count(m: &Match, records: &Records, card: crate::live::Card, man: u16) -> Option<u16> {
+    use crate::live::Card;
+    if m.exhibition {
+        return None;
+    }
+    let p = records.player(man)?;
+    let before = match (m.kind & 0x7f00_0000, card) {
+        (0, Card::Yellow) => p.league_cards()[0],
+        (0, Card::YellowRed) => p.league_cards()[2],
+        (0, Card::Red) => p.league_cards()[1],
+        (0x4000_0000, Card::Yellow) => p.cup_cards()[0],
+        (0x5000_0000, Card::Yellow) => p.europe_cards()[0],
+        _ => return None,
+    };
+    Some(u16::from(before) + 1)
 }
 
 /// The card (`FUN_0065a6b0`, side two's `FUN_0065ab3a`, here with the
@@ -10829,6 +10864,42 @@ mod tests {
         assert!(book(&mut Match { nat_bits: 1, ..fixture() }, &records, &told).is_empty(), "the yellow's bit is off");
         // the second side's man stands in red where no human coaches the first
         assert!(crate::live::in_red(1, false) && !crate::live::in_red(1, true) && crate::live::in_red(0, true));
+    }
+
+    /// On a day with the goal boxes a marked match's booking goes to the
+    /// card's box instead of the commentary (`FUN_0073e712` at 0x22): the
+    /// side's club, the man, the kind's reason and his league yellows this
+    /// season with this one; a cup match counts the cup's, a game of the
+    /// day's own list none, and the text settings' bit off gives no box.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_marked_match_boxes_its_cards_with_the_goal_boxes() {
+        use crate::live::Card;
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let boxed = Clock { minute: 10, boxed: true, ..Clock::default() };
+        let book = |m: &mut Match, records: &Records| {
+            m.ids = [14, 84, 14, 8];
+            m.sides[0].men = 11;
+            let (_, log) = crate::live::recording(|| booking(m, 0, records, None, &boxed, &mut Random::new(3)));
+            assert!(log.posts.is_empty(), "{:?}", log.posts.len());
+            log.cards.into_iter().map(|(_, at, b)| (at, b)).collect::<Vec<_>>()
+        };
+        let mut m = Match { nat_bits: 1, ..fixture() };
+        let cards = book(&mut m, &records);
+        let man = m.sides[0].booked[0];
+        let yellows = records.player(man).unwrap().league_cards()[0];
+        let [(at, b)] = cards[..] else { panic!("{cards:?}") };
+        assert_eq!(at, shown_at(&boxed));
+        assert_eq!((b.club, b.card, b.man, b.count), ((14, 84), Card::Yellow, man, Some(u16::from(yellows) + 1)));
+        assert!(b.reason != 0 && crate::live::REASONS.contains(&b.reason));
+        let cup = book(&mut Match { nat_bits: 1, kind: 0x4000_0000, ..fixture() }, &records);
+        let cup_yellows = records.player(cup[0].1.man).unwrap().cup_cards()[0];
+        assert_eq!(cup[0].1.count, Some(u16::from(cup_yellows) + 1));
+        assert_eq!(book(&mut Match { nat_bits: 1, exhibition: true, ..fixture() }, &records)[0].1.count, None);
+        records.globals.set_told_scenes(0xff & !0x40);
+        assert!(book(&mut Match { nat_bits: 1, ..fixture() }, &records).is_empty(), "the yellow's bit is off");
     }
 
     #[test]
