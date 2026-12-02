@@ -165,10 +165,13 @@ pub enum Kind {
     Table,
     /// A slider, the game's `CMySchieber` (its kind 12): standing ones
     /// (second word 0) run their handle up and down, lying ones (word 1)
-    /// from side to side; the picture of the handle.
+    /// from side to side; the picture of the handle. Its style (third
+    /// word, +0xf4): with bit 8 the picture is a handle that moves, else
+    /// a bar shown up to the value (`FUN_007ab5e7`).
     Fader {
         handle: u16,
         upright: bool,
+        style: u16,
     },
     Other,
 }
@@ -392,8 +395,8 @@ fn parse_control(bytes: &[u8]) -> Option<Control> {
         13 => Kind::Check { round: u16s(CHECK_STYLE).unwrap_or(0) & 0x300 == 0x200 },
         14 => Kind::PushButton { normal: u16s(5)?, hover: u16s(6)? },
         15 => Kind::Paint,
-        12 if u16s(1) == Some(0) => Kind::Fader { handle: u16s(0)?, upright: true },
-        12 if u16s(1) == Some(1) => Kind::Fader { handle: u16s(0)?, upright: false },
+        12 if u16s(1) == Some(0) => Kind::Fader { handle: u16s(0)?, upright: true, style: u16s(2).unwrap_or(0) },
+        12 if u16s(1) == Some(1) => Kind::Fader { handle: u16s(0)?, upright: false, style: u16s(2).unwrap_or(0) },
         _ => Kind::Other,
     };
     let align = match style & 3 {

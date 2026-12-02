@@ -16891,4 +16891,73 @@ mod tests {
         drop(runner);
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// The match screen's controls on Union's 4th matchday from A in text
+    /// mode: the scroller stands on the 1. Bundesliga among the day's
+    /// competitions; a step on shows the next one's name and its own
+    /// games and table, Union in neither. The sliders stand on the first
+    /// human's settings, and the speed of play set to 40 is his. The
+    /// pause down holds the minute, the screen still up when it would
+    /// have run to the break; up again, the minutes go on.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_match_screen_steps_through_the_competitions_and_holds_at_the_pause() {
+        let game = game();
+        let ways = "now click bar 17\nuntil dialog 302\nnow choose 4035 6\nuntil dialog 503\n\
+                    now press 6336\nnow press 6336\nnow press 6336\nnow press 1\nuntil dialog 302\n\
+                    on 89 press 1875\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\n\
+                    on 120 ok\non 51 ok\non 392 ok\non 435 ok\non 360 ok\non 419 ok\non 380 press 4731\non 381 wait\n\
+                    on 2 wait\non 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 270 ok\non 461 ok\n\
+                    on 308 choose 4095 0\non 96 ok\non 41 ok";
+        let Some(mut runner) = on_save(&game, "A", &format!("{ways}\nuntil dialog 203")) else { return };
+        let dialog = &game.dialogs[&203];
+        let at = |id: u16| dialog.controls.iter().position(|c| c.id == Some(id)).unwrap();
+        let union = game.club_name(runner.host.state().records.as_ref(), 14, 84);
+        {
+            let view = runner.host.view();
+            let value = view.value(at(6068)).unwrap();
+            assert_eq!((value.value, value.range.0), (0, 0));
+            assert!(value.range.1 >= 1, "{:?}", value.range);
+            assert_eq!(view.text(at(6114)), "1. Bundesliga");
+            let games = &view.controls[at(6067)].state.as_list().unwrap().rows;
+            assert!(games[0].starts_with(&format!("{union}\t")), "{games:?}");
+        }
+        runner.host.input(&game, Target::SliderStep { control: at(6068), up: true }, false);
+        {
+            let view = runner.host.view();
+            assert_eq!(view.value(at(6068)).unwrap().value, 1);
+            let name = view.text(at(6114));
+            assert!(!name.is_empty() && name != "1. Bundesliga", "{name}");
+            let games = &view.controls[at(6067)].state.as_list().unwrap().rows;
+            let table = &view.controls[at(2996)].state.as_list().unwrap().rows;
+            assert!(!games.is_empty() && !games.iter().any(|r| r.contains(&union)), "{name}: {games:?}");
+            assert!(table.len() >= 2 * games.len() && !table.iter().any(|r| r.contains(&union)), "{name}: {table:?}");
+        }
+        {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let view = runner.host.view();
+            for (id, setting, most) in a3_core::live::SLIDERS {
+                let value = view.value(at(id)).unwrap();
+                assert_eq!(value.range, (0, i32::from(most)));
+                assert_eq!(value.value, i32::from(a3_core::live::slider(records, setting)), "{id}");
+            }
+        }
+        runner.host.input(&game, Target::SliderAt { control: at(6279), value: 40 }, false);
+        assert_eq!(a3_core::live::slider(runner.host.state().records.as_ref().unwrap(), 0x23), 40);
+        let minute = |runner: &Runner| runner.host.view().text(at(3012)).trim_end_matches('.').parse::<i16>().unwrap_or(0);
+        runner.host.input(&game, Target::Option { control: at(6141), item: 0 }, false);
+        let held = minute(&runner);
+        for _ in 0..1200 {
+            runner.host.tick(&game, 0.05);
+        }
+        assert_eq!(runner.dialog(), Some(203));
+        let now = minute(&runner);
+        assert!(now <= held + 1 && now < 45, "{held} {now}");
+        runner.host.input(&game, Target::Option { control: at(6141), item: 0 }, false);
+        for _ in 0..200 {
+            runner.host.tick(&game, 0.05);
+        }
+        assert!(runner.dialog() != Some(203) || minute(&runner) > now + 1, "{now}");
+    }
 }

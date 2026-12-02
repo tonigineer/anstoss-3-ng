@@ -473,6 +473,13 @@ fn walk_row(records: &Records, calendar: &Calendar, day: usize, listed: &[Listed
     (row, spans, cups)
 }
 
+/// The leagues the day's walk plays in its row ([`walk_row`]), which the
+/// match screen keeps a table of each (`FUN_006fa2d1`: the main country's
+/// leagues and the bonus lands' first whose bit `DAT_01bad04a` holds).
+pub fn walked_leagues(records: &Records, calendar: &Calendar, day: usize, listed: &[Listed]) -> Vec<(u16, u8)> {
+    walk_row(records, calendar, day, listed, false).1.into_iter().map(|(league, _)| league).collect()
+}
+
 /// The pair of a league's matchday the doping control takes
 /// (`FUN_00690a9e`, the list's +0x460): one of its `teams / 2`; past the
 /// regular rounds of a league split in two (G+0x1c; `FUN_0068fd13`'s

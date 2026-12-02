@@ -53,6 +53,14 @@ const SETTINGS: &str = "0x1bdd618";
 const SETTINGS_FROM: usize = 0x20;
 const TEXT_SPEED: usize = 0x20;
 const SPEED: usize = 0x23;
+/// The match screen's sliders over these settings, each from nought to
+/// its most (`FUN_005558ff`'s `FUN_007abda0`): the text speed (6144,
+/// `OnClicked_IDC_SPIEL_SCHIEBER_SPIELGESCHWINDIGKEIT`), the share of
+/// chances told in tenths (6147, `..._WAHR`, +0x21), how long a chance is
+/// told (6146, `..._CHANCENLAENGE`, +0x22) and the speed of play (6279,
+/// `..._ABLAUFGESCHWINDIGKEIT`, which `DAT_01be0a24` takes at once).
+/// Outside a network game the screen's manager (+0x4bdc) is the first.
+pub const SLIDERS: [(u16, usize, u8); 4] = [(6144, TEXT_SPEED, 10), (6147, 0x21, 10), (6146, 0x22, 4), (6279, SPEED, 40)];
 /// A minute of the walk waits `1200 - 30·speed` milliseconds, five at
 /// least (`FUN_006f46bd`).
 const MINUTE_MS: (i32, i32, i32) = (1200, 30, 5);
@@ -93,6 +101,19 @@ pub fn minute_secs(records: &Records, number: usize) -> f32 {
 /// network game (`FUN_006c0e76`) the first human's.
 pub fn text_speed(records: &Records) -> u8 {
     setting(records, 1, TEXT_SPEED).unwrap_or(0)
+}
+
+/// A slider's setting of the first human ([`SLIDERS`]).
+pub fn slider(records: &Records, at: usize) -> u8 {
+    setting(records, 1, at).unwrap_or(0)
+}
+
+/// Sets it, as the slider is moved (`FUN_007abd8c` into
+/// `DAT_01bdd638 + 0x28·manager`).
+pub fn set_slider(records: &mut Records, at: usize, value: u8) {
+    if let Some(byte) = records.block_mut(&format!("{SETTINGS}[0]")).and_then(|b| b.get_mut(at - SETTINGS_FROM)) {
+        *byte = value;
+    }
 }
 
 /// A byte of the human `number`'s settings (1 to 4).
@@ -541,12 +562,17 @@ pub struct LiveDay {
 impl LiveDay {
     /// The tables of the leagues the matches are played in, before any
     /// is (`FUN_006f9908`'s `FUN_007293ea(0, played, 0)` on the league's
-    /// copy).
-    pub fn before(records: &Records, live: &[LiveMatch]) -> Self {
+    /// copy): the human matches' and those of the leagues the walk plays
+    /// (`FUN_006fa2d1`), whose sidebar the screen's scroller can show.
+    pub fn before(records: &Records, live: &[LiveMatch], walked: &[(u16, u8)]) -> Self {
         let mut tables: Vec<((u16, u8), Vec<crate::statistics::Row>)> = Vec::new();
-        for m in live {
-            let Some(Fixture::League { level, .. }) = m.fixture else { continue };
-            let league = (u16::from(m.sides[0].0), level);
+        let humans = live.iter().filter_map(|m| match m.fixture {
+            Some(Fixture::League { level, .. }) => Some((u16::from(m.sides[0].0), level)),
+            _ => None,
+        });
+        let walked = walked.iter().copied().filter(|_| !live.is_empty());
+        for league in humans.chain(walked) {
+            let level = league.1;
             if tables.iter().any(|(l, _)| *l == league) {
                 continue;
             }

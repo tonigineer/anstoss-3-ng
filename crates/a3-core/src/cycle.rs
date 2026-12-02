@@ -1889,7 +1889,12 @@ impl Cycle {
                             Vec::new()
                         };
                         // Its sidebar's tables as the day finds them.
-                        let live = (crate::live::LiveDay::before(records, &live), live);
+                        let walked = if live.is_empty() {
+                            Vec::new()
+                        } else {
+                            crate::matches::walked_leagues(records, &self.data.calendar, season.day, &listed)
+                        };
+                        let live = (crate::live::LiveDay::before(records, &live, &walked), live);
                         // A camp booked before the match works on
                         // each side as the day's matches begin, home
                         // first (`FUN_006ef296`'s `FUN_0059a2ea`).

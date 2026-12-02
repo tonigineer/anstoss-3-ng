@@ -19,12 +19,19 @@
 //! those of three and four, cut to its window. On the page of two a
 //! hidden text mode writes them all the same, on the pages of three and
 //! four it drops them (`FUN_005495fa`). On
-//! its right the competition the sidebar shows (6114), the clock (3012)
-//! and the display's sliders and buttons. Under these the sidebar of a league
+//! its right the competition the sidebar shows (6114) with the scroller
+//! through the day's competitions under it (6068, [`entries`]), the clock
+//! (3012) and the display's sliders: the text speed, the share of the
+//! chances told, their length and the speed of play, each the first
+//! human's setting ([`a3_core::live::SLIDERS`]); the speed of play holds
+//! from the next minute on, the text speed from the next piece; the
+//! other two the walk has already read. The pause (6141) holds the walk
+//! before a minute's wait once its pieces are out (`FUN_00412aa5`).
+//! Under these the sidebar of a league
 //! (dialog 485, `CSpielRechtsLiga`, filled by `FUN_0056d32f` each time
 //! the screen is drawn anew): the league's games of the day with their
 //! scores so far, and its table as they would leave it, the human clubs
-//! red. On a cup's day the cup's sidebar instead (dialog 486,
+//! red. For a cup the cup's sidebar instead (dialog 486,
 //! `CSpielRechtsPokal`, filled by `FUN_0056de4e`): the day's games of
 //! its country, or of its kind, with their scores so far.
 //!
@@ -42,13 +49,13 @@
 //! as the human's speed of play has it (`FUN_006f46bd`), the last of the
 //! half too; on the pages of two, three and four, the pieces of all
 //! their matches at their text modes' waits, which are few while they
-//! stand hidden. The choice of another competition, the sliders and
-//! buttons wait; so does the choice a text mode's button keeps for its
-//! manager (`FUN_006fb811`, +0x10).
+//! stand hidden. The replay's switch, the last scorers and the options
+//! wait; so does the choice a text mode's button keeps for its manager
+//! (`FUN_006fb811`, +0x10).
 
 use std::collections::HashMap;
 
-use a3_core::live::{Lined, LiveMatch, Sidebar};
+use a3_core::live::{LiveDay, Lined, LiveMatch, SLIDERS, Sidebar};
 use a3_core::matches::Fixture;
 use a3_core::opponent::League;
 use a3_files::rch::{Align, Control, Dialog, Kind};
@@ -58,6 +65,7 @@ use super::announcement::{MATCHDAY_TEXT, ROUNDS, ordinal};
 use super::commentary::{Commentary, Step};
 use super::finances::count;
 use super::{Args, Cx, Outcome, Reply, Screen, control, mark_inert, set};
+use crate::controls::options::NONE;
 use crate::controls::bitmap::Picture;
 use crate::pointer::Target;
 use crate::view::View;
@@ -238,6 +246,31 @@ const FOUR: [Ids; 4] = [
 const COMPETITION: u16 = 6114;
 const CLOCK: u16 = 3012;
 const WAIT: u16 = 6266;
+/// The scroller through the competitions (`CMyScrBar` at +0x520); the
+/// pause (+0xd88), the replay's switch (+0x1380), the last scorers
+/// (+0x1084) and the options (+0x167c), each a button that stays down.
+const SCROLLER: u16 = 6068;
+const PAUSE: u16 = 6141;
+const REPLAY: u16 = 6142;
+const SCORERS: u16 = 6143;
+const OPTIONS: u16 = 6140;
+/// The competitions' names (`FUN_005552be`): a nation's cup, supercup,
+/// relegation and league cup with the nation's name ("%s %s"), the
+/// supercup Germany's league cup; the club world cup, the European
+/// supercup, the Intertoto; the World Cup's qualifiers and finals in its
+/// years (`FUN_0067bb89`), else the European Championship's; a game of
+/// the day's own list and anything else.
+const NATIONAL_CUP: u16 = 2477;
+const SUPERCUP: u16 = 2478;
+const RELEGATION: u16 = 2479;
+const LEAGUE_CUP: u16 = 3611;
+const CLUB_WORLD_CUP: u16 = 2483;
+const EUROPEAN_SUPERCUP: u16 = 2484;
+const INTERTOTO: u16 = 2485;
+const FRIENDLY: u16 = 2486;
+const QUALIFIERS: [u16; 2] = [3538, 3537];
+const FINALS: [u16; 2] = [3541, 3540];
+const GERMANY: u8 = 14;
 /// The league's sidebar, where the screen puts it (`FUN_005558ff`:
 /// 0x17e, 0x15, 0x102 × 0x153), on its own picture; its games and its
 /// table (`FUN_0056d091`, `FUN_0056cdc2`).
@@ -425,14 +458,70 @@ fn backdrop(id: u16, rect: Rect) -> Control {
     }
 }
 
-/// The competition the sidebar shows: the human's match's
-/// (`FUN_005558ff` picks its entry, `FUN_00556e8b` shows the league's
-/// sidebar for an entry of the code nought, else the cup's).
-fn shown(m: &LiveMatch) -> Option<Sidebar> {
-    let home = m.sides[0].0;
-    match m.fixture? {
-        Fixture::League { level, .. } => Some(Sidebar::League(u16::from(home), level)),
-        Fixture::Cup { code } => Sidebar::of(code, false, home, 0),
+/// The competitions the scroller steps through (`FUN_005558ff` calling
+/// `FUN_005552be` for each human match, then for each other match of the
+/// walk's row): one entry for each sidebar ([`Sidebar::of`]), in the
+/// order they first come, and its name. `FUN_00555141` takes a league's
+/// once for its country and level, a nation's cup, supercup or league
+/// cup once for a country no entry yet has, any other once for its code.
+/// The screen opens on the first (the network game's choice, +0x14 of
+/// the manager's record, is nought alone).
+fn entries(cx: &Cx, live: &[LiveMatch], day: &LiveDay) -> Vec<(Sidebar, String)> {
+    let walked = |w: &a3_core::live::Walked| (w.kind, w.exhibition, w.sides[0].0, w.league.map_or(0, |l| l.1));
+    let humans = live.iter().map(|m| {
+        day.row.iter().find(|w| w.sides == m.sides).map_or_else(
+            || match m.fixture {
+                Some(Fixture::League { level, .. }) => (0, false, m.sides[0].0, level),
+                Some(Fixture::Cup { code }) => (code, false, m.sides[0].0, 0),
+                None => (0x0400_0000, false, 0, 0),
+            },
+            walked,
+        )
+    });
+    let rest = day.row.iter().filter(|w| !w.marked).map(walked);
+    let mut entries: Vec<(Sidebar, String)> = Vec::new();
+    for (kind, exhibition, country, level) in humans.chain(rest) {
+        let Some(sidebar) = Sidebar::of(kind, exhibition, country, level) else { continue };
+        let country_of = |s: &Sidebar| match *s {
+            Sidebar::League(country, _) => country as u8,
+            Sidebar::Cup { country, .. } => country,
+        };
+        let taken = entries.iter().any(|(s, _)| match sidebar {
+            Sidebar::League(..) => *s == sidebar,
+            Sidebar::Cup { code: 0x4000_0000 | 0x3000_0000 | 0x0100_0000, country } => country_of(s) == country,
+            Sidebar::Cup { code, .. } => matches!(*s, Sidebar::Cup { code: c, .. } if c == code),
+        });
+        if !taken {
+            entries.push((sidebar, entry_name(cx, sidebar)));
+        }
+    }
+    entries
+}
+
+/// An entry's name (`FUN_005552be`): a league's own, "Pokal Deutschland"
+/// for a nation's cup.
+fn entry_name(cx: &Cx, sidebar: Sidebar) -> String {
+    let game = cx.game;
+    let Some(records) = cx.state.records.as_ref() else { return String::new() };
+    let titled = |id: u16, country: u8| format!("{} {}", game.text(id), game.world.nation(u16::from(country)));
+    let world_cup = usize::from(matches!(records.globals.start_year() % 4, 0 | 1));
+    match sidebar {
+        Sidebar::League(country, level) => League::of(records, country, level).map(|l| l.name()).unwrap_or_default(),
+        Sidebar::Cup { code, country } => match code {
+            0x4000_0000 => titled(NATIONAL_CUP, country),
+            0x3000_0000 if country == GERMANY => titled(LEAGUE_CUP, country),
+            0x3000_0000 => titled(SUPERCUP, country),
+            0x1000_0000 => titled(RELEGATION, country),
+            0x0100_0000 => titled(LEAGUE_CUP, country),
+            0x5000_0400 => records.countries.cup_names()[0].clone(),
+            0x5000_0100 => records.countries.cup_names()[1].clone(),
+            0x7000_0000 => game.text(CLUB_WORLD_CUP).to_owned(),
+            0x6000_0000 => game.text(EUROPEAN_SUPERCUP).to_owned(),
+            0x2000_0000 => game.text(INTERTOTO).to_owned(),
+            0x0800_0000 => game.text(QUALIFIERS[world_cup]).to_owned(),
+            0x0200_0000 => game.text(FINALS[world_cup]).to_owned(),
+            _ => game.text(FRIENDLY).to_owned(),
+        },
     }
 }
 
@@ -476,19 +565,6 @@ fn matchday(cx: &Cx, m: &LiveMatch) -> String {
     }
 }
 
-/// The competition the sidebar opens on (`FUN_005552be`'s first entry):
-/// the league's name, or the national cup's.
-fn competition(cx: &Cx, m: &LiveMatch) -> String {
-    let Some(records) = cx.state.records.as_ref() else { return String::new() };
-    match m.fixture {
-        Some(Fixture::League { level, .. }) => {
-            League::of(records, m.sides[0].0.into(), level).map(|l| l.name()).unwrap_or_default()
-        }
-        Some(Fixture::Cup { .. }) => records.national_cup_name(m.sides[0].0).unwrap_or_default(),
-        None => String::new(),
-    }
-}
-
 /// A man as the elevens name him: "Rönnow, F.", the one name he has, or
 /// the nickname he goes by ("Rômulo").
 fn man(cx: &Cx, id: u16) -> String {
@@ -528,9 +604,30 @@ pub struct MatchScreen {
     modes: Vec<bool>,
     written: Vec<Vec<usize>>,
     rows: usize,
+    /// The day's competitions and the one the sidebar shows (+0x4bec,
+    /// +0x4d2c); whether the pause is down.
+    entries: Vec<(Sidebar, String)>,
+    entry: usize,
+    paused: bool,
 }
 
 impl MatchScreen {
+    /// The commentary's steps of every match shown, minute by minute in
+    /// their order, at the text speed as it stands: the pieces' number
+    /// and order stay, their waits follow the slider.
+    fn restep(&mut self, cx: &Cx) {
+        let records = cx.state.records.as_ref();
+        let Some(season) = cx.state.season.as_ref() else { return };
+        self.steps = season
+            .live
+            .iter()
+            .take(self.slots.len())
+            .enumerate()
+            .flat_map(|(k, m)| super::commentary::steps(cx.game, records, &m.posts).into_iter().map(move |s| (k, s)))
+            .collect();
+        self.steps.sort_by_key(|(_, s)| s.at);
+    }
+
     /// What changes as the minutes pass: the score and the chances, the
     /// elevens, the clock and the commentary.
     fn show_minute(&self, cx: &Cx, view: &mut View) {
@@ -555,9 +652,7 @@ impl MatchScreen {
             }
         }
         set(view, dialog, CLOCK, ordinal(self.minute.max(1)));
-        if let Some(m) = live.first() {
-            Self::sidebar(cx, view, m, self.minute);
-        }
+        Self::sidebar(cx, view, self.entries.get(self.entry).map(|e| e.0), self.minute);
     }
 
     /// Both elevens as the walk last laid them (`FUN_005429b2`): each
@@ -583,11 +678,10 @@ impl MatchScreen {
     /// each game "home - away  h : a" (`FUN_0056d091`, the list from its
     /// top), each club of the table with its points, difference and
     /// goals (`FUN_0056cdc2`, kept where it was scrolled to); or the
-    /// cup's.
-    fn sidebar(cx: &Cx, view: &mut View, m: &LiveMatch, minute: i16) {
+    /// cup's (`FUN_00556e8b` shows one and hides the other).
+    fn sidebar(cx: &Cx, view: &mut View, shown: Option<Sidebar>, minute: i16) {
         let (game, dialog) = (cx.game, cx.dialog);
         let (Some(records), Some(season)) = (cx.state.records.as_ref(), cx.state.season.as_ref()) else { return };
-        let shown = shown(m);
         let league = match shown {
             Some(Sidebar::League(country, level)) => Some((country, level)),
             _ => None,
@@ -714,7 +808,7 @@ impl Screen for MatchScreen {
             .state
             .records
             .as_ref()
-            .map_or(1.2, |r| a3_core::live::minute_secs(r, season.current + 1));
+            .map_or(1.2, |r| a3_core::live::minute_secs(r, 1));
         // The page for the matches' number (+0x1994, 1 to 4).
         let pages = pages(cx);
         let shown = season.live.len().clamp(1, PAGES.len()) - 1;
@@ -755,15 +849,8 @@ impl Screen for MatchScreen {
         // What came up to the minute stands at once, on the pages of
         // three and four dropped by the hidden text modes; then it waits:
         // the pieces of every match shown, minute by minute in their order.
-        let records = cx.state.records.as_ref();
-        self.steps = season
-            .live
-            .iter()
-            .take(self.slots.len())
-            .enumerate()
-            .flat_map(|(k, m)| super::commentary::steps(cx.game, records, &m.posts).into_iter().map(move |s| (k, s)))
-            .collect();
-        self.steps.sort_by_key(|(_, s)| s.at);
+        self.restep(cx);
+        let Some(season) = cx.state.season.as_ref() else { return };
         self.shown = self.steps.iter().take_while(|(_, s)| s.at <= self.minute).count();
         self.written = vec![Vec::new(); self.slots.len()];
         for s in (0..self.shown).filter(|_| shown <= 1) {
@@ -785,11 +872,37 @@ impl Screen for MatchScreen {
             view.controls[c].hidden = true;
         }
         let live = season.live.clone();
+        let entries = entries(cx, &live, &season.live_day);
         for (m, slots) in live.iter().zip(&self.slots) {
             Self::fill(cx, view, slots, m, self.minute);
         }
-        if let Some(m) = live.first() {
-            set(view, dialog, COMPETITION, competition(cx, m));
+        // The competitions, the scroller on the first (`FUN_007ad9f3`,
+        // `FUN_007ad818`), its name over it.
+        self.entries = entries;
+        self.entry = 0;
+        if let Some(value) = control(dialog, SCROLLER).and_then(|c| view.value_mut(c)) {
+            value.range = (0, self.entries.len().saturating_sub(1) as i32);
+            value.value = 0;
+        }
+        set(view, dialog, COMPETITION, self.entries.first().map(|e| e.1.clone()).unwrap_or_default());
+        // The sliders on the first human's settings (`FUN_007abda0`,
+        // `FUN_007abbb9`).
+        if let Some(records) = cx.state.records.as_ref() {
+            for &(id, at, most) in &SLIDERS {
+                if let Some(value) = control(dialog, id).and_then(|c| view.value_mut(c)) {
+                    value.range = (0, i32::from(most));
+                    value.set(i32::from(a3_core::live::slider(records, at)));
+                }
+            }
+        }
+        // The buttons up, the replay's switch down (`FUN_007a71d7`,
+        // `FUN_007a718d(0)` outside the 3D match).
+        self.paused = false;
+        for (id, chosen) in [(PAUSE, NONE), (SCORERS, NONE), (REPLAY, 0), (OPTIONS, NONE)] {
+            if let Some(options) = control(dialog, id).and_then(|c| view.options_mut(c)) {
+                options.chosen = chosen;
+                options.toggle = true;
+            }
         }
         self.show_minute(cx, view);
         // A computer side's tactic stands disabled, not idle; the text
@@ -797,7 +910,7 @@ impl Screen for MatchScreen {
         let shut: Vec<usize> = (0..dialog.controls.len())
             .filter(|&c| view.controls[c].state.as_button().is_some_and(|b| b.disabled))
             .collect();
-        let toggles: Vec<usize> = self.slots.iter().filter_map(|s| s.toggle).collect();
+        let toggles: Vec<usize> = self.slots.iter().filter_map(|s| s.toggle).chain(control(dialog, PAUSE)).collect();
         mark_inert(view, dialog, |t| match t {
             Target::Button(c) => shut.contains(&c),
             Target::Option { control, .. } => toggles.contains(&control),
@@ -805,14 +918,41 @@ impl Screen for MatchScreen {
         });
     }
 
-    fn input(&mut self, _: &mut Cx, view: &mut View, target: Target, _: bool) -> Outcome {
-        // A part's text mode shows while its button is let go.
-        if let Target::Option { control, .. } = target
-            && let Some(k) = self.slots.iter().position(|s| s.toggle == Some(control))
-        {
-            let on = view.options_mut(control).is_some_and(|o| o.chosen != 0);
-            self.modes[k] = on;
-            self.slots[k].show_text_mode(view, on);
+    fn input(&mut self, cx: &mut Cx, view: &mut View, target: Target, _: bool) -> Outcome {
+        let dialog = cx.dialog;
+        match target {
+            // A part's text mode shows while its button is let go.
+            Target::Option { control: c, .. } if self.slots.iter().any(|s| s.toggle == Some(c)) => {
+                let k = self.slots.iter().position(|s| s.toggle == Some(c)).unwrap_or(0);
+                let on = view.options_mut(c).is_some_and(|o| o.chosen != 0);
+                self.modes[k] = on;
+                self.slots[k].show_text_mode(view, on);
+            }
+            // The pause holds while it is down (`OnClicked_IDC_SPIEL_PAUSE`:
+            // the manager's +0xc, `FUN_006fb811`).
+            Target::Option { control: c, .. } if control(dialog, PAUSE) == Some(c) => {
+                self.paused = view.options_mut(c).is_some_and(|o| o.chosen != NONE);
+            }
+            // Another competition: its name, its sidebar (`OnHScroll_00556b97`).
+            Target::SliderStep { control: c, .. } | Target::SliderAt { control: c, .. } if control(dialog, SCROLLER) == Some(c) => {
+                let at = view.value(c).map_or(0, |v| v.value);
+                self.entry = usize::try_from(at).unwrap_or(0).min(self.entries.len().saturating_sub(1));
+                set(view, dialog, COMPETITION, self.entries.get(self.entry).map(|e| e.1.clone()).unwrap_or_default());
+                Self::sidebar(cx, view, self.entries.get(self.entry).map(|e| e.0), self.minute);
+            }
+            // A slider sets its byte of the first human's settings.
+            Target::SliderStep { control: c, .. } | Target::SliderAt { control: c, .. } => {
+                let Some(&(_, at, _)) = SLIDERS.iter().find(|s| control(dialog, s.0) == Some(c)) else { return Outcome::Stay };
+                let value = view.value(c).map_or(0, |v| v.value);
+                let Some(records) = cx.state.records.as_mut() else { return Outcome::Stay };
+                a3_core::live::set_slider(records, at, u8::try_from(value).unwrap_or(0));
+                if at == SLIDERS[3].1 {
+                    self.minute_secs = a3_core::live::minute_secs(records, 1);
+                } else if at == SLIDERS[0].1 {
+                    self.restep(cx);
+                }
+            }
+            _ => {}
         }
         Outcome::Stay
     }
@@ -841,6 +981,11 @@ impl Screen for MatchScreen {
                 self.wait = ms as f32 / 1000.0;
                 self.shown += 1;
             } else if !self.rested {
+                // The pause holds the walk here, the minute's pieces out.
+                if self.paused {
+                    self.timer = 0.0;
+                    break;
+                }
                 self.wait = self.minute_secs;
                 self.rested = true;
             } else if self.minute < self.end {
