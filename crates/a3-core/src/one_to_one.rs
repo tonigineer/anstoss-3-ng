@@ -85,7 +85,7 @@ pub fn grade(s: &Shown) -> u8 {
 
 /// How content he is with trainer, team and club together, 0 to 120
 /// (`FUN_006ff14d`).
-fn content(p: &Player) -> i32 {
+pub fn content(p: &Player) -> i32 {
     let parts = crate::mood::parts(p);
     ((parts[0] + parts[1] + parts[2]) / 3).clamp(0, crate::mood::MOST)
 }

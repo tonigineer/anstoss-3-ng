@@ -11933,7 +11933,7 @@ mod tests {
         let boxes = (1916..1927).filter_map(|id| view.controls[at(id)].state.as_player()).filter(|b| b.filled).count();
         assert_eq!(boxes, 11, "the eleven on the pitch");
         assert!(view.controls[at(1927)].state.as_player().is_some_and(|b| b.filled), "the bench");
-        assert_eq!(view.text(at(1942)), "Ausgewechselt: 3");
+        assert_eq!(view.text(at(1942)), "Auswechslungen: 0", "the substitutions made (1876)");
         for id in [2554, 2566] {
             let age = view.text(at(id)).parse::<f32>().unwrap();
             assert!((17.0..36.0).contains(&age), "the eleven's average age {age}");
@@ -17278,5 +17278,86 @@ mod tests {
         let notice = &game.dialogs[&380];
         let text = notice.controls.iter().position(|c| c.id == Some(4730)).unwrap();
         assert_eq!(runner.host.view().text(text), game.text(4439));
+    }
+
+    /// Union's 4th matchday from A: on the break a man of the bench let go
+    /// of on a man of the pitch comes on for him (`FUN_004bd5ca`) in the
+    /// break's own line-up, the club's staying, and "Auswechslungen: %d"
+    /// (1876) counts him. With the draws set for it the man taken off asks
+    /// why (dialog 496): his name in the question, "???" after, OK hidden
+    /// till a reason moves his contentment with the trainer. After three a
+    /// fourth man of the bench brings dialog 23 with the manager's name
+    /// and the three allowed.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_break_brings_men_on_three_times() {
+        use a3_core::random::Random;
+        let game = game();
+        let ways = "on 89 press 1875\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\non 120 ok\n\
+                    on 51 ok\non 392 ok\non 435 ok\non 360 ok\non 419 ok\non 380 press 4731\non 381 wait\non 2 wait\n\
+                    on 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 270 ok\non 461 ok\n\
+                    on 308 choose 4095 0\non 96 ok\non 41 ok";
+        let Some(mut runner) = on_save(&game, "A", &format!("{ways}\nuntil dialog 93")) else { return };
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")))
+        };
+        let at = |dialog: u16, id: u16| game.dialogs[&dialog].controls.iter().position(|c| c.id == Some(id)).unwrap();
+        // The men of a place of the break's line-up, by id.
+        let men = |runner: &Runner| {
+            let state = runner.host.state();
+            let season = state.season.as_ref().unwrap();
+            let b = &season.halftime[0];
+            let key = (game.world.slot_of(b.club.0.into()).unwrap(), b.club.1 as usize);
+            let club = &season.clubs[&key];
+            let id = |p: Option<usize>| p.map_or(0, |p| club.status[p].id);
+            let lineup = b.lineup.unwrap();
+            (lineup.field.map(id), lineup.bench.map(id), club.lineup.field, b.came_on.clone())
+        };
+        assert_eq!(runner.host.view().text(at(93, 1942)), "Auswechslungen: 0");
+        let (field, bench, own, _) = men(&runner);
+        let (off, on) = (field[5], bench[1]);
+        assert!(off != 0 && bench[..4].iter().all(|&id| id != 0), "{field:?} {bench:?}");
+        let strength = i32::from(runner.host.state().records.as_ref().unwrap().player(off).unwrap().strength());
+        // Draws that let him ask, and draws that do not.
+        let seeds = |asks: bool| {
+            (1..100_000)
+                .find(|&s1| {
+                    let mut r = Random::from_state(s1, 12_345);
+                    (r.below(10) == 0 && r.below(100) as i32 <= 22 + 4 * strength) == asks
+                })
+                .unwrap()
+        };
+        run(&mut runner, &format!("now random {} 12345\nnow drag 1928 1921", seeds(true)));
+        assert_eq!(runner.host.view().id, 496, "{}", runner.log.join("\n"));
+        let name = runner.host.state().records.as_ref().unwrap().known_as(off).unwrap();
+        {
+            let view = runner.host.view();
+            assert!(view.text(at(496, 6229)).contains(&name), "{:?}", view.text(at(496, 6229)));
+            assert_eq!(view.text(at(496, 6237)), "???");
+            assert_eq!(view.text(at(496, 9947)), "ANSTOSS 3 - Auswechslung Toni Lubiniecki (1.FC Union Berlin)");
+            assert!(view.controls[at(496, 1)].hidden);
+        }
+        run(&mut runner, "now choose 6238 2");
+        {
+            let trainer = a3_core::mood::parts(runner.host.state().records.as_ref().unwrap().player(off).unwrap())[0];
+            let view = runner.host.view();
+            assert_eq!(view.text(at(496, 6237)), trainer.to_string());
+            assert!(!view.controls[at(496, 1)].hidden, "OK shows");
+        }
+        run(&mut runner, "now press 1\nuntil dialog 93");
+        let (field, bench, after, came_on) = men(&runner);
+        assert_eq!((field[5], bench[1]), (on, 0));
+        assert_eq!(came_on, [on]);
+        assert_eq!(after, own, "the club's own line-up stays");
+        assert_eq!(runner.host.view().text(at(93, 1942)), "Auswechslungen: 1");
+        let quiet = seeds(false);
+        run(&mut runner, &format!("now random {quiet} 12345\nnow drag 1929 1922\nnow random {quiet} 12345\nnow drag 1930 1923"));
+        assert_eq!(runner.host.view().id, 93);
+        assert_eq!(runner.host.view().text(at(93, 1942)), "Auswechslungen: 3");
+        run(&mut runner, "now drag 1931 1924");
+        assert_eq!(runner.host.view().id, 23);
+        assert_eq!(runner.host.view().text(at(23, 1309)), "Toni Lubiniecki, sie haben bereits 3 mal gewechselt.");
+        run(&mut runner, "now press 1310\nuntil dialog 93");
+        assert_eq!(men(&runner).3.len(), 3);
     }
 }

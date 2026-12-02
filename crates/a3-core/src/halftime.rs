@@ -19,9 +19,11 @@
 //! shows the half's score it drew and the talk's line is kept for the
 //! match it no longer moves: `FUN_0064ad03`'s mood shifts on the side and
 //! the club (`FUN_007147ce`) wait with the live match engine, as do the
-//! substitutions and the tactics at the break. The talk with one man
+//! tactics at the break. The talk with one man
 //! ([`crate::one_to_one`]) reads the eleven as the walk laid them at the
-//! break, and keeps what it would move in the match likewise.
+//! break, and keeps what it would move in the match likewise; so do the
+//! substitutions and the talk with the man taken off
+//! ([`crate::substitution`]).
 
 use crate::live::{Post, Shown, Walked};
 use crate::matches::{Faced, Fixture};
@@ -76,6 +78,21 @@ pub struct Break {
     /// moves (his entry's +0x11e, `FUN_00658864`, never below nought),
     /// kept for the match it no longer moves.
     pub lift: Option<(u16, i16)>,
+    /// The break's own line-up, the club's as the break first showed it
+    /// (the dialog's +0x3400): its drags and substitutions move it, the
+    /// club's own stays for the matches to come
+    /// ([`crate::substitution`]).
+    pub lineup: Option<Lineup>,
+    /// The men who came on at the break, by id: the side's list of the
+    /// men who played (+0x9e) past the eleven (`FUN_00414c0a`).
+    pub came_on: Vec<u16>,
+}
+
+/// The eleven and the bench of a break, by index into the club's players.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lineup {
+    pub field: [Option<usize>; crate::lineup::FIELD],
+    pub bench: [Option<usize>; crate::lineup::BENCH],
 }
 
 impl Break {
@@ -124,7 +141,7 @@ pub fn scores(breaks: &mut [Break], faced: &[Faced]) {
 }
 
 /// The minute the break comes (`DAT_01bad052`).
-const BREAK_MINUTE: i16 = 45;
+pub(crate) const BREAK_MINUTE: i16 = 45;
 
 /// The eleven and the own goals of each break's half, from the walk's
 /// log of its match: the last line-up laid by the 45th minute — the

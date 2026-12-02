@@ -126,6 +126,7 @@ pub mod staff_market;
 pub mod start_offers;
 pub mod statistics;
 pub mod state;
+pub mod substitution;
 pub mod supercup;
 pub mod squad_rank;
 pub mod standing;
