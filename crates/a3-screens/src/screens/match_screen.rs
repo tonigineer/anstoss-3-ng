@@ -66,6 +66,7 @@ use super::commentary::{Commentary, Step};
 use super::finances::count;
 use super::chance_box::{CHANCE_BOX, NO_GOAL_BOX};
 use super::goal_box::GOAL_BOX;
+use super::penalty_box::PENALTY_BOX;
 use super::{Args, Cx, Outcome, Reply, Request, Screen, control, mark_inert, set};
 use crate::controls::options::NONE;
 use crate::controls::bitmap::Picture;
@@ -618,7 +619,8 @@ pub struct MatchScreen {
 }
 
 /// A match's boxes by their minute: its chances' (dialog 368, a missed
-/// one's no-goal box 369 behind it), then its goals' (279).
+/// one's no-goal box 369 behind it), then its goals' (279), then its
+/// shootout's kicks' (340).
 fn boxes(m: &LiveMatch) -> Vec<(i16, u16, Args)> {
     let mut boxes = Vec::new();
     for &(at, c) in &m.chance_boxes {
@@ -628,6 +630,7 @@ fn boxes(m: &LiveMatch) -> Vec<(i16, u16, Args)> {
         }
     }
     boxes.extend(m.goal_boxes().into_iter().map(|(at, b)| (at, GOAL_BOX, Args::GoalBox(b))));
+    boxes.extend(m.penalty_boxes.iter().map(|&(at, b)| (at, PENALTY_BOX, Args::PenaltyBox(b))));
     boxes
 }
 

@@ -73,6 +73,7 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
                 lined: log.lined.iter().filter(|(s, _)| *s == walked.sides).map(|(_, l)| l.clone()).collect(),
                 chances: log.chances.iter().filter(|(s, ..)| *s == walked.sides).map(|&(_, at, c)| (at, c)).collect(),
                 boxes: log.boxes.iter().filter(|(s, ..)| *s == walked.sides).map(|&(_, at, c)| (at, c)).collect(),
+                penalties: log.penalties.iter().filter(|(s, ..)| *s == walked.sides).map(|&(_, at, b)| (at, b)).collect(),
                 ..walked
             }
         })

@@ -595,6 +595,8 @@ pub enum Args {
     /// A marked match's chance in its box (dialog 368) and the no-goal
     /// box behind it (369).
     ChanceBox(crate::live::ChanceBox),
+    /// A marked match's shootout kick in its box (dialog 340).
+    PenaltyBox(crate::live::PenaltyBox),
     /// A notice with its own title, its text with a player's name for its
     /// `%s` and his club's phrases (`v1` … `V20`), by ids.
     PlayerMove {

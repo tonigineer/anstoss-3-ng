@@ -17090,4 +17090,61 @@ mod tests {
         }
         assert_eq!(runner.dialog(), Some(203));
     }
+
+    /// Union's 4th matchday from A with the goal boxes: a shootout kick's
+    /// box put into the marked match at the 60th minute (`FUN_0065c545`
+    /// posts one for each kick of a marked match's shootout): the match
+    /// screen opens dialog 340 over itself, with both clubs, the miss's
+    /// line with the kicking club's phrases (0xb28), the shootout's score,
+    /// the taker and the miss's own line (0xb29); 3.5 seconds on it
+    /// closes and the minutes walk on.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_match_screen_opens_the_penalty_box_at_a_kick() {
+        let game = game();
+        let ways = "now click bar 17\nuntil dialog 302\nnow choose 4035 6\nuntil dialog 503\n\
+                    now press 6336\nnow press 6336\nnow press 6336\nnow press 6336\nnow press 1\nuntil dialog 302\n\
+                    on 89 press 1875\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\n\
+                    on 120 ok\non 51 ok\non 392 ok\non 435 ok\non 360 ok\non 419 ok\non 380 press 4731\non 381 wait\n\
+                    on 2 wait\non 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 270 ok\non 461 ok\n\
+                    on 308 choose 4095 0\non 96 ok\non 41 ok";
+        let Some(mut runner) = on_save(&game, "A", &format!("{ways}\non 203 wait\nuntil dialog 93")) else { return };
+        let texts = {
+            let mut state = runner.host.state();
+            let m = &mut state.season.as_mut().unwrap().live[0];
+            let sides = m.sides;
+            let taker = m.elevens[1][9];
+            let b = a3_core::live::PenaltyBox { sides, first_kicks: false, score: [3, 2], taker, missed: true };
+            m.penalty_boxes.push((60, b));
+            let records = state.records.as_ref().unwrap();
+            let club = |(country, number): (u8, i16)| game.club_name(Some(records), country, number);
+            let slot = game.world.slot_of(u16::from(sides[1].0)).unwrap();
+            let kick = game.with_club(game.text(0xb28), (slot, sides[1].1 as usize));
+            assert!(kick.contains(&club(sides[1])), "{kick}");
+            [
+                (0x111a, club(sides[0])),
+                (0x111b, format!("- {}", club(sides[1]))),
+                (0x1119, kick),
+                (0x111c, "3 : 2".to_owned()),
+                (0x111e, records.known_as(taker).unwrap()),
+                (0x111d, game.text(0xb29).to_owned()),
+            ]
+        };
+        runner.run(&Script::parse("on 93 press 1943\non 203 wait\nuntil dialog 340").unwrap()).unwrap();
+        let dialog = &game.dialogs[&340];
+        let at = |id: u16| dialog.controls.iter().position(|c| c.id == Some(id)).unwrap();
+        {
+            let view = runner.host.view();
+            for (id, text) in texts {
+                assert_eq!(view.text(at(id)), text, "{id}");
+            }
+        }
+        for _ in 0..69 {
+            runner.host.tick(&game, 0.05);
+        }
+        assert_eq!(runner.dialog(), Some(340));
+        runner.host.tick(&game, 0.05);
+        runner.host.tick(&game, 0.05);
+        assert_eq!(runner.dialog(), Some(203));
+    }
 }

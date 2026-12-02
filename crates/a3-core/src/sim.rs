@@ -2769,7 +2769,9 @@ fn tick(
     } else {
         for m in matches.iter_mut() {
             if (live || m.nat_bits == 0) && m.flags & FINISHED == 0 && m.flags & PENS != 0 {
-                penalties(m, records.as_deref(), random);
+                for b in penalties(m, records.as_deref(), random) {
+                    crate::live::penalty_box(m, minute, b);
+                }
                 crate::live::post(m, minute, crate::live::Post::Called(crate::live::DECIDED));
             }
         }
@@ -6177,14 +6179,15 @@ const JOKER_TRAIT: u16 = 0x2000;
 /// run right after the minute walk in the original's day loop): the tie
 /// settles on penalties over the sides' men as the save's records keep
 /// them. Without the records the minute comes to nothing and draws no
-/// number, as the pickers' events do.
-fn penalties(m: &mut Match, records: Option<&Records>, random: &mut Random) {
+/// number, as the pickers' events do. Its kicks' boxes, a marked
+/// match's, go to the log.
+fn penalties(m: &mut Match, records: Option<&Records>, random: &mut Random) -> Vec<crate::live::PenaltyBox> {
     let Some(records) = records else {
-        return;
+        return Vec::new();
     };
     let att = side_men(m, 0, records);
     let def = side_men(m, 1, records);
-    penalty_shootout(m, (&att, &def), random);
+    penalty_shootout(m, (&att, &def), random)
 }
 
 /// The half's end for one match of the row (`FUN_0064987a`'s last loop,
@@ -7417,9 +7420,19 @@ pub fn post_match_lessons(m: &Match, records: &mut Records, tables: &IndividualT
 /// two book calls (`FUN_006fca60`, `FUN_006fcada`) answer for national
 /// clubs alone. A national side's kicks run instead on its designated
 /// takers (`FUN_005de952`) and a detailed roll (`FUN_0073e017`); both
-/// wait, the replica's ties stand on clubs.
-pub fn penalty_shootout(m: &mut Match, men: (&[&Player], &[&Player]), random: &mut Random) {
+/// wait, the replica's ties stand on clubs. Each kick with a taker
+/// gives its box (`FUN_0065c545`, which the detailed roll posts for a
+/// marked match's kicks): the kicking side, the shootout's score after
+/// it and whether he missed.
+pub fn penalty_shootout(m: &mut Match, men: (&[&Player], &[&Player]), random: &mut Random) -> Vec<crate::live::PenaltyBox> {
     let men = [men.0, men.1];
+    let mut boxes = Vec::new();
+    let kicked = |boxes: &mut Vec<crate::live::PenaltyBox>, side: usize, taker: Option<&Player>, scored: &[i32; 2], goal: bool| {
+        if let Some(t) = taker {
+            let score = [scored[0] as i16, scored[1] as i16];
+            boxes.push(crate::live::PenaltyBox { sides: [(0, 0); 2], first_kicks: side == 0, score, taker: t.id(), missed: !goal });
+        }
+    };
     if men[0].len() < 7 || men[1].len() < 7 {
         // the original counts each club's eleven formation slots; the
         // replica counts its men lists, the same eleven once the line-up
@@ -7431,7 +7444,7 @@ pub fn penalty_shootout(m: &mut Match, men: (&[&Player], &[&Player]), random: &m
             m.goals[0] += 3;
             m.goals[1] += 1;
         }
-        return;
+        return boxes;
     }
     let mut first = usize::from(random.below(2) == 0);
     let mut list = [[0u16; SHOOTOUT_SLOTS]; 2];
@@ -7443,10 +7456,12 @@ pub fn penalty_shootout(m: &mut Match, men: (&[&Player], &[&Player]), random: &m
     let mut winner: Option<usize> = None;
     while winner.is_none() && kicks[0] + kicks[1] < 2 * SHOOTOUT_TAKERS {
         let taker = listed(men[first], list[first][kicks[first]]);
-        if penalty_kick(taker, men[1 - first].first().copied(), 0, random) {
+        let goal = penalty_kick(taker, men[1 - first].first().copied(), 0, random);
+        if goal {
             m.goals[first] += 1;
             scored[first] += 1;
         }
+        kicked(&mut boxes, first, taker, &scored, goal);
         kicks[first] += 1;
         for side in 0..2 {
             let left = scored[side] + SHOOTOUT_TAKERS as i32 - kicks[side] as i32;
@@ -7472,10 +7487,12 @@ pub fn penalty_shootout(m: &mut Match, men: (&[&Player], &[&Player]), random: &m
             // second pressed down — over twelve the first side therefore
             // takes the round whichever way the coin fell
             let pressure = if first == 0 { certain } else { -certain };
-            if penalty_kick(taker, men[1 - first].first().copied(), pressure, random) {
+            let goal = penalty_kick(taker, men[1 - first].first().copied(), pressure, random);
+            if goal {
                 m.goals[first] += 1;
                 scored[first] += 1;
             }
+            kicked(&mut boxes, first, taker, &scored, goal);
             kicks[first] += 1;
             first = 1 - first;
         }
@@ -7483,6 +7500,7 @@ pub fn penalty_shootout(m: &mut Match, men: (&[&Player], &[&Player]), random: &m
             winner = Some(if scored[0] > scored[1] { 0 } else { 1 });
         }
     }
+    boxes
 }
 
 /// The shootout's taker picker (`FUN_005de669`'s club path): `need` more
@@ -9407,12 +9425,19 @@ mod tests {
         let b: Vec<&Player> = b.iter().collect();
         let mut m = fixture();
         let mut r = Random::new(7);
-        penalty_shootout(&mut m, (&a, &b), &mut r);
+        let boxes = penalty_shootout(&mut m, (&a, &b), &mut r);
         // five apiece in the round, then the sudden death decides in its
         // third one: at seven and seven the past-twelve weight lifts the
         // first side's kick and weighs the second's down, so the first
         // side takes it whichever way the coin fell
         assert_eq!([m.goals[0], m.goals[1]], [8, 7]);
+        // each kick its box (`FUN_0065c545`): the kicking side, the
+        // shootout's score after it, the second side's last kick missed
+        assert_eq!(boxes.len(), 16);
+        assert_eq!(boxes.iter().filter(|b| b.missed).count(), 1);
+        let last = boxes.last().unwrap();
+        assert_eq!((last.first_kicks, last.score, last.missed), (false, [8, 7], true));
+        assert!(boxes.windows(2).all(|w| w[0].first_kicks != w[1].first_kicks));
         // the stream: the coin, the five takers a side out of eleven, the
         // round's ten rolls, and only then every sudden round's one taker
         // at the pool's shrinking size before its two rolls — the third

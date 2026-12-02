@@ -116,6 +116,21 @@ pub struct ChanceBox {
     pub said: bool,
 }
 
+/// A shootout's kick in its box (dialog 340, `CTorboxElfer`) as the
+/// detailed roll posts it (`FUN_0065c545` from `FUN_0073e017`, a marked
+/// match's kick with a taker): both clubs, whether the first side kicks
+/// (`DAT_00b6218e`), the shootout's score after the kick in the sides'
+/// order (`DAT_00b62190`, `DAT_00b62192`), the taker (`DAT_00b62194`) and
+/// whether he missed (`DAT_00b621a0`, the post's sixth param).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PenaltyBox {
+    pub sides: [(u8, i16); 2],
+    pub first_kicks: bool,
+    pub score: [i16; 2],
+    pub taker: u16,
+    pub missed: bool,
+}
+
 /// Whether the day's walk tells its chances in the live text
 /// (`DAT_00b5d19c` at 0x1b, which every duel of the day reads, marked
 /// or not): the display in text mode with its switch on, on a day the
@@ -382,6 +397,7 @@ pub(crate) struct Log {
     pub lined: Vec<(Sides, Lined)>,
     pub chances: Vec<(Sides, i16, [u8; 2])>,
     pub boxes: Vec<(Sides, i16, ChanceBox)>,
+    pub penalties: Vec<(Sides, i16, PenaltyBox)>,
 }
 
 thread_local! {
@@ -411,6 +427,11 @@ pub(crate) fn post(m: &sim::Match, at: i16, post: Post) {
 /// A chance's box at the pass's end, the minute the screen shows it.
 pub(crate) fn chance_box(m: &sim::Match, at: i16, c: ChanceBox) {
     log(m, |log, sides| log.boxes.push((sides, at, c)));
+}
+
+/// A shootout's kick's box at the shootout's minute.
+pub(crate) fn penalty_box(m: &sim::Match, at: i16, b: PenaltyBox) {
+    log(m, |log, sides| log.penalties.push((sides, at, PenaltyBox { sides, ..b })));
 }
 
 /// Whether the walk running logs this match.
@@ -466,6 +487,8 @@ pub struct LiveMatch {
     pub chances: Vec<(i16, [u8; 2])>,
     /// With the goal boxes on, the chances' boxes by the minute posted.
     pub chance_boxes: Vec<(i16, ChanceBox)>,
+    /// With the goal boxes on, the shootout's kicks' boxes.
+    pub penalty_boxes: Vec<(i16, PenaltyBox)>,
 }
 
 impl LiveMatch {
@@ -553,6 +576,7 @@ pub struct Walked {
     pub lined: Vec<Lined>,
     pub chances: Vec<(i16, [u8; 2])>,
     pub boxes: Vec<(i16, ChanceBox)>,
+    pub penalties: Vec<(i16, PenaltyBox)>,
 }
 
 impl Walked {
@@ -570,6 +594,7 @@ impl Walked {
             lined: Vec::new(),
             chances: Vec::new(),
             boxes: Vec::new(),
+            penalties: Vec::new(),
         }
     }
 
@@ -719,6 +744,7 @@ pub fn after(live: &mut [LiveMatch], walked: &[Walked], faced: &[crate::matches:
             m.lined = w.lined.clone();
             m.chances = w.chances.clone();
             m.chance_boxes = w.boxes.clone();
+            m.penalty_boxes = w.penalties.clone();
         }
         if let Some(f) = faced.iter().find(|f| f.sides == m.sides) {
             m.attendance = f.attendance;
