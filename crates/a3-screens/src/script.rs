@@ -17581,4 +17581,58 @@ mod tests {
         let nsoki = state.records.as_ref().unwrap().player(NSOKI).unwrap();
         assert_eq!((nsoki.club()[0], nsoki.club()[1]), (59, 3));
     }
+
+    /// S2c, day 210 of Union's second season, with a man of the human's
+    /// club put on the list for a loan: the list closes for loans on the
+    /// 62nd half week (day 217, `FUN_0075ac07`), takes him off and tells
+    /// it at once in dialog 288 (event 0xa4) with his name and the club's
+    /// phrases, as the original shows it on the same save (whose walk
+    /// also meets the team talk, 390); its OK lets the day go on with him
+    /// off the list.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_loan_listing_withdrawn_at_the_close_is_told_in_dialog_288() {
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        if !dir.parent().unwrap().join("saves-kept/S2c.an3").exists() {
+            eprintln!("no S2c among the kept saves");
+            return;
+        }
+        let rules = game();
+        let mut poked = (0, (0, 0));
+        let root = patched(&dir, "S2c", "loan-withdrawn", |records| {
+            let listed: Vec<u16> = a3_core::transfers::listings(records).iter().map(|l| l.id).collect();
+            let (country, number) = (0..80u16)
+                .flat_map(|c| (0..records.countries.team_count(usize::from(c)).max(0) as u16).map(move |n| (c, n)))
+                .find(|&(c, n)| records.team(c, n).is_some_and(|t| t.human() > 0))
+                .unwrap();
+            let man = records.team(country, number).unwrap().players().into_iter().find(|id| !listed.contains(id)).unwrap();
+            assert!(a3_core::transfers::list_for_loan(records, &rules.rules.value, man, false, 50_000, 0));
+            poked = (man, (country, number));
+        });
+        let (man, club) = poked;
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let walk: String = include_str!("../../../tools/oracle/scripts/season.txt")
+            .lines()
+            .filter(|line| !line.starts_with("until") && !line.starts_with("once 9"))
+            .map(|line| line.to_owned() + "\n")
+            .collect();
+        let Some(mut runner) = on_save(&game, "loan-withdrawn", "") else { return };
+        let name = runner.host.state().records.as_ref().unwrap().known_as(man).unwrap();
+        runner.run(&Script::parse(&format!("{walk}until dialog 288")).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        assert_eq!(runner.host.state().season.as_ref().unwrap().day, 217);
+        let dialog = &game.dialogs[&288];
+        let text = runner.host.view().text(control(dialog, 3946).unwrap()).to_owned();
+        let slot = game.world.slot_of(club.0).unwrap();
+        let fill = game.with_club(&dialog.controls[control(dialog, 3946).unwrap()].text, (slot, usize::from(club.1)));
+        assert_eq!(text, fill.replacen("%s", &name, 1));
+        assert!(text.contains(&name), "{text}");
+        let caption = runner.host.view().text(control(dialog, crate::screens::discipline::CAPTION_ID).unwrap()).to_owned();
+        assert_eq!(caption, "ANSTOSS 3 - Spieler von Transferliste streichen");
+        runner.run(&Script::parse(&format!("now ok\n{walk}until day 218")).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let state = runner.host.state();
+        assert!(!a3_core::transfers::listings(state.records.as_ref().unwrap()).iter().any(|l| l.id == man));
+        drop(state);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -169,17 +169,34 @@ pub const LOANS_CLOSE: u16 = 0x3e;
 /// 0x3e, ahead of that day's market): over a copy of the list
 /// (`FUN_007589bd`), every listing for a loan, with an option or without
 /// (kind 2 or 3), comes off it with its man's listing mark
-/// (`FUN_0075a636` with no talks to ask, `FUN_00758f42`). Not here: the
-/// notice a human club gets of its man's loan withdrawn (event 0xa4 with
-/// his id, `FUN_006505fb`), and the day's text to every human that the
-/// list is closed (`FUN_005f0654`: event 0x62, game text 0xca4).
-pub(crate) fn close_loans(records: &mut Records) {
+/// (`FUN_0075a636` with no talks to ask, `FUN_00758f42`). A human club's
+/// man (`FUN_00677428`) comes back, to be told at once (event 0xa4 from
+/// `DAT_00a321f4`, `FUN_006505fb`). Not here: the day's text to every
+/// human that the list is closed (`FUN_005f0654`: event 0x62, game text
+/// 0xca4).
+pub fn close_loans(records: &mut Records) -> Vec<LoanWithdrawn> {
     let loans = crate::transfers::listings(records)
         .into_iter()
         .filter(|l| matches!(l.kind, crate::transfers::LOAN | crate::transfers::LOAN_WITH_OPTION));
+    let mut told = Vec::new();
     for l in loans.collect::<Vec<_>>() {
         off_list(records, l.id);
+        let club = (l.country, l.number as i16);
+        if records.team(u16::from(l.country), l.number).is_some_and(|t| t.human() > 0) {
+            told.push(LoanWithdrawn { player: l.id, club });
+        }
     }
+    told
+}
+
+/// A human club's man whose loan listing the list's closing took off
+/// (`FUN_0075ac07`): the player (`DAT_00a321f4`) and his club (+0x2 the
+/// country, +0x4 the number), told in dialog 288
+/// (`CMyStartDialog::FUN_005a4a2f`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LoanWithdrawn {
+    pub player: u16,
+    pub club: (u8, i16),
 }
 
 /// A listing stands this long before its club takes it off: a kept
@@ -1181,6 +1198,14 @@ mod tests {
         assert_eq!(listings(&records).len(), before, "the 61st closes nothing");
         crate::development::half_week(&mut records, 217, &mut Random::new(3));
         assert_eq!(records.globals.half_weeks(), LOANS_CLOSE);
+        // A's human club had four men of its own listed for a loan: only
+        // they are told.
+        let told = close_loans(&mut records);
+        assert_eq!(told.len(), 4);
+        for t in &told {
+            assert!(records.team(u16::from(t.club.0), t.club.1 as u16).unwrap().human() > 0);
+            assert!(!free.contains(&t.player), "a computer club hears nothing");
+        }
         let left: Vec<u16> = listings(&records).iter().map(|l| l.id).collect();
         assert_eq!(left, sales);
         for id in free {

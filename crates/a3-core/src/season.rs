@@ -531,6 +531,9 @@ pub struct Season {
     /// The loans' ends the options' half week told or asked the humans
     /// ([`crate::deals::decide_options`]), waiting for their dialogs.
     pub loan_ends: Vec<crate::deals::LoanEnd>,
+    /// A human club's men the list's closing for loans took off
+    /// ([`crate::transfer_week::close_loans`]), waiting for dialog 288.
+    pub loans_withdrawn: Vec<crate::transfer_week::LoanWithdrawn>,
     /// Whether the season's statement — dialog 417 as the season end
     /// posts it — has come up in this game.
     pub statement: bool,

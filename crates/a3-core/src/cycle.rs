@@ -297,6 +297,10 @@ pub mod dialogs {
     pub const LOAN_NOT_BOUGHT: u16 = 142;
     pub const LOAN_ASKED: u16 = 145;
     pub const LOAN_OVER: u16 = 146;
+    /// A human club's man taken off the list as it closes for loans
+    /// (`IDD_TRANSFERLISTE_KEIN_INTERESSENT_FUER_LEIHE`, event 0xa4,
+    /// [`crate::transfer_week::LoanWithdrawn`]).
+    pub const LOAN_WITHDRAWN: u16 = 288;
     /// A purchase talk's end told (messages 0x11c, 0x11b, 0x112,
     /// [`crate::transfers::MoveNotice`]): the man goes for his release fee
     /// at the season's end (`IDD_SPIELERWECHSEL_FIXE_ABLOESE_SAISONENDE`)
@@ -580,6 +584,8 @@ pub enum Args {
     /// A loan's end its dialog shows (`DAT_00a321f4` …); dialog 145's OK
     /// takes the option up.
     LoanEnd(crate::deals::LoanEnd),
+    /// A man's loan listing withdrawn its dialog tells (`DAT_00a321f4` …).
+    LoanWithdrawn(crate::transfer_week::LoanWithdrawn),
     /// A purchase talk's end its dialog tells (`DAT_00a321f4` …).
     MoveNotice(crate::transfers::MoveNotice),
     /// A man's salary dispute put to his club's manager in the same
@@ -2328,6 +2334,14 @@ impl Cycle {
                             {
                                 season.loan_ends = crate::deals::decide_options(records, &self.data.rules.value);
                             }
+                            // The list closes for loans (0x3e:
+                            // `FUN_0075ac07`), last of the tick's steps
+                            // in `FUN_006da3a9`'s state 4.
+                            if before < crate::transfer_week::LOANS_CLOSE
+                                && records.globals.half_weeks() == crate::transfer_week::LOANS_CLOSE
+                            {
+                                season.loans_withdrawn = crate::transfer_week::close_loans(records);
+                            }
                             // The tournament's squads, last of the tick's
                             // steps (0x5e and an odd start year:
                             // `FUN_006ba863`).
@@ -2361,6 +2375,11 @@ impl Cycle {
                 // waited for (`FUN_00650669`, messages 0x101 to 0x104):
                 // dialog 145's OK takes the option up, and a human lender
                 // hears of the answer.
+                // A human club's men taken off the list as it closed for
+                // loans, each told at once (event 0xa4, `FUN_005a4a2f`).
+                for told in self.season(|s| std::mem::take(&mut s.loans_withdrawn)).unwrap_or_default() {
+                    self.ask(Request::with(dialogs::LOAN_WITHDRAWN, Args::LoanWithdrawn(told)))?;
+                }
                 for end in self.season(|s| std::mem::take(&mut s.loan_ends)).unwrap_or_default() {
                     let reply = self.loan_end(end)?;
                     let follow = self.state().records.as_mut().and_then(|r| crate::deals::answer(r, &end, reply == Reply::Ok));
