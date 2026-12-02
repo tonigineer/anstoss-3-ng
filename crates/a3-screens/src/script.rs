@@ -16611,8 +16611,8 @@ mod tests {
         let runner = play("until dialog 203");
         let dialog = &game.dialogs[&203];
         let first = |id: u16| dialog.controls.iter().position(|c| c.id == Some(id)).unwrap();
-        // The page of two lies before the page of three, the last.
-        let end = dialog.controls.len() - game.dialogs[&481].controls.len();
+        // The page of two lies before the pages of three and four, the last.
+        let end = dialog.controls.len() - game.dialogs[&481].controls.len() - game.dialogs[&482].controls.len();
         let last = |id: u16| dialog.controls[..end].iter().rposition(|c| c.id == Some(id)).unwrap();
         let view = runner.host.view();
         let state = runner.host.state();
@@ -16681,8 +16681,10 @@ mod tests {
         };
         let runner = play("until dialog 203");
         let dialog = &game.dialogs[&203];
-        let start = dialog.controls.len() - game.dialogs[&481].controls.len();
-        let at = |id: u16| (start..dialog.controls.len()).find(|&c| dialog.controls[c].id == Some(id)).unwrap();
+        // The page of three lies before the page of four, the last.
+        let end = dialog.controls.len() - game.dialogs[&482].controls.len();
+        let start = end - game.dialogs[&481].controls.len();
+        let at = |id: u16| (start..end).find(|&c| dialog.controls[c].id == Some(id)).unwrap();
         let view = runner.host.view();
         let state = runner.host.state();
         let records = state.records.as_ref().unwrap();
@@ -16725,6 +16727,89 @@ mod tests {
         ]);
         assert!((0..start).filter(|&c| [6049, 6066, 6072, 6078].contains(&dialog.controls[c].id.unwrap_or(0))).all(|c| view.controls[c].hidden));
         assert!(!view.controls[at(6082)].hidden);
+        assert!((end..dialog.controls.len()).all(|c| view.controls[c].hidden));
+        drop(state);
+        drop(runner);
+        let runner = play("on 203 wait\nuntil dialog 93");
+        assert_eq!(seen(&runner, 203), 1);
+        assert_eq!(runner.host.state().season.as_ref().unwrap().live_minute, 45);
+        drop(runner);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The 3. Liga Nord's second matchday from Four049 (the original's new
+    /// game of `scripts/new-game.txt` with four managers signing, at
+    /// Kickers Emden, Viktoria Köln, Würzburger Kickers and Ulm, dumped on
+    /// day 49), as the original shows it: the four human matches share
+    /// the page of four (dialog 482), each quarter with its round, its
+    /// crowd, the clubs at 0:0, the computer sides' tactics a dash without
+    /// their spinners, both elevens graded "-"; the pages of one, two and
+    /// three stand hidden. It stands to the 45th minute.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_match_screen_shows_four_matches_on_the_page_of_four() {
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        if !dir.parent().unwrap().join("saves-kept/Four049.an3").exists() {
+            eprintln!("no Four049 among the saves; the oracle's saves-kept has it");
+            return;
+        }
+        let root = patched(&dir, "Four049", "four-matches", |_| {});
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let ways = "on 201 ok\non 89 press 1875\non 147 click bar 18\non 302 click bar 18\non 270 ok\non 461 ok\n\
+                    on 308 choose 4095 0\non 41 ok\non 358 ok";
+        let load = LOAD.replace("until dialog 147", "");
+        let play = |until: &str| {
+            let (runner, result) = Runner::play(&game, &Script::parse(&format!("{load}{ways}\n{until}")).unwrap());
+            result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+            runner
+        };
+        let runner = play("until dialog 203");
+        let dialog = &game.dialogs[&203];
+        let start = dialog.controls.len() - game.dialogs[&482].controls.len();
+        let at = |id: u16| (start..dialog.controls.len()).find(|&c| dialog.controls[c].id == Some(id)).unwrap();
+        let view = runner.host.view();
+        let state = runner.host.state();
+        let records = state.records.as_ref().unwrap();
+        let season = state.season.as_ref().unwrap();
+        assert_eq!(season.live.len(), 4);
+        let quarters = [
+            ([6072, 6073], 6076, 6403, 6407, [6088, 6089], [6094, 6092], [6078, 6079]),
+            ([6074, 6075], 6077, 6404, 6408, [6095, 6096], [6097, 6093], [6080, 6081]),
+            ([6082, 6083], 6084, 6405, 6409, [6104, 6105], [6102, 6103], [6272, 6273]),
+            ([6087, 6086], 6085, 6406, 6410, [6110, 6111], [6108, 6109], [6274, 6275]),
+        ];
+        for (m, (names, score, round, crowd, labels, spins, elevens)) in season.live.iter().zip(quarters) {
+            assert_eq!(view.text(at(round)), "2. Spieltag ");
+            // The crowds the day's walk counts, which the page only shows.
+            assert!(view.text(at(crowd)).starts_with("Zuschauer: "));
+            assert_eq!(view.text(at(score)), "0:0");
+            assert_eq!(m.humans.iter().filter(|&&h| h).count(), 1);
+            for k in 0..2 {
+                let (country, number) = m.sides[k];
+                assert_eq!(view.text(at(names[k])), game.club_name(Some(records), country, number));
+                let label = view.controls[at(labels[k])].state.as_button().unwrap();
+                assert_eq!(label.disabled, !m.humans[k]);
+                assert_eq!(view.controls[at(spins[k])].hidden, !m.humans[k]);
+                // Each man the walk kicked off with.
+                let rows = &view.controls[at(elevens[k])].state.as_list().unwrap().rows;
+                assert_eq!(rows.len(), m.elevens[k].iter().filter(|&&id| id != 0).count(), "{rows:?}");
+                assert!(rows.len() >= 10 && rows.iter().all(|r| r.ends_with("\t-\t0")), "{rows:?}");
+            }
+        }
+        assert_eq!([6072, 6073, 6074, 6075, 6082, 6083, 6087, 6086].map(|id| view.text(at(id))), [
+            "FC Hansa Rostock",
+            "FC Viktoria Köln",
+            "Kickers Emden",
+            "FSV Zwickau",
+            "SSV Ulm 1846",
+            "FC Ingolstadt 04",
+            "Würzburger Kickers",
+            "SV Wehen Wiesbaden"
+        ]);
+        // The pages of one, two and three stand hidden under it.
+        assert!((0..start).filter(|&c| [6049, 6066, 6072, 6078, 6082, 6272].contains(&dialog.controls[c].id.unwrap_or(0))).all(|c| view.controls[c].hidden));
+        assert!(!view.controls[at(6087)].hidden && !view.controls[at(6274)].hidden);
         drop(state);
         drop(runner);
         let runner = play("on 203 wait\nuntil dialog 93");

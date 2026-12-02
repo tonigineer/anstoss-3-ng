@@ -9,9 +9,10 @@
 //! without the commentary; each half's button for its text mode
 //! (`CSpielTextmodus`, dialog 480) waits. Three share dialog 481
 //! (`CSpiel3`, each third filled by `FUN_00547b89`) likewise, the
-//! elevens kept where they were scrolled to. On its right the
-//! competition the sidebar shows (6114), the clock (3012) and the
-//! display's sliders and buttons. Under these the sidebar of a league
+//! elevens kept where they were scrolled to, and four dialog 482
+//! (`CSpiel4`, each quarter filled by `FUN_0054b020`) as three do. On
+//! its right the competition the sidebar shows (6114), the clock (3012)
+//! and the display's sliders and buttons. Under these the sidebar of a league
 //! (dialog 485, `CSpielRechtsLiga`, filled by `FUN_0056d32f` each time
 //! the screen is drawn anew): the league's games of the day with their
 //! scores so far, and its table as they would leave it, the human clubs
@@ -31,9 +32,9 @@
 //! human's text speed ([`super::commentary::Step`]), the walk waiting
 //! until they are out (`FUN_00733717`); then the minute stands as long
 //! as the human's speed of play has it (`FUN_006f46bd`), the last of the
-//! half too; on the pages of two and three, the pieces of all their
-//! matches. The choice of another competition, the page for four
-//! matches, the sliders and buttons wait.
+//! half too; on the pages of two, three and four, the pieces of all
+//! their matches. The choice of another competition, the sliders and
+//! buttons wait.
 
 use std::collections::HashMap;
 
@@ -67,18 +68,24 @@ const PAGE_TWO_BACKDROP: u16 = 9946;
 const PAGE_THREE: u16 = 481;
 const PAGE_THREE_PICTURE: u16 = 3015;
 const PAGE_THREE_BACKDROP: u16 = 9945;
+/// The page of four, on its picture (+0x1994 at 4).
+const PAGE_FOUR: u16 = 482;
+const PAGE_FOUR_PICTURE: u16 = 3016;
+const PAGE_FOUR_BACKDROP: u16 = 9944;
 /// The pages by the number of matches they show: the dialog, its
 /// picture's control and the picture.
-const PAGES: [(u16, u16, u16); 3] = [
+const PAGES: [(u16, u16, u16); 4] = [
     (PAGE, PAGE_BACKDROP, PAGE_PICTURE),
     (PAGE_TWO, PAGE_TWO_BACKDROP, PAGE_TWO_PICTURE),
     (PAGE_THREE, PAGE_THREE_BACKDROP, PAGE_THREE_PICTURE),
+    (PAGE_FOUR, PAGE_FOUR_BACKDROP, PAGE_FOUR_PICTURE),
 ];
 
 /// A match's controls on its page: `CSpiel1`'s (`FUN_00542270`),
 /// `CSpiel2`'s for each half as its `OnInitDialog` (`FUN_00544a93`) lays
-/// their pointers from +0x54f0, 0x48 apart, and `CSpiel3`'s for each
-/// third as `FUN_00547599` lays them from +0x6448.
+/// their pointers from +0x54f0, 0x48 apart, `CSpiel3`'s for each
+/// third as `FUN_00547599` lays them from +0x6448, and `CSpiel4`'s for
+/// each quarter as `FUN_0054a847` lays them from +0x8400.
 #[derive(Clone, Copy)]
 struct Ids {
     matchday: u16,
@@ -165,6 +172,27 @@ const THREE: [Ids; 3] = [
         kept: true,
     },
 ];
+/// The first three quarters have the thirds' ids; their elevens stay
+/// where they were scrolled to as well (`FUN_0054b9c5`).
+const FOUR: [Ids; 4] = [
+    THREE[0],
+    THREE[1],
+    THREE[2],
+    Ids {
+        matchday: 6406,
+        crowd: 6410,
+        names: [6087, 6086],
+        score: 6085,
+        chances: 6485,
+        bracketed: 6271,
+        labels: [6110, 6111],
+        tactics: [6106, 6107],
+        spins: [6108, 6109],
+        elevens: [6274, 6275],
+        text: None,
+        kept: true,
+    },
+];
 /// The frame's: the competition's name, the clock, "Bitte warten!".
 const COMPETITION: u16 = 6114;
 const CLOCK: u16 = 3012;
@@ -208,7 +236,7 @@ const FULL: i16 = 90;
 
 /// The page of one match follows the frame's controls in its place, its
 /// picture under it, and the league's sidebar likewise, then the cup's;
-/// the pages of two and three last, over the page of one.
+/// the pages of two, three and four last, over the page of one.
 pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
     let Some(pages) = PAGES.iter().map(|&(id, under, _)| Some((dialogs.get(&id).cloned()?, under))).collect::<Option<Vec<_>>>() else {
         return;
@@ -237,11 +265,11 @@ pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
 }
 
 /// Where each page's controls lie in the screen's: the page of one
-/// before the page of two before the page of three, all at the end.
-fn pages(cx: &Cx) -> [std::ops::Range<usize>; 3] {
+/// before the pages of two, three and four, all at the end.
+fn pages(cx: &Cx) -> [std::ops::Range<usize>; 4] {
     let count = |id: u16| cx.game.dialogs.get(&id).map_or(0, |d| d.controls.len());
     let mut end = cx.dialog.controls.len();
-    let mut ranges = [0..0, 0..0, 0..0];
+    let mut ranges = [0..0, 0..0, 0..0, 0..0];
     for k in (0..PAGES.len()).rev() {
         let start = end.saturating_sub(count(PAGES[k].0));
         ranges[k] = start..end;
@@ -433,8 +461,9 @@ impl MatchScreen {
     /// Both elevens as the walk last laid them (`FUN_005429b2`): each
     /// man standing "name\tgrade\tgoals", his grade "-" until it bears
     /// its mark, a cautioned man's row in its ink; the lists filled anew,
-    /// from their top or, on the page of three, from the row they were
-    /// scrolled to as far as the rows reach (`FUN_00548589`).
+    /// from their top or, on the pages of three and four, from the row
+    /// they were scrolled to as far as the rows reach (`FUN_00548589`,
+    /// `FUN_0054b9c5`).
     fn elevens(cx: &Cx, view: &mut View, slots: &Slots, lined: &Lined) {
         for (k, eleven) in lined.elevens.iter().enumerate() {
             let Some(c) = slots.elevens[k] else { continue };
@@ -528,7 +557,8 @@ impl MatchScreen {
     }
 
     /// A match on its page (`FUN_00542270` on the page of one,
-    /// `FUN_00544ee7` for each half of the page of two).
+    /// `FUN_00544ee7` for each half of the page of two, `FUN_00547b89`
+    /// for each third, `FUN_0054b020` for each quarter).
     fn fill(cx: &Cx, view: &mut View, slots: &Slots, m: &LiveMatch, minute: i16) {
         let (game, dialog) = (cx.game, cx.dialog);
         put(view, slots.matchday, matchday(cx, m));
@@ -583,15 +613,10 @@ impl Screen for MatchScreen {
             .records
             .as_ref()
             .map_or(1.2, |r| a3_core::live::minute_secs(r, season.current + 1));
-        // The page for the matches' number (+0x1994): one, two or three;
-        // four show the first on the page of one for now.
+        // The page for the matches' number (+0x1994, 1 to 4).
         let pages = pages(cx);
-        let shown = match season.live.len() {
-            2 => 1,
-            3 => 2,
-            _ => 0,
-        };
-        let ids: &[Ids] = [std::slice::from_ref(&ONE), &TWO, &THREE][shown];
+        let shown = season.live.len().clamp(1, PAGES.len()) - 1;
+        let ids: &[Ids] = [std::slice::from_ref(&ONE), &TWO, &THREE, &FOUR][shown];
         self.slots = ids.iter().map(|ids| Slots::of(dialog, pages[shown].clone(), ids)).collect();
         for (k, &(_, under, _)) in PAGES.iter().enumerate().filter(|&(k, _)| k != shown) {
             for c in pages[k].clone().chain(control(dialog, under)) {
