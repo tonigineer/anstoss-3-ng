@@ -40,21 +40,21 @@ const REFEREE: u16 = 3736;
 /// The stepping buttons — "Spielweise", "Härte", "Einsatz", "Zeitspiel",
 /// "Miese Tricks" — in the order [`Tactics::keep_buttons`] takes them, and
 /// the labels the first four name their state in.
-const BUTTONS: [u16; 5] = [3737, 3738, 3739, 3756, 3757];
+pub(crate) const BUTTONS: [u16; 5] = [3737, 3738, 3739, 3756, 3757];
 const LABELS: [u16; 4] = [6278, 6277, 6276, 3754];
 /// The combo boxes of the players to spare, to collect a yellow card, and
 /// the opponent's to foul and to provoke.
-const PLAYERS: [u16; PICKS] = [3767, 5525, 3769, 5524];
-const SPECIAL: u16 = 3762;
+pub(crate) const PLAYERS: [u16; PICKS] = [3767, 5525, 3769, 5524];
+pub(crate) const SPECIAL: u16 = 3762;
 /// "Ja" or "Nein": the offside trap, pressing, the keeper playing up,
 /// easing off three goals up.
-const YES_NO: [(u16, u16); 4] =
+pub(crate) const YES_NO: [(u16, u16); 4] =
     [(3742, OFFSIDE_TRAP), (3745, PRESSING), (3751, KEEPER_UP), (5523, EASE_OFF)];
-const YES: usize = 0;
+pub(crate) const YES: usize = 0;
 const NO: usize = 1;
 /// The attack over the right, the middle, the left: each on or off.
-const SIDE_OPTIONS: [u16; 3] = [5517, 6293, 6294];
-const PASSING_SLIDERS: [u16; 3] = [5520, 5521, 5522];
+pub(crate) const SIDE_OPTIONS: [u16; 3] = [5517, 6293, 6294];
+pub(crate) const PASSING_SLIDERS: [u16; 3] = [5520, 5521, 5522];
 const BONUS: u16 = 5518;
 const BONUS_SPIN: u16 = 5519;
 /// What the bonus reads for a national team, whose spin is shut.
@@ -106,11 +106,11 @@ pub struct TacticsScreen {
 
 /// The club's next match: its opponent, whether at home, its kind and
 /// its referee.
-struct Next {
-    opponent: (usize, usize),
-    home: bool,
-    kind: u8,
-    referee: i16,
+pub(crate) struct Next {
+    pub opponent: (usize, usize),
+    pub home: bool,
+    pub kind: u8,
+    pub referee: i16,
 }
 
 impl Screen for TacticsScreen {
@@ -137,55 +137,18 @@ impl Screen for TacticsScreen {
         }
         let Some(club) = own(cx) else { return };
         let tactics = club.tactics;
-        let tables = &game.rules.tactics;
-        let states = [
-            usize::from(tactics.style),
-            usize::from(tactics.hardness),
-            tactics.effort_state(tables),
-            tactics.time_wasting(),
-            usize::from(tactics.has(tactics::TRICKS)),
-        ];
-        for (&id, state) in BUTTONS.iter().zip(states) {
-            if let Some(button) =
-                control(dialog, id).and_then(|c| view.controls[c].state.as_button_mut())
-            {
-                button.step = state;
-            }
-        }
-        for i in 0..LABELS.len() {
-            label(cx, view, i);
-        }
-        if let Some(c) = control(dialog, SPECIAL) {
-            view.set_chosen(c, tactics.special());
-        }
-        for (id, flag) in YES_NO {
-            if let Some(c) = control(dialog, id) {
-                view.set_chosen(c, if tactics.has(flag) { YES } else { NO });
-            }
-        }
-        for (id, side) in SIDE_OPTIONS.into_iter().zip(SIDES) {
-            if let Some(c) = control(dialog, id) {
-                view.set_chosen(c, if tactics.has(side) { 0 } else { NONE });
-            }
-        }
-        for (field, id) in PASSING_SLIDERS.into_iter().enumerate() {
-            if let Some(value) = control(dialog, id).and_then(|c| view.value_mut(c)) {
-                value.range = (0, PASSING[field].1);
-                value.value = tactics.passing(field);
-            }
-        }
+        show(cx, view, &tactics, &tactics);
+        // A national team (club +0x103 = 200) pays none: the spin shut, a
+        // dash for the sum.
         if let Some(value) = control(dialog, BONUS_SPIN).and_then(|c| view.value_mut(c)) {
+            let tables = &game.rules.tactics;
             value.range = (0, tables.bonus_position(tactics::MOST_BONUS));
             value.value = tables.bonus_position(tactics.bonus);
         }
-        // A national team (club +0x103 = 200) pays none: the spin shut, a
-        // dash for the sum.
         match national(cx) {
             true => set(view, dialog, BONUS, NO_BONUS.to_owned()),
             false => set(view, dialog, BONUS, money(game, tactics.bonus.into())),
         }
-        let strength = (tactics.offside / 10).to_string();
-        set(view, dialog, STRENGTH, game.text(STRENGTH_TEXT).replacen("%s", &strength, 1));
 
         let next = next_match(cx);
         set(view, dialog, TITLE, title(cx, next.as_ref()));
@@ -199,7 +162,9 @@ impl Screen for TacticsScreen {
             )
         });
         set(view, dialog, REFEREE, referee.unwrap_or_default());
-        self.fill_players(cx, view, next.as_ref());
+        if let Some(key) = own_key(cx) {
+            self.rows = fill_picks(cx, view, key, next.as_ref());
+        }
         show_record(cx, view, next.as_ref());
 
         mark_inert(view, dialog, |target| hub::bars_work(cx, target));
@@ -224,22 +189,14 @@ impl Screen for TacticsScreen {
             keep_buttons(cx, view);
             return Outcome::Close(Reply::Ok);
         }
+        if step(cx, view, target) {
+            return Outcome::Stay;
+        }
+        let Some(key) = own_key(cx) else { return Outcome::Stay };
+        if pick_or_pass(cx, view, target, key, &self.rows) {
+            return Outcome::Stay;
+        }
         match target {
-            // A stepping button: on with the left button, back with the
-            // right; its label names the state.
-            Target::Button(c) | Target::Menu(Grip::Control(c)) if BUTTONS.contains(&id(c)) => {
-                let back = matches!(target, Target::Menu(_));
-                let count = match &dialog.controls[c].kind {
-                    Kind::States { pictures, .. } => pictures.len(),
-                    _ => 0,
-                };
-                if let Some(button) = view.controls[c].state.as_button_mut() {
-                    button.step_on(count, back);
-                }
-                if let Some(i) = LABELS.iter().zip(BUTTONS).position(|(_, b)| b == id(c)) {
-                    label(cx, view, i);
-                }
-            }
             Target::Option { control: c, item } if id(c) == SPECIAL => {
                 change(cx, |t| t.set_special(item));
             }
@@ -250,21 +207,6 @@ impl Screen for TacticsScreen {
                     let on = view.options(c).is_some_and(|o| o.selected().is_some());
                     change(cx, |t| t.set(SIDES[i], on));
                 }
-            }
-            Target::Row { control: c, .. } => {
-                let Some(i) = PLAYERS.iter().position(|&p| p == id(c)) else {
-                    return Outcome::Stay;
-                };
-                let row = view.combo(c).and_then(|combo| combo.selected).unwrap_or(0);
-                let pick = row.checked_sub(1).and_then(|r| self.rows[i].get(r)).copied();
-                change(cx, |t| t.picks[i] = pick);
-            }
-            Target::SliderStep { control: c, .. } | Target::SliderAt { control: c, .. } => {
-                let Some(field) = PASSING_SLIDERS.iter().position(|&s| s == id(c)) else {
-                    return Outcome::Stay;
-                };
-                let value = view.value(c).map_or(0, |v| v.value);
-                change(cx, |t| t.set_passing(field, value));
             }
             Target::Spin { control: c, .. } if id(c) == BONUS_SPIN && !national(cx) => {
                 let position = view.value(c).map_or(0, |v| v.value);
@@ -287,58 +229,155 @@ impl Screen for TacticsScreen {
     }
 }
 
-impl TacticsScreen {
-    /// The combo boxes: "keiner", then the club's players in its order —
-    /// for a yellow card only those one more suspends —, the chosen one
-    /// selected; the opponent's two empty and shut without an opponent.
-    fn fill_players(&mut self, cx: &Cx, view: &mut View, next: Option<&Next>) {
-        let Some(key) = own_key(cx) else { return };
-        let Some(club) = own(cx) else { return };
-        let records = cx.state.records.as_ref();
-        let own_team = records.and_then(|r| team(cx, r, key));
-        // A national team's warning stands in its man's record
-        // (`FUN_0062fc1a` for club +0x103 = 200).
-        let warned = |player: usize| {
-            let (Some(records), Some(team), Some(next)) = (records, own_team.as_deref(), next) else {
-                return false;
-            };
-            let id = club.status.get(player).map_or(0, |s| s.id);
-            records.player(id).is_some_and(|r| match key.0 {
-                NATIONAL_SLOT => cards::national(next.kind, r),
-                _ => cards::before_match(records, team.country().into(), team.level(), next.kind, r),
-            })
+/// The combo boxes: "keiner", then the club's players in its order —
+/// for a yellow card only those one more suspends —, the chosen one
+/// selected; the opponent's two empty and shut without an opponent. The
+/// players each lists after "keiner", in its rows.
+pub(crate) fn fill_picks(
+    cx: &Cx,
+    view: &mut View,
+    key: (usize, usize),
+    next: Option<&Next>,
+) -> [Vec<Pick>; PICKS] {
+    let mut rows: [Vec<Pick>; PICKS] = Default::default();
+    let Some(club) = cx.state.season.as_ref().and_then(|s| s.clubs.get(&key)) else { return rows };
+    let records = cx.state.records.as_ref();
+    let own_team = records.and_then(|r| team(cx, r, key));
+    // A national team's warning stands in its man's record
+    // (`FUN_0062fc1a` for club +0x103 = 200).
+    let warned = |player: usize| {
+        let (Some(records), Some(team), Some(next)) = (records, own_team.as_deref(), next) else {
+            return false;
         };
-        let theirs = next.map(|n| (n.opponent, squad(cx, n.opponent)));
-        for (i, id) in PLAYERS.into_iter().enumerate() {
-            let Some(c) = control(cx.dialog, id) else { continue };
-            let (club_key, players): (_, Vec<(Player, u16)>) = if i < tactics::FOUL {
-                (key, squad(cx, key))
-            } else {
-                match &theirs {
-                    Some((opponent, players)) => (*opponent, players.clone()),
-                    None => {
-                        self.rows[i].clear();
-                        if let Some(combo) = view.combo_mut(c) {
-                            *combo = Default::default();
-                            combo.disabled = true;
-                        }
-                        continue;
+        let id = club.status.get(player).map_or(0, |s| s.id);
+        records.player(id).is_some_and(|r| match key.0 {
+            NATIONAL_SLOT => cards::national(next.kind, r),
+            _ => cards::before_match(records, team.country().into(), team.level(), next.kind, r),
+        })
+    };
+    let theirs = next.map(|n| (n.opponent, squad(cx, n.opponent)));
+    for (i, id) in PLAYERS.into_iter().enumerate() {
+        let Some(c) = control(cx.dialog, id) else { continue };
+        let (club_key, players): (_, Vec<(Player, u16)>) = if i < tactics::FOUL {
+            (key, squad(cx, key))
+        } else {
+            match &theirs {
+                Some((opponent, players)) => (*opponent, players.clone()),
+                None => {
+                    if let Some(combo) = view.combo_mut(c) {
+                        *combo = Default::default();
+                        combo.disabled = true;
                     }
+                    continue;
                 }
-            };
-            let places: Vec<usize> =
-                (0..players.len()).filter(|&p| i != tactics::CARD || warned(p)).collect();
-            self.rows[i] = places.iter().map(|&place| Pick { club: club_key, place }).collect();
-            let chosen = club.tactics.picks[i];
-            let mut items = vec![cx.game.text(NOBODY).to_owned()];
-            items.extend(places.iter().map(|&p| short_name(cx, &players[p].0, players[p].1)));
-            let selected = chosen.and_then(|pick| self.rows[i].iter().position(|&r| r == pick));
-            if let Some(combo) = view.combo_mut(c) {
-                combo.items = items;
-                combo.selected = Some(selected.map_or(0, |row| row + 1));
-                combo.disabled = false;
             }
+        };
+        let places: Vec<usize> =
+            (0..players.len()).filter(|&p| i != tactics::CARD || warned(p)).collect();
+        rows[i] = places.iter().map(|&place| Pick { club: club_key, place }).collect();
+        let chosen = club.tactics.picks[i];
+        let mut items = vec![cx.game.text(NOBODY).to_owned()];
+        items.extend(places.iter().map(|&p| short_name(cx, &players[p].0, players[p].1)));
+        let selected = chosen.and_then(|pick| rows[i].iter().position(|&r| r == pick));
+        if let Some(combo) = view.combo_mut(c) {
+            combo.items = items;
+            combo.selected = Some(selected.map_or(0, |row| row + 1));
+            combo.disabled = false;
         }
+    }
+    rows
+}
+
+/// The stepping buttons, the special tactic, the yes-or-no options and
+/// the sides as `side` has them; the passing sliders and the offside
+/// trap's strength as `club` has them.
+pub(crate) fn show(cx: &Cx, view: &mut View, side: &Tactics, club: &Tactics) {
+    let (game, dialog) = (cx.game, cx.dialog);
+    let tables = &game.rules.tactics;
+    let states = [
+        usize::from(side.style),
+        usize::from(side.hardness),
+        side.effort_state(tables),
+        side.time_wasting(),
+        usize::from(side.has(tactics::TRICKS)),
+    ];
+    for (&id, state) in BUTTONS.iter().zip(states) {
+        if let Some(button) = control(dialog, id).and_then(|c| view.controls[c].state.as_button_mut()) {
+            button.step = state;
+        }
+    }
+    for i in 0..LABELS.len() {
+        label(cx, view, i);
+    }
+    if let Some(c) = control(dialog, SPECIAL) {
+        view.set_chosen(c, side.special());
+    }
+    for (id, flag) in YES_NO {
+        if let Some(c) = control(dialog, id) {
+            view.set_chosen(c, if side.has(flag) { YES } else { NO });
+        }
+    }
+    for (id, flag) in SIDE_OPTIONS.into_iter().zip(SIDES) {
+        if let Some(c) = control(dialog, id) {
+            view.set_chosen(c, if side.has(flag) { 0 } else { NONE });
+        }
+    }
+    for (field, id) in PASSING_SLIDERS.into_iter().enumerate() {
+        if let Some(value) = control(dialog, id).and_then(|c| view.value_mut(c)) {
+            value.range = (0, PASSING[field].1);
+            value.value = club.passing(field);
+        }
+    }
+    let strength = (club.offside / 10).to_string();
+    set(view, dialog, STRENGTH, game.text(STRENGTH_TEXT).replacen("%s", &strength, 1));
+}
+
+/// A stepping button: on with the left button, back with the right; its
+/// label names the state. Whether the target was one.
+pub(crate) fn step(cx: &Cx, view: &mut View, target: Target) -> bool {
+    let dialog = cx.dialog;
+    let (Target::Button(c) | Target::Menu(Grip::Control(c))) = target else { return false };
+    let Some(id) = dialog.controls[c].id.filter(|id| BUTTONS.contains(id)) else { return false };
+    let back = matches!(target, Target::Menu(_));
+    let count = match &dialog.controls[c].kind {
+        Kind::States { pictures, .. } => pictures.len(),
+        _ => 0,
+    };
+    if let Some(button) = view.controls[c].state.as_button_mut() {
+        button.step_on(count, back);
+    }
+    if let Some(i) = BUTTONS.iter().position(|&b| b == id).filter(|&i| i < LABELS.len()) {
+        label(cx, view, i);
+    }
+    true
+}
+
+/// A pick from a combo box or a passing slider moved: into the club's
+/// tactics (`FUN_0069bf78`, `FUN_0069ba78` and theirs). Whether the
+/// target was one.
+pub(crate) fn pick_or_pass(
+    cx: &mut Cx,
+    view: &View,
+    target: Target,
+    key: (usize, usize),
+    rows: &[Vec<Pick>; PICKS],
+) -> bool {
+    let id = |c: usize| cx.dialog.controls[c].id.unwrap_or(0);
+    match target {
+        Target::Row { control: c, .. } => {
+            let Some(i) = PLAYERS.iter().position(|&p| p == id(c)) else { return false };
+            let row = view.combo(c).and_then(|combo| combo.selected).unwrap_or(0);
+            let pick = row.checked_sub(1).and_then(|r| rows[i].get(r)).copied();
+            change_of(cx, key, |t| t.picks[i] = pick);
+            true
+        }
+        Target::SliderStep { control: c, .. } | Target::SliderAt { control: c, .. } => {
+            let Some(field) = PASSING_SLIDERS.iter().position(|&s| s == id(c)) else { return false };
+            let value = view.value(c).map_or(0, |v| v.value);
+            change_of(cx, key, |t| t.set_passing(field, value));
+            true
+        }
+        _ => false,
     }
 }
 
@@ -384,7 +423,11 @@ fn squad(cx: &Cx, key: (usize, usize)) -> Vec<(Player, u16)> {
 /// The club's next match as the save has it; in a new game its next league
 /// match ahead.
 fn next_match(cx: &Cx) -> Option<Next> {
-    let key = own_key(cx)?;
+    next_match_of(cx, own_key(cx)?)
+}
+
+/// A club's next match, by its key.
+pub(crate) fn next_match_of(cx: &Cx, key: (usize, usize)) -> Option<Next> {
     if let Some(records) = cx.state.records.as_ref() {
         let own = team(cx, records, key)?;
         return Some(Next {
@@ -476,22 +519,31 @@ fn label(cx: &Cx, view: &mut View, i: usize) {
 /// The stepping buttons' states into the club's tactics, as the screen is
 /// left (`FUN_0058c6f5`).
 fn keep_buttons(cx: &mut Cx, view: &View) {
-    let dialog = cx.dialog;
-    let step = |id: u16| {
-        control(dialog, id).and_then(|c| view.controls[c].state.as_button()).map_or(0, |b| b.step)
-    };
-    let states = BUTTONS.map(step);
+    let states = button_states(cx, view);
     let tables = &cx.game.rules.tactics;
     change(cx, |t| t.keep_buttons(tables, states));
+}
+
+/// The stepping buttons' states, in the order of [`BUTTONS`].
+pub(crate) fn button_states(cx: &Cx, view: &View) -> [usize; 5] {
+    let dialog = cx.dialog;
+    BUTTONS.map(|id| {
+        control(dialog, id).and_then(|c| view.controls[c].state.as_button()).map_or(0, |b| b.step)
+    })
 }
 
 /// Changes the club's tactics, and its records with them; a national
 /// team's players into its coach's record, the rest as his turn ends.
 fn change(cx: &mut Cx, change: impl FnOnce(&mut Tactics)) {
+    let Some(key) = own_key(cx) else { return };
+    change_of(cx, key, change);
+}
+
+/// Changes a club's tactics, by its key, as [`change`].
+pub(crate) fn change_of(cx: &mut Cx, key: (usize, usize), change: impl FnOnce(&mut Tactics)) {
     let game = cx.game;
     let state = &mut *cx.state;
     let Some(season) = state.season.as_mut() else { return };
-    let Some(key) = season.lined_up() else { return };
     let Some(club) = season.clubs.get_mut(&key) else { return };
     let before = club.tactics.picks;
     change(&mut club.tactics);

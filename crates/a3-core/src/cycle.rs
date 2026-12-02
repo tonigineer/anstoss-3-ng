@@ -260,6 +260,8 @@ pub mod dialogs {
     /// (`IDD_HALBZEIT_ANSPRACHE`).
     pub const HALFTIME: u16 = 93;
     pub const HALFTIME_TALK: u16 = 499;
+    /// The break's tactics, `CHalbzeitTaktik` (`IDD_HALBZEIT_TAKTIK`).
+    pub const HALFTIME_TACTICS: u16 = 498;
     /// The doping control after the match, `CDopingAusgabe`
     /// (`IDD_DOPING_AUSGABE`).
     pub const DOPING_CONTROL: u16 = 41;
@@ -2071,12 +2073,20 @@ impl Cycle {
                     self.ask(Request::new(MATCH_SCREEN))?;
                 }
                 // Half time of each human side's match (event 0xb6,
-                // `FUN_0064a816`): the break until it is done, then the
-                // talk, whose line OK keeps.
+                // `FUN_0064a816`): the break and its tactics, each
+                // answering which comes next, until one is done; then
+                // the talk, whose line OK keeps.
                 let breaks = self.state().season.as_ref().map_or(0, |s| s.halftime.len());
                 for at in 0..breaks {
                     self.season(|s| s.halftime_at = at);
-                    self.ask(Request::new(HALFTIME))?;
+                    let mut next = HALFTIME;
+                    loop {
+                        next = match self.ask(Request::new(next))? {
+                            Reply::Choice(crate::halftime::TO_BREAK) => HALFTIME,
+                            Reply::Choice(crate::halftime::TO_TACTICS) => HALFTIME_TACTICS,
+                            _ => break,
+                        };
+                    }
                     if let Reply::Choice(talk) = self.ask(Request::new(HALFTIME_TALK))? {
                         self.season(|s| {
                             if let Some(b) = s.halftime.get_mut(at) {

@@ -23,6 +23,12 @@
 
 use crate::matches::{Faced, Fixture};
 use crate::records::{Records, Team};
+use crate::tactics::Tactics;
+
+/// What the break's dialogs answer the loop of `FUN_0064a816` with: the
+/// break again, its tactics; done is 1.
+pub const TO_BREAK: usize = 100;
+pub const TO_TACTICS: usize = 200;
 
 /// The talks the dialog lists (`DAT_00881a14`), in its order; the line
 /// kept is the row plus one.
@@ -46,6 +52,12 @@ pub struct Break {
     pub referee: i16,
     /// The talk's line, 1 to 12, 0 none (the block's +0x5f).
     pub talk: u8,
+    /// The side's tactics as the break's tactics set them: its style,
+    /// effort, hardness and flags (the side's +0x2e to +0x32, the club's
+    /// as the match kicked off); its passing and picks are the club's.
+    pub side: Tactics,
+    /// "Stollen ausfahren", the side's +0xe0 bit 0x40.
+    pub studs: bool,
 }
 
 impl Break {
@@ -76,6 +88,7 @@ pub fn breaks(records: &Records, day: usize, fixtures: &[([(u8, i16); 2], Fixtur
                 sides,
                 home: k == 0,
                 referee: team(side).map_or(0, Team::referee),
+                side: team(side).map_or_else(Tactics::default, |t| Tactics::of(t, None)),
                 ..Break::default()
             });
         }

@@ -17147,4 +17147,72 @@ mod tests {
         runner.host.tick(&game, 0.05);
         assert_eq!(runner.dialog(), Some(203));
     }
+
+    /// Union's 4th matchday from A: the break's bar's tactics (6267's
+    /// third item, `EndDialog(200)`) open dialog 498 over the side's copy
+    /// of the club's tactics, under the break's caption and with Union's
+    /// break on its bar. What its buttons and options set stays the
+    /// side's for the half (`FUN_006495b1`) and its bar's first item goes
+    /// back to the break (100), which opens the tactics again as they
+    /// were left; the passing sliders move the club's own record
+    /// (`FUN_0069ba78`), and OK ends the break for the talk (1).
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_break_sets_the_sides_tactics_for_the_second_half() {
+        use a3_core::tactics::{OFFSIDE_TRAP, Tactics};
+        let game = game();
+        let ways = "on 89 press 1875\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\non 120 ok\n\
+                    on 51 ok\non 392 ok\non 435 ok\non 360 ok\non 419 ok\non 380 press 4731\non 381 wait\non 2 wait\n\
+                    on 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 270 ok\non 461 ok\n\
+                    on 308 choose 4095 0\non 96 ok\non 41 ok";
+        let to_tactics = format!("{ways}\nuntil dialog 93\nnow choose 6267 2\nuntil dialog 498");
+        let Some(mut runner) = on_save(&game, "A", &to_tactics) else { return };
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")))
+        };
+        let dialog = &game.dialogs[&498];
+        let at = |id: u16| dialog.controls.iter().position(|c| c.id == Some(id)).unwrap();
+        let chosen = |runner: &Runner, id: u16| runner.host.view().controls[at(id)].state.as_options().unwrap().selected();
+        let step = |runner: &Runner, id: u16| runner.host.view().controls[at(id)].state.as_button().unwrap().step;
+        let before = {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let club = Tactics::of(records.team(14, 84).unwrap(), None);
+            let b = &state.season.as_ref().unwrap().halftime[0];
+            assert_eq!(b.side, club, "the side kicked off with the club's tactics");
+            assert!(!b.studs);
+            let view = runner.host.view();
+            assert_eq!(view.text(at(9947)), "ANSTOSS 3 - Halbzeit");
+            assert!(view.text(at(6278)).starts_with("Spielweise: "), "{:?}", view.text(at(6278)));
+            let [own, other] = b.own_goals();
+            let bar = view.controls[at(6269)].state.as_options().unwrap();
+            assert_eq!(bar.labels[0], format!("{} {own}:{other}", game.club_name(Some(records), 14, 84)));
+            assert_eq!(view.controls[at(6267)].state.as_options().unwrap().selected(), None);
+            club
+        };
+        assert_eq!(step(&runner, 3737), usize::from(before.style));
+        assert_eq!(chosen(&runner, 3762), Some(before.special()));
+        assert_eq!(chosen(&runner, 6282), None);
+        run(&mut runner, "now press 3737\nnow choose 3742 0\nnow choose 6282 0\nnow choose 6267 0\nuntil dialog 93");
+        let style = (before.style + 1) % 7;
+        {
+            let state = runner.host.state();
+            let b = &state.season.as_ref().unwrap().halftime[0];
+            assert_eq!(b.side.style, style);
+            assert!(b.side.has(OFFSIDE_TRAP));
+            assert!(b.studs);
+            let club = Tactics::of(state.records.as_ref().unwrap().team(14, 84).unwrap(), None);
+            assert_eq!(club, before, "the club's own tactics stay");
+        }
+        run(&mut runner, "now choose 6267 2\nuntil dialog 498");
+        assert_eq!(step(&runner, 3737), usize::from(style));
+        assert_eq!(chosen(&runner, 3742), Some(0));
+        assert_eq!(chosen(&runner, 6282), Some(0));
+        let passing = (before.passing(0) + 1) % 7;
+        run(&mut runner, &format!("now slide 5520 {passing}\nnow press 1\nuntil dialog 499"));
+        let state = runner.host.state();
+        let club = Tactics::of(state.records.as_ref().unwrap().team(14, 84).unwrap(), None);
+        assert_eq!(club.passing(0), passing, "the passing is the club's");
+        assert_eq!(state.season.as_ref().unwrap().halftime[0].side.style, style);
+    }
 }

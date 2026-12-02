@@ -12,9 +12,11 @@
 //! manager's breaks, a club and its score each (6269). OK (1943) is done
 //! (`OnClicked_IDC_HALBZEIT_OK`); a right click on a man on the pitch or
 //! the bench opens his menu, its one entry his info, paging through the
-//! eleven and then the bench (`OnRButtonUp_004be6bb`). The substitutions,
-//! the statistics and duties of its bar (6267), the tactics and the talks
-//! to single men wait.
+//! eleven and then the bench (`OnRButtonUp_004be6bb`). Its bar's tactics
+//! (6267's third item, `OnClicked_IDC_HALBZEIT_LEISTE_004bf78e`) end it
+//! with 200 for the break's tactics ([`super::halftime_tactics`]). The
+//! substitutions, the statistics, duties and comparison of its bar and
+//! the talks to single men wait.
 //!
 //! The talk lists twelve lines (`FUN_004b7e8c`, `DAT_00881a14`); OK, or a
 //! double click, keeps the chosen one (`OnClicked_IDOK` at 0x4b8125), its
@@ -22,7 +24,7 @@
 
 use std::collections::HashMap;
 
-use a3_core::halftime::{Break, TALKS};
+use a3_core::halftime::{Break, TALKS, TO_TACTICS};
 use a3_core::season::ClubState;
 use a3_files::rch::Dialog;
 
@@ -45,6 +47,10 @@ const MENU: [Command; 1] = [Command::Info];
 const STILL_ON: u16 = 1942;
 const DONE: u16 = 1943;
 const MATCHES: u16 = 6269;
+/// The break's bar: the statistics, the duties, the tactics, the
+/// comparison.
+const BAR: u16 = 6267;
+const TACTICS_ITEM: usize = 2;
 const TITLES: u16 = 5514;
 const SECOND_TITLES: u16 = 5515;
 /// The picture under the second row of titles (`FUN_007a743a`).
@@ -78,7 +84,7 @@ pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>, rules: &a3_core::seaso
             second.rect = rect;
         }
     }
-    for id in [HALFTIME, TALK] {
+    for id in [HALFTIME, TALK, super::halftime_tactics::TACTICS] {
         if let Some(dialog) = dialogs.get_mut(&id) {
             let caption = super::caption(dialog.frame, CAPTION_ID, dialog.title.clone());
             dialog.controls.insert(0, caption);
@@ -96,15 +102,32 @@ fn average_age(state: &ClubState, today: chrono::NaiveDate) -> String {
 }
 
 /// The break the dialogs show.
-fn current(cx: &Cx) -> Option<Break> {
+pub(super) fn current(cx: &Cx) -> Option<Break> {
     let season = cx.state.season.as_ref()?;
     season.halftime.get(season.halftime_at).cloned()
 }
 
 /// The club the break is for, as the season has it.
 fn break_club<'a>(cx: &'a Cx, b: &Break) -> Option<&'a ClubState> {
-    let key = (cx.game.world.slot_of(b.club.0.into())?, usize::try_from(b.club.1).ok()?);
-    cx.state.season.as_ref()?.clubs.get(&key)
+    cx.state.season.as_ref()?.clubs.get(&key_of(cx, b.club)?)
+}
+
+/// A club's key in the season, by its country and number.
+pub(super) fn key_of(cx: &Cx, (country, number): (u8, i16)) -> Option<(usize, usize)> {
+    Some((cx.game.world.slot_of(country.into())?, usize::try_from(number).ok()?))
+}
+
+/// The bar of the manager's breaks: the club and its score, its goals
+/// first ("%s %d:%d"); the places behind them off.
+pub(super) fn show_matches(cx: &Cx, view: &mut View, b: &Break) {
+    let Some(options) = control(cx.dialog, MATCHES).and_then(|c| view.options_mut(c)) else { return };
+    let [own, other] = b.own_goals();
+    let label = format!("{} {own}:{other}", club_name(cx, b.club));
+    for (k, l) in options.labels.iter_mut().enumerate() {
+        *l = if k == 0 { label.clone() } else { String::new() };
+    }
+    options.off = (0..options.labels.len()).map(|k| k > 0).collect();
+    options.chosen = 0;
 }
 
 /// The man in a box of the pitch or the bench, by his id.
@@ -188,17 +211,7 @@ impl Screen for Halftime {
         }
         self.menu_player = None;
         set(view, dialog, CAPTION_ID, caption(cx, game, &b));
-        // The bar of the manager's breaks: the club and its score, its
-        // goals first ("%s %d:%d"); the places behind them off.
-        if let Some(options) = control(dialog, MATCHES).and_then(|c| view.options_mut(c)) {
-            let [own, other] = b.own_goals();
-            let label = format!("{} {own}:{other}", club_name(cx, b.club));
-            for (k, l) in options.labels.iter_mut().enumerate() {
-                *l = if k == 0 { label.clone() } else { String::new() };
-            }
-            options.off = (0..options.labels.len()).map(|k| k > 0).collect();
-            options.chosen = 0;
-        }
+        show_matches(cx, view, &b);
         if let Some(second) = control(dialog, SECOND_TITLES) {
             view.controls[second].hidden = true;
             if let Some(titles) = view.options_mut(second) {
@@ -236,7 +249,11 @@ impl Screen for Halftime {
         }
         mark_inert(view, dialog, |t| match t {
             Target::Button(c) => dialog.controls[c].id == Some(DONE),
-            Target::Option { control: c, item } => dialog.controls[c].id == Some(MATCHES) && item == 0,
+            Target::Option { control: c, item } => match dialog.controls[c].id {
+                Some(MATCHES) => item == 0,
+                Some(BAR) => item == TACTICS_ITEM,
+                _ => false,
+            },
             _ => false,
         });
     }
@@ -268,6 +285,9 @@ impl Screen for Halftime {
         }
         match target {
             Target::Button(c) if dialog.controls[c].id == Some(DONE) => Outcome::Close(Reply::Ok),
+            Target::Option { control: c, item: TACTICS_ITEM } if dialog.controls[c].id == Some(BAR) => {
+                Outcome::Close(Reply::Choice(TO_TACTICS))
+            }
             Target::Menu(grip @ Grip::Control(c)) => {
                 let player = dialog.controls[c].id.and_then(|id| boxed(cx, id));
                 if let Some(player) = player
