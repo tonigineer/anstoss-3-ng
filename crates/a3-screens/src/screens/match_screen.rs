@@ -4,7 +4,10 @@
 //! match on dialog 478 (`CSpiel1`, filled by `FUN_00542270`): the
 //! matchday, the crowd, both clubs and the score, each side's way of
 //! playing — a computer side's without its spinner, its label a dash —
-//! and both elevens with their grades and goals. On its right the
+//! and both elevens with their grades and goals. Two matches share
+//! dialog 479 (`CSpiel2`, each half filled by `FUN_00544ee7`) alike,
+//! without the commentary; each half's button for its text mode
+//! (`CSpielTextmodus`, dialog 480) waits. On its right the
 //! competition the sidebar shows (6114), the clock (3012) and the
 //! display's sliders and buttons. Under these the sidebar of a league
 //! (dialog 485, `CSpielRechtsLiga`, filled by `FUN_0056d32f` each time
@@ -26,8 +29,9 @@
 //! human's text speed ([`super::commentary::Step`]), the walk waiting
 //! until they are out (`FUN_00733717`); then the minute stands as long
 //! as the human's speed of play has it (`FUN_006f46bd`), the last of the
-//! half too. The choice of another competition, the pages for two to
-//! four matches, the sliders and buttons wait.
+//! half too; on the page of two, the pieces of both matches. The choice
+//! of another competition, the pages for three and four matches, the
+//! sliders and buttons wait.
 
 use std::collections::HashMap;
 
@@ -52,18 +56,73 @@ const PAGE: u16 = 478;
 const PAGE_AT: Vec2 = Vec2::ZERO;
 const PAGE_PICTURE: u16 = 3012;
 const PAGE_BACKDROP: u16 = 9949;
-/// The page's controls (`FUN_00542270`).
-const MATCHDAY: u16 = 6402;
-const CROWD: u16 = 6407;
-const NAMES: [u16; 2] = [6049, 6062];
-const SCORE: u16 = 6063;
-const SECOND_SCORE: u16 = 6482;
-const BRACKETED: u16 = 6265;
-const TACTIC_LABELS: [u16; 2] = [6088, 6089];
-const TACTICS: [u16; 2] = [6090, 6091];
-const SPINS: [u16; 2] = [6094, 6092];
-const ELEVENS: [u16; 2] = [6064, 6065];
-const TEXT: u16 = 6066;
+/// The page of two matches in the same place, on its picture
+/// (`FUN_005558ff` with +0x1994 at 2).
+const PAGE_TWO: u16 = 479;
+const PAGE_TWO_PICTURE: u16 = 3013;
+const PAGE_TWO_BACKDROP: u16 = 9946;
+
+/// A match's controls on its page: `CSpiel1`'s (`FUN_00542270`), and
+/// `CSpiel2`'s for each half as its `OnInitDialog` (`FUN_00544a93`) lays
+/// their pointers from +0x54f0, 0x48 apart.
+struct Ids {
+    matchday: u16,
+    crowd: u16,
+    names: [u16; 2],
+    score: u16,
+    /// The plain chances beside the score.
+    chances: u16,
+    /// The half's score once it is over.
+    bracketed: u16,
+    labels: [u16; 2],
+    tactics: [u16; 2],
+    spins: [u16; 2],
+    elevens: [u16; 2],
+    /// The commentary, on the page of one match only.
+    text: Option<u16>,
+}
+
+const ONE: Ids = Ids {
+    matchday: 6402,
+    crowd: 6407,
+    names: [6049, 6062],
+    score: 6063,
+    chances: 6482,
+    bracketed: 6265,
+    labels: [6088, 6089],
+    tactics: [6090, 6091],
+    spins: [6094, 6092],
+    elevens: [6064, 6065],
+    text: Some(6066),
+};
+const TWO: [Ids; 2] = [
+    Ids {
+        matchday: 6403,
+        crowd: 6407,
+        names: [6072, 6073],
+        score: 6076,
+        chances: 6482,
+        bracketed: 6263,
+        labels: [6088, 6089],
+        tactics: [6090, 6091],
+        spins: [6094, 6092],
+        elevens: [6078, 6079],
+        text: None,
+    },
+    Ids {
+        matchday: 6404,
+        crowd: 6408,
+        names: [6074, 6075],
+        score: 6077,
+        chances: 6483,
+        bracketed: 6264,
+        labels: [6095, 6096],
+        tactics: [6099, 6098],
+        spins: [6097, 6093],
+        elevens: [6080, 6081],
+        text: None,
+    },
+];
 /// The frame's: the competition's name, the clock, "Bitte warten!".
 const COMPETITION: u16 = 6114;
 const CLOCK: u16 = 3012;
@@ -106,9 +165,11 @@ const HALF: i16 = 45;
 const FULL: i16 = 90;
 
 /// The page of one match follows the frame's controls in its place, its
-/// picture under it, and the league's sidebar likewise, then the cup's.
+/// picture under it, and the league's sidebar likewise, then the cup's;
+/// the page of two last, over the page of one.
 pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
     let Some(page) = dialogs.get(&PAGE).cloned() else { return };
+    let Some(two) = dialogs.get(&PAGE_TWO).cloned() else { return };
     let sidebars = [(SIDEBAR, SIDEBAR_BACKDROP), (CUP_SIDEBAR, CUP_BACKDROP)].map(|(id, under)| (dialogs.get(&id).cloned(), under));
     let Some(dialog) = dialogs.get_mut(&MATCH_SCREEN) else { return };
     for (sidebar, under) in sidebars {
@@ -120,14 +181,68 @@ pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
             c
         }));
     }
-    let origin = page.frame.map_or(Vec2::ZERO, |frame| frame.min);
-    let shift = PAGE_AT - origin;
-    let size = page.frame.map_or(Vec2::new(382.0, 480.0), |frame| frame.size());
-    dialog.controls.insert(0, backdrop(PAGE_BACKDROP, Rect::from_corners(PAGE_AT, PAGE_AT + size)));
-    dialog.controls.extend(page.controls.iter().cloned().map(|mut c| {
-        c.rect = Rect::from_corners(c.rect.min + shift, c.rect.max + shift);
-        c
-    }));
+    for (page, under) in [(page, PAGE_BACKDROP), (two, PAGE_TWO_BACKDROP)] {
+        let origin = page.frame.map_or(Vec2::ZERO, |frame| frame.min);
+        let shift = PAGE_AT - origin;
+        let size = page.frame.map_or(Vec2::new(382.0, 480.0), |frame| frame.size());
+        dialog.controls.insert(0, backdrop(under, Rect::from_corners(PAGE_AT, PAGE_AT + size)));
+        dialog.controls.extend(page.controls.iter().cloned().map(|mut c| {
+            c.rect = Rect::from_corners(c.rect.min + shift, c.rect.max + shift);
+            c
+        }));
+    }
+}
+
+/// Where each page's controls lie in the screen's: the page of one
+/// before the page of two, both at the end.
+fn pages(cx: &Cx) -> [std::ops::Range<usize>; 2] {
+    let count = |id: u16| cx.game.dialogs.get(&id).map_or(0, |d| d.controls.len());
+    let (one, two) = (count(PAGE), count(PAGE_TWO));
+    let end = cx.dialog.controls.len();
+    let split = end.saturating_sub(two);
+    [split.saturating_sub(one)..split, split..end]
+}
+
+/// A match's controls on its page, by their place in the screen's.
+#[derive(Clone, Debug, Default)]
+struct Slots {
+    matchday: Option<usize>,
+    crowd: Option<usize>,
+    names: [Option<usize>; 2],
+    score: Option<usize>,
+    chances: Option<usize>,
+    bracketed: Option<usize>,
+    labels: [Option<usize>; 2],
+    tactics: [Option<usize>; 2],
+    spins: [Option<usize>; 2],
+    elevens: [Option<usize>; 2],
+    text: Option<usize>,
+}
+
+impl Slots {
+    fn of(dialog: &Dialog, page: std::ops::Range<usize>, ids: &Ids) -> Self {
+        let at = |id: u16| page.clone().find(|&c| dialog.controls[c].id == Some(id));
+        Slots {
+            matchday: at(ids.matchday),
+            crowd: at(ids.crowd),
+            names: ids.names.map(at),
+            score: at(ids.score),
+            chances: at(ids.chances),
+            bracketed: at(ids.bracketed),
+            labels: ids.labels.map(at),
+            tactics: ids.tactics.map(at),
+            spins: ids.spins.map(at),
+            elevens: ids.elevens.map(at),
+            text: ids.text.and_then(at),
+        }
+    }
+}
+
+/// Sets a control's text, if it is there.
+fn put(view: &mut View, c: Option<usize>, text: String) {
+    if let Some(c) = c {
+        view.set_text(c, text);
+    }
 }
 
 /// A picture under a child dialog's controls.
@@ -238,6 +353,8 @@ pub struct MatchScreen {
     shown: usize,
     wait: f32,
     rested: bool,
+    /// Each shown match's controls, in the order of the day's matches.
+    slots: Vec<Slots>,
 }
 
 impl MatchScreen {
@@ -245,28 +362,31 @@ impl MatchScreen {
     /// elevens, the clock and the commentary.
     fn show_minute(&self, cx: &Cx, view: &mut View) {
         let dialog = cx.dialog;
-        let Some(m) = cx.state.season.as_ref().and_then(|s| s.live.first()) else { return };
-        let [home, away] = m.score_at(self.minute);
-        set(view, dialog, SCORE, format!("{home}:{away}"));
-        let [home, away] = m.chances_at(self.minute);
-        set(view, dialog, SECOND_SCORE, format!("{home}:{away}"));
-        if let Some(lined) = m.lined_at(self.minute) {
-            Self::elevens(cx, view, lined);
+        let Some(live) = cx.state.season.as_ref().map(|s| &s.live) else { return };
+        for (m, slots) in live.iter().zip(&self.slots) {
+            let [home, away] = m.score_at(self.minute);
+            put(view, slots.score, format!("{home}:{away}"));
+            let [home, away] = m.chances_at(self.minute);
+            put(view, slots.chances, format!("{home}:{away}"));
+            if let Some(lined) = m.lined_at(self.minute) {
+                Self::elevens(cx, view, slots, lined);
+            }
+            if let Some(text) = slots.text.and_then(|c| view.static_mut(c)) {
+                text.runs = Commentary::of(&self.steps[..self.shown]).runs;
+            }
         }
         set(view, dialog, CLOCK, ordinal(self.minute.max(1)));
-        let commentary = Commentary::of(&self.steps[..self.shown]);
-        if let Some(text) = control(dialog, TEXT).and_then(|c| view.static_mut(c)) {
-            text.runs = commentary.runs;
+        if let Some(m) = live.first() {
+            Self::sidebar(cx, view, m, self.minute);
         }
-        Self::sidebar(cx, view, m, self.minute);
     }
 
     /// Both elevens as the walk last laid them (`FUN_005429b2`): each
     /// man standing "name\tgrade\tgoals", his grade "-" until it bears
     /// its mark, a cautioned man's row in its ink; the lists filled anew.
-    fn elevens(cx: &Cx, view: &mut View, lined: &Lined) {
+    fn elevens(cx: &Cx, view: &mut View, slots: &Slots, lined: &Lined) {
         for (k, eleven) in lined.elevens.iter().enumerate() {
-            let Some(list) = control(cx.dialog, ELEVENS[k]).and_then(|c| view.list_mut(c)) else { continue };
+            let Some(list) = slots.elevens[k].and_then(|c| view.list_mut(c)) else { continue };
             let men: Vec<_> = eleven.iter().filter(|s| s.id != 0).collect();
             list.rows = men.iter().map(|s| format!("{}\t{}\t{}", man(cx, s.id), s.grade_text(), s.goals)).collect();
             list.inks = men.iter().map(|s| s.ink()).collect();
@@ -354,28 +474,29 @@ impl MatchScreen {
         list.scroll = list.scroll.min(list.rows.len().saturating_sub(visible));
     }
 
-    /// The page of one match (`FUN_00542270`).
-    fn fill(cx: &Cx, view: &mut View, m: &LiveMatch, minute: i16) {
+    /// A match on its page (`FUN_00542270` on the page of one,
+    /// `FUN_00544ee7` for each half of the page of two).
+    fn fill(cx: &Cx, view: &mut View, slots: &Slots, m: &LiveMatch, minute: i16) {
         let (game, dialog) = (cx.game, cx.dialog);
-        set(view, dialog, MATCHDAY, matchday(cx, m));
-        let label = control(dialog, CROWD).map(|c| dialog.controls[c].text.clone()).unwrap_or_default();
-        set(view, dialog, CROWD, format!("{label} {}", count(m.attendance)));
+        put(view, slots.matchday, matchday(cx, m));
+        let label = slots.crowd.map(|c| dialog.controls[c].text.clone()).unwrap_or_default();
+        put(view, slots.crowd, format!("{label} {}", count(m.attendance)));
         for k in 0..2 {
             let (country, number) = m.sides[k];
-            set(view, dialog, NAMES[k], game.club_name(cx.state.records.as_ref(), country, number));
+            put(view, slots.names[k], game.club_name(cx.state.records.as_ref(), country, number));
             let half = usize::from(minute >= HALF);
             let style = game.rules.tactics.style_texts.get(usize::from(m.tilts[half][k])).copied();
-            set(view, dialog, TACTICS[k], style.map(|id| game.text(id).to_owned()).unwrap_or_default());
+            put(view, slots.tactics[k], style.map(|id| game.text(id).to_owned()).unwrap_or_default());
             if !m.humans[k] {
-                if let Some(button) = control(dialog, TACTIC_LABELS[k]).and_then(|c| view.controls[c].state.as_button_mut()) {
+                if let Some(button) = slots.labels[k].and_then(|c| view.controls[c].state.as_button_mut()) {
                     button.text = Some(DASH.to_owned());
                     button.disabled = true;
                 }
-                if let Some(c) = control(dialog, SPINS[k]) {
+                if let Some(c) = slots.spins[k] {
                     view.controls[c].hidden = true;
                 }
             }
-            if let Some(list) = control(dialog, ELEVENS[k]).and_then(|c| view.list_mut(c)) {
+            if let Some(list) = slots.elevens[k].and_then(|c| view.list_mut(c)) {
                 list.rows = m.elevens[k]
                     .iter()
                     .filter(|&&id| id != 0)
@@ -385,12 +506,11 @@ impl MatchScreen {
                 list.scroll = 0;
             }
         }
-        set(view, dialog, SECOND_SCORE, NIL.to_owned());
+        put(view, slots.chances, NIL.to_owned());
         // The half's score in brackets once it is over ("(%d:%d)").
         let [home, away] = m.score_at(HALF);
-        set(view, dialog, BRACKETED, if minute >= HALF { format!("({home}:{away})") } else { String::new() });
-        set(view, dialog, TEXT, String::new());
-        set(view, dialog, COMPETITION, competition(cx, m));
+        put(view, slots.bracketed, if minute >= HALF { format!("({home}:{away})") } else { String::new() });
+        put(view, slots.text, String::new());
     }
 }
 
@@ -410,13 +530,29 @@ impl Screen for MatchScreen {
             .records
             .as_ref()
             .map_or(1.2, |r| a3_core::live::minute_secs(r, season.current + 1));
-        // What came up to the minute stands at once; then it waits.
-        self.steps = season.live.first().map_or(Vec::new(), |m| super::commentary::steps(cx.game, cx.state.records.as_ref(), &m.posts));
+        // The page for the matches' number (+0x1994): one or two; three
+        // and four show the first on the page of one for now.
+        let two = season.live.len() == 2;
+        let pages = pages(cx);
+        self.slots = if two {
+            TWO.iter().map(|ids| Slots::of(dialog, pages[1].clone(), ids)).collect()
+        } else {
+            vec![Slots::of(dialog, pages[0].clone(), &ONE)]
+        };
+        let (shown, hidden) = if two { (1, 0) } else { (0, 1) };
+        for c in pages[hidden].clone().chain(control(dialog, [PAGE_BACKDROP, PAGE_TWO_BACKDROP][hidden])) {
+            view.controls[c].hidden = true;
+        }
+        // What came up to the minute stands at once; then it waits: the
+        // pieces of every match shown, minute by minute in their order.
+        let records = cx.state.records.as_ref();
+        self.steps = season.live.iter().take(self.slots.len()).flat_map(|m| super::commentary::steps(cx.game, records, &m.posts)).collect();
+        self.steps.sort_by_key(|s| s.at);
         self.shown = self.steps.iter().take_while(|s| s.at <= self.minute).count();
         self.wait = self.minute_secs;
         self.rested = true;
-        if let Some(c) = control(dialog, PAGE_BACKDROP) {
-            view.set_picture(c, Some(Picture::graphic(PAGE_PICTURE)));
+        if let Some(c) = control(dialog, [PAGE_BACKDROP, PAGE_TWO_BACKDROP][shown]) {
+            view.set_picture(c, Some(Picture::graphic([PAGE_PICTURE, PAGE_TWO_PICTURE][shown])));
         }
         if let Some(c) = control(dialog, SIDEBAR_BACKDROP) {
             view.set_picture(c, Some(Picture::graphic(SIDEBAR_PICTURE)));
@@ -427,8 +563,12 @@ impl Screen for MatchScreen {
         if let Some(c) = control(dialog, WAIT) {
             view.controls[c].hidden = true;
         }
-        if let Some(m) = season.live.first().cloned() {
-            Self::fill(cx, view, &m, self.minute);
+        let live = season.live.clone();
+        for (m, slots) in live.iter().zip(&self.slots) {
+            Self::fill(cx, view, slots, m, self.minute);
+        }
+        if let Some(m) = live.first() {
+            set(view, dialog, COMPETITION, competition(cx, m));
         }
         self.show_minute(cx, view);
         // A computer side's tactic stands disabled, not idle.
