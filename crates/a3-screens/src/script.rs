@@ -16601,7 +16601,7 @@ mod tests {
         let mut game = Game::load(&root).unwrap();
         compose(&mut game);
         let ways = "on 201 ok\non 89 press 1875\non 147 click bar 18\non 302 click bar 18\non 270 ok\non 461 ok\n\
-                    on 308 choose 4095 0\non 41 ok\non 358 ok";
+                    on 308 choose 4095 0\non 41 ok\non 358 ok\non 279 wait";
         let load = LOAD.replace("until dialog 147", "");
         let play = |until: &str| {
             let (runner, result) = Runner::play(&game, &Script::parse(&format!("{load}{ways}\n{until}")).unwrap());
@@ -16646,7 +16646,8 @@ mod tests {
         drop(state);
         drop(runner);
         let runner = play("on 203 wait\nuntil dialog 93");
-        assert_eq!(seen(&runner, 203), 1);
+        // Each goal's box hands the screen back once.
+        assert_eq!(seen(&runner, 203), 1 + seen(&runner, 279));
         assert_eq!(runner.host.state().season.as_ref().unwrap().live_minute, 45);
         drop(runner);
         let _ = std::fs::remove_dir_all(&root);
@@ -16672,7 +16673,7 @@ mod tests {
         let mut game = Game::load(&root).unwrap();
         compose(&mut game);
         let ways = "on 201 ok\non 89 press 1875\non 147 click bar 18\non 302 click bar 18\non 270 ok\non 461 ok\n\
-                    on 308 choose 4095 0\non 41 ok\non 358 ok";
+                    on 308 choose 4095 0\non 41 ok\non 358 ok\non 279 wait";
         let load = LOAD.replace("until dialog 147", "");
         let play = |until: &str| {
             let (runner, result) = Runner::play(&game, &Script::parse(&format!("{load}{ways}\n{until}")).unwrap());
@@ -16731,7 +16732,7 @@ mod tests {
         drop(state);
         drop(runner);
         let runner = play("on 203 wait\nuntil dialog 93");
-        assert_eq!(seen(&runner, 203), 1);
+        assert_eq!(seen(&runner, 203), 1 + seen(&runner, 279));
         assert_eq!(runner.host.state().season.as_ref().unwrap().live_minute, 45);
         drop(runner);
         let _ = std::fs::remove_dir_all(&root);
@@ -16757,7 +16758,7 @@ mod tests {
         let mut game = Game::load(&root).unwrap();
         compose(&mut game);
         let ways = "on 201 ok\non 89 press 1875\non 147 click bar 18\non 302 click bar 18\non 270 ok\non 461 ok\n\
-                    on 308 choose 4095 0\non 41 ok\non 358 ok";
+                    on 308 choose 4095 0\non 41 ok\non 358 ok\non 279 wait";
         let load = LOAD.replace("until dialog 147", "");
         let play = |until: &str| {
             let (runner, result) = Runner::play(&game, &Script::parse(&format!("{load}{ways}\n{until}")).unwrap());
@@ -16813,7 +16814,7 @@ mod tests {
         drop(state);
         drop(runner);
         let runner = play("on 203 wait\nuntil dialog 93");
-        assert_eq!(seen(&runner, 203), 1);
+        assert_eq!(seen(&runner, 203), 1 + seen(&runner, 279));
         assert_eq!(runner.host.state().season.as_ref().unwrap().live_minute, 45);
         drop(runner);
         let _ = std::fs::remove_dir_all(&root);
@@ -16836,7 +16837,7 @@ mod tests {
         let mut game = Game::load(&root).unwrap();
         compose(&mut game);
         let ways = "on 201 ok\non 89 press 1875\non 147 click bar 18\non 302 click bar 18\non 270 ok\non 461 ok\n\
-                    on 308 choose 4095 0\non 41 ok\non 358 ok";
+                    on 308 choose 4095 0\non 41 ok\non 358 ok\non 279 wait";
         let load = LOAD.replace("until dialog 147", "");
         let script = Script::parse(&format!("{load}{ways}\nuntil dialog 203")).unwrap();
         let (mut runner, result) = Runner::play(&game, &script);
@@ -16871,7 +16872,11 @@ mod tests {
             }
         }
         runner.host.input(&game, Target::Option { control: at(6070), item: 0 }, false);
+        // A goal's box stands over the screen for its time.
         for _ in 0..400 {
+            runner.host.tick(&game, 0.05);
+        }
+        while runner.dialog() == Some(279) {
             runner.host.tick(&game, 0.05);
         }
         {
@@ -16959,5 +16964,68 @@ mod tests {
             runner.host.tick(&game, 0.05);
         }
         assert!(runner.dialog() != Some(203) || minute(&runner) > now + 1, "{now}");
+    }
+
+    /// Union's 4th matchday from A with the goal boxes, its one goal an
+    /// own goal, which opens no box; a scorer's goal in the 60th minute
+    /// put into the walk's posts before the second half: the match screen
+    /// opens dialog 279 over itself at its minute, with both clubs, "Tor
+    /// für" the scoring club and the minute, the score after it, the
+    /// scorer with his goals' ordinal and the man who laid it on; 3.5
+    /// seconds on it closes and the minutes walk on.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_match_screen_opens_the_goal_box_at_a_goal() {
+        use a3_core::live::{Post, Posted};
+        let game = game();
+        let ways = "now click bar 17\nuntil dialog 302\nnow choose 4035 6\nuntil dialog 503\n\
+                    now press 6336\nnow press 6336\nnow press 6336\nnow press 6336\nnow press 1\nuntil dialog 302\n\
+                    on 89 press 1875\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\n\
+                    on 120 ok\non 51 ok\non 392 ok\non 435 ok\non 360 ok\non 419 ok\non 380 press 4731\non 381 wait\n\
+                    on 2 wait\non 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 270 ok\non 461 ok\n\
+                    on 308 choose 4095 0\non 96 ok\non 41 ok";
+        let Some(mut runner) = on_save(&game, "A", &format!("{ways}\non 203 wait\nuntil dialog 93")) else { return };
+        let texts = {
+            let mut state = runner.host.state();
+            assert_eq!(state.records.as_ref().unwrap().globals.game_options()[0x10], 0x22);
+            let m = &mut state.season.as_mut().unwrap().live[0];
+            assert!(m.goal_boxes().is_empty(), "{:?}", m.posts);
+            let [scorer, assist] = [m.elevens[0][9], m.elevens[0][10]];
+            let before = m.posts.iter().rev().find_map(|p| match p.post {
+                Post::Goal { score, .. } | Post::OwnGoal { score, .. } => Some(score),
+                _ => None,
+            });
+            let score = [before.unwrap_or_default()[0] + 1, before.unwrap_or_default()[1]];
+            let at = m.posts.iter().position(|p| p.at > 60).unwrap();
+            m.posts.insert(at, Posted { at: 60, post: Post::Goal { score, scorer, minute: 60, count: Some(2), assist } });
+            let sides = m.sides;
+            let records = state.records.as_ref().unwrap();
+            let club = |(country, number): (u8, i16)| game.club_name(Some(records), country, number);
+            [
+                (3813, club(sides[0])),
+                (3814, format!("- {}", club(sides[1]))),
+                (3812, format!("Tor für {} (60. Minute)!", club(sides[0]))),
+                (3815, format!("{} : {}", score[0], score[1])),
+                (3816, format!("{}(2. Tor)", records.known_as(scorer).unwrap())),
+                (3817, records.known_as(assist).unwrap()),
+            ]
+        };
+        runner.run(&Script::parse("on 93 press 1943\non 203 wait\nuntil dialog 279").unwrap()).unwrap();
+        let dialog = &game.dialogs[&279];
+        let at = |id: u16| dialog.controls.iter().position(|c| c.id == Some(id)).unwrap();
+        {
+            let view = runner.host.view();
+            for (id, text) in texts {
+                assert_eq!(view.text(at(id)), text, "{id}");
+            }
+            assert_eq!(runner.host.state().season.as_ref().map(|s| s.live_minute), Some(45));
+        }
+        for _ in 0..69 {
+            runner.host.tick(&game, 0.05);
+        }
+        assert_eq!(runner.dialog(), Some(279));
+        runner.host.tick(&game, 0.05);
+        runner.host.tick(&game, 0.05);
+        assert_eq!(runner.dialog(), Some(203));
     }
 }

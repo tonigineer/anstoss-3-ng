@@ -72,6 +72,31 @@ pub fn shown(records: &Records) -> bool {
     matches!(options[DISPLAY], TEXT_MODE | GOAL_BOXES) && options[DISPLAY_ON] == 1
 }
 
+/// Whether a marked match's goals pop up in their box (dialog 279,
+/// `CTorboxTor`): the display with the goal boxes on the screen's day
+/// (`DAT_00b5d19c` at 0x22, which `FUN_0065c446` asks).
+pub fn goal_boxes(records: &Records) -> bool {
+    shown(records) && records.globals.game_options()[DISPLAY] == GOAL_BOXES
+}
+
+/// A goal as its box shows it (`FUN_0065c446` from `FUN_00659311` into
+/// `DAT_00b62184`..`DAT_00b6219a`): both clubs, which of them scored
+/// (`DAT_00b6218e`, nought the second), the score after it (the record's
+/// +0x0e/+0x10), the clock's minute (+0x0e), the scorer, his goals this
+/// season in the competition and the man who laid it on. The duel's
+/// goals are never of the kind 5, whose box names "(Eigentor)" (0x798)
+/// for the count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GoalBox {
+    pub sides: [(u8, i16); 2],
+    pub scoring: usize,
+    pub score: [i16; 2],
+    pub minute: i16,
+    pub scorer: u16,
+    pub count: Option<u8>,
+    pub assist: u16,
+}
+
 /// Whether the day's walk tells its chances in the live text
 /// (`DAT_00b5d19c` at 0x1b, which every duel of the day reads, marked
 /// or not): the display in text mode with its switch on, on a day the
@@ -404,6 +429,26 @@ pub struct LiveMatch {
 }
 
 impl LiveMatch {
+    /// The boxes of its goals by the minute posted, in order: each a
+    /// scorer's goal (`FUN_00659311`; an own goal, `FUN_006590c8`, opens
+    /// none), the side whose count the goal raised the scoring one.
+    pub fn goal_boxes(&self) -> Vec<(i16, GoalBox)> {
+        let mut before = [0i16; 2];
+        let mut boxes = Vec::new();
+        for p in &self.posts {
+            match p.post {
+                Post::Goal { score, scorer, minute, count, assist } => {
+                    let scoring = usize::from(score[0] <= before[0]);
+                    boxes.push((p.at, GoalBox { sides: self.sides, scoring, score, minute, scorer, count, assist }));
+                    before = score;
+                }
+                Post::OwnGoal { score, .. } => before = score,
+                _ => {}
+            }
+        }
+        boxes
+    }
+
     /// The score once the minute is played.
     pub fn score_at(&self, minute: i16) -> [u8; 2] {
         score_at(&self.goals, minute)
@@ -649,6 +694,25 @@ mod tests {
         assert_eq!(m.score_at(12), [0, 1]);
         assert_eq!(m.score_at(45), [1, 1]);
         assert_eq!(m.score_at(90), [2, 1]);
+    }
+
+    /// Each scorer's goal opens its box with the side whose count it
+    /// raised; an own goal opens none but counts.
+    #[test]
+    fn the_goals_open_their_boxes_by_the_side_that_scored() {
+        let goal = |at, score, scorer| Posted { at, post: Post::Goal { score, scorer, minute: at, count: Some(3), assist: 0 } };
+        let posts = vec![
+            goal(12, [0, 1], 7),
+            Posted { at: 30, post: Post::OwnGoal { score: [1, 1], man: 4, minute: 30 } },
+            goal(45, [2, 1], 9),
+            Posted { at: 50, post: Post::Minute(50) },
+            goal(88, [2, 2], 8),
+        ];
+        let m = LiveMatch { sides: [(14, 84), (14, 8)], posts, ..LiveMatch::default() };
+        let boxes = m.goal_boxes();
+        let got: Vec<(i16, usize, [i16; 2], u16)> = boxes.iter().map(|(at, b)| (*at, b.scoring, b.score, b.scorer)).collect();
+        assert_eq!(got, [(12, 1, [0, 1], 7), (45, 0, [2, 1], 9), (88, 1, [2, 2], 8)]);
+        assert_eq!(boxes[0].1.sides, [(14, 84), (14, 8)]);
     }
 
     #[test]

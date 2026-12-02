@@ -590,6 +590,8 @@ pub enum Args {
     Texts(u16, u16),
     /// A text by its id, with a player's name for its `%s`.
     TextFor(u16, u16),
+    /// A marked match's goal in its box (dialog 279).
+    GoalBox(crate::live::GoalBox),
     /// A notice with its own title, its text with a player's name for its
     /// `%s` and his club's phrases (`v1` … `V20`), by ids.
     PlayerMove {

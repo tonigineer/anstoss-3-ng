@@ -55,7 +55,7 @@
 
 use std::collections::HashMap;
 
-use a3_core::live::{LiveDay, Lined, LiveMatch, SLIDERS, Sidebar};
+use a3_core::live::{GoalBox, LiveDay, Lined, LiveMatch, SLIDERS, Sidebar};
 use a3_core::matches::Fixture;
 use a3_core::opponent::League;
 use a3_files::rch::{Align, Control, Dialog, Kind};
@@ -64,7 +64,8 @@ use bevy_math::{Rect, Vec2};
 use super::announcement::{MATCHDAY_TEXT, ROUNDS, ordinal};
 use super::commentary::{Commentary, Step};
 use super::finances::count;
-use super::{Args, Cx, Outcome, Reply, Screen, control, mark_inert, set};
+use super::goal_box::GOAL_BOX;
+use super::{Args, Cx, Outcome, Reply, Request, Screen, control, mark_inert, set};
 use crate::controls::options::NONE;
 use crate::controls::bitmap::Picture;
 use crate::pointer::Target;
@@ -609,6 +610,10 @@ pub struct MatchScreen {
     entries: Vec<(Sidebar, String)>,
     entry: usize,
     paused: bool,
+    /// With the goal boxes on, the shown matches' goals' boxes by their
+    /// minute, and those opened.
+    boxes: Vec<(i16, GoalBox)>,
+    boxed: usize,
 }
 
 impl MatchScreen {
@@ -858,6 +863,12 @@ impl Screen for MatchScreen {
         }
         self.wait = self.minute_secs;
         self.rested = true;
+        // The goals' boxes with the goal boxes on (`FUN_0065c446`), those
+        // up to the minute opened before.
+        let boxed = cx.state.records.as_ref().is_some_and(a3_core::live::goal_boxes);
+        self.boxes = season.live.iter().take(self.slots.len()).filter(|_| boxed).flat_map(LiveMatch::goal_boxes).collect();
+        self.boxes.sort_by_key(|b| b.0);
+        self.boxed = self.boxes.iter().take_while(|b| b.0 <= self.minute).count();
         let (_, under, picture) = PAGES[shown];
         if let Some(c) = control(dialog, under) {
             view.set_picture(c, Some(Picture::graphic(picture)));
@@ -981,6 +992,14 @@ impl Screen for MatchScreen {
                 self.wait = ms as f32 / 1000.0;
                 self.shown += 1;
             } else if !self.rested {
+                // A goal of the minute opens its box once the minute's
+                // pieces are out, and the walk waits for it
+                // (`FUN_006505fb(0xb9, 1, 1)`).
+                if let Some(&(_, b)) = self.boxes.get(self.boxed).filter(|b| b.0 <= self.minute) {
+                    self.boxed += 1;
+                    self.show_minute(cx, view);
+                    return Outcome::Popup(Request::with(GOAL_BOX, Args::GoalBox(b)));
+                }
                 // The pause holds the walk here, the minute's pieces out.
                 if self.paused {
                     self.timer = 0.0;

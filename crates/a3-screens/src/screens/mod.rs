@@ -20,6 +20,7 @@ pub mod donations;
 pub mod doping;
 pub mod doping_control;
 pub mod doping_report;
+pub mod goal_box;
 pub mod duties;
 pub mod european_ranking;
 pub mod trophy_hall;
@@ -350,6 +351,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(celebrity_tip::CelebrityTip),
         Box::new(halftime::Halftime::default()),
         Box::new(match_screen::MatchScreen::default()),
+        Box::new(goal_box::GoalBoxScreen::default()),
         Box::new(comparison::Comparison::default()),
         Box::new(comparison::OpponentSquad::default()),
         Box::new(training::ShortTraining::default()),
