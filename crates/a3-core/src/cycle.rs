@@ -1939,6 +1939,7 @@ impl Cycle {
                         crate::prematch::crowds(&mut pages, &played.faced);
                         season.prematch = pages;
                         crate::halftime::scores(&mut breaks, &played.faced);
+                        crate::halftime::halves(&mut breaks, &played.logs);
                         season.halftime = breaks;
                         season.halftime_at = 0;
                         crate::live::after(&mut live, &played.logs, &played.faced);

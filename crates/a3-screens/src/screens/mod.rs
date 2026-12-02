@@ -49,6 +49,7 @@ pub mod match_screen;
 pub mod prematch;
 pub mod celebrity_tip;
 pub mod halftime;
+pub mod halftime_one;
 pub mod halftime_tactics;
 pub mod licence;
 pub mod konfig3d;
@@ -354,6 +355,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(celebrity_tip::CelebrityTip),
         Box::new(halftime::Halftime::default()),
         Box::new(halftime_tactics::HalftimeTactics::default()),
+        Box::new(halftime_one::HalftimeOne::default()),
         Box::new(match_screen::MatchScreen::default()),
         Box::new(goal_box::GoalBoxScreen::default()),
         Box::new(penalty_box::PenaltyBoxScreen::default()),

@@ -13,15 +13,20 @@
 //! the break's. The buttons' states go to the side as it is left
 //! (`FUN_004c1798`): by OK, done (`FUN_004c1798` then `EndDialog(1)`),
 //! or by its bar's first item, back to the break (100,
-//! `OnClicked_IDC_HALBZEIT_LEISTE_004c1994`). The bar's comparison and
-//! the talks to single men (6268) wait.
+//! `OnClicked_IDC_HALBZEIT_LEISTE_004c1994`). "Einzelgespräch" (6268,
+//! `OnClicked_IDC_HALBZEIT_EINZELGESPRAECHE_004c1aed`) opens the talk
+//! with one man ([`super::halftime_one`]) once a break, afterwards the
+//! notice 4439; its notice 4440 for a block outside the break never
+//! comes, the replica opening this dialog from the break alone. The
+//! bar's comparison waits.
 
+use a3_core::cycle::dialogs::NOTICE;
 use a3_core::halftime::{Break, TO_BREAK};
 use a3_core::tactics::{PICKS, Pick, SIDES, Tactics};
 
 use super::halftime::{current, key_of, show_matches};
 use super::tactics::{self, SIDE_OPTIONS, SPECIAL, YES, YES_NO};
-use super::{Args, Cx, Outcome, Reply, Screen, control, mark_inert};
+use super::{Args, Cx, Outcome, Reply, Request, Screen, control, mark_inert};
 use crate::controls::options::NONE;
 use crate::pointer::Target;
 use crate::view::View;
@@ -32,8 +37,10 @@ const BAR: u16 = 6267;
 const BACK: usize = 0;
 const MATCHES: u16 = 6269;
 const STUDS: u16 = 6282;
-/// "Einzelgespräch", the talks to single men (dialog 497).
+/// "Einzelgespräch", the talk with one man (dialog 497), and the notice
+/// once the break has had it ("nur einmal pro Halbzeitpause").
 const TALKS: u16 = 6268;
+const ONCE_A_BREAK: u16 = 4439;
 const OK: u16 = 1;
 
 #[derive(Default)]
@@ -105,7 +112,7 @@ impl Screen for HalftimeTactics {
             view.set_chosen(c, NONE);
         }
         mark_inert(view, dialog, |t| match t {
-            Target::Button(c) => dialog.controls[c].id != Some(TALKS),
+            Target::Button(_) => true,
             Target::Option { control: c, item } => match dialog.controls[c].id {
                 Some(MATCHES) | Some(BAR) => item == 0,
                 _ => true,
@@ -128,6 +135,13 @@ impl Screen for HalftimeTactics {
             Target::Button(c) if id(c) == OK => {
                 keep_buttons(cx, view);
                 return Outcome::Close(Reply::Ok);
+            }
+            Target::Button(c) if id(c) == TALKS => {
+                return if current(cx).is_some_and(|b| b.spoken) {
+                    Outcome::Popup(Request::with(NOTICE, Args::Text(ONCE_A_BREAK)))
+                } else {
+                    Outcome::Popup(Request::new(super::halftime_one::ONE_TO_ONE))
+                };
             }
             Target::Option { control: c, item: BACK } if id(c) == BAR => {
                 keep_buttons(cx, view);

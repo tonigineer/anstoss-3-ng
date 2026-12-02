@@ -14,9 +14,9 @@
 //! the bench opens his menu, its one entry his info, paging through the
 //! eleven and then the bench (`OnRButtonUp_004be6bb`). Its bar's tactics
 //! (6267's third item, `OnClicked_IDC_HALBZEIT_LEISTE_004bf78e`) end it
-//! with 200 for the break's tactics ([`super::halftime_tactics`]). The
-//! substitutions, the statistics, duties and comparison of its bar and
-//! the talks to single men wait.
+//! with 200 for the break's tactics ([`super::halftime_tactics`]), from
+//! which the talk with one man opens. The substitutions, the
+//! statistics, duties and comparison of its bar wait.
 //!
 //! The talk lists twelve lines (`FUN_004b7e8c`, `DAT_00881a14`); OK, or a
 //! double click, keeps the chosen one (`OnClicked_IDOK` at 0x4b8125), its
@@ -84,7 +84,7 @@ pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>, rules: &a3_core::seaso
             second.rect = rect;
         }
     }
-    for id in [HALFTIME, TALK, super::halftime_tactics::TACTICS] {
+    for id in [HALFTIME, TALK, super::halftime_tactics::TACTICS, super::halftime_one::ONE_TO_ONE] {
         if let Some(dialog) = dialogs.get_mut(&id) {
             let caption = super::caption(dialog.frame, CAPTION_ID, dialog.title.clone());
             dialog.controls.insert(0, caption);

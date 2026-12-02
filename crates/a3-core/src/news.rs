@@ -286,7 +286,7 @@ const FIRST_DAYS: i32 = 7;
 const INFORMER_HAPPENINGS: [(u32, u16); 2] = [(10, 1), (50, 2)];
 const FOUND_OUT: i32 = -10;
 const SHUT_OUT: u32 = 0x20000;
-const MOLE: u32 = 0x10000;
+pub(crate) const MOLE: u32 = 0x10000;
 const TEAM: usize = 1;
 /// Category 52 (`FUN_005e50ba`): a man pleased with the trainer less
 /// than 0x5a counts low; one not a mole of morale under 0x46, none of
@@ -4936,6 +4936,14 @@ pub fn informer(records: &mut Records, club: (u16, u16), posted: &mut Vec<Posted
     false
 }
 
+/// The club object's flags with the press round stepped once
+/// (`FUN_0069fe73(1)`): the round's three bits at 0x12 one up, held to
+/// 15, and the bit past them cleared.
+pub(crate) fn step_press(flags: u32) -> u32 {
+    let round = ((flags & PRESS_ROUND) >> PRESS_SHIFT) + 1;
+    (flags & !PRESS_ROUND | round.min(PRESS_MOST) << PRESS_SHIFT) & !TOLD_TRAINER
+}
+
 /// The picked category 52 (`case 0x34` with `FUN_005e50ba`): over the
 /// club's own real men, those pleased with the trainer less than 0x5a
 /// and those wanting to leave (`FUN_00770877`) are counted; a mole of
@@ -4984,10 +4992,7 @@ pub fn moles(records: &mut Records, club: (u16, u16), random: &mut Random) -> bo
     }
     let Some(team) = records.team_mut(club.0, club.1) else { return true };
     let flags = team.training_flags();
-    let step = |flags: u32| {
-        let round = ((flags & PRESS_ROUND) >> PRESS_SHIFT) + 1;
-        (flags & !PRESS_ROUND | round.min(PRESS_MOST) << PRESS_SHIFT) & !TOLD_TRAINER
-    };
+    let step = step_press;
     if low >= LOW_MANY && flags & TOLD_LOW == 0 {
         team.set_training_flags(step(flags | TOLD_LOW));
     } else if leaving >= LEAVING_MANY && flags & TOLD_LEAVING == 0 {

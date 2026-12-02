@@ -89,6 +89,7 @@ pub mod land_managers;
 pub mod land_pool;
 pub mod land_start;
 pub mod news;
+pub mod one_to_one;
 pub mod noracsa;
 pub mod opponent;
 pub mod party;

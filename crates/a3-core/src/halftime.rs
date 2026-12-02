@@ -19,8 +19,11 @@
 //! shows the half's score it drew and the talk's line is kept for the
 //! match it no longer moves: `FUN_0064ad03`'s mood shifts on the side and
 //! the club (`FUN_007147ce`) wait with the live match engine, as do the
-//! substitutions and the tactics at the break.
+//! substitutions and the tactics at the break. The talk with one man
+//! ([`crate::one_to_one`]) reads the eleven as the walk laid them at the
+//! break, and keeps what it would move in the match likewise.
 
+use crate::live::{Post, Shown, Walked};
 use crate::matches::{Faced, Fixture};
 use crate::records::{Records, Team};
 use crate::tactics::Tactics;
@@ -58,6 +61,21 @@ pub struct Break {
     pub side: Tactics,
     /// "Stollen ausfahren", the side's +0xe0 bit 0x40.
     pub studs: bool,
+    /// The club's eleven as the walk laid them for the live display at
+    /// the break (`FUN_0064987a`'s `FUN_0070c334`): the formation's
+    /// places (+0xa9a), each man's grade at the 45th minute with its
+    /// marks (`FUN_006581cd`), his bits.
+    pub eleven: [Shown; 11],
+    /// The men who put the ball in their own net in the first half (bit
+    /// 4 of their ledger byte, `FUN_0065850d`).
+    pub own_netters: Vec<u16>,
+    /// Whether the manager has talked to one of his men this break (the
+    /// block's +0x210, dialog 497's +0x1820).
+    pub spoken: bool,
+    /// The man that talk moved and by how much his part in the match
+    /// moves (his entry's +0x11e, `FUN_00658864`, never below nought),
+    /// kept for the match it no longer moves.
+    pub lift: Option<(u16, i16)>,
 }
 
 impl Break {
@@ -102,6 +120,30 @@ pub fn scores(breaks: &mut [Break], faced: &[Faced]) {
         if let Some(f) = faced.iter().find(|f| f.sides == b.sides) {
             b.goals = f.half;
         }
+    }
+}
+
+/// The minute the break comes (`DAT_01bad052`).
+const BREAK_MINUTE: i16 = 45;
+
+/// The eleven and the own goals of each break's half, from the walk's
+/// log of its match: the last line-up laid by the 45th minute — the
+/// break's own — and the own goals posted by then.
+pub fn halves(breaks: &mut [Break], walked: &[Walked]) {
+    for b in breaks {
+        let Some(w) = walked.iter().find(|w| w.sides == b.sides) else { continue };
+        if let Some(l) = w.lined.iter().rev().find(|l| l.at <= BREAK_MINUTE) {
+            b.eleven = l.elevens[usize::from(!b.home)];
+        }
+        b.own_netters = w
+            .posts
+            .iter()
+            .filter(|p| p.at <= BREAK_MINUTE)
+            .filter_map(|p| match p.post {
+                Post::OwnGoal { man, .. } => Some(man),
+                _ => None,
+            })
+            .collect();
     }
 }
 

@@ -17215,4 +17215,68 @@ mod tests {
         assert_eq!(club.passing(0), passing, "the passing is the club's");
         assert_eq!(state.season.as_ref().unwrap().halftime[0].side.style, style);
     }
+
+    /// Union's 4th matchday from A: the break's tactics' "Einzelgespräch"
+    /// (6268) opens dialog 497 over the men on the pitch at the break,
+    /// each "name\tgrade" with his grade at the 45th minute as the walk
+    /// laid it. Choosing one shows his name and grade; praising him
+    /// answers in 6239, keeps the talk's lift on the break, shuts the four
+    /// talks and, once OK is back at the tactics, a second press of 6268
+    /// brings the notice 4439 instead.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_break_talks_to_one_man_once() {
+        let game = game();
+        let ways = "on 89 press 1875\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\non 120 ok\n\
+                    on 51 ok\non 392 ok\non 435 ok\non 360 ok\non 419 ok\non 380 press 4731\non 381 wait\non 2 wait\n\
+                    on 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 270 ok\non 461 ok\n\
+                    on 308 choose 4095 0\non 96 ok\non 41 ok";
+        let to_talk = format!("{ways}\nuntil dialog 93\nnow choose 6267 2\nuntil dialog 498\nnow press 6268\nuntil dialog 497");
+        let Some(mut runner) = on_save(&game, "A", &to_talk) else { return };
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")))
+        };
+        let dialog = &game.dialogs[&497];
+        let at = |id: u16| dialog.controls.iter().position(|c| c.id == Some(id)).unwrap();
+        let listed = {
+            let state = runner.host.state();
+            let b = &state.season.as_ref().unwrap().halftime[0];
+            assert!(!b.spoken);
+            a3_core::one_to_one::listed(b)
+        };
+        assert!(listed.len() >= 10, "the men on the pitch: {listed:?}");
+        let first = listed[0];
+        let tenths = a3_core::one_to_one::grade(&first);
+        assert!((10..=60).contains(&tenths), "a grade of one to six: {tenths}");
+        let name = runner.host.state().records.as_ref().unwrap().known_as(first.id).unwrap();
+        let grade = format!("{:.1}", f32::from(tenths) / 10.0);
+        {
+            let view = runner.host.view();
+            let rows = &view.list(at(5248)).unwrap().rows;
+            assert_eq!(rows.len(), listed.len());
+            assert_eq!(rows[0], format!("{name}\t{grade}"));
+            assert_eq!(view.text(at(1866)), " ");
+            assert_eq!(view.text(at(9947)), "ANSTOSS 3 - Einzelgespräch Halbzeit Toni Lubiniecki");
+            assert!(!view.disabled(at(6240)));
+        }
+        run(&mut runner, "now row 5248 0");
+        {
+            let view = runner.host.view();
+            assert_eq!(view.text(at(1866)), name);
+            assert_eq!(view.text(at(6234)), grade);
+        }
+        run(&mut runner, "now press 6240");
+        {
+            let view = runner.host.view();
+            assert!(view.text(at(6239)).trim().len() > 10, "his answer: {:?}", view.text(at(6239)));
+            assert!((6240..=6243).all(|id| view.disabled(at(id))), "the four talks shut");
+            let state = runner.host.state();
+            let b = &state.season.as_ref().unwrap().halftime[0];
+            assert!(b.spoken);
+        }
+        run(&mut runner, "now press 1\nuntil dialog 498\nnow press 6268\nuntil dialog 380");
+        let notice = &game.dialogs[&380];
+        let text = notice.controls.iter().position(|c| c.id == Some(4730)).unwrap();
+        assert_eq!(runner.host.view().text(text), game.text(4439));
+    }
 }
