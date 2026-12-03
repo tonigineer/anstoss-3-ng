@@ -317,6 +317,10 @@ pub mod dialogs {
     /// (`IDD_VON_TRANSFERLISTE_GESTRICHEN`, event 0x84,
     /// [`crate::transfer_week::Struck`]).
     pub const STRUCK: u16 = 321;
+    /// A player-manager past 43 hanging up his boots (`CSpielertrainer45Jahre`,
+    /// `IDD_SPIELERTRAINER_45_JAHRE`, event 0xb3,
+    /// [`crate::player_coach::retire`]).
+    pub const PLAYER_COACH_45: u16 = 221;
     /// A moved human club's main sponsor contract the new season's clubs'
     /// walk dissolved ([`crate::settlement::SponsorEnded`], message 0x10c,
     /// `IDD_AUFLOESUNG_SPONSORENVERTRAG`).
@@ -2405,6 +2409,15 @@ impl Cycle {
                             {
                                 crate::national::tournament_squads(records, &self.data, &mut season.random);
                             }
+                            // The player-managers past 43 hang up their
+                            // boots (0x61: `FUN_005697bf`, a step of both
+                            // state 4 and state 0xe): each leaves his
+                            // club's squad, plays no more, and is told.
+                            if before < crate::player_coach::HALF_WEEK
+                                && records.globals.half_weeks() == crate::player_coach::HALF_WEEK
+                            {
+                                season.coach_retired = crate::player_coach::retire(records);
+                            }
                         }
                         // The day's match clears the load's hold
                         // (`DAT_00b5cc04 = 0` in `FUN_006da3a9`'s case
@@ -2473,6 +2486,20 @@ impl Cycle {
                     }
                 }
                 self.season(|s| s.exam = None);
+                // Every man the 0x61 half week retired sees the dialog for
+                // himself (event 0xb3, `CMyStartDialog::FUN_00569892`, run
+                // modally by `FUN_007a0bfd`); its answer is dropped.
+                for slot in self.season(|s| std::mem::take(&mut s.coach_retired)).unwrap_or_default() {
+                    let man = self
+                        .state()
+                        .records
+                        .as_ref()
+                        .and_then(|r| (0..r.managers.len()).find(|&n| r.human_slot(n) == Some(slot)));
+                    if let Some(man) = man {
+                        self.season(|s| s.current = man);
+                    }
+                    self.ask(Request::new(dialogs::PLAYER_COACH_45))?;
+                }
                 if let Some(Some(_)) = week_start
                     && let Some(records) = self.state().records.as_mut()
                 {

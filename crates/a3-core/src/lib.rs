@@ -104,6 +104,7 @@ pub mod render;
 pub mod rollover;
 pub mod salary_dispute;
 pub mod rooms;
+pub mod player_coach;
 pub mod presale;
 pub mod private_news;
 pub mod promotion;

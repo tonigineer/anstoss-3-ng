@@ -17839,4 +17839,78 @@ mod tests {
             assert!(talk.offers.iter().all(|f| !f.out), "no splash ends the talk");
         }
     }
+
+    /// S2late, its human born 1981 and still a player-manager: as the half
+    /// weeks reach 0x61 — day 340 of the season (`FUN_005697bf`) — he hangs
+    /// up his boots. The step takes him out of his club's squad, its
+    /// line-up and its bench and leaves his byte at 2, and the start dialog
+    /// tells him in 221 ("Rücktritt als Spieler"): its fixed text, the ball
+    /// (1336) playing, its caption the dialog's title. The button closes;
+    /// he stays his club's trainer, and it never comes again.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_player_manager_past_43_hangs_up_his_boots_in_dialog_221() {
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        if !dir.parent().unwrap().join("saves-kept/S2late.an3").exists() {
+            eprintln!("no S2late among the kept saves");
+            return;
+        }
+        let root = patched(&dir, "S2late", "coach-45", |records| {
+            let man = (0..records.managers.len()).find(|&i| records.globals.slots()[i] > 0).unwrap();
+            records.managers[man].set_birth_year(1981);
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let walk: String = include_str!("../../../tools/oracle/scripts/season.txt")
+            .lines()
+            .filter(|line| !line.starts_with("until") && !line.starts_with("once 9"))
+            .map(|line| line.to_owned() + "\n")
+            .collect();
+        let Some(mut runner) = on_save(&game, "coach-45", "") else { return };
+        runner
+            .run(&Script::parse(&format!("{walk}until dialog 221")).unwrap())
+            .unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        assert_eq!(runner.host.state().season.as_ref().unwrap().day, 340);
+        let dialog = &game.dialogs[&221];
+        let static_text = dialog.controls.iter().position(|c| c.id.is_none()).unwrap();
+        assert_eq!(
+            runner.host.view().text(static_text),
+            "Sie sind jetzt 45 Jahre alt und müssen aus gesundheitlichen Gründen Ihre aktive Karriere beenden."
+        );
+        assert_eq!(
+            runner.host.view().text(control(dialog, crate::screens::discipline::CAPTION_ID).unwrap()),
+            "ANSTOSS 3 - Rücktritt als Spieler"
+        );
+        let ball = runner.host.view().anim(control(dialog, 1336).unwrap()).unwrap();
+        assert!(ball.playing && ball.frames.first() == Some(&1762), "the ball stands still");
+        {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let slot = (0..records.managers.len()).find(|&i| records.globals.slots()[i] > 0).unwrap();
+            let m = records.humans().next().unwrap();
+            assert_eq!(m.playing(), 2, "the man is no player-manager's byte");
+            let team = records.team(m.country(), m.team()).unwrap();
+            let id = 17_000 + slot as u16 + 1;
+            assert!(
+                !team.players().contains(&id)
+                    && team.lineup().into_iter().all(|s| s != id)
+                    && team.bench().into_iter().all(|s| s != id),
+                "{id} still stands in the club's squad"
+            );
+        }
+        runner
+            .run(&Script::parse(&format!("now ok\n{walk}until day 341")).unwrap())
+            .unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        {
+            let state = runner.host.state();
+            assert_eq!(state.records.as_ref().unwrap().humans().next().unwrap().playing(), 2);
+            assert!(state.season.as_ref().unwrap().coach_retired.is_empty(), "the day told him twice");
+        }
+        runner
+            .run(&Script::parse(&format!("{walk}until season")).unwrap())
+            .unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let shown = runner.log.iter().filter(|l| l.trim() == "screen 221").count();
+        assert_eq!(shown, 1, "dialog 221 came up {shown} times in the season");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

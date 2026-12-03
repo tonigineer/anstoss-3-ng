@@ -100,6 +100,7 @@ pub fn season(records: &Records, data: &Data, random: Random) -> Season {
         loans_withdrawn: Vec::new(),
         struck: Vec::new(),
         sponsor_ends: Vec::new(),
+        coach_retired: Vec::new(),
         statement: false,
         // The game stands freshly loaded: its load's hold (`CDiLoad`)
         // keeps the first week end from rolling the market.

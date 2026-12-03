@@ -541,6 +541,9 @@ pub struct Season {
     /// clubs' walk dissolved ([`crate::settlement::SponsorEnded`]),
     /// waiting for dialog 21.
     pub sponsor_ends: Vec<crate::settlement::SponsorEnded>,
+    /// The player-managers the half week's 0x61 took out of their squads
+    /// ([`crate::player_coach::retire`]), waiting for dialog 221.
+    pub coach_retired: Vec<usize>,
     /// Whether the season's statement — dialog 417 as the season end
     /// posts it — has come up in this game.
     pub statement: bool,
