@@ -317,6 +317,10 @@ pub mod dialogs {
     /// (`IDD_VON_TRANSFERLISTE_GESTRICHEN`, event 0x84,
     /// [`crate::transfer_week::Struck`]).
     pub const STRUCK: u16 = 321;
+    /// A moved human club's main sponsor contract the new season's clubs'
+    /// walk dissolved ([`crate::settlement::SponsorEnded`], message 0x10c,
+    /// `IDD_AUFLOESUNG_SPONSORENVERTRAG`).
+    pub const SPONSOR_CONTRACT_END: u16 = 21;
     /// A purchase talk's end told (messages 0x11c, 0x11b, 0x112,
     /// [`crate::transfers::MoveNotice`]): the man goes for his release fee
     /// at the season's end (`IDD_SPIELERWECHSEL_FIXE_ABLOESE_SAISONENDE`)
@@ -613,6 +617,9 @@ pub enum Args {
     LoanWithdrawn(crate::transfer_week::LoanWithdrawn),
     /// A purchase talk's end its dialog tells (`DAT_00a321f4` …).
     MoveNotice(crate::transfers::MoveNotice),
+    /// A sponsor contract's dissolution its dialog tells
+    /// (`DAT_00a321f4` …).
+    SponsorEnded(crate::settlement::SponsorEnded),
     /// A man's salary dispute put to his club's manager in the same
     /// window (`FUN_0060aa05`'s `FUN_005f2813`, question 0x11); the reply
     /// is [`crate::salary_dispute::Answer::reply`].
@@ -2681,7 +2688,7 @@ impl Cycle {
                 // the Ligapokal's, the cup and European finals'
                 // (`FUN_0078fc80`), and only then the European cups and
                 // the cups' draw with the rest of the new season's block.
-                crate::settlement::open_season_tail(records, Some(&rules.discipline.mood), &mut season.random);
+                season.sponsor_ends = crate::settlement::open_season_tail(records, Some(&rules.discipline.mood), &mut season.random);
                 // Its computer clubs line up for the season
                 // (`FUN_0077655c`'s `FUN_0042a76e`).
                 crate::autolineup::computer_lineups(records, &self.data);
@@ -2737,6 +2744,25 @@ impl Cycle {
                 season.day = 0;
                 season.statement = false;
             }
+        }
+        // The sponsor contracts the clubs' walk dissolved come up first
+        // (message 0x10c, `CMyStartDialog::FUN_00717a8e`): the walk
+        // posted them while counting the contracts down, before the
+        // turn's contract word 0x10b. The club's trainer byte stands
+        // nought when it only names a manager, and the post then comes
+        // to nobody; the handler opens the dialog only where the man's
+        // record names a club (+0x1e).
+        for ended in self.season(|s| std::mem::take(&mut s.sponsor_ends)).unwrap_or_default() {
+            let runs = self.state().records.as_ref().is_some_and(|r| {
+                usize::from(ended.manager)
+                    .checked_sub(1)
+                    .and_then(|i| r.managers.get(i))
+                    .is_some_and(|m| m.country() != 0)
+            });
+            if !runs {
+                continue;
+            }
+            self.ask(Request::with(dialogs::SPONSOR_CONTRACT_END, Args::SponsorEnded(ended)))?;
         }
         // `CMyStartDialog::FUN_0066aa06` on message 0x10b runs each told
         // human's dialog modally (`FUN_007a0bfd`): the season's goal

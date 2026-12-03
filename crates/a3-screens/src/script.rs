@@ -9567,7 +9567,7 @@ mod tests {
                         on 65 click at 165 330; press 1650\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 384 press 4741\non 2 wait\n\
                         on 381 wait\non 356 press 4542\non 22 press 1306\non 152 press 2594\n\
-                        on 379 ok\non 314 ok\non 50 click at 300 303; ok if open\non 371 ok\non 319 press 4153\n\
+                        on 21 ok\non 379 ok\non 314 ok\non 50 click at 300 303; ok if open\non 371 ok\non 319 press 4153\n\
                         on 141 press 2493\non 142 press 2496\non 145 press 2503\non 146 press 2507\n";
         let turns = "until dialog 417\nnow press 1\n".repeat(5);
         let then = format!(
@@ -11376,7 +11376,7 @@ mod tests {
                         on 65 click at 165 330; press 1650\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 2 wait\non 381 wait\non 270 ok\n\
                         on 141 press 2493\non 142 press 2496\non 145 press 2503\non 146 press 2507\n\
-                        on 356 press 4542\non 379 ok\non 314 ok\non 50 click at 300 303; ok\non 371 ok\non 319 press 4153\n";
+                        on 356 press 4542\non 21 ok\non 379 ok\non 314 ok\non 50 click at 300 303; ok\non 371 ok\non 319 press 4153\n";
         let turns = "until dialog 417\nnow press 1\n".repeat(TURNS);
         let turns = "until dialog 417\nnow press 1\n".repeat(TURNS);
         let then = format!(
@@ -12668,6 +12668,76 @@ mod tests {
         assert_eq!(runner.host.view().id, a3_core::cycle::dialogs::SEASON_GOAL, "{log}");
         assert_eq!(runner.host.state().season.as_ref().unwrap().year, 2026);
         let _ = runner.settle();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    /// A human club sent down at the season's turn loses its main sponsor
+    /// contract with the move, and the game opens its dialog 21 on the
+    /// dissolution: the man's two names stand behind the title in the
+    /// caption, and — the club went down — the descent's words (text 2618)
+    /// in the static instead of the resource's ascent words. The descent
+    /// is forced with the association's refusal flag (team +0x12a bit
+    /// 0x80, which sends a club to the table's bottom whatever its place);
+    /// dismissals stand off, so it costs nobody his post. OK closes the
+    /// dialog and the game walks on into the new season.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_turn_dissolves_a_relegated_clubs_sponsor_contract() {
+        use a3_core::finances::CLUB_TO_TEAM;
+        use crate::screens::discipline::CAPTION_ID;
+        use crate::screens::season_start::TALKS;
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        let root = patched(&dir, "A", "sponsor-ended", |records| {
+            records.globals.set_day(362);
+            records.globals.put::<u8>(0xb5d158, 0);
+            let index = records.human_slot(0).unwrap();
+            let (country, number) =
+                (records.managers[index].country(), records.managers[index].team());
+            let team = records.team_mut(country, number).unwrap();
+            team.put::<u16>(0x4ea + CLUB_TO_TEAM, 13);
+            team.put::<u8>(0x12a, team.get::<u8>(0x12a) | 0x80);
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let to = |last: u16| {
+            format!(
+                "on 384 press 4741\non 2 wait\non 381 wait\non 356 press 4542\n\
+                 now click bar 9\nuntil dialog 417\nnow click bar 18\n\
+                 until dialog 417\nnow press 1\nuntil dialog {last}"
+            )
+        };
+        let Some(runner) = on_save(&game, "sponsor-ended", &to(21)) else { return };
+        let log = runner.log.join("\n");
+        assert_eq!(runner.host.view().id, a3_core::cycle::dialogs::SPONSOR_CONTRACT_END, "{log}");
+        let dialog = &game.dialogs[&21];
+        let (caption, statics) = (control(dialog, CAPTION_ID).unwrap(), control(dialog, 1303).unwrap());
+        let name = {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let m = &records.managers[records.human_slot(0).unwrap()];
+            format!("{} {}", m.first_name(), m.last_name())
+        };
+        let view = runner.host.view();
+        assert_eq!(view.text(caption), format!("{} {name}", dialog.title), "the caption");
+        assert_eq!(view.text(statics), game.text(2618), "the descent's words");
+        let down = {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let m = &records.managers[records.human_slot(0).unwrap()];
+            records.team(m.country(), m.team()).unwrap().get::<u16>(0x110) & 8 != 0
+        };
+        assert!(down, "the club stands relegated (team +0x110 bit 8)");
+        drop(runner);
+        // OK closes it; the season's own dialogs (answered where they
+        // open) follow and the game walks on into the new season.
+        let then = format!(
+            "on 384 press 4741\non 2 wait\non 381 wait\non 379 ok\non 314 ok\n\
+             on 356 press 4542\nnow click bar 9\nuntil dialog 417\nnow click bar 18\n\
+             until dialog 417\nnow press 1\nuntil dialog 21\nnow ok\n\
+             until dialog {TALKS}"
+        );
+        let Some(runner) = on_save(&game, "sponsor-ended", &then) else { return };
+        assert_eq!(runner.host.view().id, TALKS, "{}", runner.log.join("\n"));
+        assert_eq!(runner.host.state().season.as_ref().unwrap().day, 0, "the new season stands");
         let _ = std::fs::remove_dir_all(&root);
     }
     /// Past the season's statement each human club's manager has the

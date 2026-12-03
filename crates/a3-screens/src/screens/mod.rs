@@ -86,6 +86,7 @@ pub mod search;
 pub mod season_start;
 pub mod season_terms;
 pub mod special;
+pub mod sponsor_ended;
 pub mod squad;
 pub mod stadium;
 pub mod start;
@@ -356,6 +357,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(trophy_hall::TrophyHall),
         Box::new(court::Court),
         Box::new(season_terms::SeasonTerms::default()),
+        Box::new(sponsor_ended::SponsorEnded),
         Box::new(season_start::SeasonStart::default()),
         Box::new(cup_results::CupResults::default()),
         Box::new(cup_draw::CupDraw::default()),
@@ -473,6 +475,7 @@ pub fn compose(game: &mut Game) {
     exam::compose(&mut game.dialogs);
     court::compose(&mut game.dialogs);
     season_terms::compose(&mut game.dialogs);
+    sponsor_ended::compose(&mut game.dialogs);
     national_offer::compose(&mut game.dialogs);
     season_start::compose(&mut game.dialogs);
     cup_results::compose(&mut game.dialogs);

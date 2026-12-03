@@ -410,36 +410,65 @@ const BOARD_YEARS: usize = 0x531;
 const BOARDS: usize = 14;
 const BOARD_STRIDE: usize = 8;
 
+/// The main sponsor's number, the logo's (`FUN_006960ed`'s file
+/// `Banden/Kom%d.bmp`).
+const SPONSOR_NUMBER: usize = 0x4ea;
+
 /// The new season counts every club's contracts down a year, those of the
 /// countries played (`FUN_0042b2fc` per club, `FUN_00716522` in each): a
 /// contract with years left keeps one less, one with none stays at none. A
 /// club that moves league — promoted or relegated (`FUN_0069a1e1`,
-/// `FUN_0069a221`: the season flags 4 and 8) — loses them all. The walk
-/// comes before the human's closing season is kept as its last
+/// `FUN_0069a221`: the season flags 4 and 8) — loses them all, and a
+/// moved human club with a sponsor has its trainer told of the
+/// dissolution ([`SponsorEnded`]). The walk comes before the human's closing season is kept as its last
 /// ([`crate::finances::keep_last_season`]), whose copy holds the years
-/// already counted down. The moved human's message (0x10c) and what the
-/// original does then with its own league's clubs (`FUN_0069d930`,
-/// `FUN_0069d9b5`) are not built; neither are the new contracts the
+/// already counted down. What the original does after the moved human's
+/// message with its own league's clubs (`FUN_0069d930`,
+/// `FUN_0069d9b5`) is not built; neither are the new contracts the
 /// computer clubs sign afterwards nor the fallback sponsor a club without
 /// one gets (`FUN_00673566`, `FUN_0071684e`).
-pub fn count_down_contracts(records: &mut Records) {
+pub fn count_down_contracts(records: &mut Records) -> Vec<SponsorEnded> {
+    let mut told = Vec::new();
     for i in 0..records.teams.len() {
         let country = i16::from(records.teams[i].country());
         if country == 0 || !records.globals.played(country) {
             continue;
         }
-        count_down_club(&mut records.teams[i]);
+        told.extend(count_down_club(&mut records.teams[i]));
     }
+    told
 }
 
-/// One club's contracts a year down (`FUN_00716522`).
-fn count_down_club(team: &mut Team) {
+/// One club's contracts a year down (`FUN_00716522`), with the moved
+/// human club's message when it had a sponsor: the sponsor number
+/// (club +0x4ea) above nought and one of its human bytes (club +0x8a,
+/// +0x8b) standing.
+fn count_down_club(team: &mut Team) -> Option<SponsorEnded> {
     let moved = team.get::<u16>(SEASON_FLAGS) & MOVED != 0;
     let fields = CONTRACT_YEARS.into_iter().chain((0..BOARDS).map(|k| BOARD_YEARS + k * BOARD_STRIDE));
     for at in fields {
         let years = club::<u8>(team, at);
         put::<u8>(team, at, if moved { 0 } else { years.saturating_sub(1) });
     }
+    let humans = team.humans();
+    if moved && club::<u16>(team, SPONSOR_NUMBER) > 0 && (humans[0] != 0 || humans[1] != 0) {
+        return Some(SponsorEnded { manager: humans[0] });
+    }
+    None
+}
+
+/// A human club that moved league and had a sponsor: the original posts
+/// message 0x10c to the club's trainer byte (`FUN_00650669`), and the
+/// start dialog opens him dialog 21 on the dissolution of the sponsor
+/// contract (`CMyStartDialog::FUN_00717a8e`), the man's name going into
+/// its caption. The dialog takes its club from the man's record (+0x1e,
+/// +0x20), not from the post.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SponsorEnded {
+    /// The club's trainer number (club +0x8a), the post's man; nought
+    /// when the club only names a manager, and the post then comes to
+    /// nobody.
+    pub manager: u8,
 }
 
 /// The new season's shirt numbers, for every club of the countries
@@ -579,14 +608,16 @@ pub fn clear_bookings(records: &mut Records, random: &mut Random) {
 /// its bookings cleared and its season planned ([`clear_bookings`],
 /// `FUN_0042b589`, opening with `FUN_00672839`). So one club's planning
 /// draws come before the next club's shirt numbers. The first season's
-/// kept countries close the walk.
-pub fn walk_clubs(records: &mut Records, mood: Option<&MoodTables>, random: &mut Random) {
+/// kept countries close the walk. The clubs whose sponsor contracts the
+/// move dissolved come back as messages ([`SponsorEnded`]).
+pub fn walk_clubs(records: &mut Records, mood: Option<&MoodTables>, random: &mut Random) -> Vec<SponsorEnded> {
     let second = records.globals.seasons() > 1;
     let holders = records.block(HOLDERS).map(<[u8]>::to_vec).unwrap_or_default();
+    let mut told = Vec::new();
     for country in crate::opponent::played_nations(records) {
         for number in 0..records.countries.team_count(usize::from(country)).max(0) as u16 {
             let Some(i) = records.team_index(country, number).filter(|&i| i < records.teams.len()) else { continue };
-            count_down_club(&mut records.teams[i]);
+            told.extend(count_down_club(&mut records.teams[i]));
             renumber_shirts(records, i, false, random);
             clear_club_bookings(records, i, second, &holders, mood, random);
         }
@@ -594,6 +625,7 @@ pub fn walk_clubs(records: &mut Records, mood: Option<&MoodTables>, random: &mut
     if !second {
         clear_kept_clubs(records, random);
     }
+    told
 }
 
 /// One club's bookings cleared and its season planned, as
@@ -2769,8 +2801,8 @@ fn clear_club(team: &mut Team, first: Option<usize>) {
 /// players and much money — unwritten here. (`FUN_0065eb48`, which walks every squad
 /// player of the countries played, calls an empty `FUN_0065ebe4`: no
 /// ageing happens there.)
-pub fn open_season(records: &mut Records, random: &mut Random) {
-    open_season_with(records, random, None);
+pub fn open_season(records: &mut Records, random: &mut Random) -> Vec<SponsorEnded> {
+    open_season_with(records, random, None)
 }
 
 /// The new season as [`open_season`] opens it, when the game's rules are
@@ -2784,10 +2816,10 @@ pub fn open_season(records: &mut Records, random: &mut Random) {
 /// [`crate::first_season::open_country`] instead, goals and all. The
 /// season's grounds, which the game's turn draws behind the managers'
 /// year ([`open_season_tail`]), it leaves out.
-pub fn open_season_with(records: &mut Records, random: &mut Random, rules: Option<&crate::season::Rules>) {
+pub fn open_season_with(records: &mut Records, random: &mut Random, rules: Option<&crate::season::Rules>) -> Vec<SponsorEnded> {
     open_season_head(records, random, rules);
     open_managers(records, random);
-    open_season_past_grounds(records, rules.map(|r| &r.discipline.mood), random);
+    open_season_past_grounds(records, rules.map(|r| &r.discipline.mood), random)
 }
 
 /// The new season's block up to `FUN_0065e659`'s close, the lottery
@@ -2887,16 +2919,16 @@ pub fn open_season_head(records: &mut Records, random: &mut Random, rules: Optio
 /// behind the managers' year the season's grounds are drawn
 /// (`FUN_0078fc80` at 0x6da584, [`crate::year::draw_grounds`]), and only
 /// then do the European cups open and the cups draw.
-pub fn open_season_tail(records: &mut Records, mood: Option<&MoodTables>, random: &mut Random) {
+pub fn open_season_tail(records: &mut Records, mood: Option<&MoodTables>, random: &mut Random) -> Vec<SponsorEnded> {
     open_managers(records, random);
     crate::year::draw_grounds(records, random);
-    open_season_past_grounds(records, mood, random);
+    open_season_past_grounds(records, mood, random)
 }
 
 /// The new season's block past the managers' year and the season's
 /// grounds: the European cups open (`FUN_0041bb6c`) and the national cups
 /// draw (`FUN_006cc3ff`), and the rest.
-pub fn open_season_past_grounds(records: &mut Records, mood: Option<&MoodTables>, random: &mut Random) {
+pub fn open_season_past_grounds(records: &mut Records, mood: Option<&MoodTables>, random: &mut Random) -> Vec<SponsorEnded> {
     let first = records.globals.seasons() == 1;
     crate::europe_entry::open_season(records, random);
     crate::cup_draw::draw(records, random);
@@ -2931,9 +2963,10 @@ pub fn open_season_past_grounds(records: &mut Records, mood: Option<&MoodTables>
         crate::stock::open(records, random);
     }
     clear_human_season(records);
-    walk_clubs(records, mood, random);
+    let told = walk_clubs(records, mood, random);
     keep_club_money(records);
     walk_played_clubs(records);
+    told
 }
 
 /// The objects the new season clears whole (`FUN_0065e659`'s
@@ -5117,7 +5150,9 @@ mod tests {
     /// loses them all, measured on the human club of the pair — its boards'
     /// package and its television's run out from one year to none as the
     /// original's do (the main sponsor the original then fills again with
-    /// its fallback contract, not built) — and on two clubs set up here.
+    /// its fallback contract, not built) — and on two clubs set up here;
+    /// each moved club of a human with a sponsor posts its dissolution to
+    /// the trainer byte, as the original's message 0x10c does.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn the_contracts_count_down_as_the_original() {
@@ -5136,7 +5171,24 @@ mod tests {
         let slot = ours.human_slot(0).unwrap();
         let (c, t) = (ours.managers[slot].country() as u16, ours.managers[slot].team() as u16);
         let before = CONTRACT_YEARS.map(|at| club::<u8>(ours.team(c, t).unwrap(), at));
-        count_down_contracts(&mut ours);
+        // The dissolved posts (message 0x10c) the copied moves call for:
+        // each moved club of a human with a sponsor, to its trainer byte.
+        let mut posts = Vec::new();
+        for i in 0..ours.teams.len() {
+            let team = &ours.teams[i];
+            let country = i16::from(team.country());
+            let humans = team.humans();
+            if country != 0
+                && ours.globals.played(country)
+                && team.get::<u16>(SEASON_FLAGS) & MOVED != 0
+                && club::<u16>(team, SPONSOR_NUMBER) > 0
+                && (humans[0] != 0 || humans[1] != 0)
+            {
+                posts.push(SponsorEnded { manager: humans[0] });
+            }
+        }
+        let told = count_down_contracts(&mut ours);
+        assert_eq!(told, posts, "the moved clubs' dissolution posts");
         let (x, y) = (ours.team(c, t).unwrap(), theirs.team(c, t).unwrap());
         for (k, &at) in CONTRACT_YEARS.iter().enumerate().skip(1) {
             assert_eq!(club::<u8>(x, at), club::<u8>(y, at), "{c}/{t} +{at:#x} was {}", before[k]);
@@ -5157,14 +5209,23 @@ mod tests {
             put::<u8>(&mut team, 0x509, 3);
             put::<u8>(&mut team, 0x5a1, 0);
             put::<u8>(&mut team, BOARD_YEARS + 5 * BOARD_STRIDE, 2);
+            put::<u16>(&mut team, SPONSOR_NUMBER, 7);
             ours.teams[i] = team;
-            count_down_contracts(&mut ours);
+            let human = ours.teams[i].humans()[0];
+            let told = count_down_contracts(&mut ours);
             let team = &ours.teams[i];
             let years = if flag == 0 { [2, 0, 1] } else { [0, 0, 0] };
             assert_eq!(
                 [club::<u8>(team, 0x509), club::<u8>(team, 0x5a1), club::<u8>(team, BOARD_YEARS + 5 * BOARD_STRIDE)],
                 years,
                 "flag {flag}"
+            );
+            // A moved club with a sponsor of a human posts its dissolution
+            // to the trainer byte.
+            assert_eq!(
+                told.contains(&SponsorEnded { manager: human }),
+                flag != 0 && human != 0,
+                "flag {flag} post to {human}"
             );
         }
     }

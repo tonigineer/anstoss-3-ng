@@ -2850,8 +2850,14 @@ impl SponsorComparison {
     }
 }
 
+/// A club's main sponsor number (club +0x4ea), whose logo `FUN_006960ed`
+/// draws.
+pub(crate) fn club_sponsor(team: &a3_core::records::Team) -> i16 {
+    team.get::<i16>(SPONSOR + CLUB_TO_TEAM)
+}
+
 /// A sponsor's logo (`FUN_006960ed`), drawn as it is.
-fn sponsor_logo(view: &mut View, dialog: &Dialog, id: u16, number: i16) {
+pub(crate) fn sponsor_logo(view: &mut View, dialog: &Dialog, id: u16, number: i16) {
     let logo = if number > LAST_LOGO { NO_LOGO } else { number };
     if let Some(bitmap) = control(dialog, id).and_then(|c| view.bitmap_mut(c)) {
         bitmap.picture =

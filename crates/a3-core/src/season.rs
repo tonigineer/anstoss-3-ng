@@ -537,6 +537,10 @@ pub struct Season {
     /// The men struck from the transfer list as the day's start copied
     /// them for dialog 321 (`FUN_007cfb84`, read back by `FUN_007cfa73`).
     pub struck: Vec<crate::transfer_week::Struck>,
+    /// The moved human clubs whose sponsor contract the new season's
+    /// clubs' walk dissolved ([`crate::settlement::SponsorEnded`]),
+    /// waiting for dialog 21.
+    pub sponsor_ends: Vec<crate::settlement::SponsorEnded>,
     /// Whether the season's statement — dialog 417 as the season end
     /// posts it — has come up in this game.
     pub statement: bool,
