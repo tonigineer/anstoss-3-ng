@@ -544,6 +544,10 @@ pub struct Season {
     /// The player-managers the half week's 0x61 took out of their squads
     /// ([`crate::player_coach::retire`]), waiting for dialog 221.
     pub coach_retired: Vec<usize>,
+    /// The humans whose standing the week's judging raised, each told as
+    /// event 0x106 ([`crate::judging`]), waiting for dialog 375
+    /// ([`crate::skills_raised`]).
+    pub skills_raised: Vec<usize>,
     /// Whether the season's statement — dialog 417 as the season end
     /// posts it — has come up in this game.
     pub statement: bool,

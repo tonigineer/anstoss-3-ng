@@ -113,6 +113,7 @@ pub mod season;
 pub mod season_odds;
 pub mod search_plan;
 pub mod settlement;
+pub mod skills_raised;
 pub mod kits;
 pub mod shirts;
 pub mod sim;

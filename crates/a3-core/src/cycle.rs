@@ -321,6 +321,10 @@ pub mod dialogs {
     /// `IDD_SPIELERTRAINER_45_JAHRE`, event 0xb3,
     /// [`crate::player_coach::retire`]).
     pub const PLAYER_COACH_45: u16 = 221;
+    /// The points the week's judging left a man on his abilities
+    /// (`CEigenschaftenSteig`, `IDD_EIGENSCHAFTEN_STEIG`, event 0x106,
+    /// [`crate::skills_raised`]).
+    pub const SKILLS_RAISED: u16 = 375;
     /// A moved human club's main sponsor contract the new season's clubs'
     /// walk dissolved ([`crate::settlement::SponsorEnded`], message 0x10c,
     /// `IDD_AUFLOESUNG_SPONSORENVERTRAG`).
@@ -1817,7 +1821,7 @@ impl Cycle {
                                 // just before (`FUN_00752812` on the even
                                 // half weeks); it draws nothing.
                                 if records.globals.half_weeks() % 2 == 0 {
-                                    crate::judging::week(records, &self.data);
+                                    season.skills_raised = crate::judging::week(records, &self.data);
                                 }
                                 // The week's units counted so far become
                                 // last week's (`FUN_0074e870` in the half
@@ -2499,6 +2503,23 @@ impl Cycle {
                         self.season(|s| s.current = man);
                     }
                     self.ask(Request::new(dialogs::PLAYER_COACH_45))?;
+                }
+                // And every man the week's judging raised his standing sees
+                // his abilities dialog (event 0x106, `CMyStartDialog::
+                // FUN_004f5ff9`) — but only where the new standing leaves
+                // him points, as that handler's guard says; without them it
+                // opens nothing.
+                for slot in self.season(|s| std::mem::take(&mut s.skills_raised)).unwrap_or_default() {
+                    let man = self.state().records.as_ref().and_then(|records| {
+                        (0..records.managers.len()).find(|&n| {
+                            records.human_slot(n) == Some(slot)
+                                && crate::skills_raised::points_of(&records.managers[n]).0 > 0
+                        })
+                    });
+                    if let Some(man) = man {
+                        self.season(|s| s.current = man);
+                        self.ask(Request::new(dialogs::SKILLS_RAISED))?;
+                    }
                 }
                 if let Some(Some(_)) = week_start
                     && let Some(records) = self.state().records.as_mut()

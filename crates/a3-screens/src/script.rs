@@ -17913,4 +17913,105 @@ mod tests {
         assert_eq!(shown, 1, "dialog 221 came up {shown} times in the season");
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// S2late, his human's manager at standing three and strength seven,
+    /// never judged, no slips, no bonus bits, the first mark behind bit
+    /// 0x20 set: as the week's judging comes round (`FUN_00752812`), the
+    /// gain half sets that bit and raises his standing to five, and the
+    /// start dialog tells him in 375 ("Steigerung der Fähigkeiten"). His
+    /// name and the five points the standings differ by stand over seven
+    /// bars opening at the told standing's whole row of noughts, each
+    /// climbing only to fifteen; the status line counts the five left
+    /// (3820) and OK is out. Sliding one bar to five spends them (3821),
+    /// the figure by it counts with it and OK stands; it carries the five
+    /// into his standing's row of five, leaves the whole rows under it as
+    /// they are, and within the eight half weeks the judging sleeps for
+    /// the dialog came exactly once.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_raised_standing_spreads_its_points_in_dialog_375() {
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        if !dir.parent().unwrap().join("saves-kept/S2late.an3").exists() {
+            eprintln!("no S2late among the kept saves");
+            return;
+        }
+        let root = patched(&dir, "S2late", "skills-raised", |records| {
+            let man = (0..records.managers.len()).find(|&i| records.globals.slots()[i] > 0).unwrap();
+            let m = &mut records.managers[man];
+            m.set_level(3);
+            m.put::<u8>(0x33, 7); // strength seven: five off every standing
+            m.set_abilities([[0; 7]; 16]);
+            // Signed afresh and never judged: only the marks' half decides
+            // him, and the judging sleeps eight half weeks after this one.
+            let [day, month, year] = records.globals.date();
+            m.set_signed_day(day as u8);
+            m.set_signed_month(month as u8);
+            m.set_signed_year(year);
+            m.put::<u16>(0x1ec, 0);
+            m.put::<u16>(0x1ee, 0);
+            m.put::<u8>(0x19ba, 0);
+            m.put::<[u8; 4]>(0x19bb, [0; 4]);
+            m.put::<u8>(0x19c9, 0);
+            m.put::<u16>(0x19c0, 1);
+            m.put::<u16>(0x19c2, 0);
+            m.put::<u16>(0x19c4, 0);
+            m.put::<u8>(0x19c8, 0);
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let walk: String = include_str!("../../../tools/oracle/scripts/season.txt")
+            .lines()
+            .filter(|line| !line.starts_with("until") && !line.starts_with("once 9"))
+            .map(|line| line.to_owned() + "\n")
+            .collect();
+        let Some(mut runner) = on_save(&game, "skills-raised", "") else { return };
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")))
+        };
+        run(&mut runner, &format!("{walk}until dialog 375"));
+        let dialog = &game.dialogs[&375];
+        let at = |id: u16| control(dialog, id).unwrap();
+        assert_eq!(
+            runner.host.view().text(at(crate::screens::discipline::CAPTION_ID)),
+            dialog.title,
+            "375's caption"
+        );
+        let name = {
+            let state = runner.host.state();
+            let m = state.records.as_ref().unwrap().humans().next().unwrap();
+            format!("{} {}", m.first_name(), m.last_name())
+        };
+        assert_eq!(runner.host.view().text(at(4691)), name, "375 names the man the judging raised");
+        assert_eq!(runner.host.view().text(at(4692)), "5", "the five points the standings differ by");
+        assert_eq!(
+            runner.host.view().text(at(4714)),
+            game.text(3820).replace("%d", "5"),
+            "the status line counts the five left"
+        );
+        assert!(runner.host.view().disabled(at(4715)), "OK is out while nought is spread");
+        assert_eq!(runner.host.view().value(at(4702)).map(|v| v.value), Some(0), "the bars open at the told standing's row");
+        assert_eq!(runner.host.view().text(at(4708)), "0");
+        // One bar to five: the figure counts with it, the status line and
+        // OK follow, and the bar cannot go under the row it opened at.
+        run(&mut runner, "now slide 4702 5");
+        assert_eq!(runner.host.view().value(at(4702)).map(|v| v.value), Some(5));
+        assert_eq!(runner.host.view().text(at(4708)), "5", "the figure counts with its bar");
+        assert_eq!(runner.host.view().text(at(4714)), game.text(3821), "the five are spread");
+        assert!(!runner.host.view().disabled(at(4715)), "OK stands with all points spread");
+        run(&mut runner, "now ok");
+        {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let man = (0..records.managers.len()).find(|&i| records.globals.slots()[i] > 0).unwrap();
+            let rows = records.managers[man].abilities();
+            assert_eq!(rows[5], [5, 0, 0, 0, 0, 0, 0], "his standing's row took the five");
+            assert_eq!(rows[4], [0; 7], "the whole row under it stayed as it was");
+        }
+        // The judging sleeps eight half weeks after his raised standing:
+        // within fifty days of it, the dialog came exactly once.
+        let until = runner.host.state().season.as_ref().unwrap().day + 50;
+        run(&mut runner, &format!("{walk}until day {until}"));
+        assert_eq!(seen(&runner, 375), 1, "dialog 375 came up {until}'s way more than once");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

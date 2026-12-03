@@ -79,6 +79,7 @@ pub mod transfer_moves;
 pub mod loan_withdrawn;
 pub mod struck;
 pub mod retired;
+pub mod skills_raised;
 pub mod render;
 pub mod fee;
 pub mod popups;
@@ -376,6 +377,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(loan_withdrawn::LoanWithdrawn),
         Box::new(struck::Struck),
         Box::new(retired::Retired::default()),
+        Box::new(skills_raised::SkillsRaised::default()),
         Box::new(match_screen::MatchScreen::default()),
         Box::new(goal_box::GoalBoxScreen::default()),
         Box::new(penalty_box::PenaltyBoxScreen::default()),
@@ -454,6 +456,7 @@ pub fn compose(game: &mut Game) {
     talk_news::compose(&mut game.dialogs);
     struck::compose(&mut game.dialogs);
     retired::compose(&mut game.dialogs);
+    skills_raised::compose(&mut game.dialogs);
     konfig3d::compose(&mut game.dialogs);
     musik::compose(&mut game.dialogs);
     optionen::compose(&mut game.dialogs);

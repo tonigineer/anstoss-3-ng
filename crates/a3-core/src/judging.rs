@@ -17,9 +17,15 @@
 //! the marks set their bits. A standing changed by it dates the judging
 //! and goes into his level's history (`FUN_006a60aa`).
 //!
+//! The news of a standing the gain half raised goes out as event 0x106
+//! (`auStack_14[]`), and [`week`] returns those men so the cycle can ask
+//! for their dialog ([`crate::skills_raised`]).
+//!
 //! Not built: the level's tasks that raise him a level (the switch on
-//! his level behind `FUN_00775fa0`, `FUN_0075469f`, `FUN_007546fe`), and
-//! the news of the change (`FUN_00650669` with 0x106 and 0x107).
+//! his level behind `FUN_00775fa0`, `FUN_0075469f`, `FUN_007546fe`), the
+//! news of a standing lost (`FUN_00650669` with 0x107 and the reason in
+//! `DAT_00a321f4`), and the career report `FUN_004f5ff9` wraps around
+//! both events.
 
 use crate::records::{Manager, Records};
 
@@ -62,9 +68,14 @@ const LEVEL: u8 = 1;
 const BIT: u8 = 2;
 
 /// Judges every human in order whose last judging lies more than eight
-/// half weeks back (`FUN_00752812`). Nothing is drawn.
-pub fn week(records: &mut Records, data: &crate::data::Data) {
+/// half weeks back (`FUN_00752812`). Nothing is drawn.  Returns the
+/// record slots of the men whose standing the gain half raised — the
+/// original's `auStack_14[]`, each told as event 0x106, where the start
+/// dialog opens his abilities dialog for the points it left him
+/// ([`crate::skills_raised`]).
+pub fn week(records: &mut Records, data: &crate::data::Data) -> Vec<usize> {
     let now = i32::from(records.globals.half_weeks()) + i32::from(records.globals.seasons()) * 100;
+    let mut raised = Vec::new();
     let order = records.globals.order();
     let humans = usize::from(records.globals.humans()).min(order.len());
     for &human in &order[..humans] {
@@ -92,8 +103,14 @@ pub fn week(records: &mut Records, data: &crate::data::Data) {
             + 1;
         let date = records.globals.date();
         let Some(m) = records.managers.get_mut(slot) else { continue };
-        judge(m, Judged { club, matchdays, verdict, place, months, now: (records.globals.half_weeks(), records.globals.seasons()), date });
+        if judge(
+            m,
+            Judged { club, matchdays, verdict, place, months, now: (records.globals.half_weeks(), records.globals.seasons()), date },
+        ) {
+            raised.push(slot);
+        }
     }
+    raised
 }
 
 /// What the judging reads of a human's club and of the day.
@@ -108,7 +125,10 @@ struct Judged {
     date: [u16; 3],
 }
 
-fn judge(m: &mut Manager, j: Judged) {
+/// One man's judging, as `FUN_00752812`'s body per human.  Whether the
+/// standing changed by the gain half — the one half whose news is event
+/// 0x106 (`auStack_14[]`); the loss half's stands in `auStack_88c[]`.
+fn judge(m: &mut Manager, j: Judged) -> bool {
     let before = m.standing();
     m.put::<u8>(STANDING_AT, before as u8);
     let mut slips = m.get::<u8>(SLIPS_AT);
@@ -169,7 +189,7 @@ fn judge(m: &mut Manager, j: Judged) {
     if lost == 0 {
         if !j.club {
             set_bits(m, bits);
-            return;
+            return false;
         }
         // The level's tasks (the switch on +0x23) are not built: they
         // would raise him a level here and leave the bits as they are.
@@ -199,17 +219,23 @@ fn judge(m: &mut Manager, j: Judged) {
         m.set_level(m.level().saturating_sub(1));
     }
     set_bits(m, bits);
+    let mut raised = false;
     if changed != 0 {
         let after = m.standing();
         if after != before {
             m.put::<u16>(JUDGED_HALF_WEEK_AT, j.now.0);
             m.put::<u16>(JUDGED_SEASON_AT, j.now.1);
             history(m, after as u8, j.date);
+            // Only a standing the gain half (`lost == 0` there) raised
+            // stands in `auStack_14[]`; the slips' and gone marks' goes
+            // into `auStack_88c[]` for 0x107.
+            raised = lost == 0;
         }
     }
     if m.level() > TOP_LEVEL {
         m.set_level(TOP_LEVEL);
     }
+    raised
 }
 
 /// The bonus bits' byte, the record's word around it kept.
@@ -270,5 +296,22 @@ mod tests {
         m.put::<u8>(SLIPS_AT, 4);
         judge(&mut m, judged(-3));
         assert_eq!((m.get::<u8>(BITS_AT), m.level(), m.get::<u8>(SLIPS_AT)), (0, 8, 0));
+    }
+
+    /// A man whose marks came back gains his bit in the gain half and is
+    /// the one `judge` names for event 0x106; a man whose gone mark
+    /// costs him a bit in the loss half is not named.
+    #[test]
+    fn only_the_gain_half_names_a_raised_man() {
+        let mut m = human();
+        m.set_level(3);
+        m.put::<u16>(MARKS_AT[0], 1);
+        assert!(judge(&mut m, judged(0)));
+        assert_eq!((m.get::<u8>(BITS_AT), m.standing()), (0x20, 5));
+        let mut m = human();
+        m.set_level(3);
+        m.put::<u8>(BITS_AT, 0x20);
+        assert!(!judge(&mut m, judged(0)));
+        assert_eq!((m.get::<u8>(BITS_AT), m.standing()), (0, 3));
     }
 }
