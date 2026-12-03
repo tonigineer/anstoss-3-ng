@@ -219,6 +219,13 @@ impl Screen for Notice {
             }
             Args::Printf(text, fills) => printed(cx, text, fills),
             Args::Cooperation { partner, year } => super::contacts::running_text(cx, partner, year),
+            // The president's crisis call (`FUN_006d36bd`): the alert's
+            // one line names the club's president between the greeting
+            // and the closing word, both from the text tables.
+            Args::PresidentWords { intro, club } => {
+                let name = cx.state.records.as_ref().map_or_else(String::new, |r| a3_core::event_text::president(r, club));
+                format!("{} {} {}", cx.game.text(intro), name, cx.game.text(a3_core::board_election::TALK_CLOSE))
+            }
             _ => return,
         };
         set(view, cx.dialog, NOTICE_TEXT, text);

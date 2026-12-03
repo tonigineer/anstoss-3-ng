@@ -72,6 +72,15 @@ pub mod dialogs {
     /// (`CWettauswertung`); it comes up for every human the settlement
     /// left a section marked for (`FUN_0077f1b8` kind 1).
     pub const BET_REPORT: u16 = 409;
+    /// The year's election at a club's board (`CDiVorstandswahl`).  The
+    /// week's election (`FUN_00779571`, `FUN_00779a35`) ends with this
+    /// dialog, which animates the counts (`FUN_007793ee`'s curves, the
+    /// event 0x123 the election posts).
+    pub const BOARD_ELECTION: u16 = 438;
+    /// The talk with the club's president over his board's crisis
+    /// (`CDiPraesidentenGespraech`); a turn opens it while the crisis
+    /// still waits to be talked out (`CMyStartDialog::FUN_006d36bd`).
+    pub const PRESIDENT_TALK: u16 = 440;
     pub const QUESTION: u16 = 384;
     pub const WAIT: u16 = 381;
     pub const OFFICE: u16 = 483;
@@ -675,6 +684,15 @@ pub enum Args {
     /// Two texts, the first and a space before the second, both as they
     /// are; a first of 0 is none.
     Texts(u16, u16),
+    /// The president's call to his talk: the alert's three parts — an
+    /// opening, the club's president full in between, and the close
+    /// (`FUN_006d36bd`'s CAlert with "%s %s %s", the name from the
+    /// club's team).
+    PresidentWords { intro: u16, club: (u16, u16) },
+    /// The president's talk: the club it is at and the three seeds by
+    /// round that pick its lines (`DAT_01ba9ecc`'s words, dialog 440's
+    /// `texte\Praesid.txt` blocks).
+    PresidentTalk { club: (u16, u16), seeds: [u16; 3] },
     /// A text by its id, with a player's name for its `%s`.
     TextFor(u16, u16),
     /// A marked match's goal in its box (dialog 279).
@@ -1987,6 +2005,9 @@ impl Cycle {
                 // (`FUN_0064f981` 0x650285 `FUN_0076cb3e`, 0x650295
                 // `FUN_0072fd53`), before the friendlies.
                 self.appointments()?;
+                // What the week's board elections put in the news
+                // stands before the day's news.
+                let mut election_news: Vec<crate::event_text::Posted> = Vec::new();
                 // The betting shop's report of the matchday just paid
                 // opens for every human the settlement marked a section
                 // for (`FUN_0077f1b8` kind 1), on the half week the
@@ -2012,6 +2033,34 @@ impl Cycle {
                         self.season(|s| s.current = manager);
                         self.ask(Request::with(BET_REPORT, Args::None))?;
                     }
+                    // Then the week's board elections, the state
+                    // machine's week case 2 in its own order: the
+                    // humans' own clubs first, the run ending with the
+                    // first election that comes (`FUN_00779571`), and
+                    // the listed clubs' all together on the half week
+                    // 31 (`FUN_00779a35`).  Each election ends with its
+                    // dialog (the event 0x123 it posts, 438): the
+                    // counts it ran wait in the season.
+                    let mut polls = Vec::new();
+                    {
+                        let mut guard = self.state();
+                        let state = &mut *guard;
+                        if let (Some(records), Some(season)) =
+                            (state.records.as_mut(), state.season.as_mut())
+                        {
+                            let own = crate::board_election::own_club(records, &mut season.random);
+                            let listed = crate::board_election::listed(records, &mut season.random);
+                            for mut ballot in own.into_iter().chain(listed) {
+                                election_news.append(&mut ballot.posted);
+                                polls.push(ballot.poll);
+                            }
+                        }
+                    }
+                    for poll in polls {
+                        self.season(|s| s.ballot = Some(poll));
+                        self.ask(Request::with(BOARD_ELECTION, Args::None))?;
+                    }
+                    self.season(|s| s.ballot = None);
                 }
                 // The marketing man's offer of a new kind of fan article
                 // opens with the day's news, before its sales: the
@@ -2152,6 +2201,11 @@ impl Cycle {
                         walk = Some((listed, nations, pages, breaks, live));
                     }
                 }
+                // The elections' vote news stands first among the day's
+                // news: the week case 2 posts it (`FUN_007305df` in
+                // `FUN_00779571`, `FUN_00779a35`) before the day's news
+                // step.
+                news.splice(0..0, election_news);
                 // The national coaches' turns before their matches come
                 // in the matches' walk, before any is played (`FUN_006ef296`
                 // posting event 0xc0).
@@ -3670,6 +3724,69 @@ impl Cycle {
         Ok(())
     }
 
+    /// The talk over a board's crisis (`CMyStartDialog::FUN_006d36bd`,
+    /// at the head of the turn): while the manager's marks still carry
+    /// the crisis, the alert names his club's president, dialog 440
+    /// then holds the talk, and the third round's answer costs the
+    /// manager's standing — its fourth the club's ultimatum with it.
+    /// The talk's lines pick their wording by the seeds drawn here
+    /// (`DAT_01ba9ecc`), the table's words per human and round.
+    fn president_talk(&self) -> Result<(), Gone> {
+        let Some(slot) = (|| {
+            let guard = self.state();
+            let season = guard.season.as_ref()?;
+            let records = guard.records.as_ref()?;
+            records
+                .human_slot(season.current)
+                .filter(|&slot| crate::board_election::crisis_waits(records, slot))
+        })() else {
+            return Ok(());
+        };
+        // The alert's opening is drawn first, then its text names the
+        // president; the talk's seeds draw after it.
+        let Some(intro) = self.season(|s| crate::board_election::talk_intro(&mut s.random)) else {
+            return Ok(());
+        };
+        let Some(club) = ({
+            let guard = self.state();
+            guard
+                .records
+                .as_ref()
+                .and_then(|records| crate::board_election::club_of(records, slot))
+        }) else {
+            return Ok(());
+        };
+        self.ask(Request::with(NOTICE, Args::PresidentWords { intro, club }))?;
+        let Some(seeds) = ({
+            let mut guard = self.state();
+            let state = &mut *guard;
+            match (state.records.as_ref(), state.season.as_mut()) {
+                (Some(records), Some(season)) => Some(crate::board_election::talk_seeds(
+                    records,
+                    slot,
+                    &mut season.random,
+                )),
+                _ => None,
+            }
+        }) else {
+            return Ok(());
+        };
+        let answer = self.ask(Request::with(PRESIDENT_TALK, Args::PresidentTalk { club, seeds }))?;
+        // Only the third round's answer counts (`FUN_006d36bd` reads
+        // the table word of that round); a talk broken off leaves the
+        // choice at nought, and the tail marks the crisis talked out
+        // either way.
+        let choice = match answer {
+            Reply::Choice(k) => k,
+            _ => usize::MAX,
+        };
+        let mut guard = self.state();
+        if let Some(records) = guard.records.as_mut() {
+            crate::board_election::talk_after(records, slot, choice);
+        }
+        Ok(())
+    }
+
     /// The week after the turns: its screen. The week of a match now runs
     /// with the rest — the league matchdays are played as the days pass.
     fn start_week(&self, season: &mut Season) -> u16 {
@@ -3705,6 +3822,9 @@ impl Cycle {
         for id in self.unnumbered() {
             self.ask(Request::with(NEW_SHIRT, Args::Record(id)))?;
         }
+        // The president calls in the manager whose board crisis still
+        // waits, before the notepad (`CMyStartDialog::FUN_006d36bd`).
+        self.president_talk()?;
         if self.a_note_waits() {
             self.ask(Request::new(NOTEPAD))?;
         }

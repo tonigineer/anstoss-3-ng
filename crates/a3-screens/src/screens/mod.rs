@@ -7,6 +7,7 @@
 pub mod announcement;
 pub mod bank;
 pub mod board;
+pub mod board_election;
 pub mod calendar;
 pub mod camp;
 pub mod commentary;
@@ -50,6 +51,7 @@ pub mod kalkulation;
 pub mod match_report;
 pub mod match_screen;
 pub mod prematch;
+pub mod president_talk;
 pub mod celebrity_tip;
 pub mod halftime;
 pub mod halftime_one;
@@ -287,6 +289,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(grounds::GroundsScreen::default()),
         Box::new(contacts::Contacts::default()),
         Box::new(board::Board::default()),
+        Box::new(board_election::BallotScreen::default()),
         Box::new(statistics::Statistics::default()),
         Box::new(honours::Honours::default()),
         Box::new(honours::abilities::Abilities),
@@ -348,6 +351,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(tactics::TacticsScreen::default()),
         Box::new(tables_after::TablesAfter::default()),
         Box::new(interview::InterviewScreen::default()),
+        Box::new(president_talk::PresidentTalk::default()),
         Box::new(exam::ExamScreen::default()),
         Box::new(match_report::MatchReport::default()),
         Box::new(doping_control::DopingControl),

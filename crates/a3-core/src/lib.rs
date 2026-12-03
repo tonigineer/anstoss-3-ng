@@ -10,6 +10,7 @@ pub mod agencies;
 pub mod autolineup;
 pub mod betting;
 pub mod bids;
+pub mod board_election;
 pub mod boards;
 pub mod bookings;
 pub mod calendar;

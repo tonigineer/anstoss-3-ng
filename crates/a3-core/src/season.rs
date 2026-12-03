@@ -528,6 +528,10 @@ pub struct Season {
     /// The questions the half week's exam drew for the humans
     /// ([`crate::exam`]), waiting for dialog 65, which sits it.
     pub exam: Option<crate::exam::Exam>,
+    /// The board election the week's vote at the humans' own club came
+    /// out at ([`crate::board_election`]), waiting for dialog 438,
+    /// which animates its counts.
+    pub ballot: Option<crate::board_election::Poll>,
     /// The loans' ends the options' half week told or asked the humans
     /// ([`crate::deals::decide_options`]), waiting for their dialogs.
     pub loan_ends: Vec<crate::deals::LoanEnd>,

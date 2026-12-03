@@ -9569,7 +9569,8 @@ mod tests {
                         on 375 click at 617 182; press 4715\non 461 ok\non 384 press 4741\non 2 wait\n\
                         on 381 wait\non 356 press 4542\non 22 press 1306\non 152 press 2594\n\
                         on 21 ok\non 379 ok\non 314 ok\non 50 click at 300 303; ok if open\non 371 ok\non 319 press 4153\n\
-                        on 141 press 2493\non 142 press 2496\non 145 press 2503\non 146 press 2507\n";
+                        on 141 press 2493\non 142 press 2496\non 145 press 2503\non 146 press 2507\n\
+                        on 438 wait\non 440 click 4735; click 4735; click 4735\n";
         let turns = "until dialog 417\nnow press 1\n".repeat(5);
         let then = format!(
             "{handlers}now click bar 9\nuntil dialog 417\nnow click bar 18\nuntil dialog 417\n\

@@ -46,7 +46,7 @@ fn long(b: &[u8], at: usize) -> i32 {
 
 /// The club's place on the market and its shares in all
 /// (`FUN_00405e95`).
-fn listing(records: &Records, country: u8, number: i16) -> Option<(usize, i32)> {
+pub(crate) fn listing(records: &Records, country: u8, number: i16) -> Option<(usize, i32)> {
     let b = records.block(&format!("{MARKET_AT:#x}"))?;
     let count = word(b, MARKET_COUNT).max(0) as usize;
     (0..count).find_map(|k| {
@@ -60,7 +60,7 @@ fn listing(records: &Records, country: u8, number: i16) -> Option<(usize, i32)> 
 
 /// What the manager in this slot holds of that market place
 /// (`FUN_0040689a`).
-fn holding(records: &Records, slot: i16, place: usize) -> i32 {
+pub(crate) fn holding(records: &Records, slot: i16, place: usize) -> i32 {
     let Some(b) = records.block(&format!("{PORT_AT:#x}[{}]", slot - 1)) else {
         return 0;
     };
@@ -72,6 +72,76 @@ fn holding(records: &Records, slot: i16, place: usize) -> i32 {
         }
         sum + long(b, at + (PORT_SHARES - PORT_ENTRY))
     })
+}
+
+/// What the market entry at this place holds of shares: its total and
+/// the total less what is still to be had, raw (`FUN_00405e95`'s two
+/// answers; nought for a place out of reach).
+pub(crate) fn entry_shares(records: &Records, place: usize) -> (i32, i32) {
+    let Some(b) = records.block(&format!("{MARKET_AT:#x}")) else {
+        return (0, 0);
+    };
+    let e = MARKET_FIRST + place * MARKET_ENTRY;
+    let total = long(&b, e + CLUB_SHARES);
+    (total, total - long(&b, e + TO_BE_HAD))
+}
+
+/// The shares still to be had at this place, as the first pass of the
+/// board elections reads them: `FUN_00405e95` hands out ten thousand
+/// when less is left to be had than the club has out.
+pub(crate) fn sellable(records: &Records, place: usize) -> i32 {
+    let rest = entry_shares(records, place).1;
+    if rest < 0 {
+        10_000
+    } else {
+        rest
+    }
+}
+
+/// The total shares of the market entry at this place.
+pub(crate) fn entry_total(records: &Records, place: usize) -> i32 {
+    entry_shares(records, place).0
+}
+
+/// The club a market entry names, by its country and number
+/// (`FUN_00406a26` reads the country word): none out of reach or for a
+/// word below nought, which the original's loop skips.
+pub(crate) fn entry_club(records: &Records, place: usize) -> Option<(u8, i16)> {
+    let b = records.block(&format!("{MARKET_AT:#x}"))?;
+    let e = MARKET_FIRST + place * MARKET_ENTRY;
+    if b.get(e + CLUB_COUNTRY..e + CLUB_NUMBER + 2).is_none() {
+        return None;
+    }
+    let country = word(&b, e + CLUB_COUNTRY);
+    (country >= 0).then(|| (country as u8, word(&b, e + CLUB_NUMBER)))
+}
+
+/// What this human's portfolio holds, place by place
+/// (`FUN_00406a26`): every used place's market entry and its shares,
+/// skipping a place on an entry whose country word stands below
+/// nought, which the original drops the whole read for.
+pub(crate) fn portfolio_slots(records: &Records, human: i16) -> Vec<(usize, i32)> {
+    let Some(port) = records.block(&format!("{PORT_AT:#x}[{}]", human - 1)) else {
+        return Vec::new();
+    };
+    let Some(market) = records.block(&format!("{MARKET_AT:#x}")) else {
+        return Vec::new();
+    };
+    (0..PORT_SLOTS)
+        .filter_map(|k| {
+            if port.get(PORT_USED + k).is_none_or(|&used| used == 0) {
+                return None;
+            }
+            let at = PORT_ENTRY + k * PORT_STEP;
+            let Ok(place) = usize::try_from(long(port, at)) else {
+                return None;
+            };
+            if word(&market, MARKET_FIRST + place * MARKET_ENTRY + CLUB_COUNTRY) < 0 {
+                return None;
+            }
+            Some((place, long(port, at + (PORT_SHARES - PORT_ENTRY))))
+        })
+        .collect()
 }
 
 /// The shares as the board screen shows them (§2.6): the shares in all,

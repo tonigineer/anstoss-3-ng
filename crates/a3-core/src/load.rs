@@ -96,6 +96,7 @@ pub fn season(records: &Records, data: &Data, random: Random) -> Season {
         development: Vec::new(),
         winter_due: false,
         exam: None,
+        ballot: None,
         loan_ends: Vec::new(),
         loans_withdrawn: Vec::new(),
         struck: Vec::new(),
