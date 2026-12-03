@@ -265,6 +265,11 @@ pub mod dialogs {
     /// The interview after the match, `CInterviewDialog`
     /// (`IDD_INTERVIEW`).
     pub const INTERVIEW: u16 = 383;
+    /// The trainer's interview on his club's league match, the
+    /// original's `SUKINTERVIEW` ("ANSTOSS3 - Trainerinterview"); the
+    /// message pump's 0x125 carries it as `CMyStartDialog`
+    /// (`FUN_0058373f`), posted at the settlement (`FUN_0072853d`).
+    pub const SUKINTERVIEW: u16 = 444;
     /// The trainer's and manager's further training, the day-210 exam,
     /// `CFortbildungTrainerManager` (`IDD_FORTBILDUNG_TRAINER_UND_MANAGER`).
     pub const EXAM: u16 = 65;
@@ -2391,6 +2396,16 @@ impl Cycle {
                 // one for each human club tested.
                 for control in controls {
                     self.ask(Request::with(DOPING_CONTROL, Args::Doping(control)))?;
+                }
+                // The trainer's interview on the day's league match
+                // (dialog 444, `FUN_0072853d` posting it at the
+                // settlement with the wait flag): the settlement rolled
+                // its four sections; the dialog asks the human's two.
+                if self.state().season.as_ref().is_some_and(|s| s.sukint.is_some()) {
+                    self.ask(Request::new(SUKINTERVIEW))?;
+                    if let Some(season) = self.state().season.as_mut() {
+                        season.sukint = None;
+                    }
                 }
                 // The match report first (event 0xce), its clubs' crests
                 // to step between them.

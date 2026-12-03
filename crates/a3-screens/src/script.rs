@@ -18148,4 +18148,64 @@ mod tests {
         run(&mut runner, &format!("{walk}until day {until}"));
         let _ = std::fs::remove_dir_all(&root);
     }
+    /// The trainer's interview after his club's league match (dialog
+    /// 444 `IDD_SUKINTERVIEW`, "ANSTOSS3 - Trainerinterview"): where
+    /// two managers play, the settlement's walk of the day's row
+    /// (`FUN_006f0efd` → `FUN_0072868d`) rolls the match's four
+    /// question sections and hands each manager his two — the winner's
+    /// sections 0 and 2, the loser's 1 and 3 — out of
+    /// `texte/sukint.txt` with `%1` his name and `%2` the opposing
+    /// manager's. A game with one manager standing speaks none.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_two_humans_interview_after_their_league_match() {
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        if !dir.parent().unwrap().join("saves-kept/S2late.an3").exists() {
+            eprintln!("no S2late among the kept saves");
+            return;
+        }
+        let root = patched(&dir, "S2late", "coach-interview", |records| {
+            records.globals.set_slots([1, 1, 0, 0]);
+            records.globals.set_humans(2);
+            let team = records.managers[0].team();
+            records.managers[1].set_team(team + 1);
+            let (status, country) = (records.managers[0].status(), records.managers[0].country());
+            records.managers[1].set_status(status);
+            records.managers[1].set_country(country);
+            records.managers[1].set_human(2);
+            let club = records.team_mut(country, team + 1).unwrap();
+            club.set_humans([2, 2]);
+            club.set_human(2);
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let walk: String = include_str!("../../../tools/oracle/scripts/season.txt")
+            .lines()
+            .filter(|line| !line.starts_with("until") && !line.starts_with("once 9"))
+            .map(|line| line.to_owned() + "\n")
+            .collect();
+        let Some(mut runner) = on_save(&game, "coach-interview", "") else { return };
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")))
+        };
+        run(&mut runner, &format!("{walk}until dialog 444"));
+        let dialog = &game.dialogs[&444];
+        let at = |id: u16| control(dialog, id).unwrap();
+        let text = |runner: &Runner, id: u16| runner.host.view().text(at(id)).to_owned();
+        let question = text(&runner, 3610);
+        assert!(!question.is_empty() && !question.contains('%'), "444's question {question:?}");
+        for id in [4735, 4736, 4737] {
+            assert!(!text(&runner, id).is_empty(), "answer {id} stands empty");
+        }
+        run(&mut runner, "now click 4735");
+        let second = text(&runner, 3610);
+        assert!(!second.is_empty() && !second.contains('%'), "444's second question {second:?}");
+        assert_ne!(question, second, "444 asked one section's question twice");
+        run(&mut runner, "now click 4735");
+        // The last answer closes it; the next league matchday brings it
+        // up again.
+        run(&mut runner, &format!("{walk}until dialog 444"));
+        assert_eq!(seen(&runner, 444), 2, "444 did not close on its second answer");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

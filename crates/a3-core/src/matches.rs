@@ -79,6 +79,13 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
             }
         })
         .collect();
+    // The trainer's interview the settlement owes the day's league
+    // matches (dialog 444): its walk of the row (`FUN_006f0efd` →
+    // `FUN_0072868d`) rolls every such match's four question sections
+    // and hands the human's two over ([`crate::sukint`]). The original
+    // rolls within the settlement's walk; the replica rolls the row
+    // whole once it stands played.
+    season.sukint = crate::sukint::settle(records, &day_row, &mut season.random);
     let mut played = Vec::new();
     let mut faced = Vec::new();
     let mut controls = Vec::new();

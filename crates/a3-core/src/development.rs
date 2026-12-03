@@ -101,7 +101,7 @@ fn today(records: &Records) -> Option<NaiveDate> {
 }
 
 /// A club's league matches in a season (`FUN_00692997`).
-fn season_matches(records: &Records, country: u16, level: u8) -> i32 {
+pub(crate) fn season_matches(records: &Records, country: u16, level: u8) -> i32 {
     if level >= 6 || !records.globals.played(country as i16) {
         return 18;
     }

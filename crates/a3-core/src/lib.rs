@@ -136,6 +136,7 @@ pub mod squad_rank;
 pub mod standing;
 pub mod stars;
 pub mod stock;
+pub mod sukint;
 pub mod tactics;
 pub mod talk;
 pub mod tickets;

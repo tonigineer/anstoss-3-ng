@@ -485,6 +485,10 @@ pub struct Season {
     /// save keeps (`DAT_00b621d8`).
     pub interview: Option<crate::interview::Interview>,
     pub interview_recent: crate::interview::Recent,
+    /// The trainer's interview on his club's league match while it
+    /// runs (dialog 444, [`crate::sukint`]): the day's settlement
+    /// settled his two questions, the dialog asks them.
+    pub sukint: Option<crate::sukint::Interview>,
     /// The day's interview fixtures, which wait behind the cup results'
     /// windows: the original flushes its day's displays first
     /// (`FUN_007108d3`'s `FUN_0072f6f3`, whose cup draw window rolls its

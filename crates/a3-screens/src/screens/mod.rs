@@ -97,6 +97,7 @@ pub mod squad;
 pub mod stadium;
 pub mod start;
 pub mod statistics;
+pub mod sukint;
 pub mod tables_after;
 pub mod tactics;
 pub mod talk;
@@ -351,6 +352,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(tactics::TacticsScreen::default()),
         Box::new(tables_after::TablesAfter::default()),
         Box::new(interview::InterviewScreen::default()),
+        Box::new(sukint::SukintScreen::default()),
         Box::new(president_talk::PresidentTalk::default()),
         Box::new(exam::ExamScreen::default()),
         Box::new(match_report::MatchReport::default()),
