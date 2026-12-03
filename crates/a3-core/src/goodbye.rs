@@ -79,6 +79,70 @@ impl Notices {
     }
 }
 
+/// The tone `CEntlassung`'s init (`FUN_00494624`) picks for the notice,
+/// counting the speech it shows up from its game text 3083 — the chain
+/// over the notice's reason, its championships and days, the league's
+/// matchdays played (G+0x16, none below the sixth level, `FUN_00692744`),
+/// the club's place (+0x132), the man's unrest (+0x180) and level
+/// (+0x23), and the title his club won (team +0x110 bit 1,
+/// `FUN_0069a161`); the three random tones draw on the game's random as
+/// the original does.
+///
+/// The init also reads the standing of the club among its league's
+/// clubs (`FUN_00775f3c`, which `FUN_00775e0a` walks up from its place
+/// and returns nought or the number of clubs it passes, never below
+/// nought); the init's two branches on that verdict below -3 and below
+/// -1 stand dead for every club and are left out here.
+pub fn dismissal_tone(records: &Records, notice: &Notice, random: &mut crate::random::Random) -> i16 {
+    const TEAM_ACHIEVEMENTS: usize = 0x110;
+    const WON_TITLE: u16 = 0x1;
+    // The expiry's two reasons stand in the message instead of a
+    // speech; the init reads no chain for them and draws nothing.
+    if matches!(notice.reason, 1 | 2) {
+        return 0;
+    }
+    let slot = usize::try_from(notice.manager - 1).unwrap_or(usize::MAX);
+    let team = records.team(u16::from(notice.country), notice.number);
+    let played = team
+        .filter(|t| t.level() < 6)
+        .and_then(|t| crate::opponent::League::of(records, u16::from(t.country()), t.level()))
+        .map_or(0, |l| i32::try_from(l.played()).unwrap_or(0));
+    let (days, champ) = (i32::from(notice.days), i32::from(notice.championships));
+    let place = team.map_or(0, |t| u32::from(t.table_place()));
+    let unrest = records.managers.get(slot).map_or(0, |m| i32::from(m.unrest_count()));
+    let level = records.managers.get(slot).map_or(0, |m| u32::from(m.level()));
+    let title = team.is_some_and(|t| t.get::<u16>(TEAM_ACHIEVEMENTS) & WON_TITLE != 0);
+    let mut below = |n| i16::try_from(random.below(n)).unwrap_or(0);
+    if notice.reason == 4 && unrest <= 2 && !title {
+        0
+    } else if notice.reason == 4 {
+        1
+    } else if notice.reason == 6 && champ >= 3 {
+        2
+    } else if notice.reason == 6 {
+        3
+    } else if days >= 0x709 && champ >= 3 {
+        4
+    } else if days >= 0x709 {
+        5
+    } else if days >= 0x2d1 {
+        6
+    } else if played >= 6 && played <= 0x18 && place >= 0x11 {
+        7 + below(2)
+    // The init reads the standing verdict (`FUN_00775f3c`) here and
+    // below it; its walk returns nought or a count above nought, so
+    // its branches on below -3 (9 + a draw) and below -1 (12) are dead.
+    } else if days < 0x3c {
+        15 + below(3)
+    } else if level >= 0xb {
+        18
+    } else if days < 0x169 {
+        19
+    } else {
+        20
+    }
+}
+
 /// The day number of a date (`FUN_00675795`, called as
 /// `FUN_00675e49(day, month, year)`): March is the year's first month.
 pub(crate) fn day_number(day: i32, month: i32, year: i32) -> i32 {
@@ -180,5 +244,86 @@ mod tests {
         let count = usize::from(car[CLUB_STATIONS]);
         let expected = if count == 0 { 0 } else { car[CLUBS_AT + (count - 1) * STATION + WON_CHAMPIONSHIPS] };
         assert_eq!(n.championships, expected);
+    }
+
+    /// Save A's human's club with its league's matchdays past the branch
+    /// window, its place, title, and his unrest and level all set: the
+    /// tone his notice picks walks the init's chain — the quiet farewell
+    /// and the loud one, the championships, the long service, the deep
+    /// place drawing, the young spell drawing, and the rest by level
+    /// and days — while the expiry's two reasons take no chain at all.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_tone_walks_the_notice_and_the_club() {
+        use a3_files::an3::Save;
+        const LEAGUE_AT: u32 = 0x1a09d48;
+        const LEAGUE_FIELDS: usize = 0x30;
+        const PLAYED: usize = 0x16;
+        const ACHIEVEMENTS: usize = 0x110;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let save = dir.parent().unwrap().join("saves-kept/A.an3");
+        if !save.exists() {
+            eprintln!("no A among the saves");
+            return;
+        }
+        let mut records = Records::from_save(Save::read(&save).unwrap()).unwrap();
+        let slot = records.globals.slots().iter().position(|&s| s > 0).unwrap();
+        let (country, number) = {
+            let m = &records.managers[slot];
+            (m.country(), m.team())
+        };
+        let level = records.team(country, number).expect("the human's club").level();
+        if level < 6 {
+            let index = records.countries.first_league(usize::from(country)) + i16::from(level);
+            let block = records.block_mut(&format!("{LEAGUE_AT:#x}[{index}]")).unwrap();
+            block[LEAGUE_FIELDS + PLAYED..LEAGUE_FIELDS + PLAYED + 2].copy_from_slice(&12i16.to_le_bytes());
+        }
+        records.managers[slot].set_unrest_count(0);
+        records.managers[slot].set_level(5);
+        records.team_mut(country, number).unwrap().put::<u16>(ACHIEVEMENTS, 0);
+        records.team_mut(country, number).unwrap().set_table_place(3);
+        let notice = |reason, championships, days| Notice {
+            manager: slot as i16 + 1,
+            kind: 3,
+            reason,
+            country: country as u8,
+            number,
+            championships,
+            days,
+            day: 1,
+            shown: 1,
+            extra: 0,
+        };
+        let tone = |records: &Records, n: &Notice| dismissal_tone(records, n, &mut crate::random::Random::from_state(7, 9));
+
+        let quiet = notice(4, 0, 100);
+        assert_eq!(tone(&records, &quiet), 0, "reason 4, no unrest, no title");
+        records.managers[slot].set_unrest_count(3);
+        assert_eq!(tone(&records, &quiet), 1, "unrest of three or more");
+        records.managers[slot].set_unrest_count(0);
+        records.team_mut(country, number).unwrap().put::<u16>(ACHIEVEMENTS, 1);
+        assert_eq!(tone(&records, &quiet), 1, "a title won, however quiet the man");
+        records.team_mut(country, number).unwrap().put::<u16>(ACHIEVEMENTS, 0);
+        assert_eq!(tone(&records, &notice(6, 3, 0)), 2, "championships in hand");
+        assert_eq!(tone(&records, &notice(6, 2, 0)), 3, "but a pair of them");
+        assert_eq!(tone(&records, &notice(3, 3, 0x709)), 4, "long service and titles");
+        assert_eq!(tone(&records, &notice(3, 0, 0x709)), 5, "long service alone");
+        assert_eq!(tone(&records, &notice(3, 0, 0x2d1)), 6, "past two seasons");
+        let middle = notice(3, 0, 0x100);
+        if level < 6 {
+            records.team_mut(country, number).unwrap().set_table_place(0x11);
+            let t = tone(&records, &middle);
+            assert!(matches!(t, 7 | 8), "deep in the table at matchday 30, got {t}");
+        }
+        records.team_mut(country, number).unwrap().set_table_place(3);
+        assert_eq!(tone(&records, &middle), 19, "a youngish spell, no story in it");
+        records.managers[slot].set_level(0xb);
+        assert_eq!(tone(&records, &middle), 18, "a trainer of eleven levels or more");
+        records.managers[slot].set_level(5);
+        assert_eq!(tone(&records, &notice(3, 0, 0x169)), 20, "half a season and nothing said");
+        let young = notice(3, 0, 0x30);
+        assert!(matches!(tone(&records, &young), 15 | 16 | 17), "under sixty days draws its tone");
+        assert_eq!(tone(&records, &notice(1, 0, 0x30)), 0, "the expiry's word needs no chain");
+        assert_eq!(tone(&records, &notice(2, 0, 0x30)), 0, "nor its other one");
     }
 }

@@ -9015,11 +9015,12 @@ mod tests {
         assert_eq!(records.globals.order(), [2, -1, -1, -1]);
         // The national team let him go too (`FUN_006b9872`).
         assert_eq!(records.managers[0].national_team(), 0);
-        // His club noted the departure for the dismissal dialog
-        // (`FUN_005dfec7`): number 1, kind 3, reason 4, to be shown.
-        let due = season.notices.clone().due(i16::MAX);
-        let noted: Vec<_> = due.iter().map(|n| (n.manager, n.kind, n.reason, n.shown)).collect();
-        assert_eq!(noted, [(1, 3, 4, 0x80)]);
+        // His club noted the departure (`FUN_005dfec7`) and the week's
+        // pump took it out again right behind the sackings walk
+        // (`FUN_005dfe23`), emptying the list either way; Bert is no
+        // human, so no dismissal dialog came up for the message 0x108.
+        assert!(season.notices.is_empty(), "the week's pump cleared the notice");
+        assert_eq!(seen(&runner, 49), 0, "no dismissal dialog for the gone human");
         assert_eq!(season.day % 7, 0, "a week's first day");
         drop(state);
         let caption = control(&game.dialogs[&302], 9920).unwrap();
@@ -18012,6 +18013,75 @@ mod tests {
         let until = runner.host.state().season.as_ref().unwrap().day + 50;
         run(&mut runner, &format!("{walk}until day {until}"));
         assert_eq!(seen(&runner, 375), 1, "dialog 375 came up {until}'s way more than once");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// S2late with his human voted out by his shareholders at a week's
+    /// start (`FUN_00751d76`): the walk notes the leaving, the notice
+    /// pump running right behind it (`FUN_005dfe23`) takes it out, and
+    /// the start dialog answers it with dialog 49 `CEntlassung` — the
+    /// message 0x108 its post left for the man (`FUN_00494339`). The
+    /// press conference over letting him go names him behind the title
+    /// in the caption, names his club behind the "Pressekonferenz"
+    /// header, and says the greeting (3105) over one of the twenty-one
+    /// speeches its init picked from his notice (3083 + the tone,
+    /// `FUN_00494624`); OK is the one live control and closes it, and
+    /// since the pump clears the list, it stands exactly once in the
+    /// season.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_voted_out_human_hears_his_club_say_goodbye_in_dialog_49() {
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        if !dir.parent().unwrap().join("saves-kept/S2late.an3").exists() {
+            eprintln!("no S2late among the kept saves");
+            return;
+        }
+        let root = patched(&dir, "S2late", "voted-out", |records| {
+            let man = (0..records.managers.len()).find(|&i| records.globals.slots()[i] > 0).unwrap();
+            let (country, number) = (records.managers[man].country(), records.managers[man].team());
+            records.team_mut(country, number).unwrap().set_votes([60, 0]);
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let walk: String = include_str!("../../../tools/oracle/scripts/season.txt")
+            .lines()
+            .filter(|line| !line.starts_with("until") && !line.starts_with("once 9"))
+            .map(|line| line.to_owned() + "\n")
+            .collect();
+        let Some(mut runner) = on_save(&game, "voted-out", "") else { return };
+        let (name, club) = {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let m = records.humans().next().unwrap();
+            (
+                format!("{} {}", m.first_name(), m.last_name()),
+                game.club_name(Some(records), m.country() as u8, m.team() as i16),
+            )
+        };
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")))
+        };
+        run(&mut runner, &format!("{walk}until dialog 49"));
+        let dialog = &game.dialogs[&49];
+        let at = |id: u16| control(dialog, id).unwrap();
+        assert_eq!(
+            runner.host.view().text(at(crate::screens::discipline::CAPTION_ID)),
+            format!("{} {name}", dialog.title),
+            "the caption names the man the club lets go"
+        );
+        assert_eq!(
+            runner.host.view().text(at(6416)),
+            format!("Pressekonferenz {club}"),
+            "the header names his club"
+        );
+        let message = runner.host.view().text(at(1444)).to_owned();
+        let speech = message.strip_prefix(&format!("{}\n\n", game.text(3105))).unwrap_or_else(|| panic!("the words stand not under the greeting: {message:?}"));
+        assert!((3083..=3103).any(|t| game.text(t) == speech), "the speech {speech:?} is none of the init's twenty-one");
+        assert!(!runner.host.view().inert.contains(&Target::Button(at(1443))), "OK stands");
+        run(&mut runner, "now ok");
+        let until = runner.host.state().season.as_ref().unwrap().day + 40;
+        run(&mut runner, &format!("{walk}until day {until}"));
+        assert_eq!(seen(&runner, 49), 1, "dialog 49 came up {until}'s way more than once");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

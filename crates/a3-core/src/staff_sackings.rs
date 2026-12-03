@@ -17,10 +17,11 @@
 //! board to stand by him, is dismissed (`FUN_005e070a`, [`dismissed`]);
 //! one spared whose word to leave (+0x1f4) stands says goodbye
 //! ([`crate::career::goodbye`]). Either way he stands without a club.
-//! The dismissal dialog `CEntlassung` with its severance
-//! (`CAbfindungDialog`), which the day's loop opens from the list of
-//! departures, and the offers of a running season to a clubless human
-//! are not built.
+//! The club notes the dismissal for the day's loop, which shows it in
+//! the press conference `CEntlassung` ([`crate::goodbye`], dialog
+//! [`crate::cycle::dialogs::DISMISSAL`]); the severance dialog
+//! `CAbfindungDialog` it opens after, and the offers of a running season
+//! to a clubless human, are not built.
 //!
 //! The list of the dismissed `CGefaehrdeteJobs` keeps at 0xa2e440
 //! (`FUN_005df644`, `FUN_005df566`) no save keeps and nothing here reads;

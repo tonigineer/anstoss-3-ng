@@ -329,6 +329,11 @@ pub mod dialogs {
     /// walk dissolved ([`crate::settlement::SponsorEnded`], message 0x10c,
     /// `IDD_AUFLOESUNG_SPONSORENVERTRAG`).
     pub const SPONSOR_CONTRACT_END: u16 = 21;
+    /// A man's dismissal its departure notice told him (`CEntlassung`,
+    /// `IDD_ENTLASSUNG`, message 0x108, [`crate::goodbye`]): his club's
+    /// press conference over letting him go, in
+    /// the tone his notice and its standing pick.
+    pub const DISMISSAL: u16 = 49;
     /// A purchase talk's end told (messages 0x11c, 0x11b, 0x112,
     /// [`crate::transfers::MoveNotice`]): the man goes for his release fee
     /// at the season's end (`IDD_SPIELERWECHSEL_FIXE_ABLOESE_SAISONENDE`)
@@ -628,6 +633,11 @@ pub enum Args {
     /// A sponsor contract's dissolution its dialog tells
     /// (`DAT_00a321f4` …).
     SponsorEnded(crate::settlement::SponsorEnded),
+    /// A departure notice its dismissal dialog tells (`CEntlassung`):
+    /// the notice and the tone its init picked from it and the club when
+    /// the dialog opened (`FUN_00494624`'s chain; the speech is game
+    /// text 3083 + the tone).
+    Dismissal { notice: crate::goodbye::Notice, tone: i16 },
     /// A man's salary dispute put to his club's manager in the same
     /// window (`FUN_0060aa05`'s `FUN_005f2813`, question 0x11); the reply
     /// is [`crate::salary_dispute::Answer::reply`].
@@ -1396,6 +1406,9 @@ impl Cycle {
             // 0xe, not state 1).
             let closing = self.season(|s| season_end_due(s)).unwrap_or(false);
             let mut struck_shown = false;
+            // The departure notices due in this week, which the start
+            // dialog answers with the dismissal dialog.
+            let mut dismissed: Vec<crate::goodbye::Notice> = Vec::new();
             if wait && !closing {
                 let mut guard = self.state();
                 let guard = &mut *guard;
@@ -1432,6 +1445,71 @@ impl Cycle {
                                 }
                             }
                         }
+                        // The notices the walk left stand are then pumped
+                        // out (`FUN_005dfe23`, running right behind
+                        // `FUN_00751d76`): the shown ones whose day has
+                        // come are copied for the start dialog, which
+                        // answers each with the dismissal dialog as the
+                        // message 0x108 the post put for its man — only
+                        // where the notice's day is set, as the handler's
+                        // guard reads it; the list stands empty either
+                        // way.
+                        if let Some(season) = guard.season.as_mut() {
+                            dismissed = season
+                                .notices
+                                .due(today as i16)
+                                .into_iter()
+                                .filter(|n| n.day != 0)
+                                .collect();
+                        }
+                    }
+                    // What the pump found is answered at once: state 1
+                    // sends each notice as message 0x108 and runs its
+                    // queue right there (`FUN_00650669` behind the
+                    // flush of the walk's notes, `FUN_005f330f`), and
+                    // only then does the block close with the ticker's
+                    // told jobs dropped and the humans weighed for
+                    // posts (`FUN_00751180`).
+                }
+            }
+            // The board's word for a trainer it stands by, shown as the
+            // walk posts it (`FUN_005f1dfa`).
+            self.day_events(stood_by)?;
+            // Each notice the pump found, before the block closes and
+            // before the week's own dialogs: the man it named, if a
+            // human plays him, sees his dismissal dialog
+            // (`CMyStartDialog::FUN_00494339`'s answer to message
+            // 0x108); its init picks the tone from the notice and the
+            // club ([`crate::goodbye::dismissal_tone`], drawing on the
+            // game's random as the original does when the dialog
+            // opens), and the answer is only the OK that closes it.
+            for notice in dismissed {
+                let Ok(slot) = usize::try_from(notice.manager - 1) else { continue };
+                let man = self
+                    .state()
+                    .records
+                    .as_ref()
+                    .and_then(|records| (0..records.managers.len()).find(|&n| records.human_slot(n) == Some(slot)));
+                if let Some(man) = man {
+                    let tone = {
+                        let guard = &mut *self.state();
+                        match (guard.records.as_ref(), guard.season.as_mut()) {
+                            (Some(records), Some(season)) => {
+                                crate::goodbye::dismissal_tone(records, &notice, &mut season.random)
+                            }
+                            _ => 0,
+                        }
+                    };
+                    self.season(|s| s.current = man);
+                    self.ask(Request::with(dialogs::DISMISSAL, Args::Dismissal { notice, tone }))?;
+                }
+            }
+            if wait && !closing {
+                let mut guard = self.state();
+                let guard = &mut *guard;
+                if let Some(records) = guard.records.as_mut() {
+                    let tournament = tournament_week(records);
+                    if records.globals.half_weeks() != 0 && !tournament {
                         // The block closes with the ticker's told jobs
                         // dropped and the humans weighed for posts
                         // (`FUN_00751180`).
@@ -1474,9 +1552,6 @@ impl Cycle {
                     }
                 }
             }
-            // The board's word for a trainer it stands by, shown as the
-            // walk posts it (`FUN_005f1dfa`).
-            self.day_events(stood_by)?;
             if struck_shown {
                 self.ask(Request::new(dialogs::STRUCK))?;
             }

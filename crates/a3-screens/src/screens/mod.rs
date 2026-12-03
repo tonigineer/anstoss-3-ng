@@ -16,6 +16,7 @@ pub mod court;
 pub mod cup_draw;
 pub mod cup_results;
 pub mod discipline;
+pub mod dismissal;
 pub mod donations;
 pub mod doping;
 pub mod doping_control;
@@ -360,6 +361,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(court::Court),
         Box::new(season_terms::SeasonTerms::default()),
         Box::new(sponsor_ended::SponsorEnded),
+        Box::new(dismissal::Dismissal),
         Box::new(season_start::SeasonStart::default()),
         Box::new(cup_results::CupResults::default()),
         Box::new(cup_draw::CupDraw::default()),
@@ -482,6 +484,7 @@ pub fn compose(game: &mut Game) {
     court::compose(&mut game.dialogs);
     season_terms::compose(&mut game.dialogs);
     sponsor_ended::compose(&mut game.dialogs);
+    dismissal::compose(&mut game.dialogs);
     national_offer::compose(&mut game.dialogs);
     season_start::compose(&mut game.dialogs);
     cup_results::compose(&mut game.dialogs);
