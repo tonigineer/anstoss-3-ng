@@ -503,6 +503,9 @@ pub struct Season {
     /// one dialogs 93 and 499 show (`FUN_0064987a`'s blocks).
     pub halftime: Vec<crate::halftime::Break>,
     pub halftime_at: usize,
+    /// The team meeting before a human club's match while dialog 390
+    /// holds it (event 0xc5, [`crate::team_meeting`]).
+    pub meeting: Option<crate::team_meeting::Meeting>,
     /// The day's human matches while the match screen shows them
     /// (dialog 203, [`crate::live`]), and the minute it stands at.
     pub live: Vec<crate::live::LiveMatch>,

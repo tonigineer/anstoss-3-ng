@@ -683,6 +683,9 @@ record! {
     0xcc => duty_lists, set_duty_lists: [[u16; 35]; 6];
     /// A count cohesion takes twice (`FUN_0069d5a7`; meaning not traced).
     0x2564 => together, set_together: i16;
+    /// The speech the team meeting before the match chose, 1 to 54, 0
+    /// none (the club object's +0x11e2, [`crate::team_meeting`]).
+    0x2566 => meeting_speech, set_meeting_speech: i16;
     /// The tactics' players, by id (0 none): one to spare, one to collect a
     /// yellow card, the opponent's to foul and to provoke; and the special
     /// win bonus ([`crate::tactics`]).

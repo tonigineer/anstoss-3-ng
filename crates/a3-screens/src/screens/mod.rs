@@ -77,6 +77,7 @@ pub mod playerinfo;
 pub mod poaching;
 pub mod loan_contract;
 pub mod talk_news;
+pub mod team_meeting;
 pub mod loan_endings;
 pub mod transfer_moves;
 pub mod loan_withdrawn;
@@ -376,6 +377,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(render::Render::default()),
         Box::new(prematch::Prematch),
         Box::new(celebrity_tip::CelebrityTip),
+        Box::new(team_meeting::TeamMeeting::default()),
         Box::new(halftime::Halftime::default()),
         Box::new(halftime_tactics::HalftimeTactics::default()),
         Box::new(halftime_one::HalftimeOne::default()),
@@ -478,6 +480,7 @@ pub fn compose(game: &mut Game) {
     tables_after::compose(&mut game.dialogs);
     prematch::compose(&mut game.dialogs);
     celebrity_tip::compose(&mut game.dialogs);
+    team_meeting::compose(&mut game.dialogs);
     halftime::compose(&mut game.dialogs, &game.data.rules);
     match_screen::compose(&mut game.dialogs);
     doping::compose(&mut game.dialogs);

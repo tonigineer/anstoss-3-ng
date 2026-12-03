@@ -288,6 +288,10 @@ pub mod dialogs {
     pub const HALFTIME_TALK: u16 = 499;
     /// The break's tactics, `CHalbzeitTaktik` (`IDD_HALBZEIT_TAKTIK`).
     pub const HALFTIME_TACTICS: u16 = 498;
+    /// The team meeting before a human club's match,
+    /// `CMannschaftsbesprechung` (`IDD_MANNSCHAFTSBESPRECHUNG`, event
+    /// 0xc5).
+    pub const TEAM_MEETING: u16 = 390;
     /// The doping control after the match, `CDopingAusgabe`
     /// (`IDD_DOPING_AUSGABE`).
     pub const DOPING_CONTROL: u16 = 41;
@@ -1335,6 +1339,52 @@ impl Cycle {
         Ok(true)
     }
 
+    /// The day's team meetings before the human clubs' matches (event
+    /// 0xc5, `CMyStartDialog::FUN_00654845`): each clears the club's
+    /// chosen speech and, with a meeting planned, opens dialog 390 for its
+    /// manager, whose OK keeps the speech chosen.
+    fn team_meetings(&self) -> Result<bool, Gone> {
+        let due = {
+            let guard = self.state();
+            let (Some(season), Some(records)) = (guard.season.as_ref(), guard.records.as_ref()) else {
+                return Ok(true);
+            };
+            let fixtures = crate::matches::human_fixtures(records, &self.data.world, &self.data.calendar, season.day);
+            crate::team_meeting::due(records, &self.data.world, &season.managers, season.day, &fixtures)
+        };
+        for meeting in due {
+            let club = meeting.club;
+            let before = {
+                let mut guard = self.state();
+                let state = &mut *guard;
+                let (Some(season), Some(records)) = (state.season.as_mut(), state.records.as_mut()) else {
+                    return Ok(true);
+                };
+                crate::team_meeting::keep(records, club, 0);
+                let before = season.current;
+                season.current = meeting.manager;
+                season.meeting = Some(meeting);
+                before
+            };
+            let reply = self.ask(Request::new(TEAM_MEETING));
+            {
+                let mut guard = self.state();
+                let state = &mut *guard;
+                if let Some(season) = state.season.as_mut() {
+                    season.current = before;
+                    season.meeting = None;
+                }
+                if let (Ok(Reply::Choice(speech)), Some(records)) = (&reply, state.records.as_mut()) {
+                    crate::team_meeting::keep(records, club, i16::try_from(*speech).unwrap_or(0));
+                }
+            }
+            if matches!(reply?, Reply::NewGame) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// The national club's turn of either kind: loaded, its line-up until
     /// the turn ends, written back.
     fn national_turn(&self, manager: usize, nation: u16, before_match: bool) -> Result<bool, Gone> {
@@ -2215,6 +2265,11 @@ impl Cycle {
                 // in the matches' walk, before any is played (`FUN_006ef296`
                 // posting event 0xc0).
                 if !self.national_match_turns()? {
+                    return Ok(());
+                }
+                // The human clubs' team meetings come in the walk's
+                // kick-off loop (event 0xc5), behind the national turns.
+                if !self.team_meetings()? {
                     return Ok(());
                 }
                 {

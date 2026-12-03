@@ -26,6 +26,7 @@ on 50 click at 300 303; ok
 # The marketing man's new fan article: take it.
 on 371 ok
 on 96 ok
+on 390 ok
 on 98 ok
 on 161 ok
 on 477 ok

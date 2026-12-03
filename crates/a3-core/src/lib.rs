@@ -139,6 +139,7 @@ pub mod stock;
 pub mod sukint;
 pub mod tactics;
 pub mod talk;
+pub mod team_meeting;
 pub mod tickets;
 pub mod tournament;
 pub mod trophies;

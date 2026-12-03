@@ -84,6 +84,7 @@ pub fn season(records: &Records, data: &Data, random: Random) -> Season {
         prematch: Vec::new(),
         halftime: Vec::new(),
         halftime_at: 0,
+        meeting: None,
         live: Vec::new(),
         live_minute: 0,
         live_day: Default::default(),

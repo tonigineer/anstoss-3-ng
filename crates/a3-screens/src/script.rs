@@ -18208,4 +18208,59 @@ mod tests {
         assert_eq!(seen(&runner, 444), 2, "444 did not close on its second answer");
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// The team meeting before a human club's match (dialog 390,
+    /// `CMannschaftsbesprechung`, event 0xc5): S2c's club plans one (its
+    /// training flags' 0x1000), so its next match day opens it, as the
+    /// original does there — the manager's name in the question, his club
+    /// behind the title, the "Gegner" speeches 3774 to 3780. "Taktik"
+    /// lists its eleven; a row picked there and kept by OK stands as the
+    /// club's chosen speech (club +0x11e2), which the next meeting's
+    /// event clears again.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_team_meeting_before_the_match_keeps_the_speech_chosen() {
+        // On a copy: the days walked cross a week's end, whose autosave
+        // rolls into the game's own saves.
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        if !dir.parent().unwrap().join("saves-kept/S2c.an3").exists() {
+            eprintln!("no S2c among the kept saves");
+            return;
+        }
+        let root = patched(&dir, "S2c", "team-meeting", |_| {});
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let walk: String = include_str!("../../../tools/oracle/scripts/season.txt")
+            .lines()
+            .filter(|line| !line.starts_with("until") && !line.starts_with("once 9"))
+            .map(|line| line.to_owned() + "\n")
+            .collect();
+        let Some(mut runner) = on_save(&game, "team-meeting", "") else { return };
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")))
+        };
+        run(&mut runner, &format!("{walk}until dialog 390"));
+        let dialog = &game.dialogs[&390];
+        let at = |id: u16| control(dialog, id).unwrap();
+        let rows = |runner: &Runner| runner.host.view().list(at(4767)).unwrap().rows.clone();
+        let view = runner.host.view();
+        assert_eq!(view.text(at(4762)), "Toni Lubiniecki, was wollen Sie Ihrer Mannschaft sagen?");
+        assert_eq!(view.text(at(9947)), "ANSTOSS 3 - Mannschaftsbesprechung - 1.FC Union Berlin");
+        let words: Vec<String> = (3774..=3780).map(|id| game.text(id).to_owned()).collect();
+        assert_eq!(rows(&runner), words);
+        run(&mut runner, "now choose 6238 1");
+        let tactics = rows(&runner);
+        assert_eq!(tactics.len(), 11);
+        assert_eq!(tactics[2], game.text(3783));
+        assert_eq!(tactics[7], "Besonders die Offensivabteilung ist heute gefordert!");
+        // The prematch page comes behind it, once the walk has kept the
+        // reply.
+        run(&mut runner, "now row 4767 2; ok\nuntil dialog 96");
+        let speech = |runner: &Runner| runner.host.state().records.as_ref().unwrap().extras[0].meeting_speech();
+        assert_eq!(speech(&runner), 10);
+        run(&mut runner, &format!("{walk}until dialog 390"));
+        assert_eq!(seen(&runner, 390), 2);
+        assert_eq!(speech(&runner), 0, "the next meeting's event clears the speech");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
