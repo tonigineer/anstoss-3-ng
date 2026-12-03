@@ -78,6 +78,7 @@ pub mod talk_news;
 pub mod loan_endings;
 pub mod transfer_moves;
 pub mod loan_withdrawn;
+pub mod jobs_at_risk;
 pub mod struck;
 pub mod retired;
 pub mod skills_raised;
@@ -377,6 +378,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(loan_endings::LoanEndings),
         Box::new(transfer_moves::TransferMoves),
         Box::new(loan_withdrawn::LoanWithdrawn),
+        Box::new(jobs_at_risk::JobsAtRisk),
         Box::new(struck::Struck),
         Box::new(retired::Retired::default()),
         Box::new(skills_raised::SkillsRaised::default()),
@@ -456,6 +458,7 @@ pub fn compose(game: &mut Game) {
     notepad::compose(&mut game.dialogs);
     loan_withdrawn::compose(&mut game.dialogs);
     talk_news::compose(&mut game.dialogs);
+    jobs_at_risk::compose(&mut game.dialogs);
     struck::compose(&mut game.dialogs);
     retired::compose(&mut game.dialogs);
     skills_raised::compose(&mut game.dialogs);

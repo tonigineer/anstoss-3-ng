@@ -63,6 +63,7 @@ pub mod internationals;
 pub mod halftime;
 pub mod live;
 pub mod interview;
+pub mod jobs_at_risk;
 pub mod joining;
 pub mod judging;
 pub mod jobs;

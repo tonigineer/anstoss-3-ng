@@ -537,6 +537,17 @@ pub struct Season {
     /// The men struck from the transfer list as the day's start copied
     /// them for dialog 321 (`FUN_007cfb84`, read back by `FUN_007cfa73`).
     pub struck: Vec<crate::transfer_week::Struck>,
+    /// The staff the week's look found endangered (`FUN_005df411`,
+    /// `FUN_005df335`), waiting for dialog 77's post and zeroed behind it
+    /// (`FUN_007580f0`).
+    pub endangered_jobs: Vec<crate::jobs_at_risk::JobRisk>,
+    /// The managers the week's sackings dismissed (`FUN_005df644`,
+    /// `FUN_005df566`), waiting for dialog 77's post and zeroed behind it
+    /// (`FUN_007580f0`).
+    pub dismissed_jobs: Vec<crate::jobs_at_risk::JobRisk>,
+    /// The three lists of jobs at risk as dialog 77's post copied them
+    /// (`FUN_004aa8df`, event 0xaf).
+    pub jobs_report: Option<crate::jobs_at_risk::JobsReport>,
     /// The moved human clubs whose sponsor contract the new season's
     /// clubs' walk dissolved ([`crate::settlement::SponsorEnded`]),
     /// waiting for dialog 21.

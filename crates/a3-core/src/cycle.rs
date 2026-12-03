@@ -317,6 +317,10 @@ pub mod dialogs {
     /// (`IDD_VON_TRANSFERLISTE_GESTRICHEN`, event 0x84,
     /// [`crate::transfer_week::Struck`]).
     pub const STRUCK: u16 = 321;
+    /// The jobs at risk the week's look and sackings found, and the
+    /// ticker of jobs beside them (`IDD_GEFAEHRDETE_JOBS`, event 0xaf,
+    /// [`crate::jobs_at_risk`]).
+    pub const JOBS_AT_RISK: u16 = 77;
     /// A player-manager past 43 hanging up his boots (`CSpielertrainer45Jahre`,
     /// `IDD_SPIELERTRAINER_45_JAHRE`, event 0xb3,
     /// [`crate::player_coach::retire`]).
@@ -1406,6 +1410,7 @@ impl Cycle {
             // 0xe, not state 1).
             let closing = self.season(|s| season_end_due(s)).unwrap_or(false);
             let mut struck_shown = false;
+            let mut jobs_shown = false;
             // The departure notices due in this week, which the start
             // dialog answers with the dismissal dialog.
             let mut dismissed: Vec<crate::goodbye::Notice> = Vec::new();
@@ -1424,7 +1429,7 @@ impl Cycle {
                     if records.globals.half_weeks() != 0 && !tournament {
                         if let Some(season) = guard.season.as_mut() {
                             crate::staff_hires::week_start(records, &mut season.random);
-                            crate::staff_look::week_start(records, &self.data, &mut season.random);
+                            crate::staff_look::week_start(records, &self.data, &mut season.endangered_jobs, &mut season.random);
                         }
                         crate::stock::vote(records);
                         // and the clubs let their endangered staff go
@@ -1437,7 +1442,7 @@ impl Cycle {
                                 notices: &mut season.notices,
                                 notes: &mut season.job_notes,
                             };
-                            let left = crate::staff_sackings::week_start(records, &mut f, &mut stood_by, &mut season.random);
+                            let left = crate::staff_sackings::week_start(records, &mut f, &mut stood_by, &mut season.dismissed_jobs, &mut season.random);
                             for slot in left {
                                 let Some(n) = (0..season.managers.len()).find(|&n| records.human_slot(n) == Some(slot)) else { continue };
                                 if let Some(club) = season.managers[n].club.take() {
@@ -1510,11 +1515,37 @@ impl Cycle {
                 if let Some(records) = guard.records.as_mut() {
                     let tournament = tournament_week(records);
                     if records.globals.half_weeks() != 0 && !tournament {
+                        // Where one of the three lists stands full and a
+                        // human manager stands without a club, or the
+                        // options' "Übersicht" is on, the start dialog is
+                        // posted the jobs' overview (`FUN_004aa8df`, event
+                        // 0xaf) — only past the day the struck men are
+                        // shown as well. Its lists go into the season for
+                        // the dialog to read.
+                        let risk_day = records.globals.preparation() == NORMAL_PREPARATION || records.globals.day() > STRUCK_FROM;
+                        if let Some(season) = guard.season.as_mut() {
+                            if risk_day
+                                && crate::jobs_at_risk::worth_telling(records)
+                                && !(season.endangered_jobs.is_empty()
+                                    && season.dismissed_jobs.is_empty()
+                                    && season.job_notes.is_empty())
+                            {
+                                season.jobs_report = Some(crate::jobs_at_risk::JobsReport {
+                                    endangered: std::mem::take(&mut season.endangered_jobs),
+                                    dismissed: std::mem::take(&mut season.dismissed_jobs),
+                                    ticker: season.job_notes.clone(),
+                                });
+                                jobs_shown = true;
+                            }
+                        }
                         // The block closes with the ticker's told jobs
-                        // dropped and the humans weighed for posts
-                        // (`FUN_00751180`).
+                        // dropped, the week's two job lists zeroed
+                        // (`FUN_00751180`'s `FUN_007580f0`) and the humans
+                        // weighed for posts.
                         if let Some(season) = guard.season.as_mut() {
                             crate::career::drop_told(&mut season.job_notes);
+                            season.endangered_jobs.clear();
+                            season.dismissed_jobs.clear();
                             let sought = crate::career::weigh_humans(records, &self.data, &mut season.random);
                             let offers = crate::career::offers(records, &sought, &mut season.random);
                             // and for next season into their own list,
@@ -1551,6 +1582,9 @@ impl Cycle {
                         let _ = crate::internationals::week_calls(records, &self.data, &mut season.random);
                     }
                 }
+            }
+            if jobs_shown {
+                self.ask(Request::new(dialogs::JOBS_AT_RISK))?;
             }
             if struck_shown {
                 self.ask(Request::new(dialogs::STRUCK))?;
@@ -2853,10 +2887,12 @@ impl Cycle {
                         season.clubs.insert(key, club);
                     }
                 }
-                // The ticker of jobs drops its told entries and the humans
-                // are weighed for posts (`FUN_00751180`, after
-                // `FUN_0062def0`).
+                // The ticker of jobs drops its told entries, the week's
+                // two job lists go empty and the humans are weighed for
+                // posts (`FUN_00751180`, after `FUN_0062def0`).
                 crate::career::drop_told(&mut season.job_notes);
+                season.endangered_jobs.clear();
+                season.dismissed_jobs.clear();
                 let sought = crate::career::weigh_humans(records, &self.data, &mut season.random);
                 let _ = crate::career::offers(records, &sought, &mut season.random);
                 let _ = crate::career::next_season_offers(records, &sought, &mut season.random);

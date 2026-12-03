@@ -8966,7 +8966,7 @@ mod tests {
             let (_, list) = state.settings_files.iter().find(|(f, _)| *f == "Highscore/high09")?;
             Some(list.clone())
         };
-        let ask = "now click bar 17\nuntil dialog 302\nnow choose 4035 5\nuntil dialog 384";
+        let ask = "on 77 ok\nnow click bar 17\nuntil dialog 302\nnow choose 4035 5\nuntil dialog 384";
         let Some(runner) = on_save(&game, "Karriereende", ask) else { return };
         let question = &game.dialogs[&384];
         assert_eq!(runner.host.view().text(control(question, 4738).unwrap()), game.text(2691));
@@ -13864,7 +13864,7 @@ mod tests {
         std::fs::create_dir(&scores).unwrap();
         let mut game = Game::load(&root).unwrap();
         compose(&mut game);
-        let week = "now click bar 17\nuntil dialog 302\nnow choose 4035 5\nuntil dialog 384\n\
+        let week = "on 77 ok\nnow click bar 17\nuntil dialog 302\nnow choose 4035 5\nuntil dialog 384\n\
                     now press 4741\nuntil dialog 95\nnow ok\non 2 wait\non 381 wait\non 25 ok\nuntil dialog 302";
         let Some(runner) = on_save(&game, "Nachfolger", week) else { return };
         let state = runner.host.state();
@@ -18082,6 +18082,69 @@ mod tests {
         let until = runner.host.state().season.as_ref().unwrap().day + 40;
         run(&mut runner, &format!("{walk}until day {until}"));
         assert_eq!(seen(&runner, 49), 1, "dialog 49 came up {until}'s way more than once");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    /// What the week's look and sackings found at stake (`FUN_004aa8df`,
+    /// event 0xaf): with the "Übersicht gefährdete Jobs" option on (byte
+    /// 3 of the options, `DAT_00b5d13f`), the season walk brings up
+    /// dialog 77 `CGefaehrdeteJobs` behind the week the first staff row
+    /// was added or dismissed. Its caption carries the title, its three
+    /// boxes hold the week's rows — six columns for a staff row, the
+    /// names and the post and his figure, the club and its league and
+    /// place — and OK is the one control without a red X, closing it.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_week_spreads_its_jobs_at_risk_in_dialog_77() {
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        if !dir.parent().unwrap().join("saves-kept/S2late.an3").exists() {
+            eprintln!("no S2late among the kept saves");
+            return;
+        }
+        let root = patched(&dir, "S2late", "jobs-at-risk", |records| {
+            let mut options = records.globals.game_options();
+            options[a3_core::jobs_at_risk::OPTIONS_AT] = a3_core::jobs_at_risk::OPTION_ON;
+            records.globals.set_game_options(options);
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let walk: String = include_str!("../../../tools/oracle/scripts/season.txt")
+            .lines()
+            .filter(|line| !line.starts_with("until") && !line.starts_with("once 9"))
+            .map(|line| line.to_owned() + "\n")
+            .collect();
+        let Some(mut runner) = on_save(&game, "jobs-at-risk", "") else { return };
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")))
+        };
+        run(&mut runner, &format!("{walk}until dialog 77"));
+        let dialog = &game.dialogs[&77];
+        let at = |id: u16| control(dialog, id).unwrap();
+        assert_eq!(
+            runner.host.view().text(at(crate::screens::discipline::CAPTION_ID)),
+            dialog.title,
+            "77's caption"
+        );
+        let rows = |runner: &Runner, id: u16| {
+            runner.host.view().list(at(id)).unwrap().rows.clone()
+        };
+        let (endangered, dismissed, ticker) = (rows(&runner, 1694), rows(&runner, 1695), rows(&runner, 1696));
+        assert!(
+            !(endangered.is_empty() && dismissed.is_empty() && ticker.is_empty()),
+            "none of the three boxes holds a row"
+        );
+        for r in endangered.iter().chain(dismissed.iter()) {
+            let cols: Vec<&str> = r.split('\t').collect();
+            assert_eq!(cols.len(), 6, "{r:?}");
+            assert!(cols[2].parse::<i16>().is_ok(), "figure {r:?}");
+            assert!(!cols[4].is_empty(), "league {r:?}");
+        }
+        for r in &ticker {
+            assert_eq!(r.split('\t').count(), 4, "{r:?}");
+        }
+        assert!(!runner.host.view().inert.contains(&Target::Button(at(1))), "OK wears a red X");
+        run(&mut runner, "now ok");
+        let until = runner.host.state().season.as_ref().unwrap().day + 30;
+        run(&mut runner, &format!("{walk}until day {until}"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

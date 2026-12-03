@@ -11,11 +11,12 @@
 //! streak (`FUN_007516a4`), a human trainer his board's verdict. Then
 //! the club's mark of its week's matches goes back to nought.
 //!
-//! The lists the original keeps beside — the endangered jobs of
-//! `CGefaehrdeteJobs` (+0x528, `FUN_005df411`, `FUN_005df335`), its
-//! pacing word (`DAT_01bac560` +0x24, `FUN_006cbcf6`) and the clubs short
-//! of staff by league (`DAT_01c46f68`, `FUN_00764523`) — no save keeps
-//! and nothing here reads; they are not built.
+//! A verdict of three for a man, and a board's danger of three for a
+//! human trainer, put his row on the endangered list of
+//! `CGefaehrdeteJobs` ([`crate::jobs_at_risk`], `FUN_005df411`,
+//! `FUN_005df335`). The pacing word (`DAT_01bac560` +0x24, `FUN_006cbcf6`)
+//! and the clubs short of staff by league (`DAT_01c46f68`, `FUN_00764523`)
+//! no save keeps and nothing here reads; they are not built.
 
 use crate::data::Data;
 use crate::finances::CLUB_TO_TEAM;
@@ -80,24 +81,24 @@ pub fn mark_played(records: &mut Records, (country, number): (u16, u16), league:
 }
 
 /// The week's look ([`self`]), the clubs in the original's order.
-pub fn week_start(records: &mut Records, data: &Data, random: &mut Random) {
+pub fn week_start(records: &mut Records, data: &Data, jobs: &mut Vec<crate::jobs_at_risk::JobRisk>, random: &mut Random) {
     let countries = crate::opponent::played_nations(records);
     let Some((&main, more)) = countries.split_first() else { return };
     for number in 0..records.countries.team_count(usize::from(main)).max(0) as u16 {
-        look(records, data, (main, number), random);
+        look(records, data, (main, number), jobs, random);
     }
     for &country in more {
         let numbers: Vec<i16> = crate::opponent::League::of(records, country, 0)
             .map(|l| (0..l.teams()).map(|i| l.team(i)).collect())
             .unwrap_or_default();
         for number in numbers.into_iter().filter_map(|n| u16::try_from(n).ok()) {
-            look(records, data, (country, number), random);
+            look(records, data, (country, number), jobs, random);
         }
     }
 }
 
 /// `FUN_0075133e` on one club.
-fn look(records: &mut Records, data: &Data, club: (u16, u16), random: &mut Random) {
+fn look(records: &mut Records, data: &Data, club: (u16, u16), jobs: &mut Vec<crate::jobs_at_risk::JobRisk>, random: &mut Random) {
     let Some(team) = records.team(club.0, club.1) else { return };
     if team.level() >= LEVEL_UNDER {
         return;
@@ -113,16 +114,16 @@ fn look(records: &mut Records, data: &Data, club: (u16, u16), random: &mut Rando
     let Some(team) = records.team(club.0, club.1) else { return };
     let [boss, trainer, manager] = team.staff();
     match human {
-        None if trainer != 0 => judge(records, data, club, trainer, TRAINER, random),
+        None if trainer != 0 => judge(records, data, club, trainer, TRAINER, TRAINER as i16, jobs, random),
         None => {}
-        Some(slot) => board_verdict(records, club, slot, played),
+        Some(slot) => board_verdict(records, club, slot, played, jobs),
     }
     if boss == 0 {
         if manager != 0 {
-            judge(records, data, club, manager, MANAGER, random);
+            judge(records, data, club, manager, MANAGER, MANAGER as i16, jobs, random);
         }
     } else {
-        judge(records, data, club, boss, TRAINER, random);
+        judge(records, data, club, boss, TRAINER, 3, jobs, random);
     }
     if let Some(team) = records.team_mut(club.0, club.1) {
         team.put::<u8>(PLAYED_AT, 0);
@@ -131,14 +132,22 @@ fn look(records: &mut Records, data: &Data, club: (u16, u16), random: &mut Rando
 
 /// One staff man's job judged (`FUN_006317c6`, `FUN_007516a4`,
 /// `FUN_006318f4`): an id past the persons reads as nought and is not
-/// written back.
-fn judge(records: &mut Records, data: &Data, club: (u16, u16), id: u16, post: u16, random: &mut Random) {
+/// written back. At a safety of three his row goes on the endangered
+/// list (`FUN_005df411`, by the kind `FUN_0075133e` gives the post).
+fn judge(records: &mut Records, data: &Data, club: (u16, u16), id: u16, post: u16, kind: i16, jobs: &mut Vec<crate::jobs_at_risk::JobRisk>, random: &mut Random) {
     let known = (1..=PERSON_LAST).contains(&id);
     let person = records.persons.get(usize::from(id)).filter(|_| known);
     let (job, streak) = person.map_or((0, 0), |p| (i16::from(p.job()), p.get::<i16>(PERSON_STREAK)));
     let job = job_verdict(records, data, club, job, streak, post, random);
+    let figures = records.persons.get(usize::from(id)).filter(|_| known).map(|p| (p.competence(), p.get::<u8>(DANGER_AT)));
+    let place = records.team(club.0, club.1).map_or(0, |t| t.table_place());
     if let Some(p) = records.persons.get_mut(usize::from(id)).filter(|_| known) {
         p.set_job(job as u8);
+    }
+    if job == 3 {
+        if let Some((competence, danger)) = figures {
+            crate::jobs_at_risk::add_person(jobs, crate::jobs_at_risk::ENDANGERED_MOST, id, competence as u8, danger, kind, (club.0 as u8, club.1), place);
+        }
     }
 }
 
@@ -285,8 +294,9 @@ pub(crate) fn move_confidence(records: &mut Records, slot: usize, mut by: i16) {
 /// confidence (`FUN_007701b2`), held at 0x31 after a league defeat under
 /// the ultimatum; under 0x51 with dismissals played and the club not his
 /// own, weighed by the shareholders' vote (club +0x90) it puts him at
-/// one to four, else at nought with the confidence raised to 0x3c.
-fn board_verdict(records: &mut Records, club: (u16, u16), slot: usize, played: u8) {
+/// one to four, else at nought with the confidence raised to 0x3c. At a
+/// danger of three his row goes on the endangered list (`FUN_005df335`).
+fn board_verdict(records: &mut Records, club: (u16, u16), slot: usize, played: u8, jobs: &mut Vec<crate::jobs_at_risk::JobRisk>) {
     let Some(team) = records.team(club.0, club.1) else { return };
     let mut confidence = crate::stock::confidence(records, slot);
     if played == PLAYED_LEAGUE
@@ -299,6 +309,7 @@ fn board_verdict(records: &mut Records, club: (u16, u16), slot: usize, played: u
     let weighed = confidence < SAFE_FROM
         && records.globals.get::<u8>(DISMISSALS) != 0
         && !crate::stock::majority(records, slot);
+    let place = team.table_place();
     let Some(m) = records.managers.get_mut(slot) else { return };
     if weighed {
         let s = (confidence * (100 - vote) / 100) as i16;
@@ -309,6 +320,9 @@ fn board_verdict(records: &mut Records, club: (u16, u16), slot: usize, played: u
             _ => 4,
         };
         m.put::<u8>(DANGER_AT, danger);
+        if danger == 3 {
+            crate::jobs_at_risk::add_manager(jobs, crate::jobs_at_risk::ENDANGERED_MOST, m, 3, (club.0 as u8, club.1), place);
+        }
     } else {
         m.put::<u8>(DANGER_AT, 0);
         if confidence < i32::from(SAFE_RAISED_TO) {
@@ -361,7 +375,7 @@ mod tests {
         }
         mark_played(&mut records, club, true);
         assert_eq!(records.team(club.0, club.1).unwrap().get::<u8>(PLAYED_AT), PLAYED_LEAGUE);
-        look(&mut records, &data, club, &mut Random::from_state(12345, 67890));
+        look(&mut records, &data, club, &mut Vec::new(), &mut Random::from_state(12345, 67890));
         assert_eq!(records.persons[usize::from(trainer)].job(), 1);
         assert_eq!(records.persons[usize::from(manager)].job(), 0);
         assert_eq!(records.team(club.0, club.1).unwrap().get::<u8>(PLAYED_AT), 0);

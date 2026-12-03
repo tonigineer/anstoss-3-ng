@@ -23,9 +23,9 @@
 //! `CAbfindungDialog` it opens after, and the offers of a running season
 //! to a clubless human, are not built.
 //!
-//! The list of the dismissed `CGefaehrdeteJobs` keeps at 0xa2e440
-//! (`FUN_005df644`, `FUN_005df566`) no save keeps and nothing here reads;
-//! it is not built.
+//! The man let go and the human dismissed put their row on the dismissed
+//! list of `CGefaehrdeteJobs` ([`crate::jobs_at_risk`], `FUN_005df644`,
+//! `FUN_005df566`).
 
 use crate::career::{Farewell, JobNote, MOST_JOB_NOTES};
 use crate::event_text::{Fill, Posted};
@@ -127,24 +127,24 @@ type Club = (u16, u16);
 /// an entry for each man let go; the board's word for a human trainer it
 /// stands by goes into `posted`. The slots of the humans who left their
 /// clubs, in that order.
-pub fn week_start(records: &mut Records, f: &mut Farewell, posted: &mut Vec<Posted>, random: &mut Random) -> Vec<usize> {
+pub fn week_start(records: &mut Records, f: &mut Farewell, posted: &mut Vec<Posted>, risks: &mut Vec<crate::jobs_at_risk::JobRisk>, random: &mut Random) -> Vec<usize> {
     let mut left = Vec::new();
     for country in crate::opponent::played_nations(records) {
         for number in 0..records.countries.team_count(usize::from(country)).max(0) as u16 {
-            look(records, (country, number), f, posted, random, &mut left);
+            look(records, (country, number), f, posted, risks, random, &mut left);
         }
     }
     left
 }
 
 /// `FUN_00751cad` on one club.
-fn look(records: &mut Records, club: Club, f: &mut Farewell, posted: &mut Vec<Posted>, random: &mut Random, left: &mut Vec<usize>) {
+fn look(records: &mut Records, club: Club, f: &mut Farewell, posted: &mut Vec<Posted>, risks: &mut Vec<crate::jobs_at_risk::JobRisk>, random: &mut Random, left: &mut Vec<usize>) {
     let Some(team) = records.team(club.0, club.1) else { return };
     match usize::from(team.humans()[0]).checked_sub(1) {
-        None if team.staff()[1] != 0 => computer_trainer(records, club, f.notes, random),
+        None if team.staff()[1] != 0 => computer_trainer(records, club, f.notes, risks, random),
         None => {}
         Some(slot) => {
-            if human_trainer(records, club, slot, f, posted, random) {
+            if human_trainer(records, club, slot, f, posted, risks, random) {
                 left.push(slot);
             }
         }
@@ -152,11 +152,11 @@ fn look(records: &mut Records, club: Club, f: &mut Farewell, posted: &mut Vec<Po
     let Some(team) = records.team(club.0, club.1) else { return };
     let [boss, _, manager] = team.staff();
     match usize::from(team.humans()[1]).checked_sub(1) {
-        None if manager != 0 => computer_manager(records, club, f.notes, random),
-        None if boss != 0 => manager_trainer(records, club, f.notes, random),
+        None if manager != 0 => computer_manager(records, club, f.notes, risks, random),
+        None if boss != 0 => manager_trainer(records, club, f.notes, risks, random),
         None => {}
         Some(slot) => {
-            if human_manager(records, club, slot, f, random) {
+            if human_manager(records, club, slot, f, risks, random) {
                 left.push(slot);
             }
         }
@@ -173,7 +173,7 @@ fn job(records: &Records, id: u16) -> u8 {
 
 /// `FUN_00752188`: the vote, or his job at risk with a man on the
 /// market for the club's class (`FUN_0040a569`, drawn only then).
-fn computer_trainer(records: &mut Records, club: Club, notes: &mut Vec<JobNote>, random: &mut Random) {
+fn computer_trainer(records: &mut Records, club: Club, notes: &mut Vec<JobNote>, risks: &mut Vec<crate::jobs_at_risk::JobRisk>, random: &mut Random) {
     let Some(team) = records.team(club.0, club.1) else { return };
     let (id, vote, class) = (team.staff()[1], team.votes()[0], team.class() as i8);
     let risk = job(records, id) > JOB_OVER;
@@ -183,13 +183,13 @@ fn computer_trainer(records: &mut Records, club: Club, notes: &mut Vec<JobNote>,
     let pick = crate::staff_hires::pick_trainer(records, club.0, class, random);
     if vote > VOTE_OVER || id != 0 && risk && pick > 0 {
         first_sacked(records, club, id as i16);
-        release(records, club, TRAINER, notes, random);
+        release(records, club, TRAINER, notes, risks, random);
     }
 }
 
 /// `FUN_00752258`: as the trainer, by the manager's vote and the list of
 /// managers (`FUN_0040a70f`).
-fn computer_manager(records: &mut Records, club: Club, notes: &mut Vec<JobNote>, random: &mut Random) {
+fn computer_manager(records: &mut Records, club: Club, notes: &mut Vec<JobNote>, risks: &mut Vec<crate::jobs_at_risk::JobRisk>, random: &mut Random) {
     let Some(team) = records.team(club.0, club.1) else { return };
     let (id, vote, class) = (team.staff()[2], team.votes()[1], team.class() as i8);
     let risk = job(records, id) > JOB_OVER;
@@ -198,17 +198,17 @@ fn computer_manager(records: &mut Records, club: Club, notes: &mut Vec<JobNote>,
     }
     let pick = crate::staff_hires::pick_manager(records, club.0, class, random);
     if vote > VOTE_OVER || id != 0 && risk && pick > 0 {
-        release(records, club, MANAGER, notes, random);
+        release(records, club, MANAGER, notes, risks, random);
     }
 }
 
 /// `FUN_007520c9`: either vote or his job at risk, no new man asked.
-fn manager_trainer(records: &mut Records, club: Club, notes: &mut Vec<JobNote>, random: &mut Random) {
+fn manager_trainer(records: &mut Records, club: Club, notes: &mut Vec<JobNote>, risks: &mut Vec<crate::jobs_at_risk::JobRisk>, random: &mut Random) {
     let Some(team) = records.team(club.0, club.1) else { return };
     let (id, [trainer_vote, manager_vote]) = (team.staff()[0], team.votes());
     if trainer_vote > VOTE_OVER || manager_vote > VOTE_OVER || job(records, id) > JOB_OVER {
         first_sacked(records, club, id as i16);
-        release(records, club, BOTH, notes, random);
+        release(records, club, BOTH, notes, risks, random);
     }
 }
 
@@ -217,7 +217,7 @@ fn manager_trainer(records: &mut Records, club: Club, notes: &mut Vec<JobNote>, 
 /// trainer's; the post of both lets all three go. The trainer's goes with
 /// the league's first sacked asked for the club's human trainer's number,
 /// as the original passes it (club +0x8a, nought for a computer club).
-fn release(records: &mut Records, club: Club, post: i16, notes: &mut Vec<JobNote>, random: &mut Random) {
+fn release(records: &mut Records, club: Club, post: i16, notes: &mut Vec<JobNote>, risks: &mut Vec<crate::jobs_at_risk::JobRisk>, random: &mut Random) {
     let Some(team) = records.team(club.0, club.1) else { return };
     let ([boss, trainer, manager], human) = (team.staff(), team.humans()[0]);
     let mut staff = [boss, trainer, manager];
@@ -230,7 +230,7 @@ fn release(records: &mut Records, club: Club, post: i16, notes: &mut Vec<JobNote
         }
         TRAINER => {
             first_sacked(records, club, i16::from(human));
-            let_go(records, club, trainer, TRAINER, notes, random);
+            let_go(records, club, trainer, TRAINER, notes, risks, random);
             staff[1] = 0;
         }
         MANAGER if manager == 0 => {
@@ -239,20 +239,20 @@ fn release(records: &mut Records, club: Club, post: i16, notes: &mut Vec<JobNote
             }
         }
         MANAGER => {
-            let_go(records, club, manager, MANAGER, notes, random);
+            let_go(records, club, manager, MANAGER, notes, risks, random);
             staff[2] = 0;
         }
         _ => {
             if trainer != 0 {
                 first_sacked(records, club, trainer as i16);
-                let_go(records, club, trainer, TRAINER, notes, random);
+                let_go(records, club, trainer, TRAINER, notes, risks, random);
             }
             if manager != 0 {
-                let_go(records, club, manager, MANAGER, notes, random);
+                let_go(records, club, manager, MANAGER, notes, risks, random);
             }
             if boss != 0 {
                 first_sacked(records, club, boss as i16);
-                let_go(records, club, boss, BOTH, notes, random);
+                let_go(records, club, boss, BOTH, notes, risks, random);
             }
             staff = [0, 0, 0];
         }
@@ -288,7 +288,7 @@ fn first_sacked(records: &mut Records, club: Club, id: i16) {
 /// (`FUN_005df851`), his dismissals count one more (`FUN_00408f08`) and,
 /// in a played country, the list of the most sacked takes his row anew
 /// (`FUN_007260ee`).
-fn let_go(records: &mut Records, club: Club, id: u16, post: i16, notes: &mut Vec<JobNote>, random: &mut Random) {
+fn let_go(records: &mut Records, club: Club, id: u16, post: i16, notes: &mut Vec<JobNote>, risks: &mut Vec<crate::jobs_at_risk::JobRisk>, random: &mut Random) {
     let Some(p) = records.persons.get(usize::from(id)).filter(|_| (1..=PERSON_LAST).contains(&id)) else { return };
     let (years, salary) = (p.get::<u8>(YEARS), p.get::<i32>(SALARY));
     let paid = severance(records, i16::from(years), salary, random);
@@ -305,6 +305,12 @@ fn let_go(records: &mut Records, club: Club, id: u16, post: i16, notes: &mut Vec
     });
     if notes.len() < MOST_JOB_NOTES {
         notes.push(JobNote { first: 0, second: id as i16, kind: post, club: (country, club.1), told: false, live: false });
+    }
+    if let (Some(p), Some(t)) = (
+        records.persons.get(usize::from(id)).filter(|_| (1..=PERSON_LAST).contains(&id)),
+        records.team(club.0, club.1),
+    ) {
+        crate::jobs_at_risk::add_person(risks, crate::jobs_at_risk::DISMISSED_MOST, id, p.competence() as u8, p.get::<u8>(0x25), post, (country, club.1), t.table_place());
     }
     if records.globals.played(i16::from(country)) {
         enter_sacked(records, club, id);
@@ -393,7 +399,7 @@ fn enter_sacked_row(records: &mut Records, club: Club, mut row: [u8; SACKED_ROW]
 /// past three too, unless the board, sparing him the crisis meeting and
 /// not having stood by him yet, stands by him this week. Whether he left
 /// his club ([`leave`]).
-fn human_trainer(records: &mut Records, club: Club, slot: usize, f: &mut Farewell, posted: &mut Vec<Posted>, random: &mut Random) -> bool {
+fn human_trainer(records: &mut Records, club: Club, slot: usize, f: &mut Farewell, posted: &mut Vec<Posted>, risks: &mut Vec<crate::jobs_at_risk::JobRisk>, random: &mut Random) -> bool {
     let Some(team) = records.team(club.0, club.1) else { return false };
     let vote = team.votes()[0];
     let Some(m) = records.managers.get(slot) else { return false };
@@ -411,17 +417,17 @@ fn human_trainer(records: &mut Records, club: Club, slot: usize, f: &mut Farewel
         crate::staff_look::move_confidence(records, slot, STAND_BY_GAIN);
         return false;
     }
-    leave(records, club, slot, vote > VOTE_OVER || danger > JOB_OVER, f, random)
+    leave(records, club, slot, vote > VOTE_OVER || danger > JOB_OVER, f, risks, random)
 }
 
 /// `FUN_00752007`: the vote against him above half, or a danger past
 /// three, sacks him. Whether he left his club ([`leave`]).
-fn human_manager(records: &mut Records, club: Club, slot: usize, f: &mut Farewell, random: &mut Random) -> bool {
+fn human_manager(records: &mut Records, club: Club, slot: usize, f: &mut Farewell, risks: &mut Vec<crate::jobs_at_risk::JobRisk>, random: &mut Random) -> bool {
     let Some(team) = records.team(club.0, club.1) else { return false };
     let vote = team.votes()[1];
     let Some(m) = records.managers.get(slot) else { return false };
     let danger = m.get::<u8>(DANGER_AT);
-    leave(records, club, slot, vote > VOTE_OVER || danger > JOB_OVER, f, random)
+    leave(records, club, slot, vote > VOTE_OVER || danger > JOB_OVER, f, risks, random)
 }
 
 /// The end of `FUN_00751e8a` and `FUN_00752007`: a human `sacked` is
@@ -430,10 +436,10 @@ fn human_manager(records: &mut Records, club: Club, slot: usize, f: &mut Farewel
 /// [`dismissed`]); one spared whose word to leave stands marks it kept
 /// and says goodbye (`FUN_006da1ac(manager, club, 1, 4, 1)`). Whether he
 /// left.
-fn leave(records: &mut Records, club: Club, slot: usize, sacked: bool, f: &mut Farewell, random: &mut Random) -> bool {
+fn leave(records: &mut Records, club: Club, slot: usize, sacked: bool, f: &mut Farewell, risks: &mut Vec<crate::jobs_at_risk::JobRisk>, random: &mut Random) -> bool {
     if sacked {
         first_sacked(records, club, -(slot as i16 + 1));
-        dismissed(records, f, slot, (club.0 as u8, club.1), 1, random);
+        dismissed(records, f, slot, (club.0 as u8, club.1), 1, risks, random);
         return true;
     }
     let Some(m) = records.managers.get_mut(slot) else { return false };
@@ -468,7 +474,7 @@ fn leave(records: &mut Records, club: Club, slot: usize, sacked: bool, f: &mut F
 /// - as manager, his club's deposits are dissolved (`FUN_005e0147`),
 ///   the table of the human clubs is rebuilt and the club goes on the
 ///   ticker of jobs (`FUN_005df799`).
-pub fn dismissed(records: &mut Records, f: &mut Farewell, slot: usize, club: (u8, u16), shown: u16, random: &mut Random) {
+pub fn dismissed(records: &mut Records, f: &mut Farewell, slot: usize, club: (u8, u16), shown: u16, risks: &mut Vec<crate::jobs_at_risk::JobRisk>, random: &mut Random) {
     let Some(m) = records.managers.get(slot) else { return };
     let posts = m.status() & 3;
     let (years, pay) = (m.contract_years(), m.pay_fixed());
@@ -497,6 +503,9 @@ pub fn dismissed(records: &mut Records, f: &mut Farewell, slot: usize, club: (u8
     }
     crate::career::rebuild_human_clubs(records);
     crate::career::post_vacancy(f.notes, slot, club, 3);
+    if let (Some(m), Some(t)) = (records.managers.get(slot), records.team(u16::from(club.0), club.1)) {
+        crate::jobs_at_risk::add_manager(risks, crate::jobs_at_risk::DISMISSED_MOST, m, 3, club, t.table_place());
+    }
 }
 
 /// `FUN_007644a6`: each player of the club's squad who thinks the human
@@ -601,7 +610,7 @@ mod tests {
         let (mut notes, mut posted) = (Vec::new(), Vec::new());
         let (data, mut clubs, mut notices) = (data(), Default::default(), crate::goodbye::Notices::default());
         let mut f = Farewell { clubs: &mut clubs, world: &data.world, notices: &mut notices, notes: &mut notes };
-        let left = week_start(&mut records, &mut f, &mut posted, &mut Random::from_state(12345, 67890));
+        let left = week_start(&mut records, &mut f, &mut posted, &mut Vec::new(), &mut Random::from_state(12345, 67890));
 
         assert_eq!(left, [slot]);
         let m = &records.managers[slot];
@@ -653,7 +662,7 @@ mod tests {
         let (mut notes, mut posted) = (Vec::new(), Vec::new());
         let (data, mut clubs, mut notices) = (data(), Default::default(), crate::goodbye::Notices::default());
         let mut f = Farewell { clubs: &mut clubs, world: &data.world, notices: &mut notices, notes: &mut notes };
-        let left = week_start(&mut records, &mut f, &mut posted, &mut Random::from_state(12345, 67890));
+        let left = week_start(&mut records, &mut f, &mut posted, &mut Vec::new(), &mut Random::from_state(12345, 67890));
 
         assert_eq!(left, [slot]);
         let m = &records.managers[slot];
@@ -706,7 +715,7 @@ mod tests {
         let (mut notes, mut posted) = (Vec::new(), Vec::new());
         let (data, mut followed, mut notices) = (data(), Default::default(), Default::default());
         let mut f = Farewell { clubs: &mut followed, world: &data.world, notices: &mut notices, notes: &mut notes };
-        let left = week_start(&mut records, &mut f, &mut posted, &mut Random::from_state(12345, 67890));
+        let left = week_start(&mut records, &mut f, &mut posted, &mut Vec::new(), &mut Random::from_state(12345, 67890));
         assert!(left.is_empty());
 
         let team = records.team(club.0, club.1).unwrap();
