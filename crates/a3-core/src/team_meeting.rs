@@ -37,23 +37,39 @@ const CLUB_ONLY: u8 = 1;
 const AFTER_FIRST_LEG: u8 = 2;
 
 /// The speeches, from 1 (`DAT_00884c90`, 0x18 bytes each): their words
-/// (+8) and the list's flags (+6).
-pub const SPEECHES: [(Words, u8); 54] = {
-    let mut speeches = [(Words::Text(0), 0); 54];
+/// (+8), the list's flags (+6) and how often one may stand in a season
+/// (+0xf, laid by [`seed_uses`]).
+pub const SPEECHES: [(Words, u8, u8); 54] = {
+    let mut speeches = [(Words::Text(0), 0, 0); 54];
     let flags: [u8; 54] = [
         0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 3, 1, //
         0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0,
+    ];
+    let uses: [u8; 54] = [
+        3, 2, 2, 3, 2, 1, 2, 99, 99, 99, 99, 99, 99, 2, 1, 1, 2, 1, 1, 1, 1, 1, 1, 99, 2, 99, 1, 1, //
+        1, 2, 3, 3, 3, 1, 1, 1, 1, 2, 99, 99, 1, 1, 1, 99, 5, 5, 99, 99, 99, 99, 3, 99, 99, 99,
     ];
     let mut k = 0;
     while k < 54 {
         // 3774 onwards for the first 43, the event texts 2046 onwards
         // for the rest.
         let words = if k < 43 { Words::Text(3774 + k as u16) } else { Words::Event(2046 + (k - 43) as u16) };
-        speeches[k] = (words, flags[k]);
+        speeches[k] = (words, flags[k], uses[k]);
         k += 1;
     }
     speeches
 };
+
+/// The uses a new season lays for the club's speeches, its slot 0 left
+/// as it stands (`FUN_00515df1` on the open club's +0x11ee, the extras'
+/// `meeting_uses`; the same function plans the first meeting).
+pub fn seed_uses(extra: &mut crate::records::Extra) {
+    let mut uses = extra.meeting_uses();
+    for (k, &(_, _, times)) in SPEECHES.iter().enumerate() {
+        uses[k + 1] = i16::from(times);
+    }
+    extra.set_meeting_uses(uses);
+}
 
 /// The four kinds the bar switches between — "Gegner", "Taktik",
 /// "Kritik", "Motivation" — and their speeches in the list's order
@@ -518,5 +534,19 @@ mod tests {
         assert_eq!(SPEECHES[42].0, Words::Text(3816));
         assert_eq!(SPEECHES[43].0, Words::Event(2046));
         assert_eq!(SPEECHES[25].1, CLUB_ONLY | AFTER_FIRST_LEG);
+        assert_eq!((SPEECHES[0].2, SPEECHES[7].2, SPEECHES[44].2, SPEECHES[53].2), (3, 99, 5, 99));
+    }
+
+    /// The new season's uses: one per speech 1 to 54 from the table's
+    /// byte, slot 0 as it stood.
+    #[test]
+    fn a_new_season_lays_the_speeches_uses() {
+        let mut extra = crate::records::Extra::new(&[0; crate::records::Extra::SIZE]).unwrap();
+        extra.set_meeting_uses([7; 55]);
+        seed_uses(&mut extra);
+        let uses = extra.meeting_uses();
+        assert_eq!(uses[0], 7, "its own slot stays");
+        assert_eq!((uses[1], uses[8], uses[14], uses[26], uses[45], uses[54]), (3, 99, 2, 99, 5, 99));
+        assert!(uses[1..].iter().all(|&u| u > 0), "a speech spent to nought stands again");
     }
 }

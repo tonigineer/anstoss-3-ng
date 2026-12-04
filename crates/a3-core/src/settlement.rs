@@ -3742,6 +3742,9 @@ fn clear_club_seasons(records: &mut Records) {
             }
             // And its together count (`FUN_0069d684`).
             extra.set_together(0);
+            // Each speech's uses for the new season, one per speech from
+            // its table byte (`FUN_00515df1` on the open club's +0x11ee).
+            crate::team_meeting::seed_uses(extra);
             // A team meeting stands planned before its first match
             // (`FUN_00515df1`: club +0xdf8's 0x1000; the original plans it
             // at every club, the computer clubs' gone by the season's
@@ -4184,7 +4187,10 @@ mod club_season_tests {
             ours.player_mut(id).unwrap().set_morale(80);
         }
         assert_eq!(squad_will(&ours, country, number), Some(0));
+        // And the speech uses the new season lays, table byte per
+        // speech, its own slot as it stood (`FUN_00515df1`).
         let (x, y) = (&ours.extras[0], &theirs.extras[0]);
+        assert_eq!(x.meeting_uses(), y.meeting_uses(), "the meeting uses");
         for (at, len) in HUMAN_SEASON_CLEARED.into_iter().chain(HUMAN_CLUB_ZEROS).chain([(0xb90, 2), (0x2564, 2)]) {
             for k in at..at + len {
                 assert_eq!(x.get::<u8>(k), y.get::<u8>(k), "extra +{k:#x}");
