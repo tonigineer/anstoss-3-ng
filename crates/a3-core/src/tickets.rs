@@ -523,6 +523,15 @@ fn europe_ahead(club: &Club, calendar: &Calendar, from: usize) -> bool {
     taking_part && (from..DAYS).any(|day| calendar.entry(0, day) & KIND == EUROPEAN)
 }
 
+/// Whether a cup or European tie lies ahead of the club's match on the
+/// calendar day `from` — the two lookups the pre-match walk's team
+/// meeting asks together before its last-day speeches
+/// ([`crate::team_meeting::take_effect`]'s cases 35 and 36).
+pub(crate) fn tie_ahead(records: &Records, team: &Team, tables: &TicketTables, calendar: &Calendar, from: usize) -> bool {
+    let club = Club { records, team, country: team.country(), number: team.number() };
+    cup_ahead(&club, tables, calendar, from) != 0 || europe_ahead(&club, calendar, from)
+}
+
 /// The cup, European and other gates: the plan's where a tie lies ahead
 /// and it is more, else as booked.
 fn tail(club: &Club, tables: &TicketTables, calendar: &Calendar, from: usize) -> i32 {

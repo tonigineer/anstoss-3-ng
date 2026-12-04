@@ -53,9 +53,9 @@ const SQUAD_RANK: usize = 0x130;
 /// each matchday, its own and the other side's (club +0xd8e, +0xdbc; its
 /// extra block's +0x8b8 and +0x8e6).
 const CHANCES: usize = 0x2c8;
-const OWN_CHANCES: usize = 0x8b8;
-const THEIR_CHANCES: usize = 0x8e6;
-const MATCHDAYS: usize = 0x2e;
+pub(crate) const OWN_CHANCES: usize = 0x8b8;
+pub(crate) const THEIR_CHANCES: usize = 0x8e6;
+pub(crate) const MATCHDAYS: usize = 0x2e;
 /// The club's books: the manager's and the trainer's wages, the staff's,
 /// the bonuses paid (club +0x25c, +0x260, +0x280, +0x288).
 const MANAGER_WAGES: usize = 0x25c + CLUB_TO_TEAM;

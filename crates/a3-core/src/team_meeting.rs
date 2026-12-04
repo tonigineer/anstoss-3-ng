@@ -138,6 +138,350 @@ pub fn keep(records: &mut Records, (country, number): (u8, i16), speech: i16) {
     }
 }
 
+/// The meeting's effect at the kick-off of the match `m`'s side `which`
+/// (`FUN_005141c9`, run after the pre-match walk has laid the sides):
+/// the club's chosen speech stands when it fits the match and the club
+/// has a use for it left — one use of the speech goes off whether or
+/// not it fits; when it stands the side's strength goes to a hundred
+/// and the side remembers the speech (its +0xf8, +0xf9, the record's
+/// +0x154, +0x155).
+///
+/// The speech's case reads the match, the league's table at the round
+/// (the archive's reckoning, [`crate::statistics::table`]), the club's
+/// form and rank, its manager, squad and stadium, and the meeting's
+/// own counters (the extras' `meeting_*` fields). The manager's report
+/// of the result — the alert and its four text tables — is part
+/// `notice`; only their `below(100)` draws are kept here, so the
+/// random's stream stays as the original's whatever the texts become.
+pub fn take_effect(records: &mut Records, data: &crate::data::Data, day: usize, m: &mut crate::sim::Match, which: usize, random: &mut crate::random::Random) {
+    let (c_own, n_own) = (m.ids[which * 2] as u8, i32::from(m.ids[which * 2 + 1] as i16));
+    let (c_opp, n_opp) = (m.ids[(1 - which) * 2] as u8, i32::from(m.ids[(1 - which) * 2 + 1] as i16));
+    let (slot, speech) = {
+        let Some(own) = u16::try_from(n_own).ok().and_then(|n| records.team(u16::from(c_own), n)) else { return };
+        // The prologue: no speech, no human club (club +0x8a).
+        if own.human() == 0 {
+            return;
+        }
+        let slot = usize::from(own.human()) - 1;
+        let Some(extra) = records.extras.get(slot) else { return };
+        let speech = extra.meeting_speech();
+        if speech < 1 {
+            return;
+        }
+        (slot, speech)
+    };
+    let Some(facts) = gather(records, data, day, m, which, c_own, n_own, c_opp, n_opp) else { return };
+    // A use of the speech stands only for the fresh one (club +0x11ee +
+    // 2t, the extras' `meeting_uses`); it goes off whether the case
+    // fits or not.
+    let fresh = (1..0x37).contains(&speech) && records.extras.get(slot).is_some_and(|x| x.meeting_uses()[usize::try_from(speech).unwrap()] > 0);
+    if fresh {
+        if let Some(x) = records.extras.get_mut(slot) {
+            let mut uses = x.meeting_uses();
+            uses[usize::try_from(speech).unwrap()] -= 1;
+            x.set_meeting_uses(uses);
+        }
+    }
+    let mut fits = fresh && case(speech, &facts);
+    // The tail's draws, texts unported (part `notice`): a big speech
+    // that fits first passes the manager's skill gate, `below(100)`
+    // against his talking at his level times six plus ten.
+    if fresh {
+        if fits {
+            if speech > 0x1b {
+                let roll = random.below(100);
+                if ((facts.talk * 6 + 10) as u32) < roll {
+                    let _ = random.below(100);
+                    fits = false;
+                } else {
+                    let _ = random.below(100);
+                }
+            } else {
+                let _ = random.below(100);
+            }
+        } else {
+            let _ = random.below(100);
+        }
+    } else {
+        let _ = random.below(100);
+    }
+    if fresh && fits {
+        let side = &mut m.sides[which];
+        side.meeting = true;
+        side.meeting_speech = i8::try_from(speech).unwrap_or(i8::MAX);
+        side.strength = 100;
+    }
+}
+
+/// The meeting's case of a standing speech: its reading of the match
+/// and the club, the round's table and the meeting's counters. The
+/// speech 1 to 54 answers its case `speech - 1`.
+struct Facts {
+    kind: u32,
+    two_legs: bool,
+    /// Whether the club's side is the match's home side (the original's
+    /// `param_6` nought).
+    home: bool,
+    legs: [u8; 2],
+    /// The sides' standing at the round (their +0xc6).
+    owny: i32,
+    oppd: i32,
+    /// The league's round of the match, −1 outside the league matchdays
+    /// below 0x3f; its matchdays, teams and the club's place in them.
+    round: i32,
+    total: i32,
+    teams: i32,
+    place_own: i32,
+    place_opp: i32,
+    /// The club's table row and the foe's (found by their numbers).
+    own_idx: usize,
+    /// The round's table, the archive's reckoning of the league.
+    pts: Vec<i32>,
+    gf: Vec<i32>,
+    /// Whether the club is the national side (its number 200).
+    national: bool,
+    /// The meeting's own counters (the extras' words at club +0x11e4 …
+    /// +0x11ec): the rising pair and their difference, the hopes'
+    /// difference and the margin.
+    rising: i16,
+    rising_diff: i32,
+    hopes_diff: i32,
+    margin: i16,
+    /// How many places the club lacks for the board's goal (team
+    /// +0x135, [`crate::league::places_short`]).
+    short: i32,
+    /// The club's last results, three bits each (club +0xd8, the team's
+    /// +0xfc).
+    form: i16,
+    /// The season's flags (team +0x110): promoted 4, champion 1.
+    flags: u16,
+    second: i16,
+    contract: i16,
+    confidence: i32,
+    /// The side's style bits (its +0x2e), and the match's stage, crowd
+    /// and the ground's seats, the two clubs' distance.
+    style: u16,
+    stage: i16,
+    crowd: i32,
+    seats: i32,
+    distance: i32,
+    opp_human: bool,
+    same_nation: bool,
+    /// The squad's counts: men one more yellow would suspend, men worth
+    /// over 999, men hurt past seven days, men of discontent past one,
+    /// and the goals in the last three played matchdays.
+    suspended: usize,
+    rich: usize,
+    hurt: usize,
+    unhappy: usize,
+    goals3: i32,
+    /// The booked chances of this matchday, the club's and the foe's
+    /// (the extras' rows at +0x8b8, +0x8e6; nought past the 46 rows,
+    /// where the original reads what stands behind them).
+    chance_own: i32,
+    chance_their: i32,
+    /// The last league day with no cup or European tie ahead.
+    last_day: bool,
+    /// The manager's talking at his level, first of the row.
+    talk: i16,
+}
+
+impl Facts {
+    fn pts(&self, i: usize) -> i32 {
+        self.pts.get(i).copied().unwrap_or(0)
+    }
+    fn gf(&self, i: usize) -> i32 {
+        self.gf.get(i).copied().unwrap_or(0)
+    }
+    /// The club's form of the newest, middle and oldest match, three
+    /// bits each: the code of the match `k` steps back.
+    fn form_code(&self, k: u32) -> i32 {
+        i32::from(self.form >> (3 * k) & 6)
+    }
+}
+
+/// Gather what the case reads; none where the club's manager is out of
+/// the season's list.
+fn gather(
+    records: &Records,
+    data: &crate::data::Data,
+    day: usize,
+    m: &crate::sim::Match,
+    which: usize,
+    c_own: u8,
+    n_own: i32,
+    c_opp: u8,
+    n_opp: i32,
+) -> Option<Facts> {
+    let own = u16::try_from(n_own).ok().and_then(|n| records.team(u16::from(c_own), n))?;
+    let opp = u16::try_from(n_opp).ok().and_then(|n| records.team(u16::from(c_opp), n));
+    let human = usize::from(own.human());
+    let extra = records.extras.get(human - 1)?;
+    let manager = records.managers.get(human - 1)?;
+    let kind = m.kind;
+    let round = if kind & 0x7f00_0000 < 0x3f { (kind & 0x3f) as i32 + 1 } else { -1 };
+    let league = crate::opponent::League::of(records, own.country().into(), own.level());
+    let rows = league.as_ref().map(|l| crate::statistics::table(records, l, crate::statistics::ALL)).unwrap_or_default();
+    let total = league.as_ref().map_or(0, |l| i32::try_from(l.matchdays()).unwrap_or(i32::MAX));
+    let own_idx = rows.iter().position(|r| i32::from(r.team) == n_own).unwrap_or(0);
+    let goals3 = league.as_ref().map_or(0, |l| {
+        let played = l.played();
+        let place = usize::from(own.league_place());
+        (played.saturating_sub(3)..played)
+            .map(|md| match l.result(md + 1, place) {
+                Some((home, _, Some((a, b)))) => i32::from(if home == place { a } else { b }),
+                _ => 0,
+            })
+            .sum()
+    });
+    // The matchday's booked chances; past the rows the original reads
+    // whatever stands behind them, nought here.
+    let at = round - 1;
+    let (chance_own, chance_their) = if (0..i32::from(crate::league_clubs::MATCHDAYS as u8)).contains(&at) {
+        let at = usize::try_from(at).unwrap_or(0);
+        (i32::from(extra.get::<u8>(crate::league_clubs::OWN_CHANCES + at)), i32::from(extra.get::<u8>(crate::league_clubs::THEIR_CHANCES + at)))
+    } else {
+        (0, 0)
+    };
+    let ground = records.team(u16::from(m.home_nation), m.home_id);
+    let started = &m.sides[which].started;
+    let squad = own.players();
+    let (class, level, country) = ((kind & 0x3f) as u8, own.level(), own.country().into());
+    Some(Facts {
+        kind,
+        two_legs: kind & 0x8000_0000 != 0,
+        home: which == 0,
+        legs: m.leg,
+        owny: i32::from(m.sides[which].day[0]),
+        oppd: i32::from(m.sides[1 - which].day[0]),
+        round,
+        total,
+        teams: crate::league::teams(records, own.country(), own.level()),
+        place_own: i32::from(own.league_place()),
+        place_opp: opp.map_or(0, |o| i32::from(o.league_place())),
+        own_idx,
+        pts: rows.iter().map(|r| r.points).collect(),
+        gf: rows.iter().map(|r| r.goals_for).collect(),
+        national: n_own == i32::from(NATIONAL),
+        rising: extra.rising(),
+        rising_diff: i32::from(extra.rising()) - i32::from(extra.rising_prev()),
+        hopes_diff: i32::from(extra.meeting_hopes()) - i32::from(extra.meeting_hopes_prev()),
+        margin: extra.meeting_margin(),
+        short: crate::league::places_short(records, &data.rules.league, own),
+        form: own.get::<i16>(0xfc),
+        flags: own.get::<u16>(0x110),
+        second: manager.second_count(),
+        contract: manager.contract_years(),
+        confidence: crate::stock::confidence(records, human - 1),
+        style: m.sides[which].style,
+        stage: m.stage,
+        crowd: m.crowd,
+        seats: ground.map_or(0, |g| crate::tickets::stadium_places(records, g)),
+        distance: opp.map_or(0, |o| crate::europe_day::distance(records, (own.country(), n_own as i16), (o.country(), n_opp as i16))),
+        opp_human: opp.is_some_and(|o| o.human() != 0),
+        same_nation: opp.is_some_and(|o| o.country() == own.country()),
+        suspended: started
+            .iter()
+            .filter(|&&id| records.player(id).is_some_and(|p| crate::cards::before_match(records, country, level, class, p)))
+            .count(),
+        rich: squad.iter().filter(|&&id| records.player(id).is_some_and(|p| u32::from(p.salary()) > 999)).count(),
+        hurt: squad.iter().filter(|&&id| records.player(id).is_some_and(|p| crate::load::days_to(&records.globals, p.injured_to()) > 7)).count(),
+        unhappy: squad.iter().filter(|&&id| records.player(id).is_some_and(|p| crate::transfer_week::discontent(p) > 1)).count(),
+        goals3,
+        chance_own,
+        chance_their,
+        last_day: round == total && round != -1 && !crate::tickets::tie_ahead(records, own, &data.rules.forecast.tickets, &data.calendar, day),
+        talk: manager.abilities()[usize::from(manager.level()).min(15)][0],
+    })
+}
+
+/// Whether the speech fits this match, the switch's case `speech - 1`.
+/// Arms the replica cannot answer yet stand for nought, named in the
+/// comment; the table places count from the row the club stands in.
+fn case(speech: i16, f: &Facts) -> bool {
+    let pts = |i: i32| f.pts(usize::try_from(i).unwrap_or(usize::MAX));
+    let gf = |i: i32| f.gf(usize::try_from(i).unwrap_or(usize::MAX));
+    let leg = |k: usize| i32::from(f.legs[k]);
+    let rem = f.total - f.round;
+    let own = f.own_idx as i32;
+    match speech {
+        1 => f.oppd + 10 < f.owny,
+        2 => f.oppd + 10 < f.owny && f.owny < f.oppd + 25 || f.two_legs && if f.home { leg(1) < leg(0) } else { leg(0) < leg(1) },
+        3 => f.oppd + 20 < f.owny,
+        4 => f.owny <= f.oppd + 10 && f.oppd - 10 <= f.owny,
+        5 => f.owny < f.oppd - 20 || f.two_legs && if f.home { leg(0) + 2 < leg(1) } else { leg(1) + 2 < leg(0) },
+        6 => f.owny < f.oppd - 20,
+        7 => f.owny < f.oppd - 25 || f.two_legs && if f.home { leg(1) < leg(0) } else { leg(0) < leg(1) },
+        8 => f.owny < f.oppd + 10 && f.style & 0x380 != 0,
+        // The foes' unbeaten run (FUN_0074fea5 on the played list, not
+        // ported) past ten.
+        9 => false,
+        10 => f.oppd + 20 < f.owny && f.rising < 2,
+        // The two-leg arms read the legs' goals (match +0x08, +0x09).
+        11 => if f.two_legs { if f.home { leg(1) > leg(0) } else { leg(1) < leg(0) } } else { !(f.round == -1 && f.kind & 0x8_0000 != 0) },
+        12 => f.suspended > 1,
+        13 => if f.national { f.rising_diff < 0 } else { f.form_code(0) == 2 && f.form_code(1) == 2 || f.kind & 0xff00_0000 == 0x0d00_0000 || f.kind & 0x8008_0000 == 0x0008_0000 },
+        14 => f.oppd < f.owny + 5,
+        15 => if f.national { f.rising_diff < 0 } else { f.second == 0 || f.form_code(0) == 2 && f.form_code(1) == 2 && f.form_code(2) == 2 },
+        16 => if f.national { f.rising_diff < 0 } else { f.short > 0 && f.rising_diff < 0 },
+        17 => if f.national { f.rising_diff < 0 } else { f.hopes_diff < 0 && f.margin < -10 },
+        18 => if f.national { f.rising_diff < 0 } else { f.short > 0 && f.rising_diff < 0 && f.rich > 2 },
+        19 => f.short > 3 && f.rising_diff < -2 && f.round > 5 && f.hurt < 5,
+        20 => f.rising_diff < 0 && f.round > 0 && (pts(own) + rem * 3 < pts(f.teams - 2) || pts(f.teams - 1) + rem * 3 < pts(own) && pts(own) + rem * 3 < pts(5)),
+        21 => f.round > 1 && f.confidence < 60 && f.teams <= f.place_own,
+        22 => if f.national { f.rising_diff < 0 } else { f.confidence < 55 },
+        23 => if f.national { f.rising_diff < 0 } else { f.round > 5 && f.rising_diff < -2 && f.short > 4 && f.confidence < 60 },
+        24 => f.round > 0 && f.rising_diff < -2 && f.oppd < f.owny + 20 || f.two_legs && if f.home { leg(0) < leg(1) } else { leg(1) < leg(0) },
+        25 => f.hopes_diff == -1 && f.short < 3,
+        // The foes' rated strength and their striker's (FUN_0040dd10,
+        // FUN_0040dd30 on the tactics matrix at club +0x1156, not laid
+        // out here).
+        26 => false,
+        27 => f.rising_diff < -1 && f.margin > 0,
+        28 => if f.national { f.unhappy > 5 } else { f.short > 0 && f.unhappy > 5 },
+        29 => f.round > 9 && f.round <= f.total - 10 && f.rising_diff < 1 && f.teams - 4 <= f.place_own,
+        30 => f.round > 10 && (pts(own) + 3 < pts(f.teams - 1) || f.round < f.total && pts(own) + 6 < pts(f.teams - 1)),
+        31 => f.round > 1 && f.short < -3 && f.rising_diff < 0,
+        // The original guards this and the next case on the length of
+        // FUN_0077811c's twelve-name list, a positive here that is
+        // never nought; the other's arm can never stand.
+        32 => f.round > 1 && (f.place_own == 1 && f.pts(0) < f.pts(1) + rem * 3 || f.pts(0) <= f.pts(f.own_idx) + 3),
+        33 => false,
+        34 => if f.national { f.oppd + 10 < f.owny } else { f.seats <= f.crowd && f.short < 1 },
+        35 => f.last_day && f.contract == 1 && f.oppd - 10 < f.owny,
+        36 => f.last_day && f.contract == 1 && f.owny < f.oppd - 10,
+        37 => f.flags & 4 != 0 && f.round > 0 && f.round < 11,
+        38 => f.flags & 1 != 0,
+        // The foes' tactics lean (FUN_0040dc10, not ported) past two
+        // either way.
+        39 | 40 => false,
+        41 => f.same_nation && f.distance < 31,
+        42 => f.opp_human,
+        // Again the tactics matrix's rating (26 above).
+        43 => false,
+        44 => (f.kind & 0x7f00_0000 < 0x3f || f.kind & 0x7f00_0700 == 0x5000_0700 || f.kind & 0x7f00_0000 == 0x0800_0000)
+            && f.round > 1 && f.place_own == 2 && f.place_opp == 1
+            && (pts(own) + 3 == pts(0) && gf(0) <= gf(own) + 10 || pts(0) < pts(own) + 3),
+        45 => f.goals3 < 4,
+        // The original also writes five to an unidentified club field
+        // (+0x54), of no use elsewhere ported.
+        46 => true,
+        47 | 48 => true,
+        // The referee of the club's own nation (FUN_0063161e, not
+        // ported).
+        49 => false,
+        50 => f.round > 0 && f.rising_diff > -1 && f.chance_own + 4 <= f.chance_their,
+        51 => f.short > 3 && f.round > 4,
+        // The other arms want the round 0x5c, beyond every round this
+        // switch reads (the class's round is below 0x40).
+        52 => f.stage == 7,
+        // The original also cools the manager's unrest by ten
+        // (FUN_0041857b, on the manager object's unmapped +0x138).
+        53 => true,
+        _ => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

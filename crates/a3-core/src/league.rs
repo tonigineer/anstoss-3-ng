@@ -174,6 +174,15 @@ pub fn goal_missing(records: &Records, tables: &LeagueTables, team: &Team) -> i3
     missing(records, tables, team, goal(team))
 }
 
+/// How many places the club lacks for the goal it set itself (club
+/// +0x10c, the team's +0x135) at its +0x109 place: the pre-match walk's
+/// `FUN_00775f0a`, which is `FUN_00775d3c` here — its −65536 word for a
+/// goal at or below nought the walk's caller keeps only as a short, so
+/// nought ([`crate::team_meeting::take_effect`] reads it that way).
+pub fn places_short(records: &Records, tables: &LeagueTables, team: &Team) -> i32 {
+    missing(records, tables, team, i32::from(team.get::<i8>(NO_PLACE_AT)))
+}
+
 /// The places a club stands above its season's target (`FUN_00775fa0`,
 /// by the club's +0x109 and +0x10c, the team's +0x132 and +0x135): those
 /// it could still gain and stay under it (`FUN_00775ed8`), or where it

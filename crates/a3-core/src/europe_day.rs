@@ -305,6 +305,13 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, sides: &mut Vec<
     let mut posted = Vec::new();
     if !row.is_empty() {
         posted = sim::pre_match_walk(&mut row, records, data, random);
+        // The same kick-off loop asks each side's club object its team
+        // meeting before the minutes (`FUN_005141c9`).
+        for k in 0..row.len() {
+            for which in 0..2 {
+                crate::team_meeting::take_effect(records, data, day, &mut row[k], which, random);
+            }
+        }
         sim::play_matches(&mut row, true, Some(records), None, Some(data), random);
         // The graded pass's men off the pitch (`FUN_006f86e1`'s
         // `FUN_006f8d88`): each a sat-out step, the walk having worn

@@ -18263,4 +18263,45 @@ mod tests {
         assert_eq!(speech(&runner), 0, "the next meeting's event clears the speech");
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// The meeting's effect at the kick-off (`FUN_005141c9`): on S2c a
+    /// kept speech 11 with one use left stands for the human club's
+    /// side of a league matchday — its case fits the plain round — the
+    /// side starting at a hundred strength and remembering the speech,
+    /// the use going off; without a use left the same speech writes
+    /// nothing.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_kept_team_meeting_speech_stands_at_the_kick_off() {
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        let save = dir.parent().unwrap().join("saves-kept/S2c.an3");
+        if !save.exists() {
+            eprintln!("no S2c among the kept saves");
+            return;
+        }
+        let data = a3_core::data::Data::load(&dir).unwrap();
+        let mut records = a3_core::records::Records::from_save(a3_files::an3::Save::read(&save).unwrap()).unwrap();
+        let (country, number) = a3_core::statistics::human_clubs(&records)[0];
+        let league = a3_core::opponent::League::of(&records, u16::from(country), records.team(u16::from(country), number as u16).unwrap().level()).unwrap();
+        let foe = a3_core::statistics::table(&records, &league, a3_core::statistics::ALL).into_iter().map(|r| r.team).find(|&t| t != number).unwrap();
+        // The meeting's own counters: speech 11 kept, one use left.
+        records.extras[0].set_meeting_speech(11);
+        let mut uses = records.extras[0].meeting_uses();
+        uses[11] = 1;
+        records.extras[0].set_meeting_uses(uses);
+        // A plain league matchday's sixth round, the club at home.
+        let mut m = a3_core::sim::Match::default();
+        m.ids = [u16::from(country), number as u16, u16::from(country), foe as u16];
+        m.kind = 5;
+        let mut random = a3_core::random::Random::from_state(4711, 815);
+        let day = usize::from(records.globals.day());
+        a3_core::team_meeting::take_effect(&mut records, &data, day, &mut m, 0, &mut random);
+        assert_eq!(m.sides[0].strength, 100, "the speech did not stand");
+        assert!(m.sides[0].meeting && m.sides[0].meeting_speech == 11);
+        assert_eq!(records.extras[0].meeting_uses()[11], 0, "the use did not go off");
+        // The second kick-off finds no use left and writes nothing.
+        m.sides[0].strength = 5;
+        a3_core::team_meeting::take_effect(&mut records, &data, day, &mut m, 0, &mut random);
+        assert_eq!(m.sides[0].strength, 5, "a spent speech stood again");
+    }
 }

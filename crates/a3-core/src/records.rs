@@ -686,6 +686,26 @@ record! {
     /// The speech the team meeting before the match chose, 1 to 54, 0
     /// none (the club object's +0x11e2, [`crate::team_meeting`]).
     0x2566 => meeting_speech, set_meeting_speech: i16;
+    /// The club object's +0x11e4, the first word of
+    /// [`crate::news`]'s rising pair (meaning beyond that untraced); less
+    /// [`Self::rising_prev`] it feeds the team meeting's news case
+    /// ([`crate::team_meeting::take_effect`]).
+    0x2568 => rising, set_rising: i16;
+    /// The club object's +0x11e6, the rising pair's other word.
+    0x256a => rising_prev, set_rising_prev: i16;
+    /// The team meeting's margin case reads this short (the club object's
+    /// +0x11e8; meaning otherwise untraced).
+    0x256c => meeting_margin, set_meeting_margin: i16;
+    /// The club object's +0x11ea, first of a word pair (meaning otherwise
+    /// untraced); less [`Self::meeting_hopes_prev`] it feeds the team
+    /// meeting's hopes case.
+    0x256e => meeting_hopes, set_meeting_hopes: i16;
+    /// The club object's +0x11ec, the hopes pair's other word.
+    0x2570 => meeting_hopes_prev, set_meeting_hopes_prev: i16;
+    /// How many kick-offs each speech 1 to 54 still stands for, one short
+    /// per speech (the club object's +0x11ee on, 55 shorts;
+    /// [`crate::team_meeting::take_effect`] takes one off per try).
+    0x2572 => meeting_uses, set_meeting_uses: [i16; 55];
     /// The tactics' players, by id (0 none): one to spare, one to collect a
     /// yellow card, the opponent's to foul and to provoke; and the special
     /// win bonus ([`crate::tactics`]).

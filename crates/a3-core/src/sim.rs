@@ -347,6 +347,12 @@ pub struct Side {
     pub press_from: u8,
     /// +0xf6 (record +0x152/+0x346): set while the press window is open.
     pub pressed: u16,
+    /// +0xf8,+0xf9 (record +0x154/+0x155, side 1 +0x348/+0x349): the
+    /// speech the club's team meeting chose, taken up by the side at the
+    /// kick-off when it stands ([`crate::team_meeting::take_effect`]);
+    /// the flag says one stands, the byte is the speech 1 to 54.
+    pub meeting: bool,
+    pub meeting_speech: i8,
     /// +0xfa (record +0x156/+0x34a): the side's entered men, short ids.
     /// The original copies these from its line-up (runtime +0x8e, the
     /// manager's or the co-trainer's eleven and bench, `line_up_row`);
