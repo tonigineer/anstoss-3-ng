@@ -68,6 +68,18 @@ pub const KINDS: [&[u8]; 4] = [
 /// The national side's number.
 const NATIONAL: i16 = 200;
 
+/// The club's report of its meeting, the lines the alert 380 shows
+/// (`FUN_00730316` on the table entry and `FUN_0043e3e2` into the
+/// CAlert's text): the four of a speech whose uses are spent
+/// (`DAT_00885270`, `FUN_0078a810(4)`), the four of one that does not
+/// fit the match (`DAT_00885280`), the four of one that stands
+/// (`DAT_00885290`), and the pair of a big one the manager's skill
+/// gate failed (`DAT_008852a0`, `FUN_0078a810(2)`).
+pub const NOTICE_WORN: [u16; 4] = [3828, 3829, 3830, 3831];
+pub const NOTICE_NOT_FIT: [u16; 4] = [3832, 3833, 3834, 3835];
+pub const NOTICE_FIT: [u16; 4] = [3824, 3825, 3826, 3827];
+pub const NOTICE_FAILED: [u16; 2] = [3877, 3878];
+
 /// One human club's meeting before its match.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Meeting {
@@ -149,28 +161,32 @@ pub fn keep(records: &mut Records, (country, number): (u8, i16), speech: i16) {
 /// The speech's case reads the match, the league's table at the round
 /// (the archive's reckoning, [`crate::statistics::table`]), the club's
 /// form and rank, its manager, squad and stadium, and the meeting's
-/// own counters (the extras' `meeting_*` fields). The manager's report
-/// of the result — the alert and its four text tables — is part
-/// `notice`; only their `below(100)` draws are kept here, so the
-/// random's stream stays as the original's whatever the texts become.
-pub fn take_effect(records: &mut Records, data: &crate::data::Data, day: usize, m: &mut crate::sim::Match, which: usize, random: &mut crate::random::Random) {
+/// own counters (the extras' `meeting_*` fields).
+///
+/// The return is the club's report of the meeting, one line drawn per
+/// meeting from the alert 380's tables (the tail's `FUN_0078a810` and
+/// [`NOTICE_WORN`]/[`NOTICE_NOT_FIT`]/[`NOTICE_FIT`]/[`NOTICE_FAILED`]):
+/// nought where the prologue's bail left the club nothing to report.
+/// The cycle's walk shows it as the NOTICE popup behind the day's
+/// walk, before the match's own windows.
+pub fn take_effect(records: &mut Records, data: &crate::data::Data, day: usize, m: &mut crate::sim::Match, which: usize, random: &mut crate::random::Random) -> u16 {
     let (c_own, n_own) = (m.ids[which * 2] as u8, i32::from(m.ids[which * 2 + 1] as i16));
     let (c_opp, n_opp) = (m.ids[(1 - which) * 2] as u8, i32::from(m.ids[(1 - which) * 2 + 1] as i16));
     let (slot, speech) = {
-        let Some(own) = u16::try_from(n_own).ok().and_then(|n| records.team(u16::from(c_own), n)) else { return };
+        let Some(own) = u16::try_from(n_own).ok().and_then(|n| records.team(u16::from(c_own), n)) else { return 0 };
         // The prologue: no speech, no human club (club +0x8a).
         if own.human() == 0 {
-            return;
+            return 0;
         }
         let slot = usize::from(own.human()) - 1;
-        let Some(extra) = records.extras.get(slot) else { return };
+        let Some(extra) = records.extras.get(slot) else { return 0 };
         let speech = extra.meeting_speech();
         if speech < 1 {
-            return;
+            return 0;
         }
         (slot, speech)
     };
-    let Some(facts) = gather(records, data, day, m, which, c_own, n_own, c_opp, n_opp) else { return };
+    let Some(facts) = gather(records, data, day, m, which, c_own, n_own, c_opp, n_opp) else { return 0 };
     // A use of the speech stands only for the fresh one (club +0x11ee +
     // 2t, the extras' `meeting_uses`); it goes off whether the case
     // fits or not.
@@ -183,34 +199,38 @@ pub fn take_effect(records: &mut Records, data: &crate::data::Data, day: usize, 
         }
     }
     let mut fits = fresh && case(speech, &facts);
-    // The tail's draws, texts unported (part `notice`): a big speech
-    // that fits first passes the manager's skill gate, `below(100)`
-    // against his talking at his level times six plus ten.
-    if fresh {
+    // The tail: the club's report line, one `FUN_0078a810` draw per
+    // meeting — spent or unfitting straight from its table, a big
+    // fitting speech (past 0x1b) first past the manager's skill gate,
+    // `below(100)` against his talking at his level times six plus
+    // ten: failing it the speech does not stand and the report is the
+    // failed one's line.
+    let notice = if fresh {
         if fits {
             if speech > 0x1b {
                 let roll = random.below(100);
                 if ((facts.talk * 6 + 10) as u32) < roll {
-                    let _ = random.below(100);
                     fits = false;
+                    NOTICE_FAILED[random.below(2) as usize]
                 } else {
-                    let _ = random.below(100);
+                    NOTICE_FIT[random.below(4) as usize]
                 }
             } else {
-                let _ = random.below(100);
+                NOTICE_FIT[random.below(4) as usize]
             }
         } else {
-            let _ = random.below(100);
+            NOTICE_NOT_FIT[random.below(4) as usize]
         }
     } else {
-        let _ = random.below(100);
-    }
+        NOTICE_WORN[random.below(4) as usize]
+    };
     if fresh && fits {
         let side = &mut m.sides[which];
         side.meeting = true;
         side.meeting_speech = i8::try_from(speech).unwrap_or(i8::MAX);
         side.strength = 100;
     }
+    notice
 }
 
 /// The meeting's case of a standing speech: its reading of the match

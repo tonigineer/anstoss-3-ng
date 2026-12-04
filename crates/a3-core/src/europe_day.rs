@@ -277,8 +277,8 @@ fn listing(run: &Run, k: usize, tie: &[u8; PAIRING], final_ground: Option<(u8, i
 /// walk and the minutes play together (`FUN_00710839` → `FUN_006f38b0`:
 /// `FUN_006ef296`, then `FUN_006f352e`); then each game writes its goals
 /// back into its pairing ([`settle`]) and books what it brings. What the walk told the
-/// human clubs.
-pub fn play_day(records: &mut Records, data: &Data, day: usize, sides: &mut Vec<[(u8, i16); 2]>, random: &mut Random) -> Vec<crate::event_text::Posted> {
+/// human clubs; each meeting's report line goes into `notices`.
+pub fn play_day(records: &mut Records, data: &Data, day: usize, sides: &mut Vec<[(u8, i16); 2]>, notices: &mut Vec<u16>, random: &mut Random) -> Vec<crate::event_text::Posted> {
     let (calendar, mood) = (&data.calendar, &data.rules.discipline.mood);
     let runs = runs(records, calendar.entry(0, day));
     let mut listed = Vec::new();
@@ -306,10 +306,13 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, sides: &mut Vec<
     if !row.is_empty() {
         posted = sim::pre_match_walk(&mut row, records, data, random);
         // The same kick-off loop asks each side's club object its team
-        // meeting before the minutes (`FUN_005141c9`).
+        // meeting before the minutes (`FUN_005141c9`), each drawing its
+        // report line for the alert 380.
         for k in 0..row.len() {
             for which in 0..2 {
-                crate::team_meeting::take_effect(records, data, day, &mut row[k], which, random);
+                if let notice @ 1.. = crate::team_meeting::take_effect(records, data, day, &mut row[k], which, random) {
+                    notices.push(notice);
+                }
             }
         }
         sim::play_matches(&mut row, true, Some(records), None, Some(data), random);
@@ -394,7 +397,7 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, sides: &mut Vec<
 /// [`play_day`] on the day.
 #[cfg(test)]
 pub(crate) fn play_on(records: &mut Records, data: &Data, day: usize, random: &mut Random) {
-    play_day(records, data, day, &mut Vec::new(), random);
+    play_day(records, data, day, &mut Vec::new(), &mut Vec::new(), random);
 }
 
 /// The club's season's European gates (club +0x238, `f_238`), its TV

@@ -2134,6 +2134,7 @@ impl Cycle {
                 let mut tables = Vec::new();
                 let mut reported = Vec::new();
                 let mut controls = Vec::new();
+                let mut notices = Vec::new();
                 let mut cups = None;
                 let mut european_cups = None;
                 let mut news = Vec::new();
@@ -2280,6 +2281,7 @@ impl Cycle {
                     {
                         let mut played = crate::matches::play_day(records, &self.data, season, &listed, nations);
                         news.append(&mut played.posted);
+                        notices = std::mem::take(&mut played.notices);
                         crate::prematch::crowds(&mut pages, &played.faced);
                         season.prematch = pages;
                         crate::halftime::scores(&mut breaks, &played.faced);
@@ -2350,6 +2352,13 @@ impl Cycle {
                         fixtures.extend(played.cups.iter().copied());
                         season.interview_fixtures = fixtures;
                     }
+                }
+                // The club's report of its team meeting (the alert 380,
+                // `FUN_005141c9`'s tail): the kick-off loop drew one
+                // line per meeting; it comes up behind the day's walk,
+                // before the match's own windows.
+                for notice in notices {
+                    self.ask(Request::with(NOTICE, Args::Text(notice)))?;
                 }
                 self.day_events(news)?;
                 // A reported club's positive control (event 0xcb from

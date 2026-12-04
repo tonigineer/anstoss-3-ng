@@ -59,7 +59,7 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     let day = season.day;
     // What the walk logged of the human matches: the commentary's posts,
     // the elevens laid and the chances, which the match screen replays.
-    let ((day_row, spans, cup_spans, mut posted), log) =
+    let ((day_row, spans, cup_spans, mut posted, mut notices), log) =
         crate::live::recording(|| walk_day(records, data, day, listed, nations, &mut season.random));
     let mut sides: Vec<[(u8, i16); 2]> = day_row.iter().map(|m| [(m.ids[0] as u8, m.ids[1] as i16), (m.ids[2] as u8, m.ids[3] as i16)]).collect();
     let logs = day_row
@@ -137,7 +137,7 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     // The European cups' games of a European day on the first row
     // (`FUN_0062a325`'s 0x50000000, [`crate::europe_day::play_day`]),
     // walked and played in their own row.
-    posted.extend(crate::europe_day::play_day(records, data, day, &mut sides, &mut season.random));
+    posted.extend(crate::europe_day::play_day(records, data, day, &mut sides, &mut notices, &mut season.random));
     // The leagues' reports of the humans' matches, in the day's order,
     // once every match of the day is settled (`FUN_00550f29`).
     for played in &reports {
@@ -160,7 +160,7 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     crate::amateur_club::release(records);
     let reported = faced.iter().map(|f| f.club).collect();
     let walked = reports.iter().filter(|p| p.counts.is_some()).map(|p| p.sides).collect();
-    MatchDay { leagues: played, reported, faced, controls, cups, posted, walked, sides, listed: held, logs }
+    MatchDay { leagues: played, reported, faced, controls, cups, posted, notices, walked, sides, listed: held, logs }
 }
 
 /// The day's listed league matches in one row ([`walk_row`]), walked
@@ -168,8 +168,9 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
 /// row, 1)`, unless dialog 0x74 picks its modes 0x1a or 0x21, which
 /// wait), so the human's marked match plays its minutes with the rest;
 /// then the humans' nerves ([`crate::career::nerves_after_walk`]).
-/// The row, the leagues' spans in it and what the walk told the human
-/// clubs. The walk's lessons wait: the settlement's scorers teach theirs.
+/// The row, the leagues' spans in it, what the walk told the human
+/// clubs and the meetings' report lines, one per meeting. The walk's
+/// lessons wait: the settlement's scorers teach theirs.
 /// `drawn` are the nations' matches the day's list drew, a tournament's
 /// group day's ([`list_day_row`]); a qualifiers' day lists its own here.
 pub(crate) fn walk_day(
@@ -179,9 +180,10 @@ pub(crate) fn walk_day(
     listed: &[Listed],
     drawn: Vec<sim::Match>,
     random: &mut Random,
-) -> (Vec<sim::Match>, Spans, CupSpans, Vec<crate::event_text::Posted>) {
+) -> (Vec<sim::Match>, Spans, CupSpans, Vec<crate::event_text::Posted>, Vec<u16>) {
     let (mut row, spans, cups) = walk_row(records, &data.calendar, day, listed, false);
     let mut posted = Vec::new();
+    let mut notices = Vec::new();
     // A qualifiers' day's row holds the nations' matches alone
     // (`FUN_0067d891`): the walk's first loops mark and number them and
     // reckon each gate at the home nation's ground, the fourth lines the
@@ -224,21 +226,24 @@ pub(crate) fn walk_day(
                 crate::national::close_final(records, random);
             }
         }
-        return (row, spans, cups, posted);
+        return (row, spans, cups, posted, notices);
     }
     if !row.is_empty() {
         posted = sim::pre_match_walk(&mut row, records, data, random);
         // The kick-off loop asks each side's club object its team
-        // meeting (`FUN_006ef262`'s `FUN_005141c9`) before the minutes.
+        // meeting (`FUN_006ef262`'s `FUN_005141c9`) before the minutes;
+        // each meeting draws its report line for the alert 380.
         for k in 0..row.len() {
             for which in 0..2 {
-                crate::team_meeting::take_effect(records, data, day, &mut row[k], which, random);
+                if let notice @ 1.. = crate::team_meeting::take_effect(records, data, day, &mut row[k], which, random) {
+                    notices.push(notice);
+                }
             }
         }
         sim::play_matches(&mut row, true, Some(records), None, Some(data), random);
         crate::career::nerves_after_walk(records, &row, random);
     }
-    (row, spans, cups, posted)
+    (row, spans, cups, posted, notices)
 }
 
 /// A calendar entry's competition, its top bits (`& 0x7f000000`); none
@@ -527,6 +532,10 @@ pub struct MatchDay {
     /// What the pre-match walk told the human clubs (a bench-warmer's
     /// complaint, [`sim::ready_row`]).
     pub posted: Vec<crate::event_text::Posted>,
+    /// The team meetings' report lines the kick-off loop drew, one per
+    /// meeting, for the alert 380 behind the day's walk
+    /// (`FUN_005141c9`'s tail, [`crate::team_meeting::take_effect`]).
+    pub notices: Vec<u16>,
     /// The humans' matches the engine walked, by their sides, home
     /// first: their reports hold the engine's record, which the
     /// interview's facts read ([`crate::interview::Fixture::engine`]).
@@ -1505,7 +1514,7 @@ fn settle_tie(tie: &mut [u8; PAIRING], m: &sim::Match) {
 /// the rounds through drawing their next after.
 #[cfg(test)]
 fn play_cups(records: &mut Records, data: &crate::data::Data, day: usize, random: &mut Random) {
-    let (row, _, cups, _) = walk_day(records, data, day, &[], Vec::new(), random);
+    let (row, _, cups, _, _) = walk_day(records, data, day, &[], Vec::new(), random);
     for &((nation, family), ref at) in &cups {
         if family == CUP_CODE {
             cup_day(records, data, nation, day, &row[at.clone()], random, &mut Vec::new(), &mut Vec::new());

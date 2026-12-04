@@ -18215,8 +18215,10 @@ mod tests {
     /// original does there — the manager's name in the question, his club
     /// behind the title, the "Gegner" speeches 3774 to 3780. "Taktik"
     /// lists its eleven; a row picked there and kept by OK stands as the
-    /// club's chosen speech (club +0x11e2), which the next meeting's
-    /// event clears again.
+    /// club's chosen speech (club +0x11e2); behind the day's walk,
+    /// before the prematch page, the club reports what came of the
+    /// meeting (the alert 380), and the next meeting's event clears the
+    /// speech again.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn the_team_meeting_before_the_match_keeps_the_speech_chosen() {
@@ -18253,9 +18255,13 @@ mod tests {
         assert_eq!(tactics.len(), 11);
         assert_eq!(tactics[2], game.text(3783));
         assert_eq!(tactics[7], "Besonders die Offensivabteilung ist heute gefordert!");
-        // The prematch page comes behind it, once the walk has kept the
-        // reply.
-        run(&mut runner, "now row 4767 2; ok\nuntil dialog 96");
+        // The walk kept the reply; the club now reports the meeting
+        // (the alert 380 with one of the report's lines), the prematch
+        // page coming behind it.
+        run(&mut runner, "now row 4767 2; ok\nuntil dialog 380");
+        let body = runner.host.view().text(control(&game.dialogs[&380], 4730).unwrap()).to_owned();
+        assert!((3824..=3835).any(|t| body == game.text(t)), "the meeting's report {body:?}");
+        run(&mut runner, "now press 4731\nuntil dialog 96");
         let speech = |runner: &Runner| runner.host.state().records.as_ref().unwrap().extras[0].meeting_speech();
         assert_eq!(speech(&runner), 10);
         run(&mut runner, &format!("{walk}until dialog 390"));
@@ -18268,8 +18274,9 @@ mod tests {
     /// kept speech 11 with one use left stands for the human club's
     /// side of a league matchday — its case fits the plain round — the
     /// side starting at a hundred strength and remembering the speech,
-    /// the use going off; without a use left the same speech writes
-    /// nothing.
+    /// the use going off, the club's report a line of the standing
+    /// speech's table (3824 to 3827); without a use left the same
+    /// speech writes nothing but reports the spent one (3828 to 3831).
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn the_kept_team_meeting_speech_stands_at_the_kick_off() {
@@ -18295,13 +18302,16 @@ mod tests {
         m.kind = 5;
         let mut random = a3_core::random::Random::from_state(4711, 815);
         let day = usize::from(records.globals.day());
-        a3_core::team_meeting::take_effect(&mut records, &data, day, &mut m, 0, &mut random);
+        let notice = a3_core::team_meeting::take_effect(&mut records, &data, day, &mut m, 0, &mut random);
         assert_eq!(m.sides[0].strength, 100, "the speech did not stand");
         assert!(m.sides[0].meeting && m.sides[0].meeting_speech == 11);
         assert_eq!(records.extras[0].meeting_uses()[11], 0, "the use did not go off");
-        // The second kick-off finds no use left and writes nothing.
+        assert!(a3_core::team_meeting::NOTICE_FIT.contains(&notice), "the standing speech's report {notice}");
+        // The second kick-off finds no use left and writes nothing,
+        // the club only reporting the spent speech.
         m.sides[0].strength = 5;
-        a3_core::team_meeting::take_effect(&mut records, &data, day, &mut m, 0, &mut random);
+        let notice = a3_core::team_meeting::take_effect(&mut records, &data, day, &mut m, 0, &mut random);
         assert_eq!(m.sides[0].strength, 5, "a spent speech stood again");
+        assert!(a3_core::team_meeting::NOTICE_WORN.contains(&notice), "the spent speech's report {notice}");
     }
 }
