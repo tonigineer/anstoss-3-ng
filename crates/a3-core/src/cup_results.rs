@@ -45,7 +45,7 @@ use crate::calendar::Calendar;
 use crate::europe_entry::{CHAMPIONS, ENTRANTS, INTERTOTO_TIES, UEFA_CUP, UEFA_TIES};
 use crate::opponent::{CUPS_AT, PAIRING, PAIRINGS, cup_pairings};
 use crate::records::Records;
-use crate::statistics::{CupPairing, pairing};
+use crate::statistics::{self, CupPairing, pairing};
 
 /// The block's slots: one a played country, by its slot.
 pub const SLOTS: usize = 5;
@@ -399,6 +399,61 @@ pub fn opens_draw(records: &Records, round: i16, ties: usize) -> bool {
 /// window closes before it draws.
 pub fn draw_order(ties: usize, random: &mut crate::random::Random) -> Option<Vec<usize>> {
     (2..=32).contains(&ties).then(|| crate::cup_draw::order(ties, random))
+}
+
+/// The final's pairing in the record, its 62nd at +0x390 — the init of
+/// the way into the final reads both sides from it, +0x392 and +0x396,
+/// wherever the mode's last row puts the final (`FUN_005cb3fb` before
+/// it asks the rounds table).
+const FINAL_PAIRING: usize = PAIRINGS + crate::opponent::HIGHEST_PAIRING * PAIRING;
+
+/// The two clubs of the final, home and away side as the record's fixed
+/// final pairing keeps them (`FUN_005cb3fb`, +0x392 and +0x396): the
+/// finalists the way-into-the-final dialog names at its top.
+pub fn final_couple(records: &Records, slot: usize) -> Option<CupPairing> {
+    let cup = records.block(&format!("{CUPS_AT:#x}[{slot}]"))?;
+    Some(pairing(cup.get(FINAL_PAIRING..FINAL_PAIRING + PAIRING)?))
+}
+
+/// The pairing a finalist played in a round (`CWegInsFinale::FUN_006d153f`
+/// over the cup record): none before the cup's first round (+0x26), else
+/// among the round's pairings — its place and count by the mode's row of
+/// the table at `0x8a5e10` — the one holding the club on either side,
+/// the club by its number alone.
+pub fn finalist_tie(records: &Records, slot: usize, round: i16, club: i16) -> Option<CupPairing> {
+    let cup = records.block(&format!("{CUPS_AT:#x}[{slot}]"))?;
+    let first = cup.get(FIRST_ROUND..FIRST_ROUND + 2).map_or(0, |b| i16::from_le_bytes([b[0], b[1]]));
+    (round >= first)
+        .then(|| statistics::cup_pairings(records, slot, round))?
+        .into_iter()
+        .find(|p| p.home == club || p.away == club)
+}
+
+/// Whether the day's walk opens the way into the final's dialog, and for
+/// which country (`FUN_006e37b4` in the day's step `FUN_00710839`): over
+/// the laid row in its order, the first national cup tie whose cup slot
+/// is one of the human clubs' and whose pairing's place `kind & 0x3f` is
+/// the mode's final row start ends the scan — one dialog for the day,
+/// named for the cup's country (`DAT_00a321f8` = `DAT_00ae5d8e[slot]`).
+/// The mask is what leaves modes whose final row starts beyond 0x3f —
+/// the two-pairing systems — forever unshown.
+pub fn road_to_final(records: &Records, calendar: &Calendar, day: usize) -> Option<u8> {
+    let humans: Vec<usize> = statistics::human_clubs(records)
+        .into_iter()
+        .map(|(country, _)| usize::from(records.countries.slot(usize::from(country))))
+        .collect();
+    crate::matches::cup_kinds(records, calendar, day).into_iter().find(|&kind| {
+        let slot = usize::try_from((kind & 0xf00) >> 8).unwrap_or_default();
+        humans.contains(&slot)
+            && records.block(&format!("{CUPS_AT:#x}[{slot}]")).is_some_and(|cup| {
+                let mode = cup.get(MODE..MODE + 2).map_or(0, |b| usize::try_from(i16::from_le_bytes([b[0], b[1]])).unwrap_or(0));
+                cup_pairings(mode, FINAL_ROUND as usize)
+                    .is_some_and(|(start, _)| usize::try_from(kind & ROUND).unwrap_or_default() == start)
+            })
+    }).map(|kind| {
+        let slot = usize::try_from((kind & 0xf00) >> 8).unwrap_or_default();
+        u8::try_from(records.countries.slot_country(slot + 1)).unwrap_or_default()
+    })
 }
 
 #[cfg(test)]

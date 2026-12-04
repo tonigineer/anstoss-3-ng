@@ -314,6 +314,10 @@ pub mod dialogs {
     /// The draw's window the cup results' draw page opens over a national
     /// cup's round, `CDiAuslosung` (`IDD_RENDERMODAL`).
     pub const CUP_DRAW: u16 = 338;
+    /// How the national cup's two finalists reached its final, opened by
+    /// the final's day over the laid row, `CWegInsFinale`
+    /// (`IDD_WEG_INS_FINALE`, `FUN_006e37b4`).
+    pub const ROAD_TO_FINAL: u16 = 408;
     /// The association's court on its planner day, `CGerichtDialog`
     /// (`IDD_GERICHT`).
     pub const COURT: u16 = 89;
@@ -684,6 +688,9 @@ pub enum Args {
     /// A national cup's round drawn, by the cup's slot, for the draw's
     /// window (dialog 338's +0xf3e and the round behind +0xf34/+0xf36).
     CupDraw { slot: u8, round: i16 },
+    /// The national cup whose final's day comes: its country, whose two
+    /// finalists dialog 408 shows their way there (`DAT_00a321f8`).
+    RoadToFinal(u8),
     /// A day's event for its window (the block at `0xa2f6d8`).
     Event(crate::event_text::Posted),
     /// A record the current manager broke, for its window over the 3D
@@ -2284,6 +2291,26 @@ impl Cycle {
                         }
                         walk = Some((listed, nations, pages, breaks, live));
                     }
+                }
+                // The national cup's final day tells how its two finalists
+                // got there: the laid row's first final-round pairing at a
+                // human club's cup opens the dialog, for that cup's country
+                // and once for the day, before the walk's kick-off events
+                // follow (`FUN_006e37b4` in `FUN_00710839`, `FUN_006505fb`
+                // waiting for it; the mode's final row start is read out of
+                // the laid kind's six low bits, which modes starting it
+                // beyond those bits never match).
+                let finalist = {
+                    let state = self.state();
+                    match (state.records.as_ref(), state.season.as_ref()) {
+                        (Some(records), Some(season)) => {
+                            crate::cup_results::road_to_final(records, &self.data.calendar, season.day)
+                        }
+                        _ => None,
+                    }
+                };
+                if let Some(country) = finalist {
+                    self.ask(Request::with(ROAD_TO_FINAL, Args::RoadToFinal(country)))?;
                 }
                 // The elections' vote news stands first among the day's
                 // news: the week case 2 posts it (`FUN_007305df` in

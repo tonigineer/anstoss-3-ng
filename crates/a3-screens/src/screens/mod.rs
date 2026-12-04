@@ -84,6 +84,7 @@ pub mod loan_withdrawn;
 pub mod jobs_at_risk;
 pub mod struck;
 pub mod retired;
+pub mod road_to_final;
 pub mod skills_raised;
 pub mod render;
 pub mod fee;
@@ -374,6 +375,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(season_start::SeasonStart::default()),
         Box::new(cup_results::CupResults::default()),
         Box::new(cup_draw::CupDraw::default()),
+        Box::new(road_to_final::RoadToFinal),
         Box::<event_text::EventText>::default(),
         Box::new(render::Render::default()),
         Box::new(prematch::Prematch),

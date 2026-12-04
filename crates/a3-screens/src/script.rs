@@ -9569,6 +9569,7 @@ mod tests {
                         on 375 click at 617 182; press 4715\non 461 ok\non 384 press 4741\non 2 wait\n\
                         on 381 wait\non 356 press 4542\non 22 press 1306\non 152 press 2594\n\
                         on 21 ok\non 379 ok\non 314 ok\non 50 click at 300 303; ok if open\non 371 ok\non 373 ok\non 319 press 4153\n\
+                        on 408 ok\n\
                         on 141 press 2493\non 142 press 2496\non 145 press 2503\non 146 press 2507\n\
                         on 438 wait\non 440 click 4735; click 4735; click 4735\n";
         let turns = "until dialog 417\nnow press 1\n".repeat(5);
@@ -11378,7 +11379,8 @@ mod tests {
                         on 65 click at 165 330; press 1650\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 2 wait\non 381 wait\non 270 ok\n\
                         on 141 press 2493\non 142 press 2496\non 145 press 2503\non 146 press 2507\n\
-                        on 356 press 4542\non 21 ok\non 379 ok\non 314 ok\non 50 click at 300 303; ok\non 371 ok\non 373 ok\non 319 press 4153\n";
+                        on 356 press 4542\non 21 ok\non 379 ok\non 314 ok\non 50 click at 300 303; ok\non 371 ok\non 373 ok\non 319 press 4153\n\
+                        on 408 ok\n";
         let turns = "until dialog 417\nnow press 1\n".repeat(TURNS);
         let turns = "until dialog 417\nnow press 1\n".repeat(TURNS);
         let then = format!(
@@ -17592,7 +17594,7 @@ mod tests {
         let days = "on 89 press 1875\non 302 click bar 18\non 147 click bar 18\non 384 press 4741\non 270 ok\n\
                     on 461 ok\non 308 choose 4095 0\non 41 ok\non 203 wait\non 136 wait\non 332 ok\non 269 ok\n\
                     on 383 click at 460 210\non 161 ok\non 99 press 2\non 319 press 4153\n\
-                    on 307 wait\non 309 wait\non 310 wait";
+                    on 307 wait\non 309 wait\non 310 wait\non 408 ok";
         let script = format!("{}\n{days}\nuntil dialog 142", load.trim_end());
         let (mut runner, result) = Runner::play(&game, &Script::parse(&script).unwrap());
         result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
@@ -17870,7 +17872,7 @@ mod tests {
             .collect();
         let Some(mut runner) = on_save(&game, "coach-45", "") else { return };
         runner
-            .run(&Script::parse(&format!("{walk}until dialog 221")).unwrap())
+            .run(&Script::parse(&format!("on 408 ok\n{walk}until dialog 221")).unwrap())
             .unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
         assert_eq!(runner.host.state().season.as_ref().unwrap().day, 340);
         let dialog = &game.dialogs[&221];
@@ -17901,7 +17903,7 @@ mod tests {
             );
         }
         runner
-            .run(&Script::parse(&format!("now ok\n{walk}until day 341")).unwrap())
+            .run(&Script::parse(&format!("now ok\non 408 ok\n{walk}until day 341")).unwrap())
             .unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
         {
             let state = runner.host.state();
@@ -17909,7 +17911,7 @@ mod tests {
             assert!(state.season.as_ref().unwrap().coach_retired.is_empty(), "the day told him twice");
         }
         runner
-            .run(&Script::parse(&format!("{walk}until season")).unwrap())
+            .run(&Script::parse(&format!("on 408 ok\n{walk}until season")).unwrap())
             .unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
         let shown = runner.log.iter().filter(|l| l.trim() == "screen 221").count();
         assert_eq!(shown, 1, "dialog 221 came up {shown} times in the season");
@@ -18117,7 +18119,7 @@ mod tests {
         let run = |runner: &mut Runner, steps: &str| {
             runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")))
         };
-        run(&mut runner, &format!("{walk}until dialog 77"));
+        run(&mut runner, &format!("on 408 ok\n{walk}until dialog 77"));
         let dialog = &game.dialogs[&77];
         let at = |id: u16| control(dialog, id).unwrap();
         assert_eq!(
@@ -18145,7 +18147,7 @@ mod tests {
         assert!(!runner.host.view().inert.contains(&Target::Button(at(1))), "OK wears a red X");
         run(&mut runner, "now ok");
         let until = runner.host.state().season.as_ref().unwrap().day + 30;
-        run(&mut runner, &format!("{walk}until day {until}"));
+        run(&mut runner, &format!("on 408 ok\n{walk}until day {until}"));
         let _ = std::fs::remove_dir_all(&root);
     }
     /// The trainer's interview after his club's league match (dialog
@@ -18368,5 +18370,93 @@ mod tests {
         let notice = a3_core::team_meeting::take_effect(&mut records, &data, day, &mut m, 0, &mut random);
         assert_eq!(m.sides[0].strength, 5, "a spent speech stood again");
         assert!(a3_core::team_meeting::NOTICE_WORN.contains(&notice), "the spent speech's report {notice}");
+    }
+
+    /// The way into the final (`FUN_006e37b4` opens dialog 408
+    /// `CWegInsFinale` over the laid row's first final-round pairing at
+    /// a human club's cup, init `FUN_005cb3fb`): on S2c the human cup's
+    /// final day of the season's walk brings it, once, naming both
+    /// finalists from the record's fixed final pairing at +0x392 and
+    /// +0x396 with the dialog's country for both, each column's five
+    /// rounds the opponents of `finalist_tie`'s findings — "(H)"/"(A)"
+    /// by which side the club was, the rounds without a tie nameless
+    /// and empty — and OK closes it.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_finals_day_tells_the_way_into_the_final() {
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        if !dir.parent().unwrap().join("saves-kept/S2c.an3").exists() {
+            eprintln!("no S2c among the kept saves");
+            return;
+        }
+        let root = patched(&dir, "S2c", "road-final", |_| {});
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let walk: String = include_str!("../../../tools/oracle/scripts/season.txt")
+            .lines()
+            .filter(|line| !line.starts_with("until") && !line.starts_with("once 9"))
+            .map(|line| line.to_owned() + "\n")
+            .collect();
+        let Some(mut runner) = on_save(&game, "road-final", "") else { return };
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")))
+        };
+        // The season walk's own dialogs stand handled; dialog 408 is the
+        // goal and stays unhandled.
+        let walk = format!("on 371 ok\non 373 ok\n{walk}");
+        run(&mut runner, &format!("{walk}until dialog 408"));
+        let cup = {
+            let binding = runner.host.state();
+            let records = binding.records.as_ref().unwrap();
+            let (country, _) = a3_core::statistics::human_clubs(records)[0];
+            let slot = usize::from(records.countries.slot(usize::from(country)));
+            (u8::try_from(records.countries.slot_country(slot + 1)).unwrap_or_default(), slot)
+        };
+        let (cup_country, slot) = cup;
+        let finalists = {
+            let binding = runner.host.state();
+            a3_core::cup_results::final_couple(binding.records.as_ref().unwrap(), slot).unwrap()
+        };
+        let dialog = &game.dialogs[&408];
+        let at = |id: u16| control(dialog, id).unwrap();
+        // The two names at the top, both read with the dialog's country.
+        for (&id, number) in [6384, 6383].iter().zip([finalists.home, finalists.away]) {
+            let binding = runner.host.state();
+            let want = game.club_name(binding.records.as_ref(), cup_country, number);
+            drop(binding);
+            assert_eq!(runner.host.view().text(at(id)), want, "name at {id}");
+        }
+        // Each column's five rounds: the opponent's name and the games.
+        let columns: [[(u16, u16); 5]; 2] = [
+            [(6372, 6385), (6374, 6386), (6375, 6387), (6376, 6389), (6377, 6388)],
+            [(6378, 6390), (6379, 6391), (6380, 6392), (6381, 6393), (6382, 6394)],
+        ];
+        for (own, column) in [(finalists.home, columns[0]), (finalists.away, columns[1])] {
+            for (round, (label, value)) in (1..=5i16).zip(column) {
+                let tie = {
+                    let binding = runner.host.state();
+                    a3_core::cup_results::finalist_tie(binding.records.as_ref().unwrap(), slot, round, own)
+                };
+                let view = runner.host.view();
+                match &tie {
+                    Some(tie) => {
+                        let (own_side, foe) = if tie.home == own { ("(H)", (tie.away_country, tie.away)) } else { ("(A)", (tie.home_country, tie.home)) };
+                        let binding = runner.host.state();
+                        let want = game.club_name(binding.records.as_ref(), foe.0, foe.1);
+                        drop(binding);
+                        assert_eq!(view.text(at(label)), want, "round {round} of {own}");
+                        assert!(view.text(at(value)).contains(own_side), "round {round} of {own} seen from {own_side}");
+                    }
+                    // A bye stands nameless and empty.
+                    None => {
+                        assert_eq!(view.text(at(label)), "", "round {round} of {own} named");
+                        assert_eq!(view.text(at(value)), "", "round {round} of {own} filled");
+                    }
+                }
+            }
+        }
+        run(&mut runner, "now ok");
+        assert_eq!(seen(&runner, 408), 1, "the way into the final came again");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

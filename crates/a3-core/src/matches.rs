@@ -401,6 +401,27 @@ fn cup_listing(records: &Records, calendar: &Calendar, country: u16, day: usize)
     Some((family, row))
 }
 
+/// The national cup's ties laid on the day's row, in the row's order and
+/// with their listing kinds — the way `FUN_006e37b4` reads the laid row's
+/// codes: an international day lays none, and only the national cup's
+/// family (0x40000000) is kept. A tie's kind holds its pairing's place in
+/// its low bits and the cup's slot in the bits above ([`cup_listing`]).
+pub fn cup_kinds(records: &Records, calendar: &Calendar, day: usize) -> Vec<u32> {
+    if calendar.entry(0, day) & LISTING_KIND != 0 {
+        return Vec::new();
+    }
+    let mut kinds = Vec::new();
+    for (country, level) in listing_order(records) {
+        if level == 0
+            && let Some((family, ties)) = cup_listing(records, calendar, country, day)
+            && family == CUP_CODE
+        {
+            kinds.extend(ties.iter().map(|m| m.kind));
+        }
+    }
+    kinds
+}
+
 /// How many ties a country's cup puts on the day's list
 /// (`FUN_006d0c6b`'s count): every pairing of the round, from the cup's
 /// first round on, drawn or not and whatever a save set back holds
