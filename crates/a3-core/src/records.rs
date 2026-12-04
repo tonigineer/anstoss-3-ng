@@ -1432,6 +1432,20 @@ impl Manager {
     pub fn portrait(&self) -> String {
         text(&self.0[MANAGER_PORTRAIT.0..], MANAGER_PORTRAIT.1)
     }
+
+    /// Writes the portrait file he chose: `strncpy` of at most 33 bytes
+    /// and a NUL after them (`FUN_0067560d` with 0x21 from
+    /// `CJobsucheAngebot::FUN_006a6475`).
+    pub fn set_portrait(&mut self, name: &str) {
+        let at = MANAGER_PORTRAIT.0;
+        self.0[at..at + 0x22].fill(0);
+        let bytes: Vec<u8> = name
+            .chars()
+            .take(0x21)
+            .map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?'))
+            .collect();
+        self.0[at..at + bytes.len()].copy_from_slice(&bytes);
+    }
 }
 
 /// The human managers' week planners (`CDatenTerminplaner`), by slot.

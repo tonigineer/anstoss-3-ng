@@ -280,6 +280,31 @@ impl Game {
         Ok(transparent_black(self.graphic(id)?))
     }
 
+    /// The manager portraits to choose from: the names in the game's
+    /// `portrait/` folder, lower-cased and sorted as its own file finder
+    /// returns them — at most 128 of them
+    /// (`CManagerportraitWaehlen::FUN_00501c7f` scans `portrait\*.bmp` and
+    /// `CString::MakeLower`s each).
+    pub fn portraits(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&self.dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().eq_ignore_ascii_case("portrait"))
+            .flat_map(|entry| {
+                std::fs::read_dir(entry.path()).ok().into_iter().flatten().flatten()
+            })
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().to_lowercase();
+                name.ends_with(".bmp").then_some(name)
+            })
+            .collect();
+        names.sort();
+        names.truncate(0x80);
+        names
+    }
+
     /// The save games in `saves/`, newest first. Their header holds the
     /// trainer's first and last name, the club and its country.
     pub fn save_games(&self) -> Vec<SaveGame> {

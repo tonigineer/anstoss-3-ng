@@ -774,7 +774,7 @@ fn cross(view: &mut View, dialog: &Dialog) {
 /// A picture stretched as Windows' `StretchBlt` does it: a source pixel
 /// for each, stepping through the source in 16.16 fixed point from half a
 /// step in (fitted to the original's portrait, pixel for pixel).
-fn stretch(image: &image::RgbaImage, w: u32, h: u32) -> image::RgbaImage {
+pub(crate) fn stretch(image: &image::RgbaImage, w: u32, h: u32) -> image::RgbaImage {
     let (sw, sh) = image.dimensions();
     let at = |i: u32, from: u32, to: u32| {
         let step = (u64::from(from) << 16) / u64::from(to.max(1));

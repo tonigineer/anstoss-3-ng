@@ -49,6 +49,7 @@ pub mod interview;
 pub mod hub;
 pub mod jobs;
 pub mod kalkulation;
+pub mod manager_portrait;
 pub mod match_report;
 pub mod match_screen;
 pub mod prematch;
@@ -202,6 +203,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(jobs::Talks::default()),
         Box::new(jobs::Failed),
         Box::new(jobs::Signed),
+        Box::new(manager_portrait::ManagerPortrait::default()),
         Box::new(popups::Question),
         Box::new(popups::Notice),
         Box::new(popups::OfferTooLow),
@@ -474,6 +476,7 @@ pub fn compose(game: &mut Game) {
     loan_withdrawn::compose(&mut game.dialogs);
     talk_news::compose(&mut game.dialogs);
     jobs_at_risk::compose(&mut game.dialogs);
+    manager_portrait::compose(&mut game.dialogs);
     struck::compose(&mut game.dialogs);
     retired::compose(&mut game.dialogs);
     skills_raised::compose(&mut game.dialogs);

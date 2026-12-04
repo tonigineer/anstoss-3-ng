@@ -62,6 +62,9 @@ pub mod dialogs {
     pub const TALKS: u16 = 103;
     pub const FAILED: u16 = 102;
     pub const SIGNED: u16 = 104;
+    /// The manager's face to choose, opened by a click on his portrait in
+    /// the offers (`CJobsucheAngebot::OnClicked_IDC_TRAINER_004d38ab`).
+    pub const MANAGER_PORTRAIT: u16 = 507;
     pub const NOTICE: u16 = 380;
     /// A Turnier's draw and its results, for a human taking part.
     pub const TOURNAMENT_DRAW: u16 = 298;

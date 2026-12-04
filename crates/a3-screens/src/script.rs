@@ -18519,4 +18519,56 @@ mod tests {
         assert_eq!(mode, a3_core::highscore::ENDLESS, "the chosen endless mode");
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// The manager's face on the job offers: a click on his picture (2067)
+    /// opens the chooser 507, one click there steps to the next file of the
+    /// game's `portrait/` folder, and OK writes that name into his record
+    /// for the offers to show (`CJobsucheAngebot::OnClicked_IDC_TRAINER_004d38ab`
+    /// running `CManagerportraitWaehlen`, whose OK the offers copy back with
+    /// `FUN_006a6475`). The setup's first offers are the first slot's man's.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_offers_picture_leads_to_the_portrait_chooser() {
+        let game = game();
+        // The new game's setup up to the first manager's first offer, his
+        // picture clicked, one face stepped, OK — then the offer taken,
+        // which stops the run on the contract ask.
+        let script = Script::parse(
+            "
+            seed 1
+            on 9 choose 4771 0; ok
+            on 140 ok
+            on 209 choose 4772 1; ok
+            once 212 type 3121 Anna; type 3122 Alpha; ok
+            once 212 type 3121 Bert; type 3122 Beta; ok
+            on 374 ok
+            on 491 ok
+            on 256 ok
+            once 99 click 2067
+            once 507 click 1256; ok
+            once 99 choose 2063 0
+            until dialog 103
+            ",
+        )
+        .unwrap();
+        let (runner, result) = Runner::play(&game, &script);
+        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let screens: Vec<&str> =
+            runner.log.iter().filter_map(|l| l.strip_prefix("screen ")).collect();
+        let at = |what: &str| {
+            screens.iter().position(|s| *s == what).unwrap_or_else(|| {
+                panic!("no screen {what} in {screens:?}\n{}", runner.log.join("\n"))
+            })
+        };
+        let offers = at("99");
+        let chooser = at("507");
+        assert!(offers < chooser, "the chooser did not open over the offers");
+        assert!(at("103") > chooser, "the contract came before the chooser");
+        let face = {
+            let binding = runner.host.state();
+            let records = binding.records.as_ref().unwrap();
+            records.managers[records.human_slot(0).unwrap()].portrait()
+        };
+        assert_eq!(face, "trai.bmp", "the face OK left in the record");
+    }
 }
