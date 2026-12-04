@@ -100,6 +100,10 @@ pub mod dialogs {
     /// (`CFanartikelMarketing`); a turn opens it while the week's
     /// proposal stands in the club's merchandise range.
     pub const MERCH_OFFER: u16 = 371;
+    /// The scarves the club may have produced (`CFanartikelSchalsKaufen`);
+    /// a turn opens it on the season's 84th half week, at the week's
+    /// first turn.
+    pub const SCARVES: u16 = 373;
     /// A new signing's shirt number (`CRueckennummerNeuerSpieler`); a
     /// club manager's turn opens it for each man of his squad without
     /// one.
@@ -1812,11 +1816,20 @@ impl Cycle {
                     (state.season.as_mut(), state.records.as_mut())
                 {
                     held = season.week_hold;
+                    // Every manager's turn flag (record +0x2128, the
+                    // original's `FUN_006a5b81(0)`) goes back to nought
+                    // for the new week (`FUN_0064e40f`'s loop over the
+                    // managers, skipped under the load's hold like all
+                    // before it); the day's news reads the nought before
+                    // the scarves window, and the turn sets it again.
                     // The rolling autosaves: the week's end writes them
                     // right before it clears the load's hold, so the week
                     // a game was loaded in keeps none (`FUN_0064e40f` →
                     // `FUN_006ecfeb`).
                     if !held {
+                        for manager in records.managers.iter_mut() {
+                            manager.put::<u32>(Self::TURN_FLAG, 0);
+                        }
                         self.autosave(records, season.day / WEEK_DAYS);
                     }
                     season.week_hold = false;
@@ -2131,6 +2144,21 @@ impl Cycle {
                     let took = matches!(self.ask(Request::new(MERCH_OFFER))?, Reply::Ok);
                     self.merch_answer(offer, took);
                 }
+                // Behind the offer waits the scarves window
+                // (`FUN_00650b84`, right after the offer's write-back):
+                // on the season's 84th half week, with the manager's
+                // turn flag (record +0x2128) still nought — the week's
+                // end noughts it again, so his week's first news
+                // brings the window — and his club running no fan
+                // article agency (club +0x5a9) and still having a free
+                // place in its range (`FUN_00610df3` below forty). Its
+                // OK orders the scarves and writes the range back
+                // (`FUN_0061412d`); its break discards the sliders'
+                // orders, and it ends no offer.
+                if self.scarves_wait() {
+                    self.ask(Request::new(SCARVES))?;
+                }
+                self.scarves_turned();
                 let mut tables = Vec::new();
                 let mut reported = Vec::new();
                 let mut controls = Vec::new();
@@ -3893,8 +3921,9 @@ impl Cycle {
         // A manager with a note on his page reads it before his turn screen:
         // the hub opens the notepad, and only then its own dialog — office,
         // text menu or line-up, all guarded by the same `strlen`
-        // (`CMyStartDialog::FUN_00650b84`; behind it a further guard, a
-        // manager field +0x2128 not yet known, may skip both).
+        // (`CMyStartDialog::FUN_00650b84`; behind them the manager's
+        // turn flag — record +0x2128, nought since the week's end, the
+        // turn setting it again right after this block).
         // Each man of his squad without a number gets one, a dialog each
         // in the squad's order (`FUN_00650b84`'s loop before the fan
         // article windows); the dialog writes it.
@@ -4013,6 +4042,59 @@ impl Cycle {
         }
         range.end_offer();
         range.write(records, slot);
+    }
+
+    /// The manager record's turn flag (+0x2128): his turn sets it
+    /// (`FUN_006a5b81` behind `FUN_006971c7` in `CMyStartDialog`'s
+    /// opening), the week's end noughts every manager's again
+    /// (`FUN_0064e40f`'s loop), and the day's news reads the nought
+    /// before the scarves window (`FUN_006a5b60`).
+    const TURN_FLAG: usize = 0x2128;
+
+    /// Whether the scarves window waits on this news (`FUN_00650b84`):
+    /// the season's 84th half week, the current manager's turn flag at
+    /// nought, and his club's range gate (`merchandise::scarves_may_open`).
+    fn scarves_wait(&self) -> bool {
+        let guard = self.state();
+        let (Some(records), Some(season)) = (guard.records.as_ref(), guard.season.as_ref()) else {
+            return false;
+        };
+        if records.globals.half_weeks() != crate::merchandise::SCARVES_HALF_WEEK {
+            return false;
+        }
+        if records.managers.get(season.current).is_some_and(|m| m.get::<u32>(Self::TURN_FLAG) != 0) {
+            return false;
+        }
+        let Some((slot, index)) = season.manager().and_then(|m| m.club) else {
+            return false;
+        };
+        let Some(nation) = self.data.world.country(slot).map(|c| c.nation) else {
+            return false;
+        };
+        let Ok(number) = u16::try_from(index) else {
+            return false;
+        };
+        let Some(team) = records.team(nation, number) else {
+            return false;
+        };
+        crate::merchandise::Range::of(records, team)
+            .is_some_and(|range| crate::merchandise::scarves_may_open(team, &range))
+    }
+
+    /// The flag set again once the news passed its window: the original
+    /// sets it on the turn's opening (`FUN_006a5b81`), while the
+    /// replica's news hook runs on every day of the week — set here
+    /// after the read, the window comes once a week like the turn.
+    fn scarves_turned(&self) {
+        let mut guard = self.state();
+        let Some(current) = guard.season.as_ref().map(|s| s.current) else {
+            return;
+        };
+        if let Some(records) = guard.records.as_mut() {
+            if let Some(manager) = records.managers.get_mut(current) {
+                manager.put::<u32>(Self::TURN_FLAG, 1);
+            }
+        }
     }
 
     /// Where a manager's turn opens: the office for one who chose it — the

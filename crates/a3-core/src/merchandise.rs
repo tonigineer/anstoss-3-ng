@@ -585,6 +585,31 @@ impl Range {
             .filter_map(|p| self.order(tables, weeks, p, pieces))
             .fold(0, i32::wrapping_add)
     }
+
+    /// How many places of the copy stand used (`FUN_00610df3`).
+    pub fn used(&self) -> usize {
+        (0..ARTICLES)
+            .filter(|&p| self.0.get(p * ARTICLE + ACTIVE).is_some_and(|&b| b != 0))
+            .count()
+    }
+
+    /// The scarves window's order of a kind (`FUN_006114ac`): when the
+    /// range has no article of it yet the kind is taken with empty stock
+    /// first, and `pieces` are ordered then. Returns what they cost.
+    pub fn order_kind(
+        &mut self,
+        records: &Records,
+        tables: &MerchandiseTables,
+        weeks: &[i16],
+        kind: usize,
+        pieces: i32,
+    ) -> Option<i32> {
+        let place = match self.place_of(i16::try_from(kind).ok()?) {
+            Some(place) => place,
+            None => self.take(records, tables, kind, 0)?,
+        };
+        self.order(tables, weeks, place, pieces)
+    }
 }
 
 /// The prices an article may be sold at (`FUN_0049d381`): from the
@@ -1049,6 +1074,16 @@ const REORDER: [i32; 2] = [10, 5];
 const REORDER_MOST: i32 = 100_000;
 const SIZES: [i32; 7] = [100, 500, 1000, 10_000, 25_000, 50_000, 100_000];
 const SIZE_TOP: i32 = 200_000;
+/// The half week the scarves window waits for (`DAT_00b5cbd2` at
+/// `FUN_00650b84`), the week's first day of the manager's turn.
+pub const SCARVES_HALF_WEEK: u16 = 0x54;
+
+/// Whether the scarves window may open for a club (`FUN_00650b84`): no
+/// fan article agency running (club +0x5a9), and a place of its range
+/// still free (`FUN_00610df3` below forty).
+pub fn scarves_may_open(team: &Team, range: &Range) -> bool {
+    team.get::<u8>(AGENCY_YEARS) == 0 && range.used() < ARTICLES
+}
 
 /// The order's size the buyer rounds up to (`FUN_00610945`).
 fn order_size(pieces: i32) -> i32 {

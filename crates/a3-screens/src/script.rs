@@ -4033,7 +4033,7 @@ mod tests {
         let mut game = Game::load(&root).unwrap();
         compose(&mut game);
         let play = "on 427 ok\non 218 click bar 0\non 147 click bar 18\non 302 click bar 18\n\
-                    on 384 press 4741\non 308 choose 4095 0\non 96 ok\non 93 press 1943\non 499 ok\non 332 ok\non 2 wait\non 381 wait\non 25 ok\non 161 ok\non 270 ok\non 371 ok\nrepeat 10 days";
+                    on 384 press 4741\non 308 choose 4095 0\non 96 ok\non 93 press 1943\non 499 ok\non 332 ok\non 2 wait\non 381 wait\non 25 ok\non 161 ok\non 270 ok\non 371 ok\non 373 ok\nrepeat 10 days";
         let Some(runner) = on_save(&game, "cup-days", play) else { return };
         let state = runner.host.state();
         let (season, records) = (state.season.as_ref().unwrap(), state.records.as_ref().unwrap());
@@ -8710,7 +8710,7 @@ mod tests {
                     on 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 308 choose 4095 0\non 332 ok\non 269 ok\n\
                     on 93 press 1943\non 383 click at 460 210\non 99 press 2\non 307 click at 320 240\n\
                     on 310 click at 320 240\non 331 press 4303\non 65 click at 165 330; press 1650\non 423 ok\n\
-                    on 1 click at 320 357\non 375 click at 617 182; press 4715\non 371 ok";
+                    on 1 click at 320 357\non 375 click at 617 182; press 4715\non 371 ok\non 373 ok";
         let invite = "now row 1401 0\n".repeat(7);
         let then = format!(
             "now click bar 6\nuntil dialog 348\nnow drag at 540 289 to 180 257\nuntil dialog 296\n\
@@ -9568,7 +9568,7 @@ mod tests {
                         on 65 click at 165 330; press 1650\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 384 press 4741\non 2 wait\n\
                         on 381 wait\non 356 press 4542\non 22 press 1306\non 152 press 2594\n\
-                        on 21 ok\non 379 ok\non 314 ok\non 50 click at 300 303; ok if open\non 371 ok\non 319 press 4153\n\
+                        on 21 ok\non 379 ok\non 314 ok\non 50 click at 300 303; ok if open\non 371 ok\non 373 ok\non 319 press 4153\n\
                         on 141 press 2493\non 142 press 2496\non 145 press 2503\non 146 press 2507\n\
                         on 438 wait\non 440 click 4735; click 4735; click 4735\n";
         let turns = "until dialog 417\nnow press 1\n".repeat(5);
@@ -11378,7 +11378,7 @@ mod tests {
                         on 65 click at 165 330; press 1650\non 423 ok\non 1 click at 320 357\n\
                         on 375 click at 617 182; press 4715\non 461 ok\non 2 wait\non 381 wait\non 270 ok\n\
                         on 141 press 2493\non 142 press 2496\non 145 press 2503\non 146 press 2507\n\
-                        on 356 press 4542\non 21 ok\non 379 ok\non 314 ok\non 50 click at 300 303; ok\non 371 ok\non 319 press 4153\n";
+                        on 356 press 4542\non 21 ok\non 379 ok\non 314 ok\non 50 click at 300 303; ok\non 371 ok\non 373 ok\non 319 press 4153\n";
         let turns = "until dialog 417\nnow press 1\n".repeat(TURNS);
         let turns = "until dialog 417\nnow press 1\n".repeat(TURNS);
         let then = format!(
@@ -11696,7 +11696,7 @@ mod tests {
         let ways = "on 89 press 1875\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\non 120 ok\n\
                     on 51 ok\non 392 ok\non 435 ok\non 360 ok\non 419 ok\non 380 press 4731\non 381 wait\non 2 wait\n\
                     on 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 270 ok\non 461 ok\n\
-                    on 308 choose 4095 0\non 96 ok\non 93 press 1943\non 499 ok\non 332 ok\non 269 ok\non 161 ok\non 371 ok";
+                    on 308 choose 4095 0\non 96 ok\non 93 press 1943\non 499 ok\non 332 ok\non 269 ok\non 161 ok\non 371 ok\non 373 ok";
         let row = game.save_games().iter().position(|s| s.name == "A").unwrap();
         let load = LOAD.replace("row 5144 0", &format!("row 5144 {row}"));
         let play = |then: &str| Runner::play(&game, &Script::parse(&format!("{}\n{then}", load.trim_end())).unwrap());
@@ -16473,7 +16473,7 @@ mod tests {
                     on 89 press 1875\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\n\
                     on 120 ok\non 51 ok\non 392 ok\non 435 ok\non 360 ok\non 419 ok\non 380 press 4731\non 381 wait\n\
                     on 2 wait\non 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 270 ok\non 461 ok\n\
-                    on 308 choose 4095 0\non 96 ok\non 41 ok\non 427 ok\non 218 click bar 0\non 332 ok\non 161 ok\non 371 ok\n\
+                    on 308 choose 4095 0\non 96 ok\non 41 ok\non 427 ok\non 218 click bar 0\non 332 ok\non 161 ok\non 371 ok\non 373 ok\n\
                     on 93 press 1943\non 499 ok";
         let Some(runner) = on_save(&game, "cup-live", &format!("{ways}\nuntil dialog 203")) else { return };
         let dialog = &game.dialogs[&203];
@@ -18267,6 +18267,61 @@ mod tests {
         run(&mut runner, &format!("{walk}until dialog 390"));
         assert_eq!(seen(&runner, 390), 2);
         assert_eq!(speech(&runner), 0, "the next meeting's event clears the speech");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Dialog 373 (`CFanartikelSchalsKaufen`): on S2c the day's news
+    /// brings the scarves on the season's 84th half week, the question
+    /// carrying the manager's name and the sliders standing at "0";
+    /// a slider tells its pieces beside it, and OK orders the champion
+    /// scarf into the club's range, its cost booked as bought
+    /// (club +0x308).
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_weeks_news_offers_the_scarves_for_order() {
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        if !dir.parent().unwrap().join("saves-kept/S2c.an3").exists() {
+            eprintln!("no S2c among the kept saves");
+            return;
+        }
+        let root = patched(&dir, "S2c", "fan-scarves", |_| {});
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let walk: String = include_str!("../../../tools/oracle/scripts/season.txt")
+            .lines()
+            .filter(|line| !line.starts_with("until") && !line.starts_with("once 9"))
+            .map(|line| line.to_owned() + "\n")
+            .collect();
+        let Some(mut runner) = on_save(&game, "fan-scarves", "") else { return };
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")))
+        };
+        run(&mut runner, &format!("{walk}until dialog 373"));
+        let bought = |runner: &Runner| -> i32 {
+            let binding = runner.host.state();
+            let records = binding.records.as_ref().unwrap();
+            let (country, number) = a3_core::statistics::human_clubs(records)[0];
+            let team = records.team(u16::from(country), number as u16).unwrap();
+            team.get::<i32>(0x308 + a3_core::finances::CLUB_TO_TEAM)
+        };
+        let dialog = &game.dialogs[&373];
+        let at = |id: u16| control(dialog, id).unwrap();
+        assert_eq!(runner.host.view().text(at(4690)), "Toni Lubiniecki, welche Schals möchten Sie produzieren lassen?");
+        for id in [4682, 4684, 4686, 4688] {
+            assert_eq!(runner.host.view().text(at(id)), "0");
+        }
+        run(&mut runner, "now slide 4681 40");
+        assert_eq!(runner.host.view().text(at(4682)), "2000");
+        let before = bought(&runner);
+        run(&mut runner, "now ok");
+        assert!(bought(&runner) > before, "the order booked nothing");
+        let binding = runner.host.state();
+        let records = binding.records.as_ref().unwrap();
+        let (country, number) = a3_core::statistics::human_clubs(records)[0];
+        let team = records.team(u16::from(country), number as u16).unwrap();
+        let range = a3_core::merchandise::Range::of(records, team).unwrap();
+        assert!(range.place_of(0x20).is_some(), "no champion scarf in the range");
+        assert_eq!(seen(&runner, 373), 1, "the scarves came again");
         let _ = std::fs::remove_dir_all(&root);
     }
 
