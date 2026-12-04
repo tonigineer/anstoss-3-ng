@@ -51,6 +51,12 @@ pub struct Career<'a> {
     pub date: (u8, u8, u16),
 }
 
+/// The seasons a game of the fixed `mode` lasts (`0x884420`), which its
+/// length runs out by (`FUN_006fd1ef`).
+pub fn seasons(mode: i16) -> Option<i32> {
+    SEASONS.get(usize::try_from(mode).ok()?).copied()
+}
+
 /// The file of the list for the game's `mode`, if it keeps one.
 pub fn file(mode: i16) -> Option<&'static str> {
     FILES.get(usize::try_from(mode).ok()?).copied()

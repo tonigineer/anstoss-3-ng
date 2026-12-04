@@ -104,6 +104,17 @@ pub mod dialogs {
     /// a turn opens it on the season's 84th half week, at the week's
     /// first turn.
     pub const SCARVES: u16 = 373;
+    /// The doctor ending a grown-old human's game (`CArztBeendetSpiel`);
+    /// the season's end opens it for every career manager grown past his
+    /// age (`FUN_006fceff`'s event 0xb2), before the new season begins.
+    pub const DOCTOR: u16 = 20;
+    /// The ask what becomes of a game whose fixed length has run out
+    /// (`CUnendlicherSpielmodus`); the season's end opens it for every
+    /// human whose seasons are through (`FUN_006fd099`'s event 0xb1).
+    pub const GAME_OVER: u16 = 303;
+    /// The same ask of a career, opened over the doctor's OK
+    /// (`CSpielendeKarriere`).
+    pub const CAREER_OVER: u16 = 342;
     /// A new signing's shirt number (`CRueckennummerNeuerSpieler`); a
     /// club manager's turn opens it for each man of his squad without
     /// one.
@@ -611,6 +622,8 @@ pub enum Args {
     CampGroup { places: [u8; 3], count: u8 },
     /// The text of a question or notice, by its id.
     Text(u16),
+    /// The manager whose game ends, by the slot of his record.
+    GameEnd(usize),
     /// An offer by its place: a job offer by its tab, a fan article
     /// agency's of the season start by its row.
     Offer(usize),
@@ -2945,6 +2958,14 @@ impl Cycle {
                 crate::career::turn_years(records);
             }
         }
+        // The doctor and the game's length have their word at the season's
+        // end, before the new season opens the statements (`FUN_006fceff`,
+        // `FUN_006fd099`): each human grown past his age, or past his
+        // game's seasons, goes into the highscore list at once and is
+        // asked what becomes of him.
+        if rolled {
+            self.game_end()?;
+        }
         let humans = self.season(|s| {
             (0..s.managers.len())
                 .filter(|&m| s.managers[m].club.is_some())
@@ -3225,6 +3246,167 @@ impl Cycle {
                 }
             }
             Err(err) => warn!("{}: {err}", fresh.display()),
+        }
+    }
+
+    /// What becomes of the humans whose game ends at the season's end:
+    /// the doctor's word for those grown past their age in the real
+    /// career (`FUN_006fceff`), and the run-out of the game's fixed
+    /// length for the rest (`FUN_006fd099` asking `FUN_006fd1ef`; a game
+    /// played on without end hears neither). Each of them goes into the
+    /// highscore list of the game's mode at once, before he is asked
+    /// (both functions' `FUN_00656e9b`). Dialog 20 ends the doctor's
+    /// game, and its OK asks the man over 342 what he makes of it: to
+    /// play on without end, or not to play on any more, which the week's
+    /// end carries out; afterwards every one of the doctor's men plays
+    /// on without end (`FUN_006fceff` writing his mode to ten behind the
+    /// dialogs). The others are asked over 303: without end, a new
+    /// career in the old game, or not to play on any more — and a dialog
+    /// closed without a choice plays on without end (`FUN_005b172f`).
+    /// The highscores go to the table (both functions' `FUN_006505fb`
+    /// with 0xb0): the doctor's men behind their dialogs, the others
+    /// before theirs, as their messages queue them.
+    fn game_end(&self) -> Result<(), Gone> {
+        let mut doctor = Vec::new();
+        let mut over = Vec::new();
+        {
+            let mut guard = self.state();
+            let state = &mut *guard;
+            let (Some(season), Some(records)) = (state.season.as_mut(), state.records.as_mut()) else {
+                return Ok(());
+            };
+            let (today, date) = (season.date(), clock_date());
+            let mode = records.globals.mode();
+            let humans = records.globals.humans() as usize;
+            let mut lists: Vec<(&'static str, Vec<u8>)> = Vec::new();
+            for slot in 0..humans.min(records.managers.len()) {
+                let ends = if mode == crate::highscore::CAREER {
+                    doctor_ends(records, slot, today)
+                } else if mode < crate::highscore::CAREER {
+                    length_over(records, slot)
+                } else {
+                    false
+                };
+                if !ends {
+                    continue;
+                }
+                if mode == crate::highscore::CAREER {
+                    doctor.push(slot);
+                } else {
+                    over.push(slot);
+                }
+                let Some(file) = crate::highscore::file(mode) else { continue };
+                let manager = &records.managers[slot];
+                let born = chrono::NaiveDate::from_ymd_opt(
+                    i32::from(manager.birth_year()),
+                    u32::from(manager.birth_month()),
+                    u32::from(manager.birth_day()),
+                );
+                let career = crate::highscore::Career {
+                    manager,
+                    // `FUN_006a426b(n)` takes the record of slot n − 1.
+                    points: crate::evaluation::marks(records, manager, slot + 1).iter().sum(),
+                    age: crate::autolineup::age(born, today),
+                    date,
+                };
+                // A list entered before in this session stands in for its
+                // file, which is written only at the end.
+                let list = lists
+                    .iter()
+                    .rev()
+                    .chain(state.settings_files.iter())
+                    .find(|(f, _)| *f == file)
+                    .map(|(_, bytes)| bytes.clone())
+                    .or_else(|| std::fs::read(self.data.dir.join(file)).ok())
+                    .unwrap_or_default();
+                if let Some(bytes) = crate::highscore::enter(mode, &list, &career) {
+                    lists.push((file, bytes));
+                }
+            }
+            for (file, bytes) in lists {
+                state.keep_settings(file, bytes);
+            }
+        }
+        if !doctor.is_empty() {
+            for slot in doctor {
+                if self.ask(Request::with(dialogs::DOCTOR, Args::GameEnd(slot)))? == Reply::Ok
+                    && let Reply::Choice(1) =
+                        self.ask(Request::with(dialogs::CAREER_OVER, Args::GameEnd(slot)))?
+                {
+                    // Not playing on any more (`FUN_00557a73`'s
+                    // `FUN_006c511b`).
+                    self.mark_leaving(slot);
+                }
+                // Whatever he chose, the doctor's men play on without
+                // end (`FUN_006fceff` behind the dialogs' flush).
+                self.set_endless(slot);
+            }
+            self.ask(Request::new(HIGH_SCORES))?;
+        }
+        if over.is_empty() {
+            return Ok(());
+        }
+        // Their event 0xb0 stands in the queue before the asks' 0xb1
+        // (`FUN_006fd099`).
+        self.ask(Request::new(HIGH_SCORES))?;
+        for slot in over {
+            match self.ask(Request::with(dialogs::GAME_OVER, Args::GameEnd(slot)))? {
+                // A new career in the old game (`FUN_005b1a1f`).
+                Reply::Choice(1) => self.restart_career(slot),
+                // Not playing on any more (`FUN_005b1a1f`'s
+                // `FUN_006c511b`), and without end behind it, which is
+                // how his name enters the list no second time.
+                Reply::Choice(2) => {
+                    self.mark_leaving(slot);
+                    self.set_endless(slot);
+                }
+                // Without end — chosen, or closed without a choice
+                // (`FUN_005b172f`).
+                _ => self.set_endless(slot),
+            }
+        }
+        Ok(())
+    }
+
+    /// The manager at record `slot` ending his career at once, as
+    /// `FUN_006c511b` marks him: his place among the managers goes on
+    /// the leaving list with the clock's day, so that the week's end
+    /// carries him out ([`Self::careers_end`]).
+    fn mark_leaving(&self, slot: usize) {
+        let mut guard = self.state();
+        let state = &mut *guard;
+        let (Some(records), Some(season)) = (state.records.as_ref(), state.season.as_ref()) else {
+            return;
+        };
+        let Some(n) = (0..season.managers.len()).find(|&n| records.human_slot(n) == Some(slot))
+        else {
+            return;
+        };
+        if state.leaving.iter().any(|&(m, _)| m == n) {
+            return;
+        }
+        state.leaving.push((n, clock_date()));
+    }
+
+    /// His game plays on without end: the record's mode to ten, what the
+    /// dialogs write back from their `*(mgr + 0x40) = 10`.
+    fn set_endless(&self, slot: usize) {
+        let mut guard = self.state();
+        if let Some(records) = guard.records.as_mut() {
+            records.managers[slot].set_mode(crate::highscore::ENDLESS);
+        }
+    }
+
+    /// A new career in the old game (dialog 303's second choice,
+    /// `FUN_005b1a1f` writing the manager object's +0x42 back): his
+    /// seasons count from the running season — or from the next one,
+    /// where the day stands at 2548 and above and the run-out test
+    /// counts a season back.
+    fn restart_career(&self, slot: usize) {
+        let mut guard = self.state();
+        if let Some(records) = guard.records.as_mut() {
+            let (seasons, day) = (records.globals.seasons(), records.globals.day());
+            records.managers[slot].put(0x12c, if day < 0x9f4 { seasons } else { seasons + 1 });
         }
     }
 
@@ -4441,6 +4623,52 @@ fn clock_date() -> (u8, u8, u16) {
     (today.day() as u8, today.month() as u8, today.year() as u16)
 }
 
+/// Whether the doctor ends the game of the human at record `slot`
+/// (`FUN_006fceff`): he plays the real career, and his age has passed
+/// the age he set for himself (`FUN_006a54d0` asking it of his
+/// birthday, against his record's +0x11c, eighty by
+/// [`crate::land_managers`]).
+fn doctor_ends(records: &Records, slot: usize, today: chrono::NaiveDate) -> bool {
+    let manager = &records.managers[slot];
+    if manager.mode() != crate::highscore::CAREER {
+        return false;
+    }
+    let born = chrono::NaiveDate::from_ymd_opt(
+        i32::from(manager.birth_year()),
+        u32::from(manager.birth_month()),
+        u32::from(manager.birth_day()),
+    );
+    crate::autolineup::age(born, today) > i32::from(manager.age_limit())
+}
+
+/// Whether the game's fixed length has run out for the human at record
+/// `slot` (`FUN_006fd1ef`, which `FUN_006fd099` asks of every human
+/// playing neither the career nor on without end): the mode's seasons
+/// are through with him — one past the season he started in when he
+/// started it whole, its last week written; two past it when he joined
+/// midway, the week he joined standing by the game's day.
+fn length_over(records: &Records, slot: usize) -> bool {
+    let mode = records.globals.mode();
+    let manager = &records.managers[slot];
+    if mode >= crate::highscore::CAREER || manager.mode() >= crate::highscore::CAREER {
+        return false;
+    }
+    let seasons = crate::highscore::seasons(mode).unwrap_or(0);
+    let (today, week) = (
+        i32::from(records.globals.seasons()),
+        i32::from(records.globals.day()),
+    );
+    let (start, joined) = (
+        i32::from(manager.get::<i16>(0x12c)),
+        i32::from(manager.get::<i16>(0x12e)),
+    );
+    if joined == 0 {
+        today - seasons + 1 == start && week > 0x16b
+    } else {
+        today - seasons + 2 == start && joined <= week
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// The season ends on day 343 at the 98th half week; in a year a
@@ -4532,5 +4760,55 @@ mod tests {
         let rolled = Save::parse(&std::fs::read(dir.join("Autos.an3")).unwrap()).unwrap();
         assert!(a3_files::an3::compare(&rolled, &records.to_save()).blocks.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The doctor ends the game of a career manager grown past the age
+    /// he set, and no one else's (`FUN_006fceff`); the fixed game's
+    /// length runs out one past the season its man started in, its last
+    /// week written, two past it with a joining week (`FUN_006fd1ef`).
+    #[test]
+    fn the_doctor_and_the_games_length() {
+        use super::{doctor_ends, length_over};
+        let mut records = Records::blank();
+        records.globals.set_mode(9);
+        records.managers[0].set_mode(9);
+        records.managers[0].set_age_limit(80);
+        records.managers[0].set_birth_year(1945);
+        records.managers[0].set_birth_month(7);
+        records.managers[0].set_birth_day(1);
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+        assert!(doctor_ends(&records, 0, today));
+        records.managers[0].set_birth_year(1980);
+        assert!(!doctor_ends(&records, 0, today));
+        records.managers[0].set_mode(1);
+        records.managers[0].set_birth_year(1945);
+        assert!(!doctor_ends(&records, 0, today));
+        // Two seasons long, started whole in the game's first: through
+        // with the second, past its year's 363rd day.
+        records.globals.set_mode(1);
+        records.managers[0].put(0x12c, 1u16);
+        records.managers[0].put(0x12e, 0u16);
+        records.globals.set_seasons(2);
+        records.globals.set_day(340);
+        assert!(!length_over(&records, 0));
+        records.globals.set_day(370);
+        assert!(length_over(&records, 0));
+        // Joined midway in the second season: two past it, his joining
+        // week standing by the game's day.
+        records.managers[0].put(0x12c, 3u16);
+        records.managers[0].put(0x12e, 100u16);
+        records.globals.set_seasons(2);
+        records.globals.set_day(370);
+        assert!(!length_over(&records, 0));
+        records.globals.set_seasons(3);
+        assert!(length_over(&records, 0));
+        records.globals.set_day(99);
+        assert!(!length_over(&records, 0));
+        // The career and a game played on without end hear neither.
+        records.globals.set_day(370);
+        records.globals.set_mode(9);
+        assert!(!length_over(&records, 0));
+        records.globals.set_mode(10);
+        assert!(!length_over(&records, 0));
     }
 }

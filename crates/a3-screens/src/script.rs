@@ -18459,4 +18459,64 @@ mod tests {
         assert_eq!(seen(&runner, 408), 1, "the way into the final came again");
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// The doctor ending the game of a career's man grown past his age:
+    /// S2c turned into a career with an aged first manager, and the
+    /// season's end brings dialog 20 naming "Karriereende" and the man
+    /// (`FUN_004778cd`), the OK 342 over it asking with his names, and
+    /// its first option leaves him playing on without end — as the
+    /// doctor's men all do behind their dialogs (`FUN_006fceff`).
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_doctor_ends_the_game_of_the_aged() {
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        if !dir.parent().unwrap().join("saves-kept/S2c.an3").exists() {
+            eprintln!("no S2c among the kept saves");
+            return;
+        }
+        let root = patched(&dir, "S2c", "game-end", |records| {
+            records.globals.set_mode(9);
+            records.managers[0].set_mode(9);
+            records.managers[0].set_age_limit(80);
+            records.managers[0].set_birth_year(1900);
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let walk: String = include_str!("../../../tools/oracle/scripts/season.txt")
+            .lines()
+            .filter(|line| !line.starts_with("until") && !line.starts_with("once 9"))
+            .map(|line| line.to_owned() + "\n")
+            .collect();
+        let Some(mut runner) = on_save(&game, "game-end", "") else { return };
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")))
+        };
+        run(
+            &mut runner,
+            &format!("on 371 ok\non 373 ok\non 408 ok\non 221 press 2077\n{walk}until dialog 20"),
+        );
+        assert!(seen(&runner, 20) >= 1, "the doctor never ended the game");
+        let name = {
+            let binding = runner.host.state();
+            let m = &binding.records.as_ref().unwrap().managers[0];
+            format!("{} {}", m.first_name(), m.last_name())
+        };
+        let banner = control(&game.dialogs[&20], 6463).unwrap();
+        assert_eq!(runner.host.view().text(banner), format!("Karriereende {name}"));
+        run(&mut runner, "now ok\nuntil dialog 342");
+        assert_eq!(seen(&runner, 342), 1, "the ask of the career stayed away");
+        let ask = control(&game.dialogs[&342], 4044).unwrap();
+        assert!(
+            runner.host.view().text(ask).starts_with(&format!("{name}, ")),
+            "the ask's question: {}",
+            runner.host.view().text(ask)
+        );
+        run(&mut runner, "now choose 4045 0\non 95 ok\nuntil dialog 147");
+        let mode = {
+            let binding = runner.host.state();
+            binding.records.as_ref().unwrap().managers[0].mode()
+        };
+        assert_eq!(mode, a3_core::highscore::ENDLESS, "the chosen endless mode");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

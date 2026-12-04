@@ -16,10 +16,11 @@ use crate::season::Rules;
 const START_LEVEL: u8 = 2;
 /// His money: the game's unit of ten thousand (`DAT_00a3b3bc`).
 const START_CASH: i32 = 10_000;
-/// His nerves at their best, and the word beside them (+0x11c, meaning
-/// not traced).
+/// His nerves at their best.
 const NERVES: i16 = 100;
-const BESIDE_NERVES: i16 = 0x50;
+/// The age the doctor ends his game past (+0x11c, `FUN_006a3f6a` setting
+/// it to eighty, `FUN_006fceff` asking it of his age).
+const RETIRE_AGE: u8 = 0x50;
 /// The public, the fans and the media like him 40 to 60 each.
 const POPULARITY_LEAST: u8 = 40;
 const POPULARITY_SPREAD: u32 = 21;
@@ -133,7 +134,7 @@ fn fill(manager: &mut Manager, rules: &Rules, trainer: &Trainer, random: &mut Ra
     let media = POPULARITY_LEAST + random.below(POPULARITY_SPREAD) as u8;
     manager.set_popularity([public, fans, media]);
     manager.set_nerves(NERVES);
-    manager.put(0x11c, BESIDE_NERVES);
+    manager.set_age_limit(RETIRE_AGE);
     manager.set_trainer_years(1);
     manager.put(0x1f68, 5i16);
     manager.put(0x1f6a, 1i16);

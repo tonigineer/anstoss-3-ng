@@ -1057,6 +1057,11 @@ record! {
     /// His abilities at every level, seven a row: the fourth his authority
     /// (`Autorität`).
     0x34 => abilities, set_abilities: [[i16; 7]; 16];
+    /// The age the doctor stops him at: once his age passes it, the
+    /// doctor ends his game at the season's end (`FUN_006fceff`, which
+    /// reads it as the manager object's +0x30; `FUN_006a3f6a` sets it to
+    /// eighty when he is created).
+    0x11c => age_limit, set_age_limit: u8;
     /// His nerves, 0 to 100 (the manager object's +0x32, `FUN_006be903`
     /// clamps them; the personal page's 5568).
     0x11e => nerves, set_nerves: i16;

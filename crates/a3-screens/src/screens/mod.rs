@@ -40,6 +40,7 @@ pub mod shirts;
 pub mod finances;
 pub mod formations;
 pub mod friendly;
+pub mod game_end;
 pub mod grounds;
 pub mod help;
 pub mod honours;
@@ -266,6 +267,9 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(merchandise::Info),
         Box::new(merchandise::Offer::default()),
         Box::new(merchandise::Scarves::default()),
+        Box::new(game_end::Doctor::default()),
+        Box::new(game_end::GameOver::default()),
+        Box::new(game_end::CareerOver::default()),
         Box::new(illegal::Illegal::default()),
         Box::new(kalkulation::AgencyEngaged),
         Box::new(kalkulation::SponsorContract),
@@ -500,6 +504,7 @@ pub fn compose(game: &mut Game) {
     season_terms::compose(&mut game.dialogs);
     sponsor_ended::compose(&mut game.dialogs);
     dismissal::compose(&mut game.dialogs);
+    game_end::compose(&mut game.dialogs);
     national_offer::compose(&mut game.dialogs);
     season_start::compose(&mut game.dialogs);
     cup_results::compose(&mut game.dialogs);
