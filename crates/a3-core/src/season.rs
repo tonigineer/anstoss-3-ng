@@ -599,6 +599,10 @@ pub struct Season {
     /// The newspaper's headlines waiting for the next day
     /// (`DAT_01c6ac60`). No save keeps them.
     pub headlines: crate::headlines::Queue,
+    /// The item the day's paper went out with, standing for its dialog
+    /// until the queue's clear would have followed the close. No save
+    /// keeps it.
+    pub newspaper: Option<crate::headlines::Item>,
     /// The departures the clubs noted, waiting for their day
     /// (`DAT_00a2ea68`). No save keeps them.
     pub notices: crate::goodbye::Notices,

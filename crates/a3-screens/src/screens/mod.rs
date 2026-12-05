@@ -85,6 +85,7 @@ pub mod loan_endings;
 pub mod transfer_moves;
 pub mod loan_withdrawn;
 pub mod jobs_at_risk;
+pub mod newspaper;
 pub mod struck;
 pub mod retired;
 pub mod road_to_final;
@@ -401,6 +402,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(transfer_moves::TransferMoves),
         Box::new(loan_withdrawn::LoanWithdrawn),
         Box::new(jobs_at_risk::JobsAtRisk),
+        Box::new(newspaper::Newspaper::default()),
         Box::new(struck::Struck),
         Box::new(retired::Retired::default()),
         Box::new(skills_raised::SkillsRaised::default()),

@@ -4,9 +4,11 @@
 //! twenty the save keeps (`FUN_0072457f`, read back by
 //! [`crate::statistics::newspaper`]). No save keeps the queue.
 //!
-//! Not ported: the newspaper screen the day then shows
-//! (`FUN_006505fb(0x100, 1, 1)`) and the value slots a headline carries
-//! (the manager's, the club's and the player's changes at +0x24..).
+//! What it publishes is also the day's paper: the dump posts it
+//! (`FUN_006505fb(0x100, 1, 1)`) between the list append and the clear,
+//! and the start dialog opens `CZeitung` (dialog 331) while the options'
+//! newspaper byte stands on. Not ported: the value slots a headline
+//! carries (the manager's, the club's and the player's changes at +0x24..).
 
 use crate::records::Records;
 
@@ -59,14 +61,16 @@ impl Queue {
 
     /// The day's turn (`FUN_0078a0f5`): the first item into the paper's
     /// list under today's date, then the queue cleared (`FUN_0078985a`).
-    pub fn publish(&mut self, records: &mut Records) {
+    /// The published item is what the day's paper then shows.
+    pub fn publish(&mut self, records: &mut Records) -> Option<Item> {
         let g = &records.globals;
         let quiet = g.day() < QUIET_DAYS && g.seasons() == 1 && g.get::<i16>(QUIET_OPTION) != 0;
         if quiet || self.count == 0 {
-            return;
+            return None;
         }
         let [day, month, year] = records.globals.date();
-        if let (Some(first), Some(b)) = (self.slots.first(), records.block_mut(LIST)) {
+        let first = self.slots.first().cloned();
+        if let (Some(f), Some(b)) = (first.as_ref(), records.block_mut(LIST)) {
             if b.len() >= 2 + MOST * ENTRY {
                 b.copy_within(2..2 + (MOST - 1) * ENTRY, 2 + ENTRY);
                 let e = &mut b[2..2 + ENTRY];
@@ -74,7 +78,7 @@ impl Queue {
                 e[0] = day as u8;
                 e[1] = month as u8;
                 e[2..4].copy_from_slice(&year.to_le_bytes());
-                for (k, line) in [&first.headline, &first.body].into_iter().enumerate() {
+                for (k, line) in [&f.headline, &f.body].into_iter().enumerate() {
                     let bytes = to_cp1252(line);
                     let n = bytes.len().min(LINE - 1);
                     e[4 + k * LINE..4 + k * LINE + n].copy_from_slice(&bytes[..n]);
@@ -87,6 +91,7 @@ impl Queue {
         }
         self.slots.clear();
         self.count = 0;
+        first
     }
 }
 

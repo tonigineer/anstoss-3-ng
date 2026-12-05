@@ -18649,4 +18649,68 @@ mod tests {
         assert_eq!(view.check(c).unwrap().checked, bits & 1 == 0);
     }
 
+    /// The day's paper (dialog 331 `IDD_ZEITUNG`, "ANSTOSS 3 - Die
+    /// Schlagzeile des Tages"): the headline dump posts it right after
+    /// the saved list took its top item and before the queue clears,
+    /// and the start dialog opens it on that post while the options'
+    /// paper byte (`DAT_00b5d148`) stands on. The date line, that
+    /// item's headline and body stand; OK is the one working control.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_day_prints_its_headline_in_dialog_331() {
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        if !dir.parent().unwrap().join("saves-kept/S2late.an3").exists() {
+            eprintln!("no S2late among the kept saves");
+            return;
+        }
+        // S2late was saved between a matchday's matches, which holds the
+        // telephone off until that day's walk ran; a copy without that
+        // mark phones on the day it loads. No save keeps the headline
+        // queue, so first refuse a referee on the telephone: his "hat
+        // die Schnauze voll" is the one the next day's paper prints. A
+        // club steps out of a talk (309) and the news offers scarves
+        // (373) on the way; the first waits itself out, the latter goes.
+        let root = patched(&dir, "S2late", "paper", |records| {
+            records.globals.set_resume(0);
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let walk: String = include_str!("../../../tools/oracle/scripts/season.txt")
+            .lines()
+            .filter(|line| !line.starts_with("until") && !line.starts_with("once 9"))
+            .map(|line| line.to_owned() + "\n")
+            .collect();
+        let Some(mut runner) = on_save(&game, "paper", "") else { return };
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")))
+        };
+        // The referee field opens the chooser 398; its OK makes the
+        // headline and keeps the choice. The phone has no OK of its
+        // own: the line-up symbol of its bar leads back to the hub.
+        run(&mut runner, "now click bar 12\nuntil dialog 404\nnow click at 442 240\nnow row 6211 1\nnow ok\nnow click bar 0\nuntil dialog 147");
+        let guards = "on 309 wait\non 408 ok\non 373 ok\non 203 wait\non 136 wait\n";
+        run(&mut runner, &format!("{guards}{walk}until dialog 331"));
+        assert_eq!(runner.host.view().id, 331, "the paper did not come up");
+        let dialog = &game.dialogs[&331];
+        let at = |id: u16| control(dialog, id).unwrap();
+        let item = runner
+            .host
+            .state()
+            .season
+            .as_ref()
+            .unwrap()
+            .newspaper
+            .clone()
+            .expect("no published headline");
+        let text = |id: u16| runner.host.view().text(at(id));
+        assert_eq!(text(4304), item.headline, "4304's headline");
+        assert_eq!(text(5333), item.body, "5333's body");
+        assert!(text(6295).chars().any(|c| c.is_ascii_digit()), "no date in {:?}", text(6295));
+        assert!(!runner.host.view().inert.contains(&Target::Button(at(4303))), "OK wears a red X");
+        // OK answers; the paper stands until the cycle's next request,
+        // which is the line-up back.
+        run(&mut runner, "now press 4303\nuntil dialog 147");
+        assert_eq!(runner.host.view().id, 147, "OK did not close the paper");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

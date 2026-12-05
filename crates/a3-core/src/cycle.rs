@@ -374,6 +374,10 @@ pub mod dialogs {
     /// ticker of jobs beside them (`IDD_GEFAEHRDETE_JOBS`, event 0xaf,
     /// [`crate::jobs_at_risk`]).
     pub const JOBS_AT_RISK: u16 = 77;
+    /// The day's paper (`CZeitung`), posted by the day's headline dump
+    /// (`FUN_0078a0f5`'s `FUN_006505fb(0x100, 1, 1)`) and opened by the
+    /// start dialog's `0x100` (`FUN_005d83ef`).
+    pub const NEWSPAPER: u16 = 331;
     /// A player-manager past 43 hanging up his boots (`CSpielertrainer45Jahre`,
     /// `IDD_SPIELERTRAINER_45_JAHRE`, event 0xb3,
     /// [`crate::player_coach::retire`]).
@@ -546,6 +550,9 @@ const NORMAL_PREPARATION: u8 = 5;
 const STRUCK_FROM: u16 = 0x29;
 /// The option byte "Von Transferliste gestrichen" (`DAT_00b5d140`).
 const STRUCK_SWITCH: usize = 4;
+/// The option byte for the day's paper (`DAT_00b5d148`, the default 1
+/// `FUN_006c6290` gives it).
+const NEWSPAPER_SWITCH: usize = 12;
 const TOLD_FROM: usize = 42;
 
 /// A screen to open, with what it is to show.
@@ -1979,6 +1986,7 @@ impl Cycle {
                 let walked = self.season(|s| s.day).unwrap_or(0);
                 let mut slots = None;
                 let mut posted = Vec::new();
+                let mut paper = None;
                 {
                     let mut guard = self.state();
                     let state = &mut *guard;
@@ -2040,8 +2048,11 @@ impl Cycle {
                             }
                             // The day's headline goes to the paper
                             // before its events (`FUN_0078a0f5`); it
-                            // draws nothing.
-                            season.headlines.publish(records);
+                            // draws nothing. What it published stands
+                            // for the day's paper: the post of the page
+                            // (`FUN_006505fb(0x100, 1, 1)`) comes
+                            // between the list append and the clear.
+                            paper = season.headlines.publish(records);
                             crate::presale::day(records, today, &mut season.random, &self.data.presale);
                             // The week's first day starts with the men's
                             // extra shifts and youth rounds and the
@@ -2094,6 +2105,19 @@ impl Cycle {
                             );
                         }
                     }
+                }
+                // The day's paper: the start dialog opens `CZeitung`
+                // when it takes the post (case 0x100, `FUN_005d83ef`),
+                // only while the options' paper byte stands on; the
+                // queue's clear would follow its close, so the
+                // published item stands on the page till then.
+                if let Some(item) = paper.take().filter(|_| {
+                    self.state().records.as_ref().is_some_and(|r| {
+                        r.globals.game_options().get(NEWSPAPER_SWITCH).copied() == Some(1)
+                    })
+                }) {
+                    self.season(|s| s.newspaper = Some(item));
+                    self.ask(Request::new(dialogs::NEWSPAPER))?;
                 }
                 // The winter break's development comes up first, posted
                 // at the half week's tick (`FUN_0040f99c(1)`, event 0xca).
