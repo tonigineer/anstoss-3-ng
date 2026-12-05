@@ -199,6 +199,8 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(start::network::Name),
         Box::new(start::network::Details),
         Box::new(start::network::Games),
+        Box::new(start::network::LoadSelect),
+        Box::new(start::network::Teammates),
         Box::new(jobs::Offers::default()),
         Box::new(jobs::Talks::default()),
         Box::new(jobs::Failed),

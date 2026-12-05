@@ -35,6 +35,14 @@ pub mod dialogs {
     pub const NET_NAME: u16 = 474;
     pub const NET_DETAILS: u16 = 473;
     pub const NET_GAMES: u16 = 416;
+    /// The game slots of a network game and the player to take one over
+    /// (`CDiLoadSelect`, step 0x27 of `CMyStartDialog::FUN_006aad98`, sent
+    /// by the network engine's `FUN_006c112f`).
+    pub const LOAD_SELECT: u16 = 425;
+    /// The teammates to look for in a network game
+    /// (`CMitspielerAussuchen`, step 0x24): the start dialog's switch has
+    /// the step, but nothing in the program ever sends it.
+    pub const TEAMMATES: u16 = 382;
     pub const COUNTRIES: u16 = 140;
     pub const PLAYERS: u16 = 209;
     pub const NAMES: u16 = 212;
@@ -4524,9 +4532,19 @@ impl Cycle {
     }
 
     fn network_games(&mut self) -> Result<(), Gone> {
-        if self.ok(NET_GAMES)? {
-            would_start("Netzwerkspiel");
+        if !self.ok(NET_GAMES)? {
+            return Ok(());
         }
+        // Once the game is hosted or joined, the engine asks which of its
+        // players to take over (step 0x27, `FUN_006c112f` from `FUN_006c11ba`
+        // and `FUN_006c1857`) — the host of a saved game first for the save
+        // to host, step 0x26, which the replica's `load` already asked up
+        // front; hosting a new game never brings it (`FUN_006c11ba` with
+        // `param_1` 0 never sends 0x26 or 0x27).
+        if self.state().mode != Mode::ServerNew && !self.ok(LOAD_SELECT)? {
+            return Ok(());
+        }
+        would_start("Netzwerkspiel");
         Ok(())
     }
 }

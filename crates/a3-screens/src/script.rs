@@ -18571,4 +18571,40 @@ mod tests {
         };
         assert_eq!(face, "trai.bmp", "the face OK left in the record");
     }
+
+    #[test]
+    fn the_start_dialog_step_for_the_players_to_take_over_is_registered() {
+        let ids: Vec<u16> =
+            crate::screens::registry().iter().flat_map(|s| s.ids()).copied().collect();
+        for dialog in [a3_core::cycle::dialogs::LOAD_SELECT, a3_core::cycle::dialogs::TEAMMATES] {
+            assert!(ids.contains(&dialog), "no screen registered for dialog {dialog}");
+        }
+    }
+
+    /// Joining a game asks which of its players to take over (step 0x27):
+    /// OK with none picked first asks (the alert stands, then the dialog
+    /// stays), and picking a row and OK takes him on.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn joining_a_game_asks_which_player_to_take_over() {
+        let game = game();
+        let script = Script::parse(
+            "
+            once 9 choose 4771 4; ok
+            on 474 type 3121 Toni; type 3122 Tester; ok
+            on 416 ok
+            once 425 ok
+            on 384 ok
+            once 425 row 5146 0; ok
+            once 9 choose 4771 6; ok
+            until end
+            ",
+        )
+        .unwrap();
+        let (runner, result) = Runner::play(&game, &script);
+        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let screens: Vec<&str> =
+            runner.log.iter().filter_map(|l| l.strip_prefix("screen ")).collect();
+        assert_eq!(screens, ["9", "474", "416", "425", "384", "425", "9"]);
+    }
 }
