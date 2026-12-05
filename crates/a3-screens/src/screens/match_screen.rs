@@ -966,6 +966,27 @@ impl Screen for MatchScreen {
             Target::Option { control: c, .. } if control(dialog, PAUSE) == Some(c) => {
                 self.paused = view.options_mut(c).is_some_and(|o| o.chosen != NONE);
             }
+            // "Optionen" (6140) queues the settings page of the display
+            // the match runs on: the original's click sets the pending
+            // +0x4d40 and the next page's setup opens the text page
+            // while the screen's +0x4d3e is 0 and the 3D page else; the
+            // replica opens it at once and takes the display from the
+            // game's setting, Grafikmodus and scenes only drawing the
+            // 3D window (`FUN_005558ff` → `FUN_0055638b`).
+            Target::Option { control: c, .. } if control(dialog, OPTIONS) == Some(c) => {
+                if let Some(o) = view.options_mut(c) {
+                    o.chosen = NONE;
+                }
+                let three_d = cx.state.records.as_ref().is_some_and(|r| {
+                    matches!(r.globals.game_options()[0x10], 0x1a | 0x21)
+                });
+                let page = if three_d {
+                    super::config_display::CONFIG_3D
+                } else {
+                    super::config_display::CONFIG_TEXT
+                };
+                return Outcome::Popup(Request::new(page));
+            }
             // Another competition: its name, its sidebar (`OnHScroll_00556b97`).
             Target::SliderStep { control: c, .. } | Target::SliderAt { control: c, .. } if control(dialog, SCROLLER) == Some(c) => {
                 let at = view.value(c).map_or(0, |v| v.value);

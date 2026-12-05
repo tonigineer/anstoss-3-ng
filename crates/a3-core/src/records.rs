@@ -1643,6 +1643,11 @@ record! {
     /// and 0x10 the duel's kinds 0xe, 0xf, 0x10 to 0x12 and 0xd; bit
     /// 0x400 opens open play's closing duel (kind 0x16).
     0xb5d178 => told_scenes, set_told_scenes: u16;
+    /// What the 3D page of the match display's settings (dialog 159,
+    /// `CKonfig3DSpiel`) keeps on OK (`DAT_00b5d176`, read only by the
+    /// 3D match window): its eight checks' bits, the page's order of
+    /// them taking 8, 0x10, 0x20, 0x40, 0x80, 1, 2 and 4 with them.
+    0xb5d176 => settings_3d, set_settings_3d: u16;
     /// The countries played besides the main one: how many, which.
     0xb5cbae => more_count, set_more_count: i16;
     0xb5cbb0 => main_country, set_main_country: i16;

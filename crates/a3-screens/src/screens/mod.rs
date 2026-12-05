@@ -12,6 +12,7 @@ pub mod calendar;
 pub mod camp;
 pub mod commentary;
 pub mod comparison;
+pub mod config_display;
 pub mod contacts;
 pub mod court;
 pub mod cup_draw;
@@ -234,6 +235,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(planner::WeekPlanner::default()),
         Box::new(notepad::Notepad),
         Box::new(konfig3d::Konfig3d::default()),
+        Box::new(config_display::ConfigDisplay::default()),
         Box::new(musik::Musik::default()),
         Box::new(optionen::Optionen::default()),
         Box::new(announcement::Announcement),
@@ -484,6 +486,7 @@ pub fn compose(game: &mut Game) {
     retired::compose(&mut game.dialogs);
     skills_raised::compose(&mut game.dialogs);
     konfig3d::compose(&mut game.dialogs);
+    config_display::compose(&mut game.dialogs);
     musik::compose(&mut game.dialogs);
     optionen::compose(&mut game.dialogs);
     announcement::compose(&mut game.dialogs);

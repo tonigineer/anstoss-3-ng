@@ -18611,4 +18611,42 @@ mod tests {
             runner.log.iter().filter_map(|l| l.strip_prefix("screen ")).collect();
         assert_eq!(screens, ["9", "474", "416", "425", "384", "425", "9"]);
     }
+
+    /// The match screen's "Optionen" opens the settings page of the
+    /// display the match runs on: the text page (160), whose twelve
+    /// checks stand on the told bits and whose one OK rewrites them;
+    /// the page has no cancel button.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_match_screen_options_open_the_text_display_page() {
+        let game = game();
+        let ways = "now click bar 17\nuntil dialog 302\nnow choose 4035 6\nuntil dialog 503\n\
+                    now press 6336\nnow press 6336\nnow press 6336\nnow press 1\nuntil dialog 302\n\
+                    on 89 press 1875\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\n\
+                    on 120 ok\non 51 ok\non 392 ok\non 435 ok\non 360 ok\non 419 ok\non 380 press 4731\non 381 wait\n\
+                    on 2 wait\non 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 270 ok\non 461 ok\n\
+                    on 308 choose 4095 0\non 96 ok\non 41 ok";
+        let open = format!("{ways}\nuntil dialog 203\nnow choose 6140 1\nuntil dialog 160");
+        let Some(runner) = on_save(&game, "A", &open) else { return };
+        let bits = runner.host.state().records.as_ref().unwrap().globals.told_scenes();
+        let page = &game.dialogs[&160];
+        for (id, bit) in [(6437u16, 0x001u16), (6448, 0x800)] {
+            let view = runner.host.view();
+            let c = crate::screens::control(page, id).unwrap();
+            assert_eq!(view.check(c).unwrap().checked, bits & bit != 0, "check {id}");
+        }
+        drop(runner);
+        // One check stepped and OK: its bit flips in the global.
+        let again = "until dialog 203\nnow choose 6140 1\nuntil dialog 160";
+        let kept = format!("{open}\nnow click 6437\nnow press 1\n{again}");
+        let Some(runner) = on_save(&game, "A", &kept) else { return };
+        assert_eq!(
+            runner.host.state().records.as_ref().unwrap().globals.told_scenes(),
+            bits ^ 1
+        );
+        let view = runner.host.view();
+        let c = crate::screens::control(page, 6437).unwrap();
+        assert_eq!(view.check(c).unwrap().checked, bits & 1 == 0);
+    }
+
 }
