@@ -16,6 +16,7 @@ pub mod config_display;
 pub mod contacts;
 pub mod court;
 pub mod cup_draw;
+pub mod cup_prizes;
 pub mod cup_results;
 pub mod discipline;
 pub mod dismissal;
@@ -387,6 +388,8 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(season_start::SeasonStart::default()),
         Box::new(cup_results::CupResults::default()),
         Box::new(cup_draw::CupDraw::default()),
+        Box::new(cup_prizes::Prizes::default()),
+        Box::new(cup_prizes::Bonus::default()),
         Box::new(road_to_final::RoadToFinal),
         Box::<event_text::EventText>::default(),
         Box::new(render::Render::default()),
@@ -520,6 +523,7 @@ pub fn compose(game: &mut Game) {
     season_start::compose(&mut game.dialogs);
     cup_results::compose(&mut game.dialogs);
     cup_draw::compose(&mut game.dialogs);
+    cup_prizes::compose(&mut game.dialogs);
     event_text::compose(&mut game.dialogs);
     render::compose(&mut game.dialogs);
     year::compose(&mut game.dialogs, &game.data.rules);

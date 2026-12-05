@@ -33,9 +33,10 @@
 //! on the same row, the European supercup's and the club world cup's days
 //! (0x60000000 and 0x70000000 on the first row, `0xa3b4ae` and
 //! `0xa3b4b0`), the internationals (`FUN_0062f34f`), which fill the other
-//! parts of the block and open the dialog by the same event; and the
-//! cup's prize and bonus dialogs the entries behind it (`0xa3b4f8`,
-//! `FUN_0077d510`) open after it.
+//! parts of the block and open the dialog by the same event. Behind the
+//! results, the entries at `0xa3b4f8` open each human's club's prize
+//! dialogs (120 and 341, [`crate::cycle::dialogs::CUP_PRIZES`] and
+//! [`crate::cycle::dialogs::CUP_BONUS`], `FUN_0052b2bf`).
 //!
 //! The draw page opens the draw's window (dialog 338, `CDiAuslosung`) over
 //! a national cup's round the first time it shows it ([`opens_draw`]),

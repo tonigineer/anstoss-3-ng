@@ -341,6 +341,16 @@ pub mod dialogs {
     /// The draw's window the cup results' draw page opens over a national
     /// cup's round, `CDiAuslosung` (`IDD_RENDERMODAL`).
     pub const CUP_DRAW: u16 = 338;
+    /// The next round's prize money a human's club sets for its cup,
+    /// `CKalkPokalpreiseFestlegen`
+    /// (`IDD_KALKULATION_POKALPREISE_FESTLEGEN`), opened behind the cup
+    /// results while the club's set prizes are still empty.
+    pub const CUP_PRIZES: u16 = 120;
+    /// The prize won for a cup whose later rounds the club no longer
+    /// plays, `CKalkSiegpraemie`
+    /// (`IDD_KALKULATION_POKALPREISE_FESTLEGEN1`), opened behind the cup
+    /// results where its set prizes stand.
+    pub const CUP_BONUS: u16 = 341;
     /// How the national cup's two finalists reached its final, opened by
     /// the final's day over the laid row, `CWegInsFinale`
     /// (`IDD_WEG_INS_FINALE`, `FUN_006e37b4`).
@@ -724,6 +734,11 @@ pub enum Args {
     /// A national cup's round drawn, by the cup's slot, for the draw's
     /// window (dialog 338's +0xf3e and the round behind +0xf34/+0xf36).
     CupDraw { slot: u8, round: i16 },
+    /// A human's club's cup, by its slot, whose next round's prize money
+    /// it sets (dialog 120) — or, where the club's set prizes already
+    /// stand, the prize it won for the rounds behind it (dialog 341).
+    /// The block entry's two shorts at `0xa3b4f8` decide (`FUN_0052b2bf`).
+    CupPrizes { slot: u8, country: u8, number: i16, round: i16, bonus: bool },
     /// The national cup whose final's day comes: its country, whose two
     /// finalists dialog 408 shows their way there (`DAT_00a321f8`).
     RoadToFinal(u8),
@@ -2606,6 +2621,43 @@ impl Cycle {
                 }
                 if let Some(cups) = cups {
                     self.ask(Request::with(CUP_RESULTS, Args::CupResults(cups)))?;
+                }
+                // Behind the results (`FUN_0052b2bf`'s loop over the
+                // prize block entries at `0xa3b4f8` after the 161 page):
+                // a human's own club of a played cup's country opens its
+                // money dialog — 120 while the entry's two shorts are
+                // empty, else 341. The replica reads those shorts as the
+                // club's set next-round prizes, its first two records.
+                let mut prizes = Vec::new();
+                if let Some(day) = cups {
+                    let state = self.state();
+                    if let Some(records) = state.records.as_ref() {
+                        for slot in 0..crate::cup_results::SLOTS {
+                            if day.results[slot] < 0 {
+                                continue;
+                            }
+                            let country = u8::try_from(records.countries.slot_country(slot + 1))
+                                .unwrap_or_default();
+                            for (c, number) in crate::statistics::human_clubs(records) {
+                                if c != country {
+                                    continue;
+                                }
+                                let team = records.team(u16::from(country), u16::try_from(number).unwrap_or(0));
+                                let at = |c: usize| c + crate::finances::CLUB_TO_TEAM;
+                                let set = team.is_some_and(|t| {
+                                    t.get::<i16>(at(0x49e)) != 0 || t.get::<i16>(at(0x4a0)) != 0
+                                });
+                                prizes.push((slot as u8, country, number, day.results[slot], set));
+                            }
+                        }
+                    }
+                }
+                for (slot, country, number, round, bonus) in prizes {
+                    let id = if bonus { CUP_BONUS } else { CUP_PRIZES };
+                    self.ask(Request::with(
+                        id,
+                        Args::CupPrizes { slot, country, number, round, bonus },
+                    ))?;
                 }
                 // Behind the pages (`FUN_007108d3` after `FUN_0062eac3`
                 // and `FUN_0062f34f`): the countries of eight clubs not
