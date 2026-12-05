@@ -10,7 +10,7 @@ mod trainer;
 
 pub use club::{Club, NationalTeam};
 pub use trainer::{Abilities, Birthday};
-pub(super) use trainer::{BIRTHDAY_SPINS, show_birthday, valid_date};
+pub(super) use trainer::{BIRTHDAY_SPINS, days_in_month, show_birthday, show_date, valid_date};
 
 use a3_core::cycle::dialogs::{COUNTRIES, NAMES, PLAYERS, SETTINGS};
 use a3_core::newgame::{DEFAULT_DIFFICULTY, DURATIONS, Setup, Trainer};

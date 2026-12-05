@@ -18573,10 +18573,14 @@ mod tests {
     }
 
     #[test]
-    fn the_start_dialog_step_for_the_players_to_take_over_is_registered() {
+    fn the_start_dialog_steps_are_registered() {
         let ids: Vec<u16> =
             crate::screens::registry().iter().flat_map(|s| s.ids()).copied().collect();
-        for dialog in [a3_core::cycle::dialogs::LOAD_SELECT, a3_core::cycle::dialogs::TEAMMATES] {
+        for dialog in [
+            a3_core::cycle::dialogs::LOAD_SELECT,
+            a3_core::cycle::dialogs::TEAMMATES,
+            a3_core::cycle::dialogs::QUICKSTART,
+        ] {
             assert!(ids.contains(&dialog), "no screen registered for dialog {dialog}");
         }
     }

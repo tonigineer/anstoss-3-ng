@@ -43,6 +43,11 @@ pub mod dialogs {
     /// (`CMitspielerAussuchen`, step 0x24): the start dialog's switch has
     /// the step, but nothing in the program ever sends it.
     pub const TEAMMATES: u16 = 382;
+    /// The quick start with its own name, birthday, league and club
+    /// (`CDiQuickstart`, step 0x2f): its constructor is called only from
+    /// the start dialog's switch `FUN_006aad98`, and nothing ever posts
+    /// that step, so no road leads here.
+    pub const QUICKSTART: u16 = 515;
     pub const COUNTRIES: u16 = 140;
     pub const PLAYERS: u16 = 209;
     pub const NAMES: u16 = 212;
