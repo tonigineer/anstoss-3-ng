@@ -100,9 +100,11 @@ pub fn sign(
     record.set_country(nation);
     record.set_team(number);
     if let Some(team) = records.team_mut(nation, number) {
-        let [_, second] = team.humans();
-        team.set_humans([slot as u8 + 1, second]);
+        // The club's pair of human bytes (club +0x88 and +0x89): the new
+        // trainer and the man under contract both stand at his slot.
+        team.set_humans([slot as u8 + 1; 2]);
     }
+    crate::career::rebuild_human_clubs(records);
     take(records, data, slot, &mut season.random);
     if let Err(err) = crate::grounds::generate::new_grounds(records, &data.dir, (nation, number), seed, &mut season.random) {
         tracing::warn!("new grounds: {err}");

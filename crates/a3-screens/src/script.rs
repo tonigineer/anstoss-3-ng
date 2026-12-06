@@ -772,7 +772,11 @@ mod tests {
         // stops at the first turn of day 42, before it.
         assert_eq!(season.day, 42);
         assert!(season.managers[0].club.is_some() && season.managers[1].club.is_none());
-        assert_eq!(seen(&runner, WEEK), 6, "{}", runner.log.join("\n"));
+        // Seven, not six: the signed club stands in the table of the human
+        // clubs from its signing on, so its week's event window (`FUN_
+        // 005f29bc` kind 1, the Ereignis text) comes up once between the
+        // Waits; its Ok brings the week's screen back for a second look.
+        assert_eq!(seen(&runner, WEEK), 7, "{}", runner.log.join("\n"));
         // Every turn ends with the whistle, one before each week: the
         // manager without a club plays none (`FUN_0064e40f`); the script
         // stops at the first turn of day 42.
@@ -4625,9 +4629,12 @@ mod tests {
         assert_eq!(text(2689), word(1).unwrap_or(1).to_string());
         let longest = word(3).unwrap_or(0);
         assert_eq!(text(6412), a3_core::playtime::split(longest).1);
-        // Probe1 was saved after 184 seconds of play: the original's own
+        // Probe1 stands at about three minutes of play: the original's own
         // clock, so another oracle run of the same game stores another.
-        assert!(text(2691).starts_with("00:03:0"), "{}", text(2691));
+        let shown = text(2691);
+        let minutes: Vec<u32> = shown.split(':').map(|part| part.parse().unwrap()).collect();
+        let seconds = minutes[0] * 3600 + minutes[1] * 60 + minutes[2];
+        assert!((150..240).contains(&seconds), "{shown}");
         assert_eq!(text(2686), "");
     }
 
@@ -15407,13 +15414,15 @@ mod tests {
     /// from the state `(s1, s2)` a dump taken a few draws later holds: the
     /// line-up the season's walk stops at is shown with the week still
     /// running behind it (the week end's presale roll, 0x78ac2a, comes
-    /// before the dump), so the dump's state is found among the first
-    /// draws and stepped back over them. L'Ecuyer's halves
+    /// before the dump), so the dump's state is found among the draws
+    /// after the trace's start and stepped back over them — the
+    /// campaign's dump lags its line-up's showing by a whole half-week
+    /// of play, tens of thousands of draws. L'Ecuyer's halves
     /// (`FUN_0078a8f4`) run backwards by their multipliers' inverses.
     fn before(original: &[(u32, u32, u32)], s1: i64, s2: i64) -> (i64, i64) {
         use a3_core::random::Random;
         const HALVES: [(i128, i128); 2] = [(40_014, 2_147_483_563), (40_692, 2_147_483_399)];
-        let ahead = (0..original.len().min(1000))
+        let ahead = (0..original.len().min(200_000))
             .find(|&k| {
                 let mut random = Random::from_state(s1, s2);
                 original[k..].iter().take(12).all(|&(range, result, _)| random.below(range) == result)
@@ -15479,7 +15488,13 @@ mod tests {
             })
             .collect();
         let (s1, s2) = before(&original, word("0x89dcc0"), word("0x89dcc4"));
-        let game = game();
+        // A season's walk writes autosaves in plenty: keep them in a dir
+        // of their own, where a parallel test's start dialog will not find
+        // them and ask about one.
+        let mut game = game();
+        let autosaves = std::env::temp_dir().join("a3-script-season-autosaves");
+        std::fs::create_dir_all(&autosaves).unwrap();
+        std::sync::Arc::get_mut(&mut game.data).expect("the game's data, just loaded").saves = autosaves;
         let Some(row) = game.save_games().iter().position(|s| s.name == "A") else {
             eprintln!("no A among the saves; the oracle's copy has it");
             return;
@@ -15538,6 +15553,128 @@ mod tests {
         for dialog in [51u16, 392, 435] {
             assert!(seen(&runner, dialog) > 0, "the season showed no event window {dialog}");
         }
+    }
+
+    /// The campaign of `scripts/campaign.txt` — a new game for two human
+    /// managers (seed 1, as the original's run was), each taking the first
+    /// of his offers, walked over two seasons' turns to the third
+    /// season's first week (`tools/oracle/campaign.sh`): the replica
+    /// plays the same setup and answers with the same handlers, stops at
+    /// the first line-up to set its generator to where the original's
+    /// dump taken there left it (`runs/campaign/first-turn.an3`, blocks
+    /// `0x89dcc0`/`0x89dcc4`), closes that line-up with the `now click
+    /// bar 18` the record's first pass ends on, and walks on day by day
+    /// across both turns;
+    /// its recorded draws are held against the probe's trace of the
+    /// original's (`runs/campaign/draws.bin`, the main generator's draws
+    /// of range 2 or more), past the `offset` of them the trace kept
+    /// before that line-up (`runs/campaign/offset`). Day by day, so that
+    /// a replay that parts stops there: the replica's line that drew and
+    /// the step reached say so. The trace ends at the third season's
+    /// day 7, where the record's last pass stopped; what lies past it is
+    /// not held (the passes stop at days 9/14, clear of the week's
+    /// line-ups and their 384 questions). Here the two humans' week asks
+    /// its 384 question twice and the walk closes the line-ups weekly in
+    /// pairs, as in the original.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's campaign trace from $ANSTOSS3_ORACLE"]
+    fn the_recorded_campaign_replays_draw_for_draw() {
+        let Some(oracle) = std::env::var_os("ANSTOSS3_ORACLE") else {
+            eprintln!("no oracle campaign trace among the saves: ANSTOSS3_ORACLE is not set");
+            return;
+        };
+        let run = PathBuf::from(oracle).join("runs/campaign");
+        let (Ok(trace), Ok(offset)) = (
+            std::fs::read(run.join("draws.bin")),
+            std::fs::read_to_string(run.join("offset")),
+        ) else {
+            eprintln!("no oracle campaign trace in runs/campaign among the saves; tools/oracle/campaign.sh writes it");
+            return;
+        };
+        let offset: usize = offset.trim().parse().unwrap();
+        let first = a3_files::an3::Save::read(&run.join("first-turn.an3")).unwrap();
+        let word = |name: &str| i64::from(i32::from_le_bytes(first.block(name).unwrap().data[..4].try_into().unwrap()));
+        // The original's own draws: the main generator's (byte 12 of each
+        // 48-byte record, tools/probe/draws.py) of range 2 or more, past
+        // those the trace kept before the line-up.
+        let original: Vec<(u32, u32, u32)> = trace
+            .chunks(48)
+            .filter(|d| d[12] == 0 && u32::from_le_bytes(d[4..8].try_into().unwrap()) >= 2)
+            .skip(offset)
+            .map(|d| {
+                let word = |at: usize| u32::from_le_bytes(d[at..at + 4].try_into().unwrap());
+                (word(4), word(8), word(0))
+            })
+            .collect();
+        let (s1, s2) = before(&original, word("0x89dcc0"), word("0x89dcc4"));
+        // Three seasons of walks write autosaves in plenty: keep them in a
+        // dir of their own, where a parallel test's start dialog will not
+        // find them and ask about one.
+        let mut game = game();
+        let autosaves = std::env::temp_dir().join("a3-script-campaign-autosaves");
+        std::fs::create_dir_all(&autosaves).unwrap();
+        std::sync::Arc::get_mut(&mut game.data).expect("the game's data, just loaded").saves = autosaves;
+        let script: String = include_str!("../scripts/campaign.txt")
+            .lines()
+            .filter(|line| !line.starts_with("until"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let (mut runner, result) = Runner::play(
+            &game,
+            &Script::parse(&format!("{script}until dialog 147\nnow random {s1} {s2}")).unwrap(),
+        );
+        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        // Day by day, so that a replay that parts stops there: the draws
+        // of each day against the trace's next ones — the first season's
+        // remaining days and its turn, the second season's days and its
+        // turn, and the third season's first week.
+        a3_core::random::record(true);
+        let mut checked = 0;
+        let today = runner.host.state().season.as_ref().unwrap().day;
+        // From the line-up on, every pass's remaining walk is just day
+        // steps: the pair of line-ups closes via the union's handlers
+        // and its 384 questions get OK'd exactly as in the passes, which
+        // stop at days 9/14 — never at a line-up, whose half-week the
+        // kickoff must not play through (see tools/oracle/campaign.sh).
+        let steps: Vec<String> = (today + 1..=364)
+            .map(|day| format!("until day {day}"))
+            .chain(std::iter::once("until season".to_owned()))
+            .chain((1..=364).map(|day| format!("until day {day}")))
+            .chain(std::iter::once("until season".to_owned()))
+            .chain((1..=14).map(|day| format!("until day {day}")))
+            .collect();
+        for step in &steps {
+            let walked = runner.run(&Script::parse(step).unwrap());
+            let ours = a3_core::random::recorded();
+            let apart = ours[checked..]
+                .iter()
+                .zip(original.get(checked..).unwrap_or_default())
+                .position(|(a, b)| (a.range, a.result) != (b.0, b.1))
+                .map(|n| checked + n);
+            if let Some(draw) = apart {
+                let sites: Vec<String> = ours[draw.saturating_sub(3)..ours.len().min(draw + 14)]
+                    .iter()
+                    .map(|d| format!("{} below {} at {}:{}", d.result, d.range, d.at.file(), d.at.line()))
+                    .collect();
+                let theirs: Vec<String> = original[draw.saturating_sub(3)..original.len().min(draw + 14)]
+                    .iter()
+                    .map(|(range, result, caller)| format!("{result} below {range} from {caller:#x}"))
+                    .collect();
+                let log = &runner.log[runner.log.len().saturating_sub(30)..];
+                a3_core::random::record(false);
+                panic!("the campaign's draws part at draw {draw} on {step}: ours {sites:?}, not {theirs:?}\n{}",
+                    log.join("\n"));
+            }
+            checked = ours.len().min(original.len());
+            if checked == original.len() {
+                break;
+            }
+            walked.unwrap_or_else(|err| panic!("{err}\n{}", runner.log[runner.log.len().saturating_sub(30)..].join("\n")));
+        }
+        a3_core::random::record(false);
+        assert_eq!(checked, original.len(), "the replay drew {checked} but the original {}", original.len());
+        assert!(seen(&runner, 384) > 0, "{}", runner.log.join("\n"));
+        assert!(seen(&runner, 147) > 1, "the campaign closed just one line-up");
     }
 
     /// The complete player info (dialog 214) where the original opens it

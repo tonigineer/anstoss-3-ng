@@ -610,6 +610,9 @@ pub fn read_main(
     for (i, verein) in clubs.iter().enumerate() {
         fill_team(records, first + i, verein, nation, i as u8, counters, random);
         records.countries.put(CREST + crest_slot * CREST_ROW + i, i as u8);
+        if let Some(stadion) = head.all("STADION").nth(i) {
+            read_stadium(records, stadion, first + i);
+        }
     }
     let count = clubs.len();
     take_teams(records, nation, count, KIND_PLAYED);
@@ -637,6 +640,71 @@ pub fn read_main(
 /// The first section of this name in the file's order, at any depth.
 fn first_named<'a>(section: &'a Section, name: &str) -> Option<&'a Section> {
     section.children.iter().find_map(|child| if child.name == name { Some(child) } else { first_named(child, name) })
+}
+
+/// The stadium objects of the played clubs (`0x1a48138[team]`, from
+/// +0x20); the i-th `STADION` of the file stands with the i-th `VEREIN`.
+const STADIUMS: u32 = 0x1a48138;
+
+/// `FUN_0068b808` reads one `STADION` into a scratch record and the new
+/// game copies it into the club's stadium object: the name and town, the
+/// scoreboard kind (line 3, at most four) at +0x66, the ten flags' bits
+/// — 0x80, 1, 2 and 0x40 for the first four, 4, 8, 0x10 and 0x20 for
+/// the last four — and its two raw bytes at +0x6a and +0x6b behind the
+/// comfort bits of the seven flags behind them at +0x64, the four
+/// stands' places as terraces at +0x48, seats at +0x50 and loges at
+/// +0x40, their stage as an age of five years a step at +0x58, the
+/// three short words of roofs, track and heaters nibble-packed into the
+/// word at +0x60, and the sum of all twelve place numbers — a stand
+/// read below 3000 stands as 3000 and brings the sum up to 6000 — as
+/// the two capacity longs at +0x38 and +0x3c; the kind at +0x0 is one.
+fn read_stadium(records: &mut Records, sect: &Section, team: usize) {
+    let Some(block) = records.block_mut(&format!("{STADIUMS:#x}[{team}]")) else { return };
+    let number = |k: usize| sect.number(k).unwrap_or(0);
+    let room = |k: usize, len: usize| -> Vec<u8> {
+        let mut bytes: Vec<u8> = sect.text(k).unwrap_or("").chars().map(|c| to_cp1252(c).unwrap_or(b'?')).collect();
+        bytes.truncate(len);
+        bytes
+    };
+    block[0..2].copy_from_slice(&1u16.to_le_bytes());
+    let name = room(0, 0x1d);
+    block[2..2 + name.len()].copy_from_slice(&name);
+    let town = room(1, 0x15);
+    block[0x20..0x20 + town.len()].copy_from_slice(&town);
+    let mut places = [[0u16; 4]; 4];
+    let mut sum = 0i32;
+    for s in 0..4 {
+        for (k, value) in [number(13 + 4 * s), number(14 + 4 * s), number(15 + 4 * s)].into_iter().enumerate() {
+            places[k][s] = value as u16;
+            sum += value as i32;
+        }
+        block[0x58 + s] = ((number(16 + 4 * s) - 1).max(0) as u8).wrapping_mul(5);
+    }
+    if sum < 3000 {
+        places[0][1] = 3000;
+        places[0][3] = 3000;
+        sum = 6000;
+    }
+    block[0x38..0x3c].copy_from_slice(&sum.to_le_bytes());
+    block[0x3c..0x40].copy_from_slice(&sum.to_le_bytes());
+    for s in 0..4 {
+        block[0x40 + 2 * s..0x42 + 2 * s].copy_from_slice(&places[2][s].to_le_bytes());
+        block[0x48 + 2 * s..0x4a + 2 * s].copy_from_slice(&places[0][s].to_le_bytes());
+        block[0x50 + 2 * s..0x52 + 2 * s].copy_from_slice(&places[1][s].to_le_bytes());
+    }
+    let packed = (number(29) as u16 & 0xf) | ((number(30) as u16 & 0xf) << 4) | (number(31) as u16) << 8;
+    block[0x60..0x62].copy_from_slice(&packed.to_le_bytes());
+    block[0x66] = number(2).clamp(0, 4) as u8;
+    let mut word = 0u16;
+    for (k, bit) in [(3, 0x80u16), (4, 0x1), (5, 0x2), (6, 0x40), (9, 0x4), (10, 0x8), (11, 0x10), (12, 0x20)] {
+        if number(k) != 0 {
+            word |= bit;
+        }
+    }
+    word |= (0..7).filter(|k| number(32 + *k) != 0).map(|k| 1u16 << (8 + k)).sum::<u16>();
+    block[0x64..0x66].copy_from_slice(&word.to_le_bytes());
+    block[0x6a] = number(7) as u8;
+    block[0x6b] = number(8) as u8;
 }
 
 /// How many teams a country has, and of which kind; the tables of teams

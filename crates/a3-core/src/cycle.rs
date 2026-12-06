@@ -2043,6 +2043,20 @@ impl Cycle {
                             &mut posted,
                         );
                         slots = Some(gates);
+                        // Over the first six weeks the season tickets sell
+                        // and the perimeter boards are let: the original's
+                        // day takes both straight after the weekday rolls
+                        // (`FUN_006da3a9` hands `FUN_0064f981` the half
+                        // weeks below 12; its `FUN_0071ba15` per played
+                        // country follows the four event slots at 0x64fa8f,
+                        // the clubs' board letting at 0x64ffc8 with it),
+                        // ahead of the day's news and training.
+                        if let Some(records) = state.records.as_mut() {
+                            if records.globals.half_weeks() < PRESEASON_HALF_WEEKS {
+                                crate::tickets::season_ticket_day(records, &self.data.calendar, &mut season.random);
+                                crate::human_day::let_boards(records, today, &mut season.random);
+                            }
+                        }
                         if let Some(records) = state.records.as_mut() {
                             // The dated private lives run their day just
                             // before the headline (`FUN_005f0428` in
@@ -2089,14 +2103,6 @@ impl Cycle {
                                     &self.data.rules.discipline.mood,
                                     &mut season.random,
                                 );
-                            }
-                            // Over the first six weeks the season tickets
-                            // sell and the perimeter boards are let
-                            // (`FUN_006da3a9` hands `FUN_0064f981` the
-                            // half weeks below 12).
-                            if records.globals.half_weeks() < PRESEASON_HALF_WEEKS {
-                                crate::tickets::season_ticket_day(records, &self.data.calendar, &mut season.random);
-                                crate::human_day::let_boards(records, today, &mut season.random);
                             }
                             // The day's training at the human clubs
                             // follows the sales (`FUN_00749508`).

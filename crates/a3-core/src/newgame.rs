@@ -277,6 +277,9 @@ pub fn start(data: &Data, setup: &Setup, seed: u64) -> io::Result<(Records, Rand
             crate::settlement::finish_human_season(&mut records, i, &mut random, Some(&data.rules.forecast), Some(&data.rules.discipline.mood));
         }
     }
+    // The table of the human clubs (`FUN_00635503`): the new game's
+    // humans stand at their clubs from its first day on.
+    crate::career::rebuild_human_clubs(&mut records);
     Ok((records, random))
 }
 
