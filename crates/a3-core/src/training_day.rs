@@ -737,7 +737,7 @@ pub fn news(
             // count in the high half, so it never ends the news), the rest
             // gate (above), the association's points for repeated doping,
             // the reports of doping against the trainer, and the group
-            // news of a club below 100 of mood — its 400-roll and
+            // news of a club numbered below 100 — its 400-roll and
             // fan-group pick end the day told or not (`FUN_005e3885`).
             crate::news::appointments(records, club, planned, &mut posted, random);
             crate::news::doping_penalty(records, club, &mut posted);
