@@ -582,6 +582,14 @@ mod kept {
     fn the_original_draws_the_quarter_finals_as_the_port() {
         let Some(home) = std::env::var_os("HOME") else { return };
         let keeps = std::path::PathBuf::from(home).join(".local/share/anstoss-3.1/saves-kept");
+        // The kept saves are played game files, not repo fixtures: CI
+        // has none, and there is nothing to compare against without the
+        // folder. The assertion still guards a machine that has the
+        // folder but not the named saves.
+        if !keeps.exists() {
+            eprintln!("no kept saves at $HOME/.local/share/anstoss-3.1/saves-kept");
+            return;
+        }
         let mut seen = 0;
         for name in ["A.an3", "A2.an3", "Ap.an3", "S2.an3", "S2c.an3", "S2c3.an3", "S2late.an3", "S2late3.an3", "SeasonEnd364.an3", "Toni.an3", "Office.an3", "Forl.an3"] {
             let Some(r) = Save::read(&keeps.join(name)).ok().and_then(|s| Records::from_save(s).ok()) else { continue };
