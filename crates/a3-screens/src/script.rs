@@ -15410,24 +15410,30 @@ mod tests {
         assert_eq!(runner.host.state().season.as_ref().unwrap().random, expected);
     }
 
+    /// The place in the trace's draws `original` where the generator
+    /// state `(s1, s2)` stands: the first whose result that state's next
+    /// draws answer all twelve of them.
+    fn at(original: &[(u32, u32, u32)], s1: i64, s2: i64) -> usize {
+        use a3_core::random::Random;
+        (0..original.len())
+            .find(|&k| {
+                let mut random = Random::from_state(s1, s2);
+                original[k..].iter().take(12).all(|&(range, result, _)| random.below(range) == result)
+            })
+            .expect("the dump's generator among the trace's draws")
+    }
+
     /// The generator's state where the trace's draws `original` start,
     /// from the state `(s1, s2)` a dump taken a few draws later holds: the
     /// line-up the season's walk stops at is shown with the week still
     /// running behind it (the week end's presale roll, 0x78ac2a, comes
     /// before the dump), so the dump's state is found among the draws
-    /// after the trace's start and stepped back over them — the
-    /// campaign's dump lags its line-up's showing by a whole half-week
-    /// of play, tens of thousands of draws. L'Ecuyer's halves
-    /// (`FUN_0078a8f4`) run backwards by their multipliers' inverses.
+    /// after the trace's start and stepped back over them. L'Ecuyer's
+    /// halves (`FUN_0078a8f4`) run backwards by their multipliers'
+    /// inverses.
     fn before(original: &[(u32, u32, u32)], s1: i64, s2: i64) -> (i64, i64) {
-        use a3_core::random::Random;
         const HALVES: [(i128, i128); 2] = [(40_014, 2_147_483_563), (40_692, 2_147_483_399)];
-        let ahead = (0..original.len().min(200_000))
-            .find(|&k| {
-                let mut random = Random::from_state(s1, s2);
-                original[k..].iter().take(12).all(|&(range, result, _)| random.below(range) == result)
-            })
-            .expect("the dump's generator among the trace's first draws");
+        let ahead = at(original, s1, s2);
         let back = |state: i64, (a, m): (i128, i128)| {
             // a^(m-2) is a's inverse modulo the prime m.
             let (mut inverse, mut base, mut power) = (1i128, a, m - 2);
@@ -15558,24 +15564,24 @@ mod tests {
     /// The campaign of `scripts/campaign.txt` — a new game for two human
     /// managers (seed 1, as the original's run was), each taking the first
     /// of his offers, walked over two seasons' turns to the third
-    /// season's first week (`tools/oracle/campaign.sh`): the replica
-    /// plays the same setup and answers with the same handlers, stops at
-    /// the first line-up to set its generator to where the original's
-    /// dump taken there left it (`runs/campaign/first-turn.an3`, blocks
-    /// `0x89dcc0`/`0x89dcc4`), closes that line-up with the `now click
-    /// bar 18` the record's first pass ends on, and walks on day by day
-    /// across both turns;
-    /// its recorded draws are held against the probe's trace of the
-    /// original's (`runs/campaign/draws.bin`, the main generator's draws
-    /// of range 2 or more), past the `offset` of them the trace kept
-    /// before that line-up (`runs/campaign/offset`). Day by day, so that
-    /// a replay that parts stops there: the replica's line that drew and
-    /// the step reached say so. The trace ends at the third season's
-    /// day 7, where the record's last pass stopped; what lies past it is
-    /// not held (the passes stop at days 9/14, clear of the week's
-    /// line-ups and their 384 questions). Here the two humans' week asks
-    /// its 384 question twice and the walk closes the line-ups weekly in
-    /// pairs, as in the original.
+    /// season's first week (`tools/oracle/campaign.sh`): the replica loads
+    /// the recording's own save of its second day
+    /// (`runs/campaign/season-1/day-002.an3` — both managers signed to
+    /// their first club by then), sets its generator to the state that save
+    /// holds (blocks `0x89dcc0`/`0x89dcc4`, at its place in the probe's
+    /// trace `runs/campaign/draws.bin`), and from there closes the
+    /// line-ups and walks on day by day across both turns; its recorded
+    /// draws are held against the original's from that place on. The
+    /// recording's new game, the hiring talks and the ~786 000 generation
+    /// draws before the dumps come out of the save, not out of a replay
+    /// of their own: the gate stands on P8's other half, that a savegame
+    /// of the original loads in the replica and plays on. Day by day, so that a
+    /// replay that parts stops there: the replica's line that drew and the
+    /// step reached say so. The trace ends where the record's first pass
+    /// died, at season-1's day 48 (`record` re-records it past the turns);
+    /// what lies past it is not held. Here the two humans' week asks its
+    /// 384 question and the walk closes the line-ups weekly in pairs, as
+    /// in the original.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's campaign trace from $ANSTOSS3_ORACLE"]
     fn the_recorded_campaign_replays_draw_for_draw() {
@@ -15584,44 +15590,60 @@ mod tests {
             return;
         };
         let run = PathBuf::from(oracle).join("runs/campaign");
-        let (Ok(trace), Ok(offset)) = (
-            std::fs::read(run.join("draws.bin")),
-            std::fs::read_to_string(run.join("offset")),
-        ) else {
+        let Ok(trace) = std::fs::read(run.join("draws.bin")) else {
             eprintln!("no oracle campaign trace in runs/campaign among the saves; tools/oracle/campaign.sh writes it");
             return;
         };
-        let offset: usize = offset.trim().parse().unwrap();
-        let first = a3_files::an3::Save::read(&run.join("first-turn.an3")).unwrap();
-        let word = |name: &str| i64::from(i32::from_le_bytes(first.block(name).unwrap().data[..4].try_into().unwrap()));
+        let day2 = a3_files::an3::Save::read(&run.join("season-1/day-002.an3")).unwrap();
+        let word = |name: &str| i64::from(i32::from_le_bytes(day2.block(name).unwrap().data[..4].try_into().unwrap()));
         // The original's own draws: the main generator's (byte 12 of each
-        // 48-byte record, tools/probe/draws.py) of range 2 or more, past
-        // those the trace kept before the line-up.
-        let original: Vec<(u32, u32, u32)> = trace
+        // 48-byte record, tools/probe/draws.py) of range 2 or more, from
+        // the place its day-002 dump's generator state stands at.
+        let full: Vec<(u32, u32, u32)> = trace
             .chunks(48)
             .filter(|d| d[12] == 0 && u32::from_le_bytes(d[4..8].try_into().unwrap()) >= 2)
-            .skip(offset)
             .map(|d| {
                 let word = |at: usize| u32::from_le_bytes(d[at..at + 4].try_into().unwrap());
                 (word(4), word(8), word(0))
             })
             .collect();
-        let (s1, s2) = before(&original, word("0x89dcc0"), word("0x89dcc4"));
-        // Three seasons of walks write autosaves in plenty: keep them in a
-        // dir of their own, where a parallel test's start dialog will not
-        // find them and ask about one.
-        let mut game = game();
+        let (s1, s2) = (word("0x89dcc0"), word("0x89dcc4"));
+        let original = &full[at(&full, s1, s2)..];
+        // The day-002 save loads as the game's own start: a copy of the
+        // game's directory of symlinks whose `saves` holds just it, at
+        // row 0 of the load list. Three seasons of walks write autosaves
+        // in plenty: those go to a dir of their own, where a parallel
+        // test's start dialog will not find them and ask about one.
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let root = std::env::temp_dir().join("a3-script-campaign-entry");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("saves")).unwrap();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name() != "saves" {
+                std::os::unix::fs::symlink(entry.path(), root.join(entry.file_name())).unwrap();
+            }
+        }
+        std::fs::copy(run.join("season-1/day-002.an3"), root.join("saves/campaign.an3")).unwrap();
+        let mut game = Game::load(&root).unwrap();
         let autosaves = std::env::temp_dir().join("a3-script-campaign-autosaves");
         std::fs::create_dir_all(&autosaves).unwrap();
         std::sync::Arc::get_mut(&mut game.data).expect("the game's data, just loaded").saves = autosaves;
+        compose(&mut game);
+        // The load flow's two lines, the generator set as the dump left
+        // it, then the campaign's own union of handlers: the hiring talks
+        // of both managers, the week's turns and waits, the season turns.
+        // Its new-game setup lines (`seed`, the start menu's new game)
+        // would fight the load for screen 9; gone.
         let script: String = include_str!("../scripts/campaign.txt")
             .lines()
-            .filter(|line| !line.starts_with("until"))
+            .filter(|line| !line.starts_with("until") && *line != "seed 1" && *line != "on 9 choose 4771 0")
             .map(|line| format!("{line}\n"))
             .collect();
+        let load = "once 9 choose 4771 1; ok\non 424 row 5144 0; ok\nuntil day 2\n";
         let (mut runner, result) = Runner::play(
             &game,
-            &Script::parse(&format!("{script}until dialog 147\nnow random {s1} {s2}")).unwrap(),
+            &Script::parse(&format!("{load}now random {s1} {s2}\n{script}")).unwrap(),
         );
         result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
         // Day by day, so that a replay that parts stops there: the draws
