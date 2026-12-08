@@ -7,9 +7,8 @@
 //! the waiting-event gate `FUN_006a700a`, which never ends the news),
 //! the association's points for repeated doping ([`doping_penalty`]),
 //! the doping reports against the club's trainer ([`doping_reports`])
-//! and the group news ([`fan_clubs`]: `FUN_005e3885` rolls 400 for a
-//! club numbered below 100 (the number byte at club +0x9e), and its pick
-//! ends the day's news
+//! and the group news ([`fan_clubs`]: `FUN_005e3885` rolls 400 off the
+//! club's mood, the team's +0xc4, and its pick ends the day's news
 //! whatever it then tells). What is not here yet: the rest gate
 //! `FUN_005ef56c` reads two run-time flags beside the day counter; the
 //! player-manager block behind the club's byte +0x8b; and three of the
@@ -1574,10 +1573,8 @@ fn fan_members(records: &Records, squad: &[u16], group: u16) -> Vec<u16> {
     squad.iter().copied().filter(|&id| records.player(id).is_some_and(|p| u16::from(p.school() & 3) == group)).collect()
 }
 
-/// The group news of the fan clubs (`FUN_005e3885`): a club whose
-/// number byte (club +0x9e, the team row's +0x316) stands below 100 —
-/// the rows of 100 and up, the national clubs' 200 among them, never
-/// draw — rolls 400, and once in four hundred a
+/// The group news of the fan clubs (`FUN_005e3885`): a club below 100
+/// of mood (the team's +0xc4) rolls 400, and once in four hundred a
 /// fan group is drawn over the four even weights — and the day's news
 /// ends there and then, told or not. The tale wants three men of the
 /// squad none of the others loathes or shuns (`FUN_005e30d4` over
@@ -1596,14 +1593,10 @@ fn fan_members(records: &Records, squad: &[u16], group: u16) -> Vec<u16> {
 /// the group's flags of +0x8ee (`FUN_0069a949`, `FUN_0069a882`), and
 /// one text of 0x581 to 0x584 names the three.
 pub fn fan_clubs(records: &mut Records, club: (u16, u16), posted: &mut Vec<Posted>, random: &mut Random) -> bool {
-    // The gate reads the club's number byte, not its mood: `FUN_0063dd1c`
-    // hands out the club rows with the country at club +0x9c and the
-    // number at +0x9e, the same fields the team row keeps at +0x314 and
-    // +0x316; `FUN_005e3885` compares that byte against 100, so rows
-    // numbered from 100 on (the national clubs' 200) never roll.
-    if records.team(club.0, club.1).is_none_or(|t| t.get::<u8>(crate::finances::CLUB_TO_TEAM + 0x9e) >= 100)
-        || random.below(400) != 0
-    {
+    // `FUN_005e3885` short-circuits on the byte at club +0x9e before the
+    // roll; that byte is the team's mood at +0xc4 — both RE charts pair
+    // the two offsets — so only a club unhappy below 100 of mood rolls.
+    if records.team(club.0, club.1).is_none_or(|t| i32::from(t.mood()) >= 100) || random.below(400) != 0 {
         return false;
     }
     let group = weighed(&FAN_GROUPS, random);
@@ -7745,14 +7738,13 @@ mod tests {
         assert_eq!(code, expected);
     }
 
-    /// The fan-group gate reads the club's number byte (`FUN_0063dd1c`
-    /// hands its rows out with the number at club +0x9e), not its mood:
-    /// A's human club in full spirits still rolls the 400, and a row
-    /// numbered 100 or up — the national clubs' 200 among them — never
-    /// rolls at all.
+    /// The fan-group gate reads the club's mood — `FUN_005e3885`'s byte
+    /// at club +0x9e, which the team row keeps at +0xc4: A's human club
+    /// in full spirits never rolls, and the same club below 100 of mood
+    /// rolls its 400.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
-    fn the_fan_group_gate_reads_the_club_number_not_the_mood() {
+    fn the_fan_group_gate_reads_the_club_mood() {
         use a3_files::an3::Save;
         let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
         let keeps = dir.parent().unwrap().join("saves-kept");
@@ -7764,16 +7756,16 @@ mod tests {
             let mut posted = Vec::new();
             let mut random = Random::new(seed);
             let before = random.clone();
-            fan_clubs(&mut r, club, &mut posted, &mut random);
-            assert!(random != before, "the full mood stands no gate: the 400 was rolled");
+            assert!(!fan_clubs(&mut r, club, &mut posted, &mut random));
+            assert_eq!(random, before, "full spirits stand the gate: the 400 stays unrolled");
         }
-        r.team_mut(club.0, club.1).unwrap().put::<u8>(crate::finances::CLUB_TO_TEAM + 0x9e, 200);
+        r.team_mut(club.0, club.1).unwrap().set_mood(50);
         for seed in [3u64, 11] {
             let mut posted = Vec::new();
             let mut random = Random::new(seed);
             let before = random.clone();
-            assert!(!fan_clubs(&mut r, club, &mut posted, &mut random));
-            assert_eq!(random, before, "the row of 200 never rolls");
+            fan_clubs(&mut r, club, &mut posted, &mut random);
+            assert!(random != before, "a club below 100 of mood rolls the 400");
         }
     }
 
