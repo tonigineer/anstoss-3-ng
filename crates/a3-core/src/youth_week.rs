@@ -867,8 +867,13 @@ mod tests {
         assert_eq!(liking(&r), up(liking(&a), 2));
 
         // The day's news: on the club's third half week some seed walks
-        // the youth, on the others none (a player's private life, the
-        // happenings among his own men and the stadium's aside).
+        // the youth, told over the club with one of its week's texts, and
+        // on the other two half weeks no seed is told one. The check is
+        // on the week's own texts rather than on everything else the day
+        // can tell over any half week — a player's private life, the
+        // media's happenings of a man, the board's news, the fan clubs'
+        // group news and the stadium's aside — since which of those a
+        // seed reaches moves with every change to the day's draws.
         let day = i32::from(a.globals.day());
         let slots = [day.rem_euclid(7) as i16];
         let exe = a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap();
@@ -885,13 +890,19 @@ mod tests {
                 crate::training_day::news(&mut r, day, &slots, &mut Vec::new(), &tables, &league, &mood, &medical, &calendar, &[], &|_| [crate::training::FREE; 3], (&mut Default::default(), &mut Vec::new(), &mut Vec::new()), &mut Random::new(s), &mut |_, _, _| {})
                     .iter()
                     .any(|p| {
-                        !crate::news::CHILDREN_TEXTS.contains(&p.text)
-                            && !crate::news::SERVICE_TEXTS.contains(&p.text)
-                            && !crate::news::partner_text(p.text)
-                            && !crate::news::squad_text(p.text)
-                            && !crate::news::newcomer_text(p.text)
-                            && !crate::news::team_happening_text(p.text)
-                            && !crate::private_news::stadium_text(p.text)
+                        p.club == (u16::from(hc), hn as u16)
+                            && matches!(
+                                p.text,
+                                TAKEN_TEXT
+                                    | GROWN_TEXT
+                                    | POACHED_TEXT
+                                    | GAVE_UP_TEXT
+                                    | HURT_TEXT
+                                    | SET_BACK_TEXT
+                                    | AMATEUR_TEXT
+                                    | AMATEUR_HURT_TEXT
+                                    | AMATEUR_GONE_TEXT
+                            )
                     })
             })
         };

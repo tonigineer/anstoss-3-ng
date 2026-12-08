@@ -90,12 +90,6 @@ const WISH_CONTENT: i32 = 0x68;
 const GLAD_PRIVATE: i32 = 100;
 /// A man with this many children or more is told one more with a groan.
 const MANY_CHILDREN: i16 = 4;
-/// Category 1's texts, wishes and children on the way.
-pub const CHILDREN_TEXTS: RangeInclusive<u16> = 0x410..=0x41e;
-
-/// Category 2's texts, a man's military service (0x430 to 0x437) and his
-/// civil service (0x438 to 0x43a).
-pub const SERVICE_TEXTS: RangeInclusive<u16> = 0x430..=0x43a;
 /// Only German men serve: the handle's nation byte (+0x24, the record's
 /// +0x225) compared whole.
 const GERMANY: u8 = 0x0e;
@@ -5050,30 +5044,6 @@ pub fn habits(
     true
 }
 
-/// Whether a text is one of categories 22 and 23's: the girlfriend who
-/// stays behind (0x43b), and the schoolboy's burden, exam, teachers and
-/// Abitur (0x619 to 0x61d).
-pub fn newcomer_text(text: u16) -> bool {
-    text == 0x43b || (0x619..=0x61d).contains(&text)
-}
-
-/// Whether a text is one of categories 18, 19, 50, 51 and 55's.
-pub fn squad_text(text: u16) -> bool {
-    (0x3b8..=0x3cb).contains(&text)
-        || (0x482..=0x4d0).contains(&text)
-        || text == 0x3d6
-        || text == 0x3d7
-        || (0x54c..=0x54f).contains(&text)
-        || text == NEW_HOBBY_TEXT
-}
-
-/// Whether a text is category 25's: the happenings among the club's own
-/// men, 0x550 to 0x55f and 0x564 to 0x56c, which [`in_the_team`] tells —
-/// they fire on any half-week, youth weeks included.
-pub fn team_happening_text(text: u16) -> bool {
-    (0x550..=0x55f).contains(&text) || (0x564..=0x56c).contains(&text)
-}
-
 /// Which of his children [`child`] draws among (`FUN_007021cb`'s first
 /// argument: 0, 1, any other).
 #[derive(Clone, Copy)]
@@ -5140,16 +5110,6 @@ fn knocked_days(p: &crate::records::Player, today: i32) -> i32 {
         0 => 0,
         to => (i32::from(to) - today).max(0),
     }
-}
-
-/// Whether a text is one of categories 3 to 12's — or category 24's one
-/// posted tale, the new partner the homesick man finds (0x6e1).
-pub fn partner_text(text: u16) -> bool {
-    (0x44b..=0x481).contains(&text)
-        || (0x4db..=0x4e5).contains(&text)
-        || text == 0x4d4
-        || text == 0x7be
-        || text == 0x6e1
 }
 
 /// One draw over a weighed table whose picker stands registered at the

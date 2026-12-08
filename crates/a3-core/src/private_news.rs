@@ -1793,11 +1793,6 @@ pub fn stadium(records: &mut Records, club: (u16, u16), recent: &mut Vec<i32>, p
     false
 }
 
-/// Whether a text is one the stadium's family tells.
-pub fn stadium_text(text: u16) -> bool {
-    [0x23a, 0x23b, 0x23f, 0x240, 0x244, 0x245, 0x246, 0x249, 0x72e, 0x72f, 0x730, 0x7a7].contains(&text)
-}
-
 /// One of the stadium's happenings by its code (`FUN_00601965`), over
 /// the stadium played in (`FUN_00638335` with -1), stored back as the
 /// ground's family stores it (`FUN_0063865c`); told under 0x5d. Whether
