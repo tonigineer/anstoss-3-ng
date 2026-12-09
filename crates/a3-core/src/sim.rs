@@ -800,6 +800,7 @@ pub fn play_matches(
                 // (`FUN_006f3b7a`'s last loop, `FUN_006f8f44` with the
                 // fifth parameter nought).
                 exhibition_wear(m, records);
+                exhibition_marks(m, records);
                 match_bytes(m, records);
             } else if live || m.nat_bits == 0 {
                 close_match(m, clock.minute, records, lessons, data, random);
@@ -6583,8 +6584,7 @@ pub fn stood_men(m: &Match, which: usize, records: &Records) -> Vec<(u16, u8)> {
 /// the friendly rows ([`FRIENDLY_WEAR_ROWS`]) for the whole game, the
 /// multiplier by the side's pressure band as its minutes summed it
 /// (+0x2c), halved for the man at the keeper's spot. The scorers' marks
-/// the pass reads beside (`FUN_006244c3`, `FUN_0062445b` over the men's
-/// +0xc3 with both sides' strengths on the day) wait with the live men.
+/// the pass reads beside stand in [`exhibition_marks`].
 fn exhibition_wear(m: &Match, records: &mut Records) {
     let extra = m.flags & EXTRA != 0;
     let minutes = if extra { 120 } else { 90 };
@@ -6594,6 +6594,49 @@ fn exhibition_wear(m: &Match, records: &mut Records) {
             if let Some(p) = records.player_mut(id).filter(|_| id != 0) {
                 let mult = if p.positions()[0] == world::GOALKEEPER { mult / 2 } else { mult };
                 wear_by_rows(p, minutes, mult, &FRIENDLY_WEAR_ROWS);
+            }
+        }
+    }
+}
+
+/// What a friendly's close leaves on its scorers' morale and contentment
+/// (`FUN_006244c3`'s pair, one per side, over the club's live squad at
+/// +0xb50 — `FUN_0062445b`, which skips a man whose mark byte +0xc3
+/// stands nought): a man of the kick-off places (his +0x28 kind one) or
+/// of a kind the foul talks teach (`FUN_00677c87`, kinds two to five)
+/// is marked when his mark stands one and his side's strength on the
+/// day (the side's +0xc6, handed in as the match's shorts +0x122 and
+/// +0x316) falls short of the foe's by less than seventeen, or when his
+/// mark stands above two; a man of any other kind when his mark stands
+/// two and the same holds, or when it stands above two. A marked man
+/// takes one more contentment with the team and one more mood. His
+/// mark is the count of his side's goal book for this match alone: the
+/// original lifts the live byte at `FUN_00740aad` behind every booked
+/// goal, and the kick-off's reset ([`kick_off_reset`], `FUN_006f7af1`)
+/// stood it nought for every man of the squad. Nothing here draws a
+/// number.
+fn exhibition_marks(m: &Match, records: &mut Records) {
+    for which in 0..2 {
+        let started = kick_off_eleven(m, which, records);
+        let squad = club_object(m, which, records).map(|t| t.players()).unwrap_or_default();
+        let (own, other) = (i32::from(m.sides[which].day[0]), i32::from(m.sides[1 - which].day[0]));
+        let short = own < other + 0x11;
+        for id in squad {
+            if id == 0 {
+                continue;
+            }
+            let scored = m.sides[which].goal_book.iter().filter(|g| g.0 == id).count() as u8;
+            if scored == 0 {
+                continue;
+            }
+            let (_, kind, _) = live_man(m, which, &started, id, records);
+            let taught = kind == 1 || (2..=5).contains(&kind);
+            let at = if taught { 1 } else { 2 };
+            if scored == at && short || scored > 2 {
+                if let Some(p) = records.player_mut(id) {
+                    content_by(p, 1);
+                    mood_by(p, 1);
+                }
             }
         }
     }
