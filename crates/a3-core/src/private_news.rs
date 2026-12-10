@@ -465,6 +465,17 @@ const FANS: [(u32, u16); 6] = [(1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6)];
 const FAN_MET: i32 = 20_000;
 const FAN_DRAWS: usize = 2;
 const MERCHANDISE_EVENT: u16 = 0x59;
+
+/// The detective's family (15, `FUN_005f76e1`), drawn as the fans': one of
+/// nine alike — the table at `0x88e550` weighs nine ones and its codes run
+/// 1 to 6 and 20 to 22 — met lately as its code + 0x5014, drawn again when
+/// it was, twice met none; one not met takes the day, told or not.
+const DETECTIVE_FAMILY: u16 = 15;
+#[rustfmt::skip]
+const DETECTIVE: [(u32, u16); 9] =
+    [(1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6), (1, 20), (1, 21), (1, 22)];
+const DETECTIVE_MET: i32 = 0x5014;
+const DETECTIVE_TRIES: usize = 2;
 /// The store's losses (`FUN_005f6eaf`), by the article kind they strike
 /// (the range's first of it, `FUN_0061201f`): 500 scarves (kind 2) stolen
 /// from 500 on (0x232); the toilet paper (6) stolen whenever there is
@@ -738,6 +749,8 @@ pub fn day(
         teammates(records, (slot, club), recent, posted, random);
     } else if family == FAN_FAMILY {
         fans(records, club, recent, posted, random);
+    } else if family == DETECTIVE_FAMILY {
+        detective(records, club, recent, posted, random);
     } else if family == GROUND_FAMILY {
         ground(records, club, posted, random);
     } else if family == STADIUM_FAMILY {
@@ -1969,6 +1982,79 @@ fn fan_happening(records: &mut Records, club: (u16, u16), code: u16, posted: &mu
     posted.push(Posted { club, code: MERCHANDISE_EVENT, text, fill });
     range.set_stock(place, left);
     range.write(records, slot);
+    true
+}
+
+/// The detective's family (15, `FUN_005f76e1`): one of nine drawn
+/// ([`DETECTIVE`]), drawn again when it was met lately; one not met has its
+/// turn ([`detective_happening`]) and goes among the recent ones when it
+/// told. Whether one had its turn.
+pub fn detective(records: &mut Records, club: (u16, u16), recent: &mut Vec<i32>, posted: &mut Vec<Posted>, random: &mut Random) -> bool {
+    for _ in 0..DETECTIVE_TRIES {
+        let code = crate::news::weighed_within(&DETECTIVE, 0, random);
+        if code == 0 {
+            return false;
+        }
+        let key = i32::from(code) + DETECTIVE_MET;
+        if !recent.contains(&key) {
+            if detective_happening(records, club, code, posted, random) {
+                crate::news::add_recent(recent, key);
+            }
+            return true;
+        }
+    }
+    false
+}
+
+/// The news of the watched man, its nine texts by the happening's code
+/// (`FUN_005ee5c0` under 0x59).
+const DETECTIVE_NEWS: u16 = 0x59;
+const DETECTIVE_TEXTS: [u16; 9] = [0x3a5, 0x3a6, 0x3a7, 0x3a8, 0x3a9, 0x3aa, 0x3ab, 0x3ac, 0x3ad];
+/// The man's second trait word (the handle's +0x12, the record's +0x1ca):
+/// the Musterprofi's bit, which lets the happening pass; and the nude
+/// model's bit, whose man takes no roll of twenty.
+const TRAITS_SECOND_AT: usize = 0x1ca;
+const MUSTERPROFI: u16 = 0x100;
+const MODEL_TRAIT: u16 = 0x200;
+/// The chance in twenty that a happening tells of a plain man.
+const TELLS_UNDER: u32 = 20;
+
+/// One of the detective's happenings (`FUN_005f73a9`): one of the club's
+/// men drawn; a Musterprofi passes, and one without the nude model's bit
+/// unless one in twenty falls nought. The happening tells only of the man
+/// the manager set the detective on (the club's watched word +0xdf4, the
+/// extra's [`crate::records::Extra::detective`], 0 nobody): happenings 1
+/// to 6 first note him an offence (`FUN_00702d95(1)`,
+/// [`crate::discipline::note_offence`]) and tire him a point, two for 2
+/// (`FUN_005e5f40`), and 20 to 22 only tell; all post [`DETECTIVE_TEXTS`].
+/// A club without a man passes. Whether it told.
+fn detective_happening(records: &mut Records, club: (u16, u16), code: u16, posted: &mut Vec<Posted>, random: &mut Random) -> bool {
+    let Some(team) = records.team(club.0, club.1) else { return false };
+    let squad = team.players();
+    let watched = usize::from(team.human()).checked_sub(1).and_then(|slot| records.extras.get(slot)).map_or(0, |extra| extra.detective());
+    if squad.is_empty() {
+        return false;
+    }
+    let id = squad[random.below(squad.len() as u32) as usize];
+    let Some(p) = records.player_mut(id) else { return false };
+    let traits = p.get::<u16>(TRAITS_SECOND_AT);
+    if traits & MUSTERPROFI != 0 {
+        return false;
+    }
+    if traits & MODEL_TRAIT == 0 && random.below(TELLS_UNDER) != 0 {
+        return false;
+    }
+    if (1..=6).contains(&code) {
+        crate::discipline::note_offence(p, 1);
+        let mut fresh = p.freshness();
+        let by = if code == 2 { -2 } else { -1 };
+        fresh[0] = (i32::from(fresh[0]) + by * 100).clamp(0, 10_000) as i16;
+        p.set_freshness(fresh);
+    }
+    if id == watched {
+        let at = usize::from(if code <= 6 { code - 1 } else { code - 14 });
+        posted.push(Posted { club, code: DETECTIVE_NEWS, text: DETECTIVE_TEXTS[at], fill: Fill::Named(id) });
+    }
     true
 }
 
