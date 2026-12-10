@@ -150,6 +150,26 @@ pub struct CardBox {
     pub count: Option<u16>,
 }
 
+/// A competition's last scorer as dialog 505 keeps one for each of the
+/// match screen's entries (`CDatenLetztenTorschuetzen`, `FUN_0065e300`
+/// asking NetCom kind 0x7fc): the entry the record belongs to (the
+/// match screen keeps its index at +0x4bf8), the man (the record's name
+/// at +0, empty for none), his club and the opponent (the record's
+/// +0x36/+0x38, whose name the record's +0x3e text names), the clock's
+/// minute and the score after his goal. The original filled these
+/// buffers from a network game's data alone — no single player's walk
+/// wrote them, so its dialog stayed on "noch kein Tor gefallen…"; the
+/// replica feeds the entry its own marked matches' posted goals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LastScorer {
+    pub entry: Sidebar,
+    pub man: u16,
+    pub club: (u8, i16),
+    pub opponent: (u8, i16),
+    pub minute: i16,
+    pub score: [i16; 2],
+}
+
 /// Whether the day's walk tells its chances in the live text
 /// (`DAT_00b5d19c` at 0x1b, which every duel of the day reads, marked
 /// or not): the display in text mode with its switch on, on a day the

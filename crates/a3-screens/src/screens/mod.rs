@@ -54,6 +54,7 @@ pub mod kalkulation;
 pub mod manager_portrait;
 pub mod match_report;
 pub mod match_screen;
+pub mod last_scorer;
 pub mod prematch;
 pub mod president_talk;
 pub mod celebrity_tip;
@@ -415,6 +416,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(card_box::CardBoxScreen::default()),
         Box::new(chance_box::ChanceBoxScreen::default()),
         Box::new(chance_box::NoGoalBoxScreen::default()),
+        Box::new(last_scorer::LastScorerScreen::default()),
         Box::new(comparison::Comparison::default()),
         Box::new(comparison::OpponentSquad::default()),
         Box::new(training::ShortTraining::default()),

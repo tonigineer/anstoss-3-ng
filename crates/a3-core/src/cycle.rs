@@ -775,6 +775,8 @@ pub enum Args {
     PenaltyBox(crate::live::PenaltyBox),
     /// A marked match's card in its box (dialog 136).
     CardBox(crate::live::CardBox),
+    /// A match screen entry's last scorer and top scorers (dialog 505).
+    LastScorer(crate::live::LastScorer),
     /// A notice with its own title, its text with a player's name for its
     /// `%s` and his club's phrases (`v1` … `V20`), by ids.
     PlayerMove {

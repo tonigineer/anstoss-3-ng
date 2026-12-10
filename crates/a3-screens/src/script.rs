@@ -18872,4 +18872,129 @@ mod tests {
         assert_eq!(runner.host.view().id, 147, "OK did not close the paper");
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// Union's 4th matchday from A: the match screen's "Torschützenliste"
+    /// (6143, no red X) pops the shown entry's last scorer over the screen
+    /// (dialog 505). While the minute stands at nought the entry's record
+    /// has no goal: "noch kein Tor gefallen…" and 0x137b with the
+    /// competition's name behind it; the list holds up to three of the
+    /// league's season top scorers, tabbed as the original's "%s\t%s\t%d".
+    /// A goal put into the walk's posts before the 30th minute: the man
+    /// with his club and his "(%s Minute) zum %d:%d gegen %s" line stand,
+    /// the opponent's club last. Two059's DFB-Pokal day stands on the
+    /// bare caption and 0x137c "nicht vorhanden"; OK closes the dialog.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_match_screen_shows_the_last_scorer_of_its_entry() {
+        use a3_core::live::{Post, Posted};
+        use a3_core::matches::Fixture;
+        let game = game();
+        let ways = "now click bar 17\nuntil dialog 302\nnow choose 4035 6\nuntil dialog 503\n\
+                    now press 6336\nnow press 6336\nnow press 6336\nnow press 1\nuntil dialog 302\n\
+                    on 89 press 1875\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\n\
+                    on 120 ok\non 51 ok\non 392 ok\non 435 ok\non 360 ok\non 419 ok\non 380 press 4731\non 381 wait\n\
+                    on 2 wait\non 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 270 ok\non 461 ok\n\
+                    on 308 choose 4095 0\non 96 ok\non 41 ok";
+        let Some(mut runner) = on_save(&game, "A", &format!("{ways}\nuntil dialog 203")) else { return };
+        let frame = &game.dialogs[&203];
+        let at203 = |id: u16| frame.controls.iter().position(|c| c.id == Some(id)).unwrap();
+        let page = &game.dialogs[&505];
+        let at = |id: u16| page.controls.iter().position(|c| c.id == Some(id)).unwrap();
+        assert!(
+            !runner.host.view().inert.iter().any(|t| matches!(t, Target::Option { control, .. } if *control == at203(6143))),
+            "6143 wears a red X"
+        );
+        let held = runner.host.view().text(at203(6114)).to_owned();
+        runner.run(&Script::parse("now choose 6143 0\nuntil dialog 505").unwrap()).unwrap();
+        let (country, level, sides) = {
+            let state = runner.host.state();
+            let m = &state.season.as_ref().unwrap().live[0];
+            let Some(Fixture::League { level, .. }) = m.fixture else { panic!("union's match is no league game") };
+            (u16::from(m.sides[0].0), level, m.sides)
+        };
+        let club = |records: Option<&a3_core::records::Records>, (c, n): (u8, i16)| game.club_name(records, c, n);
+        {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let view = runner.host.view();
+            assert_eq!(held, "1. Bundesliga", "{held}");
+            assert_eq!(view.text(at(6360)), format!("{} {}", game.text(0x137b), held), "6360");
+            assert_eq!(view.text(at(6356)), game.text(0x129b), "no goal yet: 6356");
+            assert_eq!(view.text(at(6357)), "", "no goal yet: 6357");
+            let rows: Vec<String> = a3_core::statistics::torjaeger(records, country, level)
+                .into_iter()
+                .take(3)
+                .map(|row| {
+                    let man = format!("{} {}", records.name(row.first), records.name(row.last));
+                    format!("{man}\t{}\t{}", club(Some(records), (country as u8, row.team)), row.values[0])
+                })
+                .collect();
+            assert_eq!(view.controls[at(6359)].state.as_list().unwrap().rows, rows, "6359");
+        }
+        runner.run(&Script::parse("now press 1\nuntil dialog 203").unwrap()).unwrap();
+        // A goal of the 30th minute put in before the walk's first post
+        // past it: it stands as the entry's last scorer once the minute
+        // has reached it.
+        let (scorer, score) = {
+            let mut state = runner.host.state();
+            let m = &mut state.season.as_mut().unwrap().live[0];
+            let scorer = m.elevens[0][9];
+            let before = m.posts.iter().rev().filter(|p| p.at <= 30).find_map(|p| match p.post {
+                Post::Goal { score, .. } | Post::OwnGoal { score, .. } => Some(score),
+                _ => None,
+            });
+            let score = [before.unwrap_or_default()[0] + 1, before.unwrap_or_default()[1]];
+            let at = m.posts.iter().position(|p| p.at > 30).unwrap_or(m.posts.len());
+            let assist = m.elevens[0][10];
+            m.posts.insert(at, Posted { at: 30, post: Post::Goal { score, scorer, minute: 30, count: None, assist } });
+            (scorer, score)
+        };
+        let minute = |runner: &Runner| runner.host.view().text(at203(3012)).trim_end_matches('.').parse::<i16>().unwrap_or(0);
+        for _ in 0..6000 {
+            if runner.host.view().id != 203 || minute(&runner) >= 30 {
+                break;
+            }
+            runner.host.tick(&game, 0.05);
+        }
+        while runner.host.view().id != 203 {
+            runner.host.tick(&game, 0.05);
+        }
+        assert!(minute(&runner) >= 30, "the minute stood at {}", minute(&runner));
+        runner.run(&Script::parse("now choose 6143 0\nuntil dialog 505").unwrap()).unwrap();
+        {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let view = runner.host.view();
+            assert_eq!(view.text(at(6356)), format!("{} ({})", records.known_as(scorer).unwrap(), club(Some(records), sides[0])), "6356");
+            assert_eq!(
+                view.text(at(6357)),
+                format!("(30. Minute) zum {}:{} gegen {}", score[0], score[1], club(Some(records), sides[1])),
+                "6357"
+            );
+        }
+        runner.run(&Script::parse("now press 1\nuntil dialog 203").unwrap()).unwrap();
+        // The DFB-Pokal's first round from Two059: the cup entry's stand
+        // on the bare caption, its one row reading "nicht vorhanden", and
+        // "noch kein Tor gefallen…" while its human ties stand at nought.
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        if !dir.parent().unwrap().join("saves-kept/Two059.an3").exists() {
+            eprintln!("no Two059 among the saves; the cup entry went unchecked");
+            return;
+        }
+        let root = patched(&dir, "Two059", "lts-cup", |_| {});
+        let mut cup_game = Game::load(&root).unwrap();
+        compose(&mut cup_game);
+        let cup_ways = "on 201 ok\non 89 press 1875\non 147 click bar 18\non 302 click bar 18\non 270 ok\non 461 ok\n\
+                        on 308 choose 4095 0\non 41 ok\non 358 ok\non 279 wait\non 368 wait\non 369 wait\non 136 wait";
+        let load = LOAD.replace("until dialog 147", "");
+        let script = format!("{load}{cup_ways}\nuntil dialog 203\nnow choose 6143 0\nuntil dialog 505");
+        let (cup_runner, result) = Runner::play(&cup_game, &Script::parse(&script).unwrap());
+        result.unwrap_or_else(|err| panic!("{err}\n{}", cup_runner.log.join("\n")));
+        let view = cup_runner.host.view();
+        assert_eq!(view.text(at(6360)), cup_game.text(0x137b), "the cup entry's caption");
+        assert_eq!(view.text(at(6356)), cup_game.text(0x129b), "the cup entry's man at nought");
+        assert_eq!(view.controls[at(6359)].state.as_list().unwrap().rows, [cup_game.text(0x137c)], "the cup entry's row");
+        drop(cup_runner);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

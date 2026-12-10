@@ -49,13 +49,14 @@
 //! as the human's speed of play has it (`FUN_006f46bd`), the last of the
 //! half too; on the pages of two, three and four, the pieces of all
 //! their matches at their text modes' waits, which are few while they
-//! stand hidden. The replay's switch, the last scorers and the options
-//! wait; so does the choice a text mode's button keeps for its manager
-//! (`FUN_006fb811`, +0x10).
+//! stand hidden. The replay's switch and the options wait; so does the
+//! choice a text mode's button keeps for its manager (`FUN_006fb811`,
+//! +0x10). The scorers button opens the entry's last scorer over the
+//! screen (`super::last_scorer`).
 
 use std::collections::HashMap;
 
-use a3_core::live::{LiveDay, Lined, LiveMatch, SLIDERS, Sidebar};
+use a3_core::live::{LastScorer, LiveDay, Lined, LiveMatch, Post, SLIDERS, Sidebar};
 use a3_core::matches::Fixture;
 use a3_core::opponent::League;
 use a3_files::rch::{Align, Control, Dialog, Kind};
@@ -66,6 +67,7 @@ use super::commentary::{Commentary, Step};
 use super::finances::count;
 use super::chance_box::{CHANCE_BOX, NO_GOAL_BOX};
 use super::goal_box::GOAL_BOX;
+use super::last_scorer::LAST_SCORER;
 use super::penalty_box::PENALTY_BOX;
 use super::card_box::CARD_BOX;
 use super::{Args, Cx, Outcome, Reply, Request, Screen, control, mark_inert, set};
@@ -471,21 +473,12 @@ fn backdrop(id: u16, rect: Rect) -> Control {
 /// The screen opens on the first (the network game's choice, +0x14 of
 /// the manager's record, is nought alone).
 fn entries(cx: &Cx, live: &[LiveMatch], day: &LiveDay) -> Vec<(Sidebar, String)> {
-    let walked = |w: &a3_core::live::Walked| (w.kind, w.exhibition, w.sides[0].0, w.league.map_or(0, |l| l.1));
-    let humans = live.iter().map(|m| {
-        day.row.iter().find(|w| w.sides == m.sides).map_or_else(
-            || match m.fixture {
-                Some(Fixture::League { level, .. }) => (0, false, m.sides[0].0, level),
-                Some(Fixture::Cup { code }) => (code, false, m.sides[0].0, 0),
-                None => (0x0400_0000, false, 0, 0),
-            },
-            walked,
-        )
+    let humans = live.iter().filter_map(|m| entry_of(day, m));
+    let rest = day.row.iter().filter(|w| !w.marked).filter_map(|w| {
+        Sidebar::of(w.kind, w.exhibition, w.sides[0].0, w.league.map_or(0, |l| l.1))
     });
-    let rest = day.row.iter().filter(|w| !w.marked).map(walked);
     let mut entries: Vec<(Sidebar, String)> = Vec::new();
-    for (kind, exhibition, country, level) in humans.chain(rest) {
-        let Some(sidebar) = Sidebar::of(kind, exhibition, country, level) else { continue };
+    for sidebar in humans.chain(rest) {
         let country_of = |s: &Sidebar| match *s {
             Sidebar::League(country, _) => country as u8,
             Sidebar::Cup { country, .. } => country,
@@ -502,9 +495,58 @@ fn entries(cx: &Cx, live: &[LiveMatch], day: &LiveDay) -> Vec<(Sidebar, String)>
     entries
 }
 
+/// The entry a human match's games stand in, as `entries` takes it: the
+/// walk's row of its sides, its fixture else.
+fn entry_of(day: &LiveDay, m: &LiveMatch) -> Option<Sidebar> {
+    let (kind, exhibition, country, level) = day.row.iter().find(|w| w.sides == m.sides).map_or_else(
+        || match m.fixture {
+            Some(Fixture::League { level, .. }) => (0, false, m.sides[0].0, level),
+            Some(Fixture::Cup { code }) => (code, false, m.sides[0].0, 0),
+            None => (0x0400_0000, false, 0, 0),
+        },
+        |w| (w.kind, w.exhibition, w.sides[0].0, w.league.map_or(0, |l| l.1)),
+    );
+    Sidebar::of(kind, exhibition, country, level)
+}
+
+/// The entry's last scorer up to the minute shown (dialog 505's record
+/// `CDatenLetztenTorschuetzen`): the original had one per entry by its
+/// kind (`FUN_00555141`'s last param, kept at +0x4bf8) and filled it
+/// from a network game's data alone, so a single player saw "noch kein
+/// Tor gefallen…"; the replica takes the last goal posted by its own
+/// match of the entry, the scoring side as the goal's box takes it
+/// (`LiveMatch::goal_boxes`), an own goal only moving the score.
+fn last_scorer(live: &[LiveMatch], day: &LiveDay, entry: Sidebar, minute: i16) -> LastScorer {
+    let mut last = LastScorer { entry, man: 0, club: (0, 0), opponent: (0, 0), minute: 0, score: [0, 0] };
+    for m in live.iter().filter(|m| entry_of(day, m) == Some(entry)) {
+        let mut before = [0i16; 2];
+        for p in &m.posts {
+            match p.post {
+                Post::Goal { score, scorer, minute: at, .. } => {
+                    if p.at <= minute {
+                        let scoring = usize::from(score[0] <= before[0]);
+                        last = LastScorer {
+                            entry,
+                            man: scorer,
+                            club: m.sides[scoring],
+                            opponent: m.sides[1 - scoring],
+                            minute: at,
+                            score,
+                        };
+                    }
+                    before = score;
+                }
+                Post::OwnGoal { score, .. } => before = score,
+                _ => {}
+            }
+        }
+    }
+    last
+}
+
 /// An entry's name (`FUN_005552be`): a league's own, "Pokal Deutschland"
 /// for a nation's cup.
-fn entry_name(cx: &Cx, sidebar: Sidebar) -> String {
+pub(crate) fn entry_name(cx: &Cx, sidebar: Sidebar) -> String {
     let game = cx.game;
     let Some(records) = cx.state.records.as_ref() else { return String::new() };
     let titled = |id: u16, country: u8| format!("{} {}", game.text(id), game.world.nation(u16::from(country)));
@@ -943,7 +985,12 @@ impl Screen for MatchScreen {
         let shut: Vec<usize> = (0..dialog.controls.len())
             .filter(|&c| view.controls[c].state.as_button().is_some_and(|b| b.disabled))
             .collect();
-        let toggles: Vec<usize> = self.slots.iter().filter_map(|s| s.toggle).chain(control(dialog, PAUSE)).collect();
+        let toggles: Vec<usize> = self.slots
+            .iter()
+            .filter_map(|s| s.toggle)
+            .chain(control(dialog, PAUSE))
+            .chain(control(dialog, SCORERS))
+            .collect();
         mark_inert(view, dialog, |t| match t {
             Target::Button(c) => shut.contains(&c),
             Target::Option { control, .. } => toggles.contains(&control),
@@ -965,6 +1012,19 @@ impl Screen for MatchScreen {
             // the manager's +0xc, `FUN_006fb811`).
             Target::Option { control: c, .. } if control(dialog, PAUSE) == Some(c) => {
                 self.paused = view.options_mut(c).is_some_and(|o| o.chosen != NONE);
+            }
+            // "Torschützenliste" (6143) opens the shown entry's last
+            // scorer (dialog 505, `OnClicked_IDC_SPIEL_LTS_00557446` →
+            // `FUN_00500631`, `FUN_00500363`); the replica pops it over
+            // the screen like the match's boxes.
+            Target::Option { control: c, .. } if control(dialog, SCORERS) == Some(c) => {
+                if let Some(o) = view.options_mut(c) {
+                    o.chosen = NONE;
+                }
+                let Some(season) = cx.state.season.as_ref() else { return Outcome::Stay };
+                let Some(&(entry, _)) = self.entries.get(self.entry) else { return Outcome::Stay };
+                let last = last_scorer(&season.live, &season.live_day, entry, self.minute);
+                return Outcome::Popup(Request::with(LAST_SCORER, Args::LastScorer(last)));
             }
             // "Optionen" (6140) queues the settings page of the display
             // the match runs on: the original's click sets the pending
