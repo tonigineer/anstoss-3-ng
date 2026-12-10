@@ -6618,7 +6618,7 @@ fn exhibition_wear(m: &Match, records: &mut Records) {
 /// is marked when his mark stands one and his side's strength on the
 /// day (the side's +0xc6, handed in as the match's shorts +0x122 and
 /// +0x316) falls short of the foe's by less than seventeen, or when his
-/// mark stands above two; a man of any other kind when his mark stands
+/// mark stands above one; a man of any other kind when his mark stands
 /// two and the same holds, or when it stands above two. A marked man
 /// takes one more contentment with the team and one more mood. His
 /// mark is the count of his side's goal book for this match alone: the
@@ -6643,7 +6643,7 @@ fn exhibition_marks(m: &Match, records: &mut Records) {
             let (_, kind, _) = live_man(m, which, &started, id, records);
             let taught = kind == 1 || (2..=5).contains(&kind);
             let at = if taught { 1 } else { 2 };
-            if scored == at && short || scored > 2 {
+            if scored == at && short || scored > at {
                 if let Some(p) = records.player_mut(id) {
                     content_by(p, 1);
                     mood_by(p, 1);
