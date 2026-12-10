@@ -1506,10 +1506,12 @@ fn birthday(records: &mut Records, club: (u16, u16), id: u16, planned: bool, pos
 /// low nibble set (`FUN_00706980` over +0xb6) or already in service
 /// ([`serves`], `FUN_00700581`) hears nothing; one of the trait word's
 /// airs (bit 0x40 of the handle's +0x10) hears 0x3ed instead of the
-/// draw, which else tells 0x3ea, 0x3eb or 0x3ec. The enlistment
-/// itself (`FUN_007018e8`, `FUN_007018b4`, `FUN_00701945`) moves the
-/// club's soldier ledger, not built.
-fn enlistment(records: &Records, club: (u16, u16), id: u16, posted: &mut Vec<Posted>, random: &mut Random) {
+/// draw, which else tells 0x3ea, 0x3eb or 0x3ec. The call-up also
+/// starts his service (`FUN_007018e8`, `FUN_007018b4`, `FUN_00701945`):
+/// the army for the first, both bits for the second, civil duty for
+/// the third, so a club whose list holds the same man twice calls him
+/// up only once.
+fn enlistment(records: &mut Records, club: (u16, u16), id: u16, posted: &mut Vec<Posted>, random: &mut Random) {
     let Some(p) = records.player(id) else { return };
     if p.get::<u8>(FRIENDLY_BYTE) & 0xf != 0 || serves(p) != 0 {
         return;
@@ -1518,9 +1520,24 @@ fn enlistment(records: &Records, club: (u16, u16), id: u16, posted: &mut Vec<Pos
         0x3ed
     } else {
         match weighed(&CALL_UP, random) {
-            1 => 0x3ea,
-            2 => 0x3eb,
-            3 => 0x3ec,
+            1 => {
+                if let Some(p) = records.player_mut(id) {
+                    p.set_partner(p.partner() & 0x9f | MILITARY << 5);
+                }
+                0x3ea
+            }
+            2 => {
+                if let Some(p) = records.player_mut(id) {
+                    p.set_partner(p.partner() | MILITARY << 5 | CIVIL << 5);
+                }
+                0x3eb
+            }
+            3 => {
+                if let Some(p) = records.player_mut(id) {
+                    p.set_partner(p.partner() & 0x9f | CIVIL << 5);
+                }
+                0x3ec
+            }
             _ => return,
         }
     };
@@ -10701,5 +10718,44 @@ mod tests {
         appointments(&mut r, club, false, &mut posted, &mut random);
         assert_eq!(posted, [Posted::plain(club, 99, 0x6c)]);
         assert_eq!(i32::from(r.team(club.0, club.1).unwrap().mood()), mood - 15);
+    }
+
+    /// The call-up's enlistment (`FUN_007018e8`, `FUN_007018b4`,
+    /// `FUN_00701945`) puts the man in service: the campaign's club held
+    /// the same man twice in its list, and the second entry finds him
+    /// serving already and draws not.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_call_up_holds_its_man_in_service_against_the_next_entry() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut r = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let (hc, hn) = crate::statistics::human_clubs(&r)[0];
+        let club = (u16::from(hc), hn as u16);
+        let human = r.team(club.0, club.1).unwrap().human();
+        let [day, month, year] = r.globals.date();
+        let Some(id) = r.team(club.0, club.1).unwrap().players().into_iter().find(|&id| {
+            r.player(id).is_some_and(|p| p.get::<u8>(FRIENDLY_BYTE) & 0xf == 0 && serves(&p) == 0 && p.traits()[1] & 0x40 == 0)
+        }) else {
+            panic!("no man free of the friendly word, service and airs to call up");
+        };
+        for _ in 0..2 {
+            crate::rollover::book_appointment(&mut r, human, crate::rollover::appointment(day as u8, month as u8, year, 0x66, 0, id));
+        }
+        let mut drawn = Random::new(11);
+        let answer = drawn.below(3);
+        let mut random = Random::new(11);
+        let mut posted = Vec::new();
+        appointments(&mut r, club, false, &mut posted, &mut random);
+        let (service, text) = match answer {
+            0 => (MILITARY, 0x3ea),
+            1 => (3, 0x3eb),
+            _ => (CIVIL, 0x3ec),
+        };
+        assert_eq!(posted.len(), 1, "the second entry finds him in service and tells nothing");
+        assert_eq!(posted[0].text, text);
+        assert_eq!(serves(r.player(id).unwrap()), service, "the pick's text goes with the service bits");
+        assert_eq!(random, drawn, "the picker draws once for the twice-booked man");
     }
 }
