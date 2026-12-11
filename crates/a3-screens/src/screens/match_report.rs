@@ -7,16 +7,18 @@
 //! money, the comparison of the sides, the referee with his verdict, the
 //! best man, the playing time, the rating and the TV's share. The crests
 //! below stand for the other humans' clubs and show their reports
-//! (`OnClicked_IDC_SPIELB_STD_WAPPEN1` … 3, `FUN_005543d6`); the line-ups
-//! behind `IDC_SPB_STD_AUFSTELLUNGEN` (dialog 346) are not built. The
-//! reports are [`a3_core::report`]'s.
+//! (`OnClicked_IDC_SPIELB_STD_WAPPEN1` … 3, `FUN_005543d6`);
+//! `IDC_SPB_STD_AUFSTELLUNGEN` opens the line-ups of the report shown
+//! (dialog 202, [`super::report_lineups`],
+//! `OnClicked_IDC_SPB_STD_AUFSTELLUNGEN`). The reports are
+//! [`a3_core::report`]'s.
 
-use a3_core::cycle::dialogs::MATCH_REPORT;
+use a3_core::cycle::dialogs::{MATCH_LINEUPS, MATCH_REPORT};
 use a3_core::opponent::League;
 use a3_core::records::Records;
 use a3_core::statistics::{self, Report};
 
-use super::{Args, Cx, Outcome, Reply, Screen, control, mark_inert, set};
+use super::{Args, Cx, Outcome, Reply, Request, Screen, control, mark_inert, set};
 use crate::controls::bitmap::Picture;
 use crate::game::Game;
 use crate::pointer::Target;
@@ -128,7 +130,7 @@ fn crest(game: &Game, records: &Records, (country, number): (u8, i16)) -> Option
     Some(Picture::file(file))
 }
 
-fn report_of(records: &Records, (country, number): (u8, i16)) -> Option<Report> {
+pub(crate) fn report_of(records: &Records, (country, number): (u8, i16)) -> Option<Report> {
     let team = records.team(country.into(), u16::try_from(number).ok()?)?;
     statistics::match_report(records, team)
 }
@@ -405,7 +407,7 @@ impl Screen for MatchReport {
             .map(|id| control(dialog, id).map_or(String::new(), |c| dialog.controls[c].text.clone()));
         self.show(cx, view);
         mark_inert(view, dialog, |t| match t {
-            Target::Button(c) => dialog.controls[c].id == Some(OK),
+            Target::Button(c) => matches!(dialog.controls[c].id, Some(OK) | Some(LINE_UPS)),
             _ => false,
         });
     }
@@ -414,8 +416,11 @@ impl Screen for MatchReport {
         let dialog = cx.dialog;
         match target {
             Target::Button(c) if dialog.controls[c].id == Some(OK) => Outcome::Close(Reply::Ok),
-            // The line-ups (dialog 346) are not built.
-            Target::Button(c) if dialog.controls[c].id == Some(LINE_UPS) => Outcome::Stay,
+            // The line-ups of the report shown, over the report.
+            Target::Button(c) if dialog.controls[c].id == Some(LINE_UPS) => {
+                let (country, number) = self.clubs[self.shown];
+                Outcome::Popup(Request::with(MATCH_LINEUPS, Args::ReportLineups(country, number)))
+            }
             // A crest below shows its club's report, the one shown taking
             // its place among them.
             Target::Control(c) => {

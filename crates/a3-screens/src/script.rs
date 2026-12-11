@@ -18997,4 +18997,101 @@ mod tests {
         drop(cup_runner);
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// The line-ups button of the match report (4345 on 332) opens dialog
+    /// 202 over it, live and without a red X: the shown report's two clubs
+    /// stand in the statics 2990 and 2992 as on the report itself, and the
+    /// lists 2988 and 2989 show every man of that side's eleven and
+    /// reserves whose match bits say he played — his name, "Ja" or "Nein"
+    /// for coming on and going off, his goals, the match's grade plain and
+    /// his form in brackets, both in halves — the cautioned in yellow, the
+    /// sent-off in red; OK closes back onto the report.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_match_reports_line_ups_button_opens_the_line_ups_of_its_report() {
+        use crate::screens::match_report::report_of;
+        let game = game();
+        let walk = "on 89 press 1875\non 41 ok\non 427 ok\non 218 click bar 0\non 147 click bar 18\non 302 click bar 18\n\
+                    on 384 press 4741\non 308 choose 4095 0\non 96 ok\non 93 press 1943\non 499 ok\non 269 ok\non 2 wait\n\
+                    on 381 wait\non 25 ok\non 161 ok\non 270 ok";
+        let Some(mut runner) = on_save(&game, "A", &format!("{walk}\nuntil dialog 332")) else { return };
+        let entry = &game.dialogs[&332];
+        let at332 = |id: u16| entry.controls.iter().position(|c| c.id == Some(id)).unwrap();
+        assert!(
+            !runner.host.view().inert.iter().any(|t| matches!(t, Target::Button(c) if *c == at332(4345))),
+            "4345 wears a red X"
+        );
+        let shown = [runner.host.view().text(at332(4309)).to_owned(), runner.host.view().text(at332(4311)).to_owned()];
+        runner.run(&Script::parse("now press 4345\nuntil dialog 202").unwrap()).unwrap();
+        let page = &game.dialogs[&202];
+        let at = |id: u16| page.controls.iter().position(|c| c.id == Some(id)).unwrap();
+        {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let view = runner.host.view();
+            let caption = crate::screens::report_lineups::CAPTION_ID;
+            assert_eq!(view.text(at(caption)), page.title.clone(), "the caption of 202");
+            // Save "A" has the one human club; its report is the shown one.
+            let club = a3_core::statistics::human_clubs(records)
+                .into_iter()
+                .find(|&c| report_of(records, c).is_some())
+                .expect("the human club's match report");
+            let report = report_of(records, club).unwrap();
+            for (k, &id) in [2990, 2992].iter().enumerate() {
+                assert_eq!(view.text(at(id)), shown[k], "{id} beside the {club:?} report");
+                assert_eq!(view.text(at(id)), game.club_name(Some(records), report.sides()[k].0, report.sides()[k].1), "{id}");
+            }
+            let (yes, no) = (game.text(0x404), game.text(0x405));
+            let name = |id: u16| {
+                let p = records.player(id).unwrap();
+                if p.shown() & 0x8000_0000 != 0 {
+                    return records.name(p.nickname()).to_owned();
+                }
+                let last = records.name(p.last_name());
+                match records.name(p.first_name()).chars().next() {
+                    Some(initial) if !last.is_empty() => format!("{last}, {initial}."),
+                    Some(_) => records.name(p.first_name()).to_owned(),
+                    None => last.to_owned(),
+                }
+            };
+            let half = |nibble: u8| format!("{:.1}", f32::from(nibble) / 2.0);
+            for (k, &id) in [2988, 2989].iter().enumerate() {
+                let (eleven, reserves) = report.line_up(k == 1);
+                let mut men: Vec<(String, Option<[u8; 3]>)> = Vec::new();
+                for id in eleven.into_iter().chain(reserves) {
+                    let Some(p) = (id != 0).then(|| records.player(id as u16)).flatten() else { continue };
+                    let bits = p.match_bits();
+                    if bits & 1 == 0 {
+                        continue;
+                    }
+                    let grade = p.grade();
+                    let row = format!(
+                        "{}\t{}\t{}\t{}\t{}\t{}",
+                        name(id as u16),
+                        if bits & 2 != 0 { &yes } else { &no },
+                        if bits & 4 != 0 { &yes } else { &no },
+                        if p.scorer_marks() == 0 { "-".to_owned() } else { p.scorer_marks().to_string() },
+                        if grade & 0xf == 0 { "-".to_owned() } else { half(grade & 0xf) },
+                        if grade >> 4 == 0 { "(-)".to_owned() } else { format!("({})", half(grade >> 4)) },
+                    );
+                    let ink = if bits & 0x30 != 0 {
+                        Some([255, 0, 0])
+                    } else if bits & 8 != 0 {
+                        Some([0xd2, 0xaa, 0])
+                    } else {
+                        None
+                    };
+                    men.push((row, ink));
+                }
+                assert!(!men.is_empty(), "list {id} of {club:?} stands empty");
+                let list = view.controls[at(id)].state.as_list().unwrap();
+                let rows: Vec<String> = men.iter().map(|m| m.0.clone()).collect();
+                let inks: Vec<Option<[u8; 3]>> = men.iter().map(|m| m.1).collect();
+                assert_eq!(list.rows, rows, "list {id}");
+                assert_eq!(list.inks, inks, "list {id}'s inks");
+            }
+        }
+        runner.run(&Script::parse("now ok\nuntil dialog 332").unwrap()).unwrap();
+        assert_eq!(runner.host.view().id, 332, "OK closed the line-ups back onto the report");
+    }
 }

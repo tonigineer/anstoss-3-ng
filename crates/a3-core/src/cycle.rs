@@ -307,6 +307,9 @@ pub mod dialogs {
     /// The match report after the match, `CSpielberichtStandard`
     /// (`IDD_SPIELBERICHT_STANDARD`).
     pub const MATCH_REPORT: u16 = 332;
+    /// The line-ups behind the match report's button,
+    /// `CSpielberichtAufstellung` (`IDD_SPIELBERICHT_AUFSTELLUNGEN`).
+    pub const MATCH_LINEUPS: u16 = 202;
     /// The last information before the match, `CInfoseiteHaupt`
     /// (`IDD_INFOSEITE_HAUPT`), with a page `CInfoseiteSpiel` a match.
     pub const PREMATCH: u16 = 96;
@@ -687,6 +690,10 @@ pub enum Args {
     /// match shows, the first opened, the others by their crests
     /// (`FUN_00551818`'s list, the dialog's +0x3328).
     Reports { clubs: [(u8, i16); 4], count: u8 },
+    /// The line-ups of one report the Spielbericht shows: the club whose
+    /// report the button was pressed on, by country and number
+    /// (`CSpielberichtStandard::OnClicked_IDC_SPB_STD_AUFSTELLUNGEN`).
+    ReportLineups(u8, i16),
     /// The doping control of a human's club after the match
     /// (`DAT_00a2e0b8`).
     Doping(crate::doping_control::Control),

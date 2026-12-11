@@ -612,8 +612,8 @@ fn matchday(cx: &Cx, m: &LiveMatch) -> String {
 }
 
 /// A man as the elevens name him: "Rönnow, F.", the one name he has, or
-/// the nickname he goes by ("Rômulo").
-fn man(cx: &Cx, id: u16) -> String {
+/// the nickname he goes by ("Rômulo") — `FUN_006fec36`.
+pub(crate) fn man(cx: &Cx, id: u16) -> String {
     let Some(records) = cx.state.records.as_ref() else { return String::new() };
     let Some(player) = records.player(id) else { return String::new() };
     if player.shown() & NICKNAME != 0 {

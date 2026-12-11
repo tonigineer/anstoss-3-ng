@@ -55,6 +55,7 @@ pub mod manager_portrait;
 pub mod match_report;
 pub mod match_screen;
 pub mod last_scorer;
+pub mod report_lineups;
 pub mod prematch;
 pub mod president_talk;
 pub mod celebrity_tip;
@@ -373,6 +374,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(president_talk::PresidentTalk::default()),
         Box::new(exam::ExamScreen::default()),
         Box::new(match_report::MatchReport::default()),
+        Box::new(report_lineups::ReportLineups::default()),
         Box::new(doping_control::DopingControl),
         Box::new(farewells::Farewells::default()),
         Box::new(shirts::ShirtNumbers::default()),
@@ -462,6 +464,7 @@ pub fn compose(game: &mut Game) {
     medical::compose_visit(&mut game.dialogs);
     open_day::compose_open_day(&mut game.dialogs);
     opponent::compose(&mut game.dialogs);
+    report_lineups::compose(&mut game.dialogs);
     playerinfo::compose(&mut game.dialogs);
     discipline::compose(&mut game.dialogs);
     tactics::compose(&mut game.dialogs, &game.data.rules);

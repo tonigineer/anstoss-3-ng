@@ -1442,6 +1442,17 @@ impl Report {
         [(self.byte(0), self.word(2)), (self.byte(4), self.word(6))]
     }
 
+    /// The eleven and the seven reserves of one side, by record id; 0 a
+    /// slot nobody filled. The away side's stand at +0x2a4 and +0x2ba,
+    /// where `CSpielberichtAufstellung` reads its two lists.
+    pub fn line_up(&self, away: bool) -> (Vec<i16>, Vec<i16>) {
+        let at = if away { AWAY_SIDE } else { 0 };
+        let ids = |start: usize, count: usize| {
+            (0..count).map(|k| self.word(start + at + 2 * k)).collect()
+        };
+        (ids(0xb0, 11), ids(0xc6, 7))
+    }
+
     /// The first leg's score, home side's first, where the match was a
     /// second leg.
     pub fn first_leg(&self) -> Option<[u8; 2]> {
