@@ -102,7 +102,7 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
             cup_spans.iter().find(|(cup, _)| *cup == (nation, family)).map_or(&[][..], |(_, at)| &day_row[at.clone()])
         };
         faced.extend(cup_day(records, data, nation, day, walked(CUP_CODE), &mut season.random, &mut cups, &mut reports));
-        supercup_day(records, nation, calendar, day, &mut season.random);
+        supercup_day(records, data, nation, day, walked(SUPERCUP_CODE), &mut season.random);
         league_cup_day(records, data, nation, day, walked(LEAGUE_CUP_CODE), &mut season.random);
         for level in 0..records.countries.leagues(usize::from(nation)) {
             let level = level as u8;
@@ -348,10 +348,15 @@ const CUP_FIRST_ROUND: usize = 0x26 - 0x20;
 /// pairing whose first game decides is the final on the neutral ground
 /// ([`crate::year::cup_final_ground`]), stage 7. Nothing is drawn. The
 /// replica passes a pairing not drawn by, and one whose game a save set
-/// back before the day already holds played.
+/// back before the day already holds played. A supercup day of that row
+/// lays its one tie instead ([`supercup_listing`]).
 fn cup_listing(records: &Records, calendar: &Calendar, country: u16, day: usize) -> Option<(u32, Vec<sim::Match>)> {
     let code = calendar.entry(calendar.row(country, 0)?, day);
     let family = code & LISTING_KIND;
+    if family == SUPERCUP_CODE {
+        let ties = supercup_listing(records, calendar, country, day).into_iter().collect();
+        return Some((SUPERCUP_CODE, ties));
+    }
     let block = match family {
         CUP_CODE => format!("{CUPS_AT:#x}[{}]", records.countries.slot(usize::from(country))),
         LEAGUE_CUP_CODE => crate::cup_draw::LEAGUE_CUP.to_string(),
@@ -1150,175 +1155,186 @@ const FINALS_PER_SLOT: usize = 0x140;
 const FINAL_ENTRY: usize = 0x10;
 const LAST_FINAL_DAY: usize = 0xb5df90;
 
-/// Play the country's supercup round when the day is one (the round's
-/// game scored as a cup tie is, `FUN_006cd4cf`): its tie's result stored
-/// as `FUN_006cc255` stores it — the first leg's score at +8, the second's
-/// at +0xa, the flags at +0xc (0x20 played, 0x08 decided, 0x80 extra time,
-/// 0x40 penalties), the winner's side at +0xd, two legs by their sum and
-/// the away goals —, and in a tournament the winner moved on: from the
-/// first two ties to the third and fourth against the first and second
-/// of the six, from those to the final's home and away side. The human's
-/// year calendar takes the score and his next tie, and the final decided
-/// goes into the country's list of finals. The supercup's gate books
-/// nothing on the clubs: `FUN_0078b26c`'s branch for its code 0x30 only
-/// fills the match's record. Its men keep the match's wear, and nothing
-/// of the cup's marks: its branch of the settlement calls no
-/// `FUN_00744a32`, only `FUN_00744173`, which carries the engine's cards
-/// into the league's counts (not built, the replica draws none here).
-fn supercup_day(records: &mut Records, nation: u16, calendar: &Calendar, day: usize, random: &mut Random) {
+/// The country's supercup tie of the day as `FUN_006cd30b` lays it into
+/// the row: one game, its kind the day's code with the low byte given to
+/// the round alone — the original masks it by `(short)round - 0x100`,
+/// which clears the 0x40 and 0x80 a cup day's code carries — plus the
+/// country's slot times 0x100, its stage 5 before the semi-finals, 6 at
+/// those and 7 at the final, and its sides as `FUN_006cc1c6` hands them:
+/// the tie's first side at home, a second leg turned with the first's
+/// goals carried. The ground is that side's own, save where the game
+/// decides on a neutral one, which the day's listing takes from the
+/// country's slot always ([`crate::year::supercup_ground`]) — where the
+/// fixture list sends a German tie's first four to the league cup's
+/// grounds ([`crate::year::listed_ground`]). Nothing is drawn.
+fn supercup_listing(records: &Records, calendar: &Calendar, country: u16, day: usize) -> Option<sim::Match> {
+    use crate::supercup::{TIE, TIES};
+    let code = calendar.entry(calendar.row(country, 0)?, day);
+    let round = usize::try_from(code & 0x3f).unwrap_or(0);
+    // A country whose supercup is one game or two legs names its final
+    // round alone; Germany's tournament plays its rounds in order.
+    if !crate::supercup::is_tournament(records, country) && round != SUPERCUP_FINAL {
+        return None;
+    }
+    let slot = records.countries.slot(usize::from(country));
+    let name = format!("{:#x}[{slot}]", crate::supercup::OBJECT);
+    let at = TIES + round * TIE;
+    let tie = records.block(&name)?.get(at..at + TIE)?;
+    // The replica's guards: a tie not drawn, and the game of the day a
+    // save already holds played; a second leg waits for the first's score.
+    if tie[0] == 0 || tie[4] == 0 || (tie[0xc] & CUP_RESULT != 0) != (code & SUPERCUP_TURNED != 0) {
+        return None;
+    }
+    let side = |at: usize| (tie[at], u16::from_le_bytes([tie[at + 2], tie[at + 3]]));
+    let (home, away) = if code & SUPERCUP_TURNED == 0 { (side(0), side(4)) } else { (side(4), side(0)) };
+    let mut m = sim::Match::default();
+    m.ids = [u16::from(home.0), home.1, u16::from(away.0), away.1];
+    m.kind = (code & !0xff) + u32::from(slot) * 0x100 + u32::try_from(round).unwrap_or(0);
+    m.stage = if round < 2 { 5 } else if round < 4 { 6 } else { 7 };
+    (m.home_nation, m.home_id) = (home.0, home.1);
+    if code & SUPERCUP_TURNED != 0 {
+        m.leg = [tie[8], tie[9]];
+    }
+    if m.kind & 0x8008_0000 == SUPERCUP_DECIDES {
+        let (nation, number) = crate::year::supercup_ground(records, usize::from(slot));
+        (m.home_nation, m.home_id) = (nation, number as u16);
+    }
+    Some(m)
+}
+
+/// Settle the country's supercup games of the day, the one tie its list
+/// laid and the walk played (`walked`, [`supercup_listing`]), as the
+/// matchday's end does it (`FUN_007108d3`'s branch for the code 0x30):
+/// the result stored as `FUN_006cc255` stores a cup's, which the supercup
+/// object calls at a pairing of its own ([`settle_tie`], alike but for its
+/// place — the first leg's score at +8, the second's at +0xa, the flags
+/// at +0xc (0x20 a score stands, 0x08 decided, 0x80 extra time, 0x40
+/// penalties), the winner's side at +0xd, two legs by their sum and the
+/// away goals). In a tournament the winner moves on (`FUN_006cd4cf`) by
+/// the game's own goals: a level one, which penalties decided, takes the
+/// tie's second side, as the original weighs the record's +0x0e against
+/// its +0x10. From the first two ties the winner goes to the third and
+/// fourth, against the first and second of the six; from those to the
+/// final's home and away side. The final decided goes into the country's
+/// list of finals and its winner's trainer counts the title, whose money
+/// by the round waits unwritten (`FUN_006cc61b`); the human's year
+/// calendar takes the score and his next tie.
+/// The walk filled the crowd and wore the men, booking no penny on the
+/// clubs ([`crate::presale::supercup_crowd`],
+/// [`crate::crowd::supercup_gate`]). Of the cup's settlement this branch
+/// has the stood men off the pitch, both clubs' runs, the crowd lists and
+/// the travel — that once over the game, not guarded by the ground's
+/// owner as the cup's is — and both clubs' next match noted: no month
+/// points, no cup books for the men, no mark for the next match, no
+/// drought's talks, no premium and no club moved. The engine's cards into
+/// the league's counts (`FUN_00744173`) wait, and draw nothing.
+fn supercup_day(records: &mut Records, data: &crate::data::Data, nation: u16, day: usize, walked: &[sim::Match], random: &mut Random) {
     use crate::supercup::{FINAL_TIE, SIX, TIE, TIES};
+    if walked.is_empty() {
+        return;
+    }
+    let calendar = &data.calendar;
     let Some(row) = calendar.row(nation, 0) else { return };
-    let code = calendar.entry(row, day);
-    if code & 0x7f00_0000 != SUPERCUP_CODE {
+    if calendar.entry(row, day) & LISTING_KIND != SUPERCUP_CODE {
         return;
     }
-    let round = (code & 0x3f) as usize;
     let tournament = crate::supercup::is_tournament(records, nation);
-    let tie_at = if tournament && round < SUPERCUP_FINAL { TIES + round * TIE } else { FINAL_TIE };
-    if !tournament && round != SUPERCUP_FINAL {
-        return;
-    }
     let slot = records.countries.slot(usize::from(nation));
     let name = format!("{:#x}[{slot}]", crate::supercup::OBJECT);
-    let Some(tie) = records.block(&name).and_then(|b| b.get(tie_at..tie_at + TIE)).map(<[u8]>::to_vec) else { return };
     let u16_at = |p: &[u8], at: usize| u16::from_le_bytes([p[at], p[at + 1]]);
-    if tie[0] == 0 || tie[4] == 0 {
-        return;
-    }
-    let turned = code & SUPERCUP_TURNED != 0;
-    if turned && tie[0xc] & CUP_RESULT == 0 || !turned && tie[0xc] & CUP_RESULT != 0 {
-        return;
-    }
-    let held = |country: u8, number: u16| {
-        records.team(u16::from(country), number).map(|team| team.strengths()).filter(|s| *s != [0; 4]).unwrap_or(EVEN)
-    };
-    let (sides, home_first) = if turned { ([(tie[4], u16_at(&tie, 6)), (tie[0], u16_at(&tie, 2))], false) } else { ([(tie[0], u16_at(&tie, 2)), (tie[4], u16_at(&tie, 6))], true) };
-    let (home, away) = (held(sides[0].0, sides[0].1), held(sides[1].0, sides[1].1));
-    let (mut hg, _) = goals(home, away, HOME_EDGE, random);
-    let (mut ag, _) = goals(away, home, -HOME_EDGE, random);
-    // The home side's crowd, drawn as at the cup's; the supercup books
-    // no money for it, only its row in the international list.
-    let crowd = records
-        .team(u16::from(sides[0].0), sides[0].1)
-        .map_or(0, |t| attendance(t, capacity(records, u16::from(sides[0].0), sides[0].1), random));
-    // The tie's own sides' goals: the first leg's as played, the
-    // second's turned back.
-    let (own_first, own_second) = if home_first { (hg, ag) } else { (ag, hg) };
-    let (total_home, total_away) = if turned {
-        (u16::from(tie[8]) + u16::from(own_first), u16::from(tie[9]) + u16::from(own_second))
-    } else {
-        (u16::from(own_first), u16::from(own_second))
-    };
-    let mut flags = CUP_RESULT;
-    let mut winner = None;
-    if code & SUPERCUP_DECIDES != 0 || turned {
-        flags |= CUP_PLAYED;
-        let mut won = total_home.cmp(&total_away);
-        if won == std::cmp::Ordering::Equal && turned {
-            // Away goals (`FUN_00677ed4`): the tie's home side's in the
-            // second leg against its away side's in the first.
-            won = u16::from(own_first).cmp(&u16::from(tie[9]));
+    for m in walked {
+        let round = usize::try_from(m.kind & 0x3f).unwrap_or(0);
+        let at = TIES + round * TIE;
+        let Some(mut tie) = records
+            .block(&name)
+            .and_then(|b| b.get(at..at + TIE))
+            .and_then(|t| <[u8; PAIRING]>::try_from(t).ok())
+        else {
+            continue;
+        };
+        settle_tie(&mut tie, m);
+        if let Some(p) = records.block_mut(&name).and_then(|b| b.get_mut(at..at + TIE)) {
+            p.copy_from_slice(&tie);
         }
-        if won == std::cmp::Ordering::Equal {
-            flags |= CUP_EXTRA;
-            let (et, _) = goals(home, away, 0, random);
-            let (at, _) = goals(away, home, 0, random);
-            hg = hg.saturating_add(et / 2 + u8::from(et % 2 != 0));
-            ag = ag.saturating_add(at / 2 + u8::from(at % 2 != 0));
-            let (f, s2) = if home_first { (hg, ag) } else { (ag, hg) };
-            won = (u16::from(f) + if turned { u16::from(tie[8]) } else { 0 }).cmp(&(u16::from(s2) + if turned { u16::from(tie[9]) } else { 0 }));
-            if won == std::cmp::Ordering::Equal {
-                flags |= CUP_SHOOT;
-                let sum = |s: &[i16; 4]| s.iter().map(|&v| i32::from(v)).sum::<i32>().max(1);
-                let (hs, as_) = (sum(&home), sum(&away));
-                let home_wins = i32::try_from(random.below((hs + as_) as u32)).unwrap_or(0) < hs;
-                won = if home_wins == home_first { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less };
+        let sides = [(m.ids[0] as u8, m.ids[1]), (m.ids[2] as u8, m.ids[3])];
+        let [hg, ag] = m.goals.map(|g| g as u8);
+        for (which, &(country, number)) in sides.iter().enumerate() {
+            let stood: Vec<u16> = sim::stood_men(m, which, records).into_iter().map(|(id, _)| id).collect();
+            sim::sat_out_rest(records, (country, number), &stood);
+            for &id in &stood {
+                crate::training_day::leave_youth_round(records, (u16::from(country), number), id);
             }
         }
-        winner = Some(u8::from(won == std::cmp::Ordering::Less));
-    }
-    book_tie_crowd(records, sides[0], sides[1], [hg, ag], crowd, SUPERCUP_CODE);
-    // What the match leaves on both squads' fitness (`FUN_006f86e1`,
-    // [`crate::sim::competition_wear`]): each side's eleven — the saved
-    // formation where its record stands one, as the engine walk reads it
-    // (`sim::saved_eleven`), else its strongest fit men — stand the ninety
-    // minutes, extra time's hundred and twenty where it went there; the
-    // rest lose a condition step.
-    let extra = flags & CUP_EXTRA != 0;
-    for (country, number) in sides {
-        let Some(team) = records.team(u16::from(country), number) else { continue };
-        let lineup = team.lineup();
-        let men = if lineup.iter().all(|&id| id != 0) { lineup.to_vec() } else { eleven(&team.players(), records) };
-        let full = if extra { 120 } else { 90 };
-        let minutes: Vec<(u16, i32)> = men.into_iter().map(|id| (id, full)).collect();
-        crate::sim::competition_wear(records, (country, number), &minutes, extra);
-    }
-    let (own_first, own_second) = if home_first { (hg, ag) } else { (ag, hg) };
-    if let Some(b) = records.block_mut(&name) {
-        if let Some(t) = b.get_mut(tie_at..tie_at + TIE) {
-            if turned {
-                t[0xa] = own_first;
-                t[0xb] = own_second;
-                t[0xc] |= flags | 0x10;
-            } else {
-                t[8] = own_first;
-                t[9] = own_second;
-                t[0xc] = flags;
-            }
-            t[0xd] = winner.unwrap_or(0);
-        }
-        // The winner moves on in a tournament.
-        if let (true, Some(w)) = (tournament, winner) {
-            let won_side = [tie[w as usize * 4], tie[w as usize * 4 + 1], tie[w as usize * 4 + 2], tie[w as usize * 4 + 3]];
-            let country = b[0];
+        book_tie_crowd(records, sides[0], sides[1], [hg, ag], m.crowd, SUPERCUP_CODE);
+        crate::europe_day::team_runs(records, sides[0], hg, ag, false);
+        crate::europe_day::team_runs(records, sides[1], ag, ag, false);
+        // The store weighs the game's own goals, so a level one, which
+        // penalties decided, moves the tie's second side on.
+        let won = usize::from(hg <= ag) * 4;
+        if let (true, Some(b)) = (tournament, records.block_mut(&name)) {
             match round {
                 0 | 1 => {
-                    let next = TIES + (round + 2) * TIE;
+                    let dest = TIES + (round + 2) * TIE;
+                    let id = [tie[won + 2], tie[won + 3]];
                     let seed = [b[SIX + 2 * round], b[SIX + 2 * round + 1]];
-                    b[next..next + 4].copy_from_slice(&won_side);
-                    b[next + 4] = country;
-                    b[next + 6..next + 8].copy_from_slice(&seed);
+                    let country = b[0];
+                    b[dest] = country;
+                    b[dest + 2..dest + 4].copy_from_slice(&id);
+                    b[dest + 4] = country;
+                    b[dest + 6..dest + 8].copy_from_slice(&seed);
                 }
-                2 => b[FINAL_TIE..FINAL_TIE + 4].copy_from_slice(&won_side),
-                3 => b[FINAL_TIE + 4..FINAL_TIE + 8].copy_from_slice(&won_side),
+                2 | 3 => {
+                    let side_at = FINAL_TIE + (round - 2) * 4;
+                    let side: [u8; 4] = tie[won..won + 4].try_into().unwrap_or_default();
+                    b[side_at..side_at + 4].copy_from_slice(&side);
+                }
                 _ => {}
             }
         }
-    }
-    // The final decided goes into the country's list of finals, the
-    // oldest of twenty dropped (`FUN_006ccc2a`, `FUN_006cd999`), and the
-    // day is noted.
-    if round == SUPERCUP_FINAL && winner.is_some() {
-        // Its winner counts the supercup in its trainer's career
-        // (`FUN_006cc61b`: `FUN_006b50a4` with kind 5).
-        let w = usize::from(winner.unwrap_or(0) != 0) * 4;
-        crate::honours::title(records, u16::from(tie[w]), u16_at(&tie, w + 2), crate::honours::SUPERCUP);
-        let final_tie = records.block(&name).and_then(|b| b.get(FINAL_TIE..FINAL_TIE + FINAL_ENTRY - 2)).map(<[u8]>::to_vec);
-        let year = records.globals.start_year();
-        if let (Some(t), Some(b)) = (final_tie, records.block_mut(FINALS_BLOCK)) {
-            let at = FINALS_AT + usize::from(slot) * FINALS_PER_SLOT;
-            if let Some(list) = b.get_mut(at..at + FINALS_PER_SLOT) {
-                list.copy_within(FINAL_ENTRY.., 0);
-                let last = FINALS_PER_SLOT - FINAL_ENTRY;
-                list[last..last + 2].copy_from_slice(&year.to_le_bytes());
-                list[last + 2..].copy_from_slice(&t);
+        // The final decided: its winner's trainer counts the supercup in
+        // his career (`FUN_006cc61b`: `FUN_006b50a4` with kind 5) and the
+        // tie heads the country's list of finals, the oldest of twenty
+        // dropped (`FUN_006ccc2a`, `FUN_006cd999`) — the original writes
+        // that list off the code that decides, the replica once the tie
+        // stands decided — and the day is noted.
+        if round >= SUPERCUP_FINAL && tie[0xc] & CUP_PLAYED != 0 {
+            let w = usize::from(tie[0xd] != 0) * 4;
+            crate::honours::title(records, u16::from(tie[w]), u16_at(&tie, w + 2), crate::honours::SUPERCUP);
+            let final_tie = records.block(&name).and_then(|b| b.get(FINAL_TIE..FINAL_TIE + FINAL_ENTRY - 2)).map(<[u8]>::to_vec);
+            let year = records.globals.start_year();
+            if let (Some(t), Some(b)) = (final_tie, records.block_mut(FINALS_BLOCK)) {
+                let list_at = FINALS_AT + usize::from(slot) * FINALS_PER_SLOT;
+                if let Some(list) = b.get_mut(list_at..list_at + FINALS_PER_SLOT) {
+                    list.copy_within(FINAL_ENTRY.., 0);
+                    let last = FINALS_PER_SLOT - FINAL_ENTRY;
+                    list[last..last + 2].copy_from_slice(&year.to_le_bytes());
+                    list[last + 2..].copy_from_slice(&t);
+                }
             }
+            records.globals.put::<u16>(LAST_FINAL_DAY, day as u16);
         }
-        records.globals.put::<u16>(LAST_FINAL_DAY, day as u16);
-    }
-    // The human's calendar: the day's score, and his supercup days anew.
-    for (country, number) in [(tie[0], u16_at(&tie, 2)), (tie[4], u16_at(&tie, 6))] {
-        let Some(slot) = human_slot(records, country, number) else { continue };
-        if let Some(cal) = records.calendars.get_mut(slot) {
-            let mut e = cal.entry(day);
-            if e[0] == YEAR_MATCH && u32::from_le_bytes([e[4], e[5], e[6], e[7]]) & 0x7f00_0000 == SUPERCUP_CODE {
-                e[YEAR_GOALS] = hg;
-                e[YEAR_GOALS + 1] = ag;
-                e[YEAR_FLAGS] |= YEAR_RESULT | YEAR_CUP;
-                cal.set_entry(day, e);
+        // The human's calendar: the day's score, and his supercup days anew.
+        for (country, number) in sides {
+            let Some(held) = human_slot(records, country, number) else { continue };
+            if let Some(cal) = records.calendars.get_mut(held) {
+                let mut e = cal.entry(day);
+                if e[0] == YEAR_MATCH && u32::from_le_bytes([e[4], e[5], e[6], e[7]]) & LISTING_KIND == SUPERCUP_CODE {
+                    e[YEAR_GOALS] = hg;
+                    e[YEAR_GOALS + 1] = ag;
+                    e[YEAR_FLAGS] |= YEAR_RESULT | YEAR_CUP;
+                    cal.set_entry(day, e);
+                }
             }
+            crate::year::rebook_supercup(records, calendar, held, (u16::from(country), number), day + 1);
         }
-        crate::year::rebook_supercup(records, calendar, slot, (u16::from(country), number), day + 1);
+        // The branch's last calls: the travel of the game, once and for
+        // the visitor — the decompile lost which side `FUN_00622472` is
+        // handed, and only the visitor's ground is not its own to ask —
+        // and both clubs' next match noted.
+        crate::europe_day::cup_travel(records, sides[1], (m.home_nation, m.home_id as i16));
+        for &(country, number) in &sides {
+            crate::year::note_next_match(records, data, u16::from(country), number, day, random);
+        }
     }
 }
 
@@ -1530,24 +1546,42 @@ fn settle_tie(tie: &mut [u8; PAIRING], m: &sim::Match) {
 }
 
 /// The day's cups walked and played as [`play_day`] plays them, no
-/// league listed beside them: each country's national cup and England's
-/// league cup settled from the row, and — as the matchday's end has it —
-/// the rounds through drawing their next after.
+/// league listed beside them: each country's national cup, its supercup
+/// and England's league cup settled from the row, and — as the matchday's
+/// end has it — the rounds through drawing their next after.
 #[cfg(test)]
 fn play_cups(records: &mut Records, data: &crate::data::Data, day: usize, random: &mut Random) {
     let (row, _, cups, _, _) = walk_day(records, data, day, &[], Vec::new(), random);
     for &((nation, family), ref at) in &cups {
         if family == CUP_CODE {
             cup_day(records, data, nation, day, &row[at.clone()], random, &mut Vec::new(), &mut Vec::new());
+        } else if family == SUPERCUP_CODE {
+            supercup_day(records, data, nation, day, &row[at.clone()], random);
         } else {
             league_cup_day(records, data, nation, day, &row[at.clone()], random);
         }
     }
-    for &((nation, _), _) in &cups {
+    for &((nation, family), _) in &cups {
+        // A supercup round is set up with the season's start and waits
+        // for no drawing on.
+        if family == SUPERCUP_CODE {
+            continue;
+        }
         let Some(first) = data.calendar.row(nation, 0) else {
             continue;
         };
         round_after_day(records, &data.calendar, nation, data.calendar.entry(first, day), random);
+    }
+}
+
+/// The day's supercups walked and played as [`play_day`] plays them: the
+/// row laid with the one tie per country and walked, and each country's
+/// span settled from it, no cup settled beside it and no round drawn on.
+#[cfg(test)]
+fn play_supercups(records: &mut Records, data: &crate::data::Data, day: usize, random: &mut Random) {
+    let (row, _, cups, _, _) = walk_day(records, data, day, &[], Vec::new(), random);
+    for &((nation, _), ref at) in cups.iter().filter(|((_, family), _)| *family == SUPERCUP_CODE) {
+        supercup_day(records, data, nation, day, &row[at.clone()], random);
     }
 }
 
@@ -2818,10 +2852,11 @@ mod supercup_tests {
     use super::*;
 
     /// The supercups played over their days from the original's new
-    /// season (NewSeason000, the supercups set up): Germany's tournament
-    /// moves each winner on to the waiting seed and into the final, every
-    /// tie decided; England's one final decided on its day; Italy's two
-    /// legs stand open after the first and decided after the second; the
+    /// season (NewSeason000, the supercups set up): the day's row laid
+    /// with the one tie and walked, so that Germany's tournament moves
+    /// each winner on to the waiting seed and into the final, every tie
+    /// decided; England's one final decided on its day; Italy's two legs
+    /// stand open after the first and decided after the second; the
     /// human's calendar takes his club's scores, and the final's winner's
     /// trainer the title.
     #[test]
@@ -2842,9 +2877,7 @@ mod supercup_tests {
         let six = object(&records, 14);
         let titles: Vec<i16> = records.persons.iter().map(|p| p.get::<i16>(0x42)).collect();
         for day in [33, 34] {
-            for country in [14u16, 16, 28] {
-                supercup_day(&mut records, country, &data.calendar, day, &mut random);
-            }
+            play_supercups(&mut records, &data, day, &mut random);
         }
         let b = object(&records, 14);
         for r in 0..2 {
@@ -2855,9 +2888,7 @@ mod supercup_tests {
             assert_eq!(b[next + 6..next + 8], six[SIX + 2 * r..SIX + 2 * r + 2], "against the seed {r}");
         }
         for day in [40, 41, 45] {
-            for country in [14u16, 16, 28] {
-                supercup_day(&mut records, country, &data.calendar, day, &mut random);
-            }
+            play_supercups(&mut records, &data, day, &mut random);
         }
         let b = object(&records, 14);
         for r in 2..4 {
@@ -2887,7 +2918,7 @@ mod supercup_tests {
         assert_ne!(england[FINAL_TIE + 0xc] & CUP_PLAYED, 0, "England's final decided");
         let italy = object(&records, 28);
         assert_eq!(italy[FINAL_TIE + 0xc] & (CUP_RESULT | CUP_PLAYED), CUP_RESULT, "Italy's first leg open");
-        supercup_day(&mut records, 28, &data.calendar, 55, &mut random);
+        play_supercups(&mut records, &data, 55, &mut random);
         let italy = object(&records, 28);
         assert_ne!(italy[FINAL_TIE + 0xc] & CUP_PLAYED, 0, "Italy's second leg decides");
         // Union's days: every supercup day it played holds a score.

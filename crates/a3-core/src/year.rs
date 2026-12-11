@@ -1107,6 +1107,17 @@ const GERMANY: u8 = 0x0e;
 /// marks as a final: the first row's id, its low five bits, from 20 to 24.
 const EUROPEAN_FINALS: std::ops::RangeInclusive<u32> = 0x14..=0x18;
 
+/// The supercup ground the day's listing hands a tie that decides on a
+/// neutral pitch (`FUN_0079020a`): the country's slot's entry, whatever
+/// round it is — where the fixture list's finder takes a German tie's
+/// first four to the Ligapokal's grounds ([`listed_ground`]).
+pub(crate) fn supercup_ground(records: &Records, slot: usize) -> (u8, i16) {
+    records
+        .block(FINALS_BLOCK)
+        .and_then(|b| b.get(SUPERCUP_GROUNDS + slot * 4..SUPERCUP_GROUNDS + slot * 4 + 4))
+        .map_or((0, 0), |g| (g[0], i16::from_le_bytes([g[2], g[3]])))
+}
+
 /// Whether the ticket office opens a human club's noted tie over the day's
 /// fixture list, and the ground that list names (`FUN_0062bfc9`'s gate
 /// `local_1ec`, the +8 word of the list's first entry, with `local_1f8`

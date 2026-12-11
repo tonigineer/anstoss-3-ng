@@ -784,6 +784,46 @@ pub(crate) fn cup_crowd(
     Some(((own, whole.wrapping_sub(own)), sale.prices, deduction))
 }
 
+/// A supercup tie's crowd on its day (`FUN_0078b26c`'s branch for the
+/// kind 0x30000000): the record the pair sells on today ([`sale_today`]),
+/// else one of the match's own — its round the listing's stage (+0x26),
+/// its ground the match's (+0x28) — whose prices are the home club's cup
+/// column (`FUN_0077bf84`) only where the game decides in itself
+/// (0x80000 without the second game's bit), whatever record was found.
+/// The demand is the cup tie's ([`cup_halves`]) taken as it stands: the
+/// supercup shares the whole by neither side's part of it again, so a
+/// neutral ground keeps its visitors' own count. Beside the halves the
+/// prices and the percent kept off what pays, the home club's
+/// (club +0x494). Nothing is drawn.
+pub(crate) fn supercup_crowd(
+    records: &Records,
+    home: (u8, i16),
+    away: (u8, i16),
+    ground: (u8, i16),
+    stage: i16,
+    decides: bool,
+    today: i16,
+    t: &PresaleTables,
+) -> Option<((i32, i32), [i16; 4], i16)> {
+    let (h, a) = (Side::of(records, home.0, home.1)?, Side::of(records, away.0, away.1)?);
+    let mut sale = sale_today(records, home, away, today).unwrap_or(Sale {
+        at: 0,
+        home,
+        away,
+        issuer: ground,
+        day: 0,
+        kind: 0,
+        extra: stage,
+        sold: 0,
+        prices: [0; 4],
+    });
+    if decides {
+        sale.prices = h.cup_prices();
+    }
+    let halves = cup_halves(&h, &a, &sale, sale.issuer, t);
+    Some((halves, sale.prices, h.team.get::<i16>(0x494 + CLUB_TO_TEAM)))
+}
+
 /// How the distance to the ground carries a side's fans
 /// (`FUN_0078f76b` by `FUN_0067792f`): as between clubs, from the
 /// coordinates of a played country's clubs, both ends of a country not

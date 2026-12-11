@@ -487,6 +487,23 @@ pub(crate) fn cup_gate(
     taken
 }
 
+/// A supercup tie's gate, the match's +0x38 (`FUN_0078b26c`'s branch for
+/// the kind 0x30000000 → `FUN_0078d3e0`): the ground's first stadium
+/// takes both halves at the record's prices, its shares weighed by the
+/// first side's club's class (+0x11e0) and the given percent off what
+/// pays. The supercup books nothing on the clubs: its branch fills the
+/// match's record and pays no one, where the cup's halves its gate onto
+/// the clubs' cup takings. Nothing is drawn.
+pub(crate) fn supercup_gate(records: &Records, home: (u8, i16), ground: (u8, i16), [h, a]: [i32; 2], prices: [i16; 4], deduction: i16) -> Gate {
+    let class = u16::try_from(home.1)
+        .ok()
+        .and_then(|n| records.team(home.0.into(), n))
+        .map_or(0, |t| i32::from(t.get::<u8>(EUROPEAN_CLASS)));
+    let Ok(number) = u16::try_from(ground.1) else { return Gate::default() };
+    let Some(subs) = crate::stadium::subs(records, ground.0, number) else { return Gate::default() };
+    fill_at(&subs[0], h, a, prices, class, f64::from(deduction))
+}
+
 /// A league fixture's reckoning (`FUN_0078b26c`'s branch for kind 0):
 /// the season tickets sold (club +0x22c), the free tickets given away
 /// (club +0x9e8, team +0x25c, `FUN_0063b75a`), the percent kept off what

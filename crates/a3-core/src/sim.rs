@@ -1152,8 +1152,13 @@ fn marked_referee(m: &mut Match, records: &mut Records, random: &mut Random) {
 /// tie's demand on its record
 /// ([`crate::presale::cup_crowd`]) and its ground books the gate on the
 /// clubs' cup takings ([`crate::crowd::cup_gate`]); its pitch wears at
-/// the match's ground, its lean as the league's. The supercup's, the
-/// relegation's and the friendlies' branches wait with their rows.
+/// the match's ground, its lean as the league's. A country's own supercup
+/// tie (0x30000000) takes that demand but keeps the halves as they stand,
+/// sharing the whole by neither side's part of it again
+/// ([`crate::presale::supercup_crowd`]), and its ground fills the stands
+/// without booking a penny on the clubs ([`crate::crowd::supercup_gate`]);
+/// its pitch and lean as the cup's. The relegation's and the friendlies'
+/// branches wait with their rows.
 pub fn crowd_row(row: &mut [Match], records: &mut Records, data: &crate::data::Data, random: &mut Random) {
     let today = records.globals.day() as i16;
     for m in row.iter_mut() {
@@ -1197,6 +1202,20 @@ pub fn crowd_row(row: &mut [Match], records: &mut Records, data: &crate::data::D
             crate::crowd::wear(records, side(0), ground, random);
             continue;
         }
+        if kind == NATIONAL_SUPERCUP_KIND {
+            let ground = (m.home_nation, m.home_id as i16);
+            let decides = m.kind & 0x8008_0000 == MAY_EXTRA;
+            if let Some(((home, away), prices, deduction)) =
+                crate::presale::supercup_crowd(records, side(0), side(1), ground, m.stage, decides, today, &data.presale)
+            {
+                m.fans = [home, away];
+                let taken = crate::crowd::supercup_gate(records, side(0), ground, m.fans, prices, deduction);
+                (m.crowd, m.gate, m.gross, m.visitors) = (taken.crowd, taken.gate, taken.gross, taken.away);
+                m.form = crowd_lean(home, away);
+            }
+            crate::crowd::wear(records, side(0), ground, random);
+            continue;
+        }
         if kind != 0 {
             continue;
         }
@@ -1230,6 +1249,9 @@ const WORLD_CUP_KIND: u32 = 0x7000_0000;
 pub const CUP_KIND: u32 = 0x4000_0000;
 /// England's league cup's tie, whose crowd is the cup's.
 const LEAGUE_CUP_KIND: u32 = 0x0100_0000;
+/// A country's own supercup tie, whose demand is the cup's but whose gate
+/// books no money ([`crate::presale::supercup_crowd`]).
+const NATIONAL_SUPERCUP_KIND: u32 = 0x3000_0000;
 
 /// The crowd's lean (`FUN_0078b26c`'s tail): the more fans' side against
 /// the fewer, twice the more over the fewer under a root, times twice the
