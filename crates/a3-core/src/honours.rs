@@ -6,17 +6,22 @@
 //! the supercups and the like at +0x42 (5, 9 to 12) and a promotion at
 //! +0x44 (2, counted for the whole staff by [`crate::promotion::count`]).
 //! A kind without a counter (the cup's finalist, 0xd) credits nothing. A
-//! human manager's own honours (`FUN_006b5497`, `FUN_006b583a`), the
-//! trainers' all-time list (`FUN_00725f33`) and the club's trophies
-//! beside (`FUN_0061436f`) are not built.
+//! club with a human manager instead credits his own career record
+//! ([`crate::career`], `FUN_006b5497` and `FUN_006b583a`). The trainers'
+//! all-time list beside ([`enter_all_time`]) takes the man's row anew
+//! with every title his counters take; the club's trophies
+//! (`FUN_0061436f`) are not built.
 //!
 //! The championship counts on the champions' day, half week 0x5c
 //! (`FUN_006da3a9` → `FUN_0071d351`): every played country's first league
 //! honours its leader by the table then (`FUN_007293ea`) — its season
 //! played out by then in the kept one. The cup counts its final's winner
-//! (`FUN_006ce00e`), as do the
-//! supercups' (`FUN_006cc61b`, kind 5) and England's league cup's
-//! (`FUN_0067e911`, kind 0xb or 0xc).
+//! and its loser the finalist's part (`FUN_006ce00e`), as do the
+//! supercups' (`FUN_006cc61b`, kind 5). Kinds 0xb and 0xc are a national
+//! team's world's and European title, won only in an international
+//! tournament's final (`FUN_0067e911`), which the fixture's calendar has
+//! none of — England's league cup, for all that it is a cup beside the
+//! league's, awards nothing through it.
 
 use crate::records::Records;
 
@@ -24,7 +29,6 @@ pub const CHAMPIONSHIP: u8 = 1;
 pub const PROMOTION: u8 = 2;
 pub const CUP: u8 = 4;
 pub const SUPERCUP: u8 = 5;
-pub const LEAGUE_CUP: u8 = 0xb;
 pub const CUP_FINALIST: u8 = 0xd;
 
 /// The half week of the champions' day (`DAT_00b5cbd2 == 0x5c`).
@@ -45,8 +49,14 @@ fn counter(kind: u8) -> Option<usize> {
 }
 
 /// The kinds a club marks in its season's titles (`DAT_008a56b8`, the
-/// kinds of a promotion and below not among them).
+/// kinds of a promotion and below not among them); [`crate::career`]
+/// sorts the same kinds into a career's window of titles.
 const MARKED: [bool; 14] = [false, true, false, false, true, true, true, true, true, true, true, true, true, false];
+
+/// Whether the game marks a kind of title at all.
+pub fn marked(kind: u8) -> bool {
+    MARKED.get(usize::from(kind)).copied().unwrap_or(false)
+}
 /// The season's titles in the past seasons' byte (team +0x11e, the club
 /// object's +0xee): its low two bits, three at most.
 const SEASON_TITLES: usize = 0x11e;
@@ -60,9 +70,7 @@ const SEASON_TITLES: usize = 0x11e;
 /// built.)
 pub fn title(records: &mut Records, country: u16, number: u16, kind: u8) {
     honour(records, country, number, kind);
-    if MARKED.get(usize::from(kind)).copied().unwrap_or(false)
-        && let Some(t) = records.team_mut(country, number)
-    {
+    if marked(kind) && let Some(t) = records.team_mut(country, number) {
         let v = t.get::<u8>(SEASON_TITLES);
         let titles = ((v & 3) + 1).min(3);
         t.put::<u8>(SEASON_TITLES, v & !3 | titles);
@@ -115,19 +123,227 @@ pub fn cup_final(records: &mut Records, country: u16, tie: &[u8]) {
     records.globals.put::<u16>(LAST_CUP_FINAL_DAY, day);
 }
 
-/// A club's title of `kind` in its trainer's career (`FUN_006b5190`'s
-/// computer branch).
+/// Whether the game keeps a club's records: its country played
+/// (`FUN_00676c03`) and its number within the country's clubs
+/// (`DAT_00ae5e06`).
+fn kept(records: &Records, country: u16, number: u16) -> bool {
+    records.globals.played(country as i16) && i32::from(number) < i32::from(records.countries.team_count(usize::from(country)))
+}
+
+/// A European cup won (`FUN_00634cb8` → `FUN_00634c47`): a kept club
+/// counts one more in the third of its titles lists (the lists block
+/// +0x10a18, 0xd8 a slot), the record champions' European cups.
+pub fn european_title(records: &mut Records, country: u16, number: u16) {
+    use crate::statistics::{LISTS, TITLES, TITLES_SLOT};
+    if !kept(records, country, number) {
+        return;
+    }
+    let slot = usize::from(records.countries.slot(usize::from(country)));
+    let at = TITLES[2] + slot * TITLES_SLOT + usize::from(number) * 2;
+    if let Some(w) = records.block_mut(LISTS).and_then(|b| b.get_mut(at..at + 2)) {
+        let v = i16::from_le_bytes([w[0], w[1]]).wrapping_add(1);
+        w.copy_from_slice(&v.to_le_bytes());
+    }
+}
+
+/// Where a kind of title counts in a club's history (`FUN_00640a11`'s
+/// kinds, each a count and the calendar years of its last five): the
+/// championship at +0 (`FUN_00640d8b`, the champions' day's), the
+/// Champions League at +0x44 (kind 0, `FUN_00640e6f`), the UEFA cup at
+/// +0x2c (kind 2, `FUN_00640f59`).
+pub const HISTORY_CHAMPIONSHIP: usize = 0;
+pub const HISTORY_CHAMPIONS_LEAGUE: usize = 0x44;
+pub const HISTORY_UEFA_CUP: usize = 0x2c;
+/// The European supercup at +0x50 (kind 3, `FUN_006410ab`).
+pub const HISTORY_EUROPEAN_SUPERCUP: usize = 0x50;
+/// The world cup at +0x5c (kind 4, `FUN_00641120`).
+pub const HISTORY_WORLD_CUP: usize = 0x5c;
+
+/// Where a club's history counts its European games won, drawn and lost,
+/// a word each (`FUN_006412b6`).
+pub const HISTORY_EUROPEAN_GAMES: usize = 0x74;
+
+/// A European game into a kept club's history (`FUN_006407f9`, between
+/// `FUN_0064059d` and `FUN_006405f6`): more goals than the other one
+/// more won, as many one more drawn, fewer one more lost.
+pub fn history_european_game(records: &mut Records, country: u16, number: u16, own: u8, other: u8) {
+    if !kept(records, country, number) {
+        return;
+    }
+    let Some(index) = records.team_index(country, number) else { return };
+    let which = match own.cmp(&other) {
+        std::cmp::Ordering::Greater => 0,
+        std::cmp::Ordering::Equal => 1,
+        std::cmp::Ordering::Less => 2,
+    };
+    let at = index * HISTORY_CLUB + HISTORY_EUROPEAN_GAMES + 2 * which;
+    if let Some(w) = records.block_mut(HISTORY).and_then(|b| b.get_mut(at..at + 2)) {
+        let v = i16::from_le_bytes([w[0], w[1]]).wrapping_add(1);
+        w.copy_from_slice(&v.to_le_bytes());
+    }
+}
+
+/// A title into a kept club's history (`FUN_0064059d` …
+/// `FUN_006405f6`, the object `0xa6d348`, 0x80 a club): one more at `at`
+/// and the calendar year (`DAT_00b5cbde`) among the last five after it,
+/// the oldest moved out.
+pub fn history_title(records: &mut Records, country: u16, number: u16, at: usize) {
+    if !kept(records, country, number) {
+        return;
+    }
+    let year = records.globals.date()[2] as i16;
+    let Some(index) = records.team_index(country, number) else { return };
+    let from = index * HISTORY_CLUB + at;
+    let Some(h) = records.block_mut(HISTORY).and_then(|b| b.get_mut(from..from + HISTORY_YEARS_END)) else { return };
+    let count = i16::from_le_bytes([h[0], h[1]]);
+    if count < 5 {
+        let at = 2 + 2 * usize::try_from(count).unwrap_or(0);
+        h[at..at + 2].copy_from_slice(&year.to_le_bytes());
+    } else {
+        h.copy_within(4..12, 2);
+        h[10..12].copy_from_slice(&year.to_le_bytes());
+    }
+    h[0..2].copy_from_slice(&count.wrapping_add(1).to_le_bytes());
+}
+
+/// A club's title of `kind` in one man's career (`FUN_006b5190`): a
+/// computer club credits its trainer, one with a human manager (club
+/// +0x8b) credits the career record of his slot ([`crate::career::title`],
+/// `FUN_006b5497`).
 pub fn honour(records: &mut Records, country: u16, number: u16, kind: u8) {
     let Some(team) = records.team(country, number) else { return };
-    if team.humans()[1] != 0 {
+    let human = team.humans()[1];
+    if human != 0 {
+        if let Some(slot) = usize::from(human).checked_sub(1) {
+            crate::career::title(records, slot, country, number, kind);
+        }
         return;
     }
     let [manager_trainer, trainer, _] = team.staff();
     let id = if trainer != 0 { trainer } else { manager_trainer };
-    let (Some(at), true) = (counter(kind), id != 0 && id <= LAST_PERSON) else { return };
-    if let Some(p) = records.persons.get_mut(usize::from(id)) {
+    credit(records, id, country, kind);
+}
+
+/// A person's title of `kind` (`FUN_006b53ad`): his counter one more
+/// (`FUN_00408d4e` to `FUN_00408e0a`) and, with the club's country
+/// played (`FUN_00676c03`), his row anew in that country's all-time list
+/// (`FUN_00725f33`). A kind without a counter enters the row as it was.
+pub fn credit(records: &mut Records, id: u16, country: u16, kind: u8) {
+    if id == 0 || id > LAST_PERSON {
+        return;
+    }
+    if let (Some(at), Some(p)) = (counter(kind), records.persons.get_mut(usize::from(id))) {
         p.put::<i16>(at, p.get::<i16>(at).wrapping_add(1));
     }
+    if records.globals.played(country as i16) {
+        let row = person_row(records, id);
+        enter_all_time(records, country, &row);
+    }
+}
+
+/// The trainers' all-time list of a played country (the object
+/// `0xaf7450`, 0x37c a country by its slot, `DAT_00ae5c97`; its list at
+/// +0x368 a `CNormaleAngestelltenListe` over the data from +0x20): twenty
+/// rows of 0x2a — a person's id or a human's number negated, the name in
+/// thirty bytes, the championships, the cups, the European cups, the
+/// promotions and the others.
+const ALL_TIME: u32 = 0xaf7450;
+pub const ALL_TIME_ROW: usize = 0x2a;
+const ALL_TIME_ROWS: usize = 20;
+const ROW_NAME: usize = 30;
+
+fn row_word(row: &[u8], at: usize) -> i32 {
+    i32::from(i16::from_le_bytes([row[at], row[at + 1]]))
+}
+
+/// `FUN_00725e61`: above the other by the championships, cups and
+/// European cups summed (`FUN_00725dc6`), then by the championships, then
+/// by all five summed (`FUN_00725dea`); 1 above, -1 below, 0 even.
+fn rank(a: &[u8], b: &[u8]) -> i32 {
+    let three = |r: &[u8]| (0..3).map(|k| row_word(r, 0x20 + 2 * k)).sum::<i32>();
+    let five = |r: &[u8]| (0..5).map(|k| row_word(r, 0x20 + 2 * k)).sum::<i32>();
+    let order = three(a).cmp(&three(b)).then(row_word(a, 0x20).cmp(&row_word(b, 0x20))).then(five(a).cmp(&five(b)));
+    order as i32
+}
+
+/// A row into a played country's all-time list (the sorted insert of
+/// `FUN_006c5bac`'s kind, keyed by the id at +0): one that does not rank
+/// above the twentieth stays out; else it goes before the first row it
+/// ranks above, a row of the same id giving way to it, or the last row.
+pub fn enter_all_time(records: &mut Records, country: u16, row: &[u8; ALL_TIME_ROW]) {
+    let slot = records.countries.slot(usize::from(country));
+    let Some(b) = records.block_mut(&format!("{ALL_TIME:#x}[{slot}]")) else { return };
+    let Some(b) = b.get_mut(..ALL_TIME_ROWS * ALL_TIME_ROW) else { return };
+    enter_ranked(b, row, rank);
+}
+
+/// The sorted insert of a `CNormaleAngestelltenListe` (its vtable +0xc,
+/// keyed by the id at +0) into its rows `b`, each as long as `row`, by the
+/// list's comparator `rank`.
+pub(crate) fn enter_ranked(b: &mut [u8], row: &[u8], rank: impl Fn(&[u8], &[u8]) -> i32) {
+    let size = row.len();
+    let rows = b.len() / size;
+    if rows == 0 {
+        return;
+    }
+    let at = |k: usize| k * size..(k + 1) * size;
+    if rank(row, &b[at(rows - 1)]) <= 0 {
+        return;
+    }
+    let place = (0..rows).find(|&k| rank(row, &b[at(k)]) > 0).unwrap_or(rows);
+    let same = (0..rows).find(|&k| b[at(k)][..2] == row[..2]).unwrap_or(rows);
+    let end = if same == rows { rows - 1 } else { same };
+    if place <= end {
+        b.copy_within(place * size..end * size, (place + 1) * size);
+        b[at(place)].copy_from_slice(row);
+    } else {
+        b[at(same)].copy_from_slice(row);
+    }
+}
+
+/// A person's name as the lists write it, "Surname, F." (`FUN_00408caf`),
+/// 29 letters at most, into the thirty bytes `field`.
+pub(crate) fn put_short_name(records: &Records, id: u16, field: &mut [u8]) {
+    let Some(p) = records.persons.get(usize::from(id)) else { return };
+    let [first, last] = p.names();
+    let initial = records.name(first).chars().next().map(String::from).unwrap_or_default();
+    let name = format!("{}, {initial}.", records.name(last));
+    crate::records::put_text(field, &name.chars().take(ROW_NAME - 1).collect::<String>());
+}
+
+/// A person's row (`FUN_00725f33`): his id, "Surname, F." (`FUN_00408caf`,
+/// 29 letters at most) and his counters — the championships (+0x3c), the
+/// cups (+0x3e), the European cups (+0x40), the promotions (+0x44) and
+/// the supercups and the like (+0x42).
+fn person_row(records: &Records, id: u16) -> [u8; ALL_TIME_ROW] {
+    let mut row = [0u8; ALL_TIME_ROW];
+    row[..2].copy_from_slice(&id.to_le_bytes());
+    let Some(p) = records.persons.get(usize::from(id)) else { return row };
+    put_short_name(records, id, &mut row[2..2 + ROW_NAME]);
+    for (k, at) in [0x3c, 0x3e, 0x40, 0x44, 0x42].into_iter().enumerate() {
+        row[0x20 + 2 * k..0x22 + 2 * k].copy_from_slice(&p.get::<i16>(at).to_le_bytes());
+    }
+    row
+}
+
+/// A human's row (`FUN_00725fba`): his number negated, "Surname, F"
+/// and his career's counters as they stand before the title counts
+/// (`FUN_006b5497` builds it before `FUN_006b583a` counts): the
+/// championships (+0), the cups (+2), the European cups (+0xc), the
+/// promotions (+0x16) and the others summed (+0x14, +6, +0x1e, +0x1a).
+pub fn manager_row(records: &Records, slot: usize) -> Option<[u8; ALL_TIME_ROW]> {
+    let m = records.managers.get(slot)?;
+    let car = records.career(slot)?;
+    let word = |at: usize| i16::from_le_bytes([car[at], car[at + 1]]);
+    let mut row = [0u8; ALL_TIME_ROW];
+    row[..2].copy_from_slice(&m.human().wrapping_neg().to_le_bytes());
+    let initial = m.first_name().chars().next().map(String::from).unwrap_or_default();
+    crate::records::put_text(&mut row[2..2 + ROW_NAME], &format!("{}, {initial}", m.last_name()));
+    let others = [0x14, 6, 0x1e, 0x1a].into_iter().fold(0i16, |s, at| s.wrapping_add(word(at)));
+    for (k, v) in [word(0), word(2), word(0xc), word(0x16), others].into_iter().enumerate() {
+        row[0x20 + 2 * k..0x22 + 2 * k].copy_from_slice(&v.to_le_bytes());
+    }
+    Some(row)
 }
 
 /// The champions' day (`FUN_0071d351`): every played country's first
@@ -143,15 +359,25 @@ pub fn honour(records: &mut Records, country: u16, number: u16, kind: u8) {
 /// - its history (the object `0xa6d348`, 0x80 a club) counts one title
 ///   more at +0 and keeps the calendar year among the last five after it
 ///   (`FUN_0064089e`, `FUN_00640d8b`);
+/// - a club a human runs books his champions' party fifteen days ahead,
+///   kind 0x6a in his appointments (`FUN_006a6c20` in `FUN_0071d2d0`: the
+///   day counter `DAT_00b5cbd4` + 15 as its date, `FUN_006769bb`; its
+///   other words left as the stack holds them, here 0);
 /// - and it takes the title ([`title`]).
 ///
-/// (The human's event 0x6a and country 0x3b's play-off, `FUN_006d8bb0`,
-/// are not built.)
+/// (The party itself when it falls due, `FUN_006a700a` case 0x6a, and
+/// country 0x3b's champion from its final round, `FUN_006d8bb0`, are
+/// not taken: the final and relegation round stand up now, but their
+/// fourteen rounds are not played.)
 const CHAMPION_MARK: u8 = 0x80;
 const HISTORY: &str = "0xa6d348";
 const HISTORY_CLUB: usize = 0x80;
 const HISTORY_YEARS_END: usize = 0xc;
 const TEAM_HONOURS: usize = 0x8ea;
+/// The champions' party among a human's appointments, and how many days
+/// after the champions' day it falls (`FUN_006a6c20`, case 0x6a).
+const PARTY: u16 = 0x6a;
+const PARTY_DAYS: i16 = 0xf;
 const CHAMPION_ENTRY: usize = 0xc;
 
 /// The Herbstmeister (`FUN_0071d175` on the half weeks 0x2f to 0x38,
@@ -306,20 +532,7 @@ pub fn champions_day(records: &mut Records) {
         }
         // The club's history: one title more and its year among the last
         // five (`FUN_0064089e`, `FUN_00640d8b`).
-        let year = records.globals.date()[2] as i16;
-        if let (Some(index), Some(b)) = (records.team_index(country, number), records.block_mut(HISTORY))
-            && let Some(h) = b.get_mut(index * HISTORY_CLUB..index * HISTORY_CLUB + HISTORY_YEARS_END)
-        {
-            let count = i16::from_le_bytes([h[0], h[1]]);
-            if count < 5 {
-                let at = 2 + 2 * usize::try_from(count).unwrap_or(0);
-                h[at..at + 2].copy_from_slice(&year.to_le_bytes());
-            } else {
-                h.copy_within(4..12, 2);
-                h[10..12].copy_from_slice(&year.to_le_bytes());
-            }
-            h[0..2].copy_from_slice(&count.wrapping_add(1).to_le_bytes());
-        }
+        history_title(records, country, number, HISTORY_CHAMPIONSHIP);
         let squad = records.team(country, number).map_or_else(Vec::new, |t| t.players());
         if let Some(t) = records.team_mut(country, number) {
             t.put::<u8>(TEAM_HONOURS, t.get::<u8>(TEAM_HONOURS) | CHAMPION_MARK);
@@ -330,6 +543,12 @@ pub fn champions_day(records: &mut Records) {
                 h[0] = h[0].wrapping_add(1);
                 p.set_honours(h);
             }
+        }
+        let human = records.team(country, number).map_or(0, |t| t.human());
+        if let Some(date) = records.globals.date_of(records.globals.day() as i16 + PARTY_DAYS) {
+            use chrono::Datelike;
+            let entry = crate::rollover::appointment(date.day() as u8, date.month() as u8, date.year() as u16, PARTY, 0, 0);
+            crate::rollover::book_appointment(records, human, entry);
         }
         title(records, country, number, CHAMPIONSHIP);
     }
@@ -394,6 +613,23 @@ mod tests {
             for at in [0x3c, 0x3e] {
                 assert_eq!(ours.persons[id].get::<i16>(at), end.persons[id].get::<i16>(at), "person {id} +{at:#x}");
             }
+        }
+        // The all-time lists take the rows as the original's, the
+        // European cups and the supercups the replica does not play
+        // credited as the season's end counts them.
+        for country in crate::opponent::played_nations(&new) {
+            for number in 0..end.countries.team_count(usize::from(country)).max(0) as u16 {
+                let [manager_trainer, trainer, _] = end.team(country, number).unwrap().staff();
+                let id = if trainer != 0 { trainer } else { manager_trainer };
+                for (at, kind) in [(0x40, 6), (0x42, SUPERCUP)] {
+                    while id != 0 && ours.persons[usize::from(id)].get::<i16>(at) < end.persons[usize::from(id)].get::<i16>(at) {
+                        credit(&mut ours, id, country, kind);
+                    }
+                }
+            }
+            let rows = crate::statistics::successful_trainers(&end, country);
+            assert!(rows.len() >= 2, "{country}'s list");
+            assert_eq!(crate::statistics::successful_trainers(&ours, country), rows, "{country}'s all-time trainers");
         }
         // The champions' day over the season's end, set back.
         let mut day = read("SeasonEnd364.an3");
@@ -564,5 +800,52 @@ mod tests {
             assert!(crowned.len() > kings[k] || crowned.len() >= 3 * 19, "{country}'s kings: {} after {}", crowned.len(), kings[k]);
             assert_eq!(crowned[0].year, late.globals.start_year() as i16, "{country}'s newest kings");
         }
+    }
+
+    /// A human's champions book their party: on the kept day-63 save made
+    /// the leader of the first played league a human's (slot 2), the
+    /// champions' day puts kind 0x6a into that human's appointments,
+    /// dated fifteen days on, in date order; the other humans' lists stay
+    /// as they were.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_human_champion_books_the_party_fifteen_days_on() {
+        use a3_files::an3::Save;
+        use crate::rollover::{APPOINTMENT, APPOINTMENTS, APPOINTMENT_LIST};
+        let keeps = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"))
+            .parent()
+            .unwrap()
+            .join("saves-kept");
+        let mut records = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let country = crate::opponent::played_nations(&records)[0];
+        let league = crate::opponent::League::of(&records, country, 0).unwrap();
+        let leader = crate::statistics::table(&records, &league, crate::statistics::ALL)[0].team as u16;
+        for t in records.teams.iter_mut() {
+            if t.human() == 2 {
+                t.set_human(0);
+            }
+        }
+        records.team_mut(country, leader).unwrap().set_human(2);
+        let before = records.block(APPOINTMENTS).unwrap().to_vec();
+        champions_day(&mut records);
+        let after = records.block(APPOINTMENTS).unwrap();
+        for slot in [0, 2, 3] {
+            let r = slot * APPOINTMENT_LIST..(slot + 1) * APPOINTMENT_LIST;
+            assert_eq!(after[r.clone()], before[r], "slot {}'s list", slot + 1);
+        }
+        let list = &after[APPOINTMENT_LIST..2 * APPOINTMENT_LIST];
+        let count = usize::from(u16::from_le_bytes([list[0], list[1]]));
+        let old = usize::from(u16::from_le_bytes([before[APPOINTMENT_LIST], before[APPOINTMENT_LIST + 1]]));
+        assert_eq!(count, (old + 1).min(20));
+        let entries: Vec<&[u8]> = (0..count).map(|i| &list[2 + i * APPOINTMENT..2 + (i + 1) * APPOINTMENT]).collect();
+        let party: Vec<&&[u8]> = entries.iter().filter(|e| u16::from_le_bytes([e[4], e[5]]) == 0x6a).collect();
+        assert_eq!(party.len(), 1, "one party");
+        let due = records.globals.date_of(records.globals.day() as i16 + 15).unwrap();
+        {
+            use chrono::Datelike;
+            assert_eq!((party[0][0], party[0][1], u16::from_le_bytes([party[0][2], party[0][3]])), (due.day() as u8, due.month() as u8, due.year() as u16));
+        }
+        let key = |e: &[u8]| (u16::from_le_bytes([e[2], e[3]]), e[1], e[0]);
+        assert!(entries.windows(2).all(|w| key(w[0]) <= key(w[1])), "in date order");
     }
 }

@@ -94,12 +94,41 @@ impl Game {
     /// "bei den" …), from a phrase whose `1` stands for the name. A lower `v`
     /// starts the phrase small, a capital `V` capitalised.
     pub fn with_club(&self, text: &str, (slot, club): (usize, usize)) -> String {
-        use a3_core::season::{ARTICLES, CLUB_PHRASES};
+        use a3_core::season::ARTICLES;
         let club = self.world.country(slot).and_then(|c| c.clubs.get(club));
         let name = club.map_or("", |c| c.name.as_str());
         let kind =
             club.map_or(ARTICLES - 1, |c| usize::try_from(c.article).unwrap_or(ARTICLES - 1));
-        let kind = kind.min(ARTICLES - 1);
+        self.club_words(text, name, kind.min(ARTICLES - 1))
+    }
+
+    /// The same for a club the state names by country and number: its
+    /// phrase comes from the world's list where the country can be played,
+    /// and from its record where the save knows it without a playable
+    /// country — a foreign club of the European cup, say. Its name in the
+    /// record's own article either way.
+    pub fn with_club_side(&self, text: &str, records: &Records, (country, number): (u8, i16)) -> String {
+        use a3_core::season::ARTICLES;
+        let kind = |article: i64| usize::try_from(article).unwrap_or(ARTICLES - 1).min(ARTICLES - 1);
+        let listed = self
+            .world
+            .slot_of(country.into())
+            .and_then(|slot| Some((slot, usize::try_from(number).ok()?)))
+            .and_then(|(slot, number)| {
+                self.world.country(slot).and_then(|c| c.clubs.get(number))
+            });
+        if let Some(club) = listed {
+            return self.club_words(text, &club.name, kind(club.article));
+        }
+        match u16::try_from(number).ok().and_then(|number| records.team(country.into(), number)) {
+            Some(team) => self.club_words(text, &team.name(), kind(i64::from(team.article()))),
+            None => text.to_owned(),
+        }
+    }
+
+    /// The putting-in itself, over a name and the kind of article it takes.
+    fn club_words(&self, text: &str, name: &str, kind: usize) -> String {
+        use a3_core::season::{ARTICLES, CLUB_PHRASES};
         let mut out = String::new();
         let mut rest = text;
         while let Some(at) = rest.find(['v', 'V']) {
@@ -181,6 +210,10 @@ impl Game {
         if path.to_lowercase().ends_with(".bmp") {
             return Ok(image::load_from_memory_with_format(&bytes, ImageFormat::Bmp)?.to_rgba8());
         }
+        // The exam's bullet balls (`fortbildung/Ba01.tga` …).
+        if path.to_lowercase().ends_with(".tga") {
+            return Ok(image::load_from_memory_with_format(&bytes, ImageFormat::Tga)?.to_rgba8());
+        }
         jpeg(&bytes)
     }
 
@@ -240,7 +273,36 @@ impl Game {
 
     /// A button bitmap, with its black background made transparent.
     pub fn sprite(&self, id: u16) -> Result<RgbaImage, Box<dyn Error>> {
+        // A TGA brings its own alpha.
+        if self.graphics.get(&id).is_some_and(|path| path.to_lowercase().ends_with(".tga")) {
+            return self.graphic(id);
+        }
         Ok(transparent_black(self.graphic(id)?))
+    }
+
+    /// The manager portraits to choose from: the names in the game's
+    /// `portrait/` folder, lower-cased and sorted as its own file finder
+    /// returns them — at most 128 of them
+    /// (`CManagerportraitWaehlen::FUN_00501c7f` scans `portrait\*.bmp` and
+    /// `CString::MakeLower`s each).
+    pub fn portraits(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&self.dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().eq_ignore_ascii_case("portrait"))
+            .flat_map(|entry| {
+                std::fs::read_dir(entry.path()).ok().into_iter().flatten().flatten()
+            })
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().to_lowercase();
+                name.ends_with(".bmp").then_some(name)
+            })
+            .collect();
+        names.sort();
+        names.truncate(0x80);
+        names
     }
 
     /// The save games in `saves/`, newest first. Their header holds the

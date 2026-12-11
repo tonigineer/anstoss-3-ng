@@ -4,7 +4,8 @@
 //! defenders its strikers, the midfielders its midfielders —, where each of
 //! the eleven acts, and who goes forward at set pieces.
 
-use crate::records::Team;
+use crate::records::{Records, Team};
+use crate::tactics::{MARK_PLAYMAKERS, MARK_STRIKERS};
 
 /// How many marking pairs a club keeps.
 pub const PAIRS: usize = 10;
@@ -14,8 +15,12 @@ const DEFENDERS: std::ops::RangeInclusive<u8> = 2..=5;
 const MIDFIELDERS: std::ops::RangeInclusive<u8> = 6..=9;
 pub const STRIKER: u8 = 10;
 /// The midfielders' kind a marker cannot be dropped on, though a pair with
-/// it stands.
+/// it stands; the tactics' marking sends it onto the playmakers.
 const NOT_DROPPED_ON: u8 = 8;
+/// The playmaker's kind, whom "Spielm. manndecken" marks.
+const PLAYMAKER: u8 = 9;
+/// The pitch's width the opponent's spots run mirrored across (0x18c).
+const WIDTH: i16 = 396;
 
 /// The pairs: a player of the eleven and the opponent's player he marks,
 /// by their ids; 0 a free pair.
@@ -72,6 +77,49 @@ impl Marking {
         self.pairs().find(|&(m, _)| m == marker).map(|(_, marked)| marked)
     }
 
+    /// The marking the tactics' boxes lay at the end of a human's turn
+    /// (`FUN_006971c7(club, opponent)`), when no pair is set yet
+    /// (`FUN_00698319` over the ten markers): with "Stürmer manndecken"
+    /// each of the opponent's strikers, with "Spielm. manndecken" each of
+    /// his playmakers (kind 9), place by place, is marked by the free
+    /// defender — the free man of kind 8 — standing nearest across, his
+    /// spot's across against the opponent's mirrored (396 less it), the
+    /// first of equals. A place stands by its spot alone, its man or none;
+    /// a nought marks nobody but is taken all the same. The elevens are
+    /// each place's id, the kind under its spot and the spot's across.
+    pub fn by_tactics(&mut self, passing: u16, ours: &[(u16, u8, i16); 11], theirs: &[(u16, u8, i16); 11]) {
+        let (strikers, playmakers) = (passing & MARK_STRIKERS != 0, passing & MARK_PLAYMAKERS != 0);
+        if self.markers.iter().any(|&m| m != 0) || !(strikers || playmakers) {
+            return;
+        }
+        let free = |of: &dyn Fn(u8) -> bool| ours.iter().map(|&(_, kind, _)| of(kind)).collect::<Vec<_>>();
+        let mut backs = free(&defender);
+        let mut holders = free(&|kind| !defender(kind) && kind == NOT_DROPPED_ON);
+        for &(id, kind, across) in theirs.iter().filter(|t| t.0 != 0) {
+            let pool = match kind {
+                STRIKER if strikers => &mut backs,
+                PLAYMAKER if playmakers => &mut holders,
+                _ => continue,
+            };
+            let mirrored = i32::from(WIDTH - across);
+            let mut nearest = None;
+            let mut best = 9999i16;
+            for (k, &free) in pool.iter().enumerate() {
+                if !free {
+                    continue;
+                }
+                let off = (i32::from(ours[k].2) - mirrored).abs() as i16;
+                if off < best {
+                    (nearest, best) = (Some(k), off);
+                }
+            }
+            if let Some(k) = nearest {
+                self.set(ours[k].0, id);
+                pool[k] = false;
+            }
+        }
+    }
+
     fn pairs(&self) -> impl Iterator<Item = (u16, u16)> + '_ {
         self.markers.iter().copied().zip(self.marked.iter().copied())
     }
@@ -97,6 +145,22 @@ impl Marking {
         }
         lines
     }
+}
+
+/// A human club's turn before its match ends on the tactics' marking
+/// ([`Marking::by_tactics`]) against the opponent's eleven as the walk's
+/// line-ups left it, into the club's record (club +0xabe/+0xad2, the
+/// record's +0x16c/+0x180).
+pub fn lay_by_tactics(records: &mut Records, pitch: &crate::lineup::Tables, own: (u16, u16), opponent: (u16, u16)) {
+    let eleven = |team: &Team| -> [(u16, u8, i16); 11] {
+        let (ids, spots) = (team.lineup(), team.spots());
+        std::array::from_fn(|k| (ids[k], pitch.kind_under((spots[k][0], spots[k][1])), spots[k][0]))
+    };
+    let Some(theirs) = records.team(opponent.0, opponent.1).map(eleven) else { return };
+    let Some(team) = records.team_mut(own.0, own.1) else { return };
+    let mut marking = Marking::of(team);
+    marking.by_tactics(team.passing(), &eleven(&*team), &theirs);
+    marking.write(team);
 }
 
 /// Whether a kind of position is a defender's or a midfielder's
@@ -169,6 +233,37 @@ mod tests {
         let theirs = [(71, STRIKER), (80, STRIKER)];
         assert_eq!(m.standing(&ours, &theirs), vec![(0, 0)]);
         assert_eq!(m.markers[..3], [7, 0, 0]);
+    }
+
+    /// The tactics' marking: each striker of the opponent's, place by
+    /// place, takes the free defender nearest his mirrored across, the
+    /// first of equals; a playmaker the free man of kind 8; nothing once
+    /// a pair stands or with neither box ticked.
+    #[test]
+    fn the_tactics_mark_the_strikers_and_playmakers_nearest_across() {
+        let mut ours = [(0u16, 1u8, 198i16); 11];
+        ours[1] = (2, 3, 80);
+        ours[2] = (3, 3, 316);
+        ours[3] = (4, 4, 198);
+        ours[4] = (5, NOT_DROPPED_ON, 200);
+        ours[5] = (6, 7, 196);
+        let mut theirs = [(0u16, 1u8, 198i16); 11];
+        theirs[9] = (90, STRIKER, 80);
+        theirs[10] = (91, STRIKER, 300);
+        theirs[6] = (60, PLAYMAKER, 198);
+        let mut m = Marking::default();
+        m.by_tactics(MARK_STRIKERS | MARK_PLAYMAKERS, &ours, &theirs);
+        assert_eq!(m.markers[..3], [5, 3, 2]);
+        assert_eq!(m.marked[..3], [60, 90, 91]);
+        let mut strikers = Marking::default();
+        strikers.by_tactics(MARK_STRIKERS, &ours, &theirs);
+        assert_eq!((strikers.markers[..3].to_vec(), strikers.marked[..2].to_vec()), (vec![3, 2, 0], vec![90, 91]));
+        let before = m;
+        m.by_tactics(MARK_STRIKERS, &ours, &theirs);
+        assert_eq!(m, before);
+        let mut none = Marking::default();
+        none.by_tactics(0, &ours, &theirs);
+        assert_eq!(none, Marking::default());
     }
 
     #[test]

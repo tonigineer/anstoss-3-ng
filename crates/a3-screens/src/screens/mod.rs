@@ -7,24 +7,62 @@
 pub mod announcement;
 pub mod bank;
 pub mod board;
+pub mod board_election;
 pub mod calendar;
 pub mod camp;
+pub mod commentary;
 pub mod comparison;
+pub mod config_display;
 pub mod contacts;
+pub mod court;
+pub mod cup_draw;
+pub mod cup_prizes;
+pub mod cup_results;
 pub mod discipline;
+pub mod dismissal;
 pub mod donations;
 pub mod doping;
+pub mod doping_control;
+pub mod doping_report;
+pub mod goal_box;
+pub mod penalty_box;
+pub mod card_box;
+pub mod chance_box;
 pub mod duties;
+pub mod european_ranking;
+pub mod euro_participants;
+pub mod trophy_hall;
+pub mod event_text;
+pub mod event_question;
+pub mod exam;
+pub mod development;
+pub mod farewells;
+pub mod kits;
+pub mod shirts;
 pub mod finances;
 pub mod formations;
 pub mod friendly;
+pub mod game_end;
 pub mod grounds;
 pub mod help;
 pub mod honours;
 pub mod illegal;
+pub mod interview;
 pub mod hub;
 pub mod jobs;
 pub mod kalkulation;
+pub mod manager_portrait;
+pub mod match_report;
+pub mod match_screen;
+pub mod last_scorer;
+pub mod report_lineups;
+pub mod prematch;
+pub mod president_talk;
+pub mod celebrity_tip;
+pub mod halftime;
+pub mod halftime_one;
+pub mod halftime_subs;
+pub mod halftime_tactics;
 pub mod licence;
 pub mod konfig3d;
 pub mod market;
@@ -32,25 +70,49 @@ pub mod medical;
 pub mod merchandise;
 pub mod menu_text;
 pub mod musik;
+pub mod national;
+pub mod national_offer;
 pub mod notepad;
 pub mod nutzung;
 pub mod office;
+pub mod open_day;
 pub mod optionen;
 pub mod opponent;
 pub mod planner;
 pub mod playerinfo;
+pub mod poaching;
+pub mod loan_contract;
+pub mod talk_news;
+pub mod team_meeting;
+pub mod loan_endings;
+pub mod transfer_moves;
+pub mod loan_withdrawn;
+pub mod jobs_at_risk;
+pub mod newspaper;
+pub mod struck;
+pub mod retired;
+pub mod road_to_final;
+pub mod skills_raised;
+pub mod render;
+pub mod fee;
 pub mod popups;
 pub mod save;
 pub mod search;
+pub mod season_start;
+pub mod season_terms;
 pub mod special;
+pub mod sponsor_ended;
 pub mod squad;
 pub mod stadium;
 pub mod start;
 pub mod statistics;
+pub mod sukint;
+pub mod tables_after;
 pub mod tactics;
 pub mod talk;
 pub mod tournament;
 pub mod training;
+pub mod week_abilities;
 pub mod year;
 pub mod youth;
 pub mod youth_tables;
@@ -82,6 +144,13 @@ pub trait Screen: Send + Sync {
     /// in the view it has says so; the others open anew.
     fn again(&mut self, _cx: &mut Cx, _view: &mut View, _args: Args) -> bool {
         false
+    }
+
+    /// Right after it opens and stands on top: a popup it opens over
+    /// itself at once, as a dialog's OnInitDialog may run one, or its
+    /// close where it has nothing to show.
+    fn shown(&mut self, _cx: &mut Cx, _view: &mut View) -> Outcome {
+        Outcome::Stay
     }
 
     /// A click or key on one of its targets, once the controls have taken
@@ -135,22 +204,29 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(start::network::Name),
         Box::new(start::network::Details),
         Box::new(start::network::Games),
+        Box::new(start::network::LoadSelect),
+        Box::new(start::network::Teammates),
+        Box::new(start::quickstart::Quickstart),
         Box::new(jobs::Offers::default()),
         Box::new(jobs::Talks::default()),
         Box::new(jobs::Failed),
         Box::new(jobs::Signed),
+        Box::new(manager_portrait::ManagerPortrait::default()),
         Box::new(popups::Question),
         Box::new(popups::Notice),
+        Box::new(popups::OfferTooLow),
         Box::new(popups::Safe),
         Box::new(popups::Files::default()),
         Box::new(calendar::Wait::default()),
         Box::new(calendar::Week::default()),
         Box::new(hub::MenuBar::default()),
         Box::new(formations::Formations::default()),
+        Box::new(formations::FormationName),
         Box::new(special::Special),
         Box::new(duties::Takers::default()),
         Box::new(medical::Medical::default()),
         Box::new(medical::Visit),
+        Box::new(open_day::OpenDay),
         Box::new(opponent::Opponent),
         Box::new(playerinfo::PlayerInfo::default()),
         Box::new(office::Office),
@@ -163,6 +239,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(planner::WeekPlanner::default()),
         Box::new(notepad::Notepad),
         Box::new(konfig3d::Konfig3d::default()),
+        Box::new(config_display::ConfigDisplay::default()),
         Box::new(musik::Musik::default()),
         Box::new(optionen::Optionen::default()),
         Box::new(announcement::Announcement),
@@ -171,6 +248,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(save::SaveGame::default()),
         Box::new(youth_tables::YouthTables::default()),
         Box::new(doping::Doping),
+        Box::new(doping_report::DopingReport::default()),
         Box::new(year::YearCalendar::default()),
         Box::new(finances::Balance::default()),
         Box::new(finances::Finances::default()),
@@ -178,20 +256,41 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(bank::Loans::default()),
         Box::new(bank::Repayment::default()),
         Box::new(bank::NoCredit),
-        Box::new(kalkulation::Figures),
+        Box::new(kalkulation::Figures::default()),
         Box::new(kalkulation::Staff::default()),
         Box::new(kalkulation::Players::default()),
         Box::new(kalkulation::Running::default()),
         Box::new(kalkulation::OtherCosts::default()),
         Box::new(kalkulation::Tickets),
-        Box::new(kalkulation::Sponsors),
-        Box::new(kalkulation::Merchandise),
+        Box::new(kalkulation::PlanTickets::default()),
+        Box::new(kalkulation::Sponsors::default()),
+        Box::new(kalkulation::SponsorSearch::default()),
+        Box::new(kalkulation::SponsorComparison::default()),
+        Box::new(kalkulation::SponsorTalks::default()),
+        Box::new(kalkulation::Merchandise::default()),
+        Box::new(kalkulation::AgencyTalks::default()),
+        Box::new(kalkulation::AgencySigned),
+        Box::new(kalkulation::BoardsCalc::default()),
+        Box::new(kalkulation::OutfitterCalc::default()),
+        Box::new(kalkulation::TeamBonuses::default()),
         Box::new(merchandise::MerchandiseRange::default()),
         Box::new(merchandise::Article::default()),
         Box::new(merchandise::Info),
+        Box::new(merchandise::Offer::default()),
+        Box::new(merchandise::Scarves::default()),
+        Box::new(game_end::Doctor::default()),
+        Box::new(game_end::GameOver::default()),
+        Box::new(game_end::CareerOver::default()),
         Box::new(illegal::Illegal::default()),
         Box::new(kalkulation::AgencyEngaged),
         Box::new(kalkulation::SponsorContract),
+        Box::new(national::NationalMenu::default()),
+        Box::new(national::NationalSquad::default()),
+        Box::new(national::NationalPlayerSearch::default()),
+        Box::new(national::NationalTalks::default()),
+        Box::new(national::NationalFriendlies::default()),
+        Box::new(national::NationalTeamInfo::default()),
+        Box::new(national_offer::NationalOffer::default()),
         Box::new(squad::SquadMenu::default()),
         Box::new(squad::CurrentSquad::default()),
         Box::new(squad::MarketValues::default()),
@@ -209,6 +308,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(grounds::GroundsScreen::default()),
         Box::new(contacts::Contacts::default()),
         Box::new(board::Board::default()),
+        Box::new(board_election::BallotScreen::default()),
         Box::new(statistics::Statistics::default()),
         Box::new(honours::Honours::default()),
         Box::new(honours::abilities::Abilities),
@@ -218,6 +318,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(honours::market::Winners),
         Box::new(honours::betting::MatchdayBets::default()),
         Box::new(honours::betting::SeasonBets::default()),
+        Box::new(honours::betting_report::Report::default()),
         Box::new(help::HelpPage::default()),
         Box::new(honours::pay::Pay),
         Box::new(honours::season_records::SeasonRecords),
@@ -252,33 +353,96 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(youth::Youths::default()),
         Box::new(youth::Amateurs::default()),
         Box::new(youth::TrialChoice::default()),
+        Box::new(youth::AmateurLimit),
         Box::new(market::TransferList::default()),
         Box::new(market::WorldsBest),
         Box::new(market::Appointments::default()),
         Box::new(market::LoanTerms),
+        Box::new(market::JoinTalks),
         Box::new(market::WatchList::default()),
         Box::new(market::WatchedPlayer::default()),
         Box::new(talk::TalkScreen::default()),
         Box::new(talk::PlayerChoice::default()),
+        Box::new(poaching::PoachingTalk::default()),
+        Box::new(fee::FeeTalkScreen::default()),
+        Box::new(loan_contract::LoanContract::default()),
+        Box::new(talk_news::Splash::default()),
         Box::new(tactics::TacticsScreen::default()),
+        Box::new(tables_after::TablesAfter::default()),
+        Box::new(interview::InterviewScreen::default()),
+        Box::new(sukint::SukintScreen::default()),
+        Box::new(president_talk::PresidentTalk::default()),
+        Box::new(exam::ExamScreen::default()),
+        Box::new(match_report::MatchReport::default()),
+        Box::new(report_lineups::ReportLineups::default()),
+        Box::new(doping_control::DopingControl),
+        Box::new(farewells::Farewells::default()),
+        Box::new(shirts::ShirtNumbers::default()),
+        Box::new(shirts::NewShirt::default()),
+        Box::new(kits::KitEditor::default()),
+        Box::new(development::Development::default()),
+        Box::new(european_ranking::EuropeanRanking),
+        Box::new(euro_participants::EuroParticipants::default()),
+        Box::new(trophy_hall::TrophyHall),
+        Box::new(court::Court),
+        Box::new(season_terms::SeasonTerms::default()),
+        Box::new(sponsor_ended::SponsorEnded),
+        Box::new(dismissal::Dismissal),
+        Box::new(season_start::SeasonStart::default()),
+        Box::new(cup_results::CupResults::default()),
+        Box::new(cup_draw::CupDraw::default()),
+        Box::new(cup_prizes::Prizes::default()),
+        Box::new(cup_prizes::Bonus::default()),
+        Box::new(road_to_final::RoadToFinal),
+        Box::<event_text::EventText>::default(),
+        Box::new(render::Render::default()),
+        Box::new(prematch::Prematch),
+        Box::new(celebrity_tip::CelebrityTip),
+        Box::new(team_meeting::TeamMeeting::default()),
+        Box::new(halftime::Halftime::default()),
+        Box::new(halftime_tactics::HalftimeTactics::default()),
+        Box::new(halftime_one::HalftimeOne::default()),
+        Box::new(halftime_subs::NoMore),
+        Box::new(halftime_subs::Why::default()),
+        Box::new(loan_endings::LoanEndings),
+        Box::new(transfer_moves::TransferMoves),
+        Box::new(loan_withdrawn::LoanWithdrawn),
+        Box::new(jobs_at_risk::JobsAtRisk),
+        Box::new(newspaper::Newspaper::default()),
+        Box::new(struck::Struck),
+        Box::new(retired::Retired::default()),
+        Box::new(skills_raised::SkillsRaised::default()),
+        Box::new(match_screen::MatchScreen::default()),
+        Box::new(goal_box::GoalBoxScreen::default()),
+        Box::new(penalty_box::PenaltyBoxScreen::default()),
+        Box::new(card_box::CardBoxScreen::default()),
+        Box::new(chance_box::ChanceBoxScreen::default()),
+        Box::new(chance_box::NoGoalBoxScreen::default()),
+        Box::new(last_scorer::LastScorerScreen::default()),
         Box::new(comparison::Comparison::default()),
-        Box::new(comparison::OpponentSquad),
+        Box::new(comparison::OpponentSquad::default()),
         Box::new(training::ShortTraining::default()),
         Box::new(training::UnitChoice),
         Box::new(training::editor::TemplateEditor::default()),
         Box::new(training::long::LongTraining::default()),
         Box::new(training::individual::IndividualTraining::default()),
         Box::new(training::individual::AbilityChoice::default()),
+        Box::new(week_abilities::WeekAbilities::default()),
         Box::new(training::settings::CoTrainerSettings::default()),
         Box::new(training::performance::TrainingStatistics::default()),
         Box::new(training::rooms::Rooms::default()),
         Box::new(training::career::PlayerCareer::default()),
         Box::new(camp::WorldMap::default()),
         Box::new(camp::CampConfirm),
-        Box::new(camp::CampGroup),
+        Box::new(event_question::EventQuestion::default()),
         Box::new(friendly::FriendlyChoice::default()),
+        Box::new(friendly::FriendlyRequest),
         Box::new(tournament::TournamentChoice::default()),
         Box::new(tournament::OwnTournament::default()),
+        Box::new(tournament::TournamentDraw),
+        Box::new(tournament::TournamentResult),
+        Box::new(tournament::TournamentInvite),
+        Box::new(tournament::HallResult),
         Box::new(donations::Donations::default()),
         Box::new(licence::Licence),
     ]
@@ -294,10 +458,13 @@ pub fn compose(game: &mut Game) {
     hub::compose(&mut game.dialogs, &game.data.rules);
     formations::compose(&mut game.dialogs, &game.data.rules);
     special::compose(&mut game.dialogs);
+    fee::compose(&mut game.dialogs);
     duties::compose(&mut game.dialogs);
     medical::compose(&mut game.dialogs);
     medical::compose_visit(&mut game.dialogs);
+    open_day::compose_open_day(&mut game.dialogs);
     opponent::compose(&mut game.dialogs);
+    report_lineups::compose(&mut game.dialogs);
     playerinfo::compose(&mut game.dialogs);
     discipline::compose(&mut game.dialogs);
     tactics::compose(&mut game.dialogs, &game.data.rules);
@@ -307,11 +474,13 @@ pub fn compose(game: &mut Game) {
     training::editor::compose(&mut game.dialogs, &game.data.rules);
     training::long::compose(&mut game.dialogs, &game.data.rules);
     training::individual::compose(&mut game.dialogs, &game.data.rules);
+    week_abilities::compose(&mut game.dialogs);
     training::settings::compose(&mut game.dialogs);
     training::performance::compose(&mut game.dialogs);
     training::rooms::compose(&mut game.dialogs);
     training::career::compose(&mut game.dialogs);
     camp::compose(&mut game.dialogs, &game.data.rules);
+    event_question::compose(&mut game.dialogs);
     friendly::compose(&mut game.dialogs);
     tournament::compose(&mut game.dialogs);
     donations::compose(&mut game.dialogs);
@@ -319,20 +488,57 @@ pub fn compose(game: &mut Game) {
     popups::compose(&mut game.dialogs);
     planner::compose(&mut game.dialogs, &game.data.rules);
     notepad::compose(&mut game.dialogs);
+    loan_withdrawn::compose(&mut game.dialogs);
+    talk_news::compose(&mut game.dialogs);
+    jobs_at_risk::compose(&mut game.dialogs);
+    manager_portrait::compose(&mut game.dialogs);
+    struck::compose(&mut game.dialogs);
+    retired::compose(&mut game.dialogs);
+    skills_raised::compose(&mut game.dialogs);
     konfig3d::compose(&mut game.dialogs);
+    config_display::compose(&mut game.dialogs);
     musik::compose(&mut game.dialogs);
     optionen::compose(&mut game.dialogs);
     announcement::compose(&mut game.dialogs);
     nutzung::compose(&mut game.dialogs);
     save::compose(&mut game.dialogs);
     youth_tables::compose(&mut game.dialogs);
+    tables_after::compose(&mut game.dialogs);
+    prematch::compose(&mut game.dialogs);
+    celebrity_tip::compose(&mut game.dialogs);
+    team_meeting::compose(&mut game.dialogs);
+    halftime::compose(&mut game.dialogs, &game.data.rules);
+    match_screen::compose(&mut game.dialogs);
     doping::compose(&mut game.dialogs);
+    doping_report::compose(&mut game.dialogs);
+    doping_control::compose(&mut game.dialogs);
+    farewells::compose(&mut game.dialogs);
+    shirts::compose(&mut game.dialogs);
+    kits::compose(&mut game.dialogs);
+    development::compose(&mut game.dialogs);
+    european_ranking::compose(&mut game.dialogs);
+    trophy_hall::compose(&mut game.dialogs);
+    exam::compose(&mut game.dialogs);
+    court::compose(&mut game.dialogs);
+    season_terms::compose(&mut game.dialogs);
+    sponsor_ended::compose(&mut game.dialogs);
+    dismissal::compose(&mut game.dialogs);
+    game_end::compose(&mut game.dialogs);
+    national_offer::compose(&mut game.dialogs);
+    season_start::compose(&mut game.dialogs);
+    cup_results::compose(&mut game.dialogs);
+    cup_draw::compose(&mut game.dialogs);
+    cup_prizes::compose(&mut game.dialogs);
+    event_text::compose(&mut game.dialogs);
+    render::compose(&mut game.dialogs);
     year::compose(&mut game.dialogs, &game.data.rules);
     finances::compose(&mut game.dialogs, &game.data.rules);
     bank::compose(&mut game.dialogs);
     kalkulation::compose(&mut game.dialogs);
     merchandise::compose(&mut game.dialogs);
     illegal::compose(&mut game.dialogs);
+    national::compose(&mut game.dialogs, &game.data.rules);
+    national::compose_picker(&mut game.dialogs);
     squad::compose(&mut game.dialogs, &game.data.rules);
     squad::compose_squad(&mut game.dialogs);
     squad::compose_values(&mut game.dialogs);
@@ -352,6 +558,7 @@ pub fn compose(game: &mut Game) {
     honours::confidence::compose(&mut game.dialogs);
     honours::market::compose(&mut game.dialogs);
     honours::betting::compose(&mut game.dialogs);
+    honours::betting_report::compose(&mut game.dialogs);
     market::compose(&mut game.dialogs);
     market::compose_best(&mut game.dialogs);
     market::compose_talks(&mut game.dialogs);

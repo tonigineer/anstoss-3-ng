@@ -7,8 +7,10 @@
 //! draws.py --replica`): where the two first part is where the replica's
 //! order of draws leaves the original's.
 
+use std::cell::Cell;
 use std::panic::Location;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 const M1: i64 = 2_147_483_563;
 const M2: i64 = 2_147_483_399;
@@ -30,11 +32,7 @@ impl Random {
     /// recording starts afresh here: the run to compare starts where both
     /// generators were set alike.
     pub fn from_state(s1: i64, s2: i64) -> Self {
-        if let Ok(mut draws) = DRAWS.lock()
-            && let Some(draws) = draws.as_mut()
-        {
-            draws.clear();
-        }
+        with_draws(|draws| draws.clear());
         Self { s1, s2 }
     }
 
@@ -48,19 +46,39 @@ impl Random {
 
     /// A number below `n`; 0 when there is no choice.
     ///
+    /// The choice is asked unsigned but divided signed (`ldiv` of the
+    /// high bits by `n`): a range above `i32::MAX`, a negative total
+    /// sign-extended, draws below its size taken positive.
+    ///
     /// Original: FUN_0078a810
     #[track_caller]
     pub fn below(&mut self, n: u32) -> u32 {
         if n < 2 {
             return 0;
         }
-        let result = (self.next() >> 16) as u32 % n;
-        if let Ok(mut draws) = DRAWS.lock()
-            && let Some(draws) = draws.as_mut()
-        {
-            draws.push(Draw { range: n, result, at: Location::caller() });
-        }
+        let result = ((self.next() >> 16) as i32 % n as i32) as u32;
+        let at = Location::caller();
+        with_draws(|draws| draws.push(Draw { range: n, result, at }));
         result
+    }
+
+    /// A shuffled row of `count` places: every place drawn again and
+    /// again till it falls on a free one, which takes the next number
+    /// (`count` draws at least, more for the falls already taken).
+    ///
+    /// Original: FUN_00675630, as a dialog's pictures use it.
+    pub fn shuffle(&mut self, count: usize) -> Vec<i16> {
+        let mut place = vec![-1; count];
+        let mut next = 0;
+        while next < count {
+            let at = self.below(count as u32) as usize;
+            if place[at] >= 0 {
+                continue;
+            }
+            place[at] = i16::try_from(next).unwrap();
+            next += 1;
+        }
+        place
     }
 }
 
@@ -72,19 +90,60 @@ pub struct Draw {
     pub at: &'static Location<'static>,
 }
 
-/// The draws recorded, while a recording runs.
-static DRAWS: Mutex<Option<Vec<Draw>>> = Mutex::new(None);
+/// The recordings running, each a group's: a thread records for its
+/// group, its own unless it [`join`]ed another's — the game cycle's
+/// thread joins the group of the thread that started it, so a recording
+/// started on the screens' side holds the cycle's draws too, and the
+/// recordings of tests running side by side stay apart.
+static DRAWS: Mutex<Vec<(u64, Vec<Draw>)>> = Mutex::new(Vec::new());
+/// How many recordings run; with none, a draw takes no lock.
+static RECORDINGS: AtomicUsize = AtomicUsize::new(0);
+static NEXT_GROUP: AtomicU64 = AtomicU64::new(1);
 
-/// Starts recording every draw, or stops and forgets them.
-pub fn record(on: bool) {
-    if let Ok(mut draws) = DRAWS.lock() {
-        *draws = on.then(Vec::new);
+thread_local! {
+    static GROUP: Cell<u64> = const { Cell::new(0) };
+}
+
+/// This thread's recording group.
+pub fn group() -> u64 {
+    GROUP.with(|g| {
+        if g.get() == 0 {
+            g.set(NEXT_GROUP.fetch_add(1, Ordering::Relaxed));
+        }
+        g.get()
+    })
+}
+
+/// Records this thread's draws with the group `group` from now on.
+pub fn join(group: u64) {
+    GROUP.with(|g| g.set(group));
+}
+
+/// `f` on the draws this thread's group records, while it records.
+fn with_draws<R>(f: impl FnOnce(&mut Vec<Draw>) -> R) -> Option<R> {
+    if RECORDINGS.load(Ordering::Relaxed) == 0 {
+        return None;
     }
+    let group = group();
+    let mut recordings = DRAWS.lock().ok()?;
+    recordings.iter_mut().find(|(g, _)| *g == group).map(|(_, draws)| f(draws))
+}
+
+/// Starts recording every draw of this thread's group, or stops and
+/// forgets them.
+pub fn record(on: bool) {
+    let group = group();
+    let Ok(mut recordings) = DRAWS.lock() else { return };
+    recordings.retain(|(g, _)| *g != group);
+    if on {
+        recordings.push((group, Vec::new()));
+    }
+    RECORDINGS.store(recordings.len(), Ordering::Relaxed);
 }
 
 /// The draws recorded so far, the recording going on.
 pub fn recorded() -> Vec<Draw> {
-    DRAWS.lock().ok().and_then(|d| d.clone()).unwrap_or_default()
+    with_draws(|draws| draws.clone()).unwrap_or_default()
 }
 
 /// The recorded draws as text, a line each: range, result and the line
@@ -110,6 +169,23 @@ mod tests {
     /// The generator steps as the original's FUN_0078a8f4 does on its
     /// state: Schrage's 40014 and 40692 on 0x7fffffab and 0x7fffff07, the
     /// difference wrapped below one, its high bits taken.
+    /// The shuffle on a fresh walk seed: `below(3)` drawing 1, 0, 0 and
+    /// 2 — the third fall already taken, so the row reads [1, 0, 2].
+    /// (The original's open-day ctor draws 1, 2, 0 from its 12345/67890;
+    /// its two numbers reach the generator differently than the script's
+    /// `now random` does, and what it really leaves in the state is a
+    /// next step.)
+    #[test]
+    fn the_shuffle_places_over_the_falls() {
+        let mut random = Random::from_state(12_345, 67_890);
+        assert_eq!(random.shuffle(3), [1, 0, 2]);
+        for count in [7usize, 4] {
+            let row = random.shuffle(count);
+            assert_eq!(row.len(), count);
+            assert!((0..count).all(|n| row.iter().any(|&p| p == n as i16)));
+        }
+    }
+
     #[test]
     fn the_generator_steps_as_the_original() {
         let original = |s1: &mut i32, s2: &mut i32| -> i32 {

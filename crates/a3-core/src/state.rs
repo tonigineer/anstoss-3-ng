@@ -35,6 +35,9 @@ pub struct GameState {
     /// The merchandise range the club's dialog (56) works on, for the
     /// article's dialog (57) it opens; written back by 56's OK.
     pub merchandise: Option<crate::merchandise::Range>,
+    /// The name of the formation the formations dialog (244) renames: the
+    /// rename dialog (240) opens on it, and its OK puts the new one here.
+    pub formation_name: Option<String>,
     /// The stadium the views (249, 510) show.
     pub viewed: Option<crate::stadium::Sub>,
     /// What the stadium screen hands the grounds (466).
@@ -56,8 +59,16 @@ pub struct GameState {
     /// (`DAT_01ba4c7c`, which `FUN_006c511b` marks): the week's end takes
     /// them out of the game.
     pub leaving: Vec<(usize, (u8, u8, u16))>,
+    /// The humans waiting to join the running game, as the dressing room's
+    /// "Neueinstieg" queued them (`0x1ba4b88`): the week's start takes them
+    /// in.
+    pub joining: Vec<crate::newgame::Trainer>,
     /// How long and how often the game is played (`zeit.saq`).
     pub play: crate::playtime::PlayTime,
+    /// What the comparison of the main sponsors' offers (247) counts, as
+    /// the sponsor search hands it in and takes it back; none while the
+    /// preparation's calculation that keeps it is not open.
+    pub sponsor_comparison: Option<crate::start_offers::Comparison>,
 }
 
 impl GameState {

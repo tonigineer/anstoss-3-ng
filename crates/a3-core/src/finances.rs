@@ -425,7 +425,7 @@ const LAST_PURCHASES: usize = 0x718;
 const TURN_SALES: usize = 0x1720;
 const TURN_PURCHASES: usize = 0x1728;
 /// Whether the club has a last season (in the extra data).
-const HAS_LAST_SEASON: usize = 0x898;
+pub const HAS_LAST_SEASON: usize = 0x898;
 
 /// The sums the finance screen's columns are made of (FINANZUEBERSICHT.md
 /// §3.1).
@@ -589,7 +589,7 @@ pub fn this_week(team: &Team, manager: &Manager) -> [i64; SLOTS] {
 /// (the club object's +0x5f8).
 const SEASON_BLOCK: usize = 0x210;
 const SEASON_BLOCK_LEN: usize = 0x3e8;
-const LAST_SEASON_BLOCK: usize = 0x4b0;
+pub const LAST_SEASON_BLOCK: usize = 0x4b0;
 /// The kept accounts' field the copy overwrites with the season plan's
 /// other costs and the departments (club +0x6a8, `FUN_006743db` on the
 /// plan).
@@ -601,26 +601,70 @@ const PLAN_OTHER_COSTS: [usize; 5] = [0x90, 0x98, 0xa0, 0xe8, 0x8c];
 /// club's season block copied into its extra data, the kept accounts'
 /// other costs set to the plan's with the departments, and from the
 /// second season on the mark that a last season stands. The season start's
-/// negotiations it then opens (`CSaisonstartVerhandlungen`, the European
-/// TV talks) are not built.
+/// negotiations it then opens (`CSaisonstartVerhandlungen`) the cycle asks
+/// for, the talks left unticked signed by
+/// [`crate::settlement::sign_left_talks`].
 pub fn keep_last_season(records: &mut Records) {
-    let second = records.globals.seasons() > 1;
     for n in 0..usize::from(records.globals.humans()) {
-        let Some(slot) = records.human_slot(n) else { continue };
-        let (country, number) = (records.managers[slot].country(), records.managers[slot].team());
-        let Some(team) = records.team(country, number) else { continue };
-        let block = team.bytes()[at(SEASON_BLOCK) - TEAM_BASE..at(SEASON_BLOCK) - TEAM_BASE + SEASON_BLOCK_LEN].to_vec();
-        let plan = Accounts::plan(team);
-        let other = PLAN_OTHER_COSTS.iter().fold(0i32, |s, &f| s.wrapping_add(plan.i32_(f))).wrapping_add(departments(team));
-        let Some(extra) = records.extras.get_mut(slot) else { continue };
-        for (k, &b) in block.iter().enumerate() {
-            extra.put::<u8>(LAST_SEASON_BLOCK + k, b);
-        }
-        extra.put::<i32>(LAST_OTHER_COSTS, other);
-        if second {
-            extra.put::<i16>(HAS_LAST_SEASON, 1);
+        if let Some(slot) = records.human_slot(n) {
+            keep_last_season_of(records, slot);
         }
     }
+}
+
+/// The same for the club of the manager in `slot`, as his season start
+/// keeps it ([`crate::settlement::start_human_season`]).
+pub fn keep_last_season_of(records: &mut Records, slot: usize) {
+    let second = records.globals.seasons() > 1;
+    let Some(manager) = records.managers.get(slot) else { return };
+    let Some(team) = records.team(manager.country(), manager.team()) else { return };
+    let block = team.bytes()[at(SEASON_BLOCK) - TEAM_BASE..at(SEASON_BLOCK) - TEAM_BASE + SEASON_BLOCK_LEN].to_vec();
+    let plan = Accounts::plan(team);
+    let other = PLAN_OTHER_COSTS.iter().fold(0i32, |s, &f| s.wrapping_add(plan.i32_(f))).wrapping_add(departments(team));
+    let Some(extra) = records.extras.get_mut(slot) else { return };
+    for (k, &b) in block.iter().enumerate() {
+        extra.put::<u8>(LAST_SEASON_BLOCK + k, b);
+    }
+    extra.put::<i32>(LAST_OTHER_COSTS, other);
+    if second {
+        extra.put::<i16>(HAS_LAST_SEASON, 1);
+    }
+}
+
+/// The season start's talks a human manager may lead himself (dialog 422,
+/// `CSaisonstartVerhandlungen`, controls 0x889-0x88c, 0x179b, 0x179c): the
+/// main sponsor, the boards, the kit, the player bonuses, the souvenirs
+/// and the European television. Each box starts ticked when the
+/// preparation is normal (`DAT_00b5d152` 5, `FUN_0053ae10`); a contract
+/// with years left (club +0x509, +0x5a1, +0x5b1, +0x5a9) turns its box off
+/// and unticked, and so does a club out of Europe (team +0x110 0x4000,
+/// `FUN_0069a2e5`) the television's (`FUN_0053b05b`). The bonuses' box is
+/// always open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeasonTalk {
+    pub ticked: bool,
+    pub open: bool,
+}
+
+const SEASON_TALK_CONTRACTS: [Option<usize>; 6] = [Some(0x509), Some(0x5a1), Some(0x5b1), None, Some(0x5a9), None];
+const NORMAL_PREPARATION: u8 = 5;
+const IN_EUROPE: u16 = 0x4000;
+
+/// A club in Europe this season (team +0x110 0x4000, `FUN_0069a2e5`).
+pub fn in_europe(team: &Team) -> bool {
+    team.get::<u16>(0x110) & IN_EUROPE != 0
+}
+
+pub fn season_talks(team: &Team, preparation: u8) -> [SeasonTalk; 6] {
+    let ticked = preparation == NORMAL_PREPARATION;
+    std::array::from_fn(|k| {
+        let open = match SEASON_TALK_CONTRACTS[k] {
+            Some(at) => team.get::<u8>(at + CLUB_TO_TEAM) == 0,
+            None if k == 5 => in_europe(team),
+            None => true,
+        };
+        SeasonTalk { ticked: ticked && open, open }
+    })
 }
 
 /// The slots of last season's figures (the screen's "Vergleich mit
@@ -786,6 +830,18 @@ pub fn dissolve(team: &mut Team, deposit: &Deposit) {
         team.put(at(LOSSES), team.get::<i32>(at(LOSSES)).wrapping_sub(i32::MAX));
     }
     team.put(deposit_at(deposit.slot, DEPOSIT_IN_USE), 0u8);
+}
+
+/// Every deposit in use with a partner dissolved, as when its club's
+/// manager ends his career (`FUN_00648847`, from `FUN_005e0147(club, 3)`
+/// with bit 2): the six slots at +0x3d8 whose +0x13 bit 0 is set and whose
+/// partner (+0x12) is not nought, each through [`dissolve`].
+pub fn dissolve_all(team: &mut Team, fund_prices: [i32; 5]) {
+    for deposit in deposits_of(team, fund_prices) {
+        if deposit.partner != 0 {
+            dissolve(team, &deposit);
+        }
+    }
 }
 
 /// The day of the quarter the bank counts from: thirty days a month
@@ -1110,6 +1166,44 @@ pub fn insurance_premium(salary: u16, knocks: u16) -> i16 {
     premium.max(1) as i16
 }
 
+/// A player's extra insurance a year, in thousands (player +0x1f4, the
+/// object's +0xbc).
+const OWN_INSURANCE: usize = 0x1f4;
+
+/// The premium the all-round package takes for a player: as
+/// [`insurance_premium`], but by his second traits word (player +0x1ca,
+/// the object's +0x12) where the list's click reads his knocks (+0x14) —
+/// the game's slip (`FUN_004f1c6c`, `FUN_004f1d72`).
+fn package_premium(p: &crate::records::Player) -> i16 {
+    insurance_premium(p.salary(), p.traits()[1])
+}
+
+/// What insuring every player of the squad comes to, the preparation's
+/// and the running costs' offer (`FUN_004f1c6c`): each his own extra
+/// insurance where he has one, else the package's premium, in thousands.
+pub fn full_insurance(records: &Records, team: &Team) -> i32 {
+    const UNIT: i32 = 1000;
+    let premiums = team.players().into_iter().filter_map(|id| records.player(id)).fold(0i32, |s, p| {
+        let own = p.get::<i16>(OWN_INSURANCE);
+        let premium = if own == 0 { package_premium(p) } else { own };
+        s.wrapping_add(i32::from(premium))
+    });
+    premiums.wrapping_mul(UNIT)
+}
+
+/// The all-round package taken (`FUN_004f1d72`): every player of the
+/// squad without an extra insurance gets the package's premium, at once.
+pub fn insure_squad(records: &mut Records, players: &[u16]) {
+    for &id in players {
+        if let Some(p) = records.player_mut(id)
+            && p.get::<i16>(OWN_INSURANCE) == 0
+        {
+            let premium = package_premium(p);
+            p.put(OWN_INSURANCE, premium);
+        }
+    }
+}
+
 /// The insurance every German club must pay for its squad: 120 for each
 /// thousand of a player's salary, in hundreds (`FUN_0061fa79`).
 pub fn compulsory_insurance(records: &Records, team: &Team) -> i32 {
@@ -1250,9 +1344,94 @@ pub fn amount_at(steps: &[(i64, i64)], p: i32) -> i64 {
     from
 }
 
+/// The transfers' slider (dialog 458, KALKULATION.md §2.1): in thousands
+/// (`DAT_00a3b3e4`) from a hundred million below nought
+/// (`DAT_00a3b2a8`) to as much above, over its own steps (0x883e28).
+const TRANSFER_STEPS: [(i64, i64); 9] = [
+    (80_000, 5000),
+    (90_000, 1000),
+    (99_000, 500),
+    (99_900, 50),
+    (100_100, 5),
+    (101_000, 50),
+    (110_000, 500),
+    (120_000, 1000),
+    (ON, 5000),
+];
+const TRANSFER_UNIT: i64 = 1000;
+const TRANSFER_OFFSET: i32 = 100_000_000;
+const TRANSFER_MOST: i64 = 200_000;
+
+/// How a plan slider of the six calculations runs (KALKULATION.md §1.4,
+/// §2.1): from nought to its most by the steps that most picks
+/// (`FUN_004ea44a`), or the transfers' balance by its own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PlanScale {
+    Upto(i64),
+    Transfers,
+}
+
+impl PlanScale {
+    /// The slider's last position.
+    pub fn last(self) -> i32 {
+        match self {
+            Self::Upto(most) => step_of(steps(most), most),
+            Self::Transfers => step_of(&TRANSFER_STEPS, TRANSFER_MOST),
+        }
+    }
+
+    /// A plan figure's position, rounded down (`FUN_004ea44a` with 0).
+    pub fn position(self, v: i64) -> i32 {
+        match self {
+            Self::Upto(most) => step_of(steps(most), v),
+            Self::Transfers => {
+                step_of(&TRANSFER_STEPS, i64::from((v as i32).wrapping_add(TRANSFER_OFFSET)) / TRANSFER_UNIT)
+            }
+        }
+    }
+
+    /// The figure at a position (`FUN_004ea44a` with 1).
+    pub fn value(self, p: i32) -> i64 {
+        match self {
+            Self::Upto(most) => amount_at(steps(most), p),
+            Self::Transfers => amount_at(&TRANSFER_STEPS, p) * TRANSFER_UNIT - i64::from(TRANSFER_OFFSET),
+        }
+    }
+}
+
+/// The slots of last season beside the plan, the preparation's
+/// calculation's "Vergleich mit Vorjahr" (`FUN_004d9eb3`): as the
+/// finances' ([`last_season`]), but the transfers the balance last
+/// season's accounts kept at +0x30, on the side it falls, and nothing
+/// for the first part of the other income, which the plan's fill before
+/// left at nought.
+pub fn last_season_planned(team: &Team, extra: &Extra) -> Option<[i64; SLOTS]> {
+    let mut slots = last_season(team, extra, &[0; SLOTS])?;
+    let transfers = Accounts::last_season(extra)?.i32_(PLANNED_TRANSFERS);
+    (slots[PURCHASES_SLOT], slots[SALES_SLOT]) =
+        if transfers < 0 { (i64::from(transfers.wrapping_neg()), 0) } else { (0, i64::from(transfers)) };
+    Some(slots)
+}
+
 #[cfg(test)]
 mod step_tests {
     use super::*;
+
+    #[test]
+    fn the_transfers_slider_runs_on_its_own_steps() {
+        // KALKULATION.md §2.1: 0..164, nought at 82, a step on 5.000.
+        let t = PlanScale::Transfers;
+        assert_eq!(t.last(), 164);
+        assert_eq!(t.position(0), 82);
+        assert_eq!(t.value(83), 5000);
+        assert_eq!(t.value(0), -100_000_000);
+        assert_eq!(t.value(164), 100_000_000);
+        assert_eq!(t.value(16), -20_000_000);
+        // TV's league to 100 Mio: 8.00 Mio at 110, a step on 8.10 Mio.
+        let tv = PlanScale::Upto(100_000_000);
+        assert_eq!((tv.last(), tv.position(8_000_000), tv.value(111), tv.value(121)), (1030, 110, 8_100_000, 9_100_000));
+        assert_eq!(PlanScale::Upto(5_000_000).value(1), 2000);
+    }
 
     #[test]
     fn the_calculations_steps_run_as_the_game_counts_them() {
@@ -1373,6 +1552,25 @@ mod season_tests {
         assert_eq!(team.get::<i64>(at(deposit + 8)), 442_500);
         assert_eq!((team.get::<i16>(at(deposit + 0x10)), team.get::<i16>(at(deposit + 0x14))), (1000, 0));
         assert_eq!(deposits(&team, [FUND_START; 5]), 442_500, "worth the same at the new prices");
+    }
+
+    /// A career's end dissolves the deposits with a partner: a gain is
+    /// other income, a deposit with partner nought stays (`FUN_00648847`).
+    #[test]
+    fn a_career_end_dissolves_the_partnered_deposits() {
+        let mut team = Team::new(&vec![0u8; Team::SIZE]).unwrap();
+        for (k, partner) in [(0, 2u8), (1, 0)] {
+            let d = 0x3d8 + ENTRY * k;
+            team.put::<u8>(at(d + 0x13), 1);
+            team.put::<u8>(at(d + 0x12), partner);
+            team.put::<i64>(at(d), 300_000);
+            team.put::<i64>(at(d + 8), 300_000);
+            team.put::<i16>(at(d + 0x10), 1000);
+        }
+        dissolve_all(&mut team, [1000, 1000, 1200, 1000, 1000]);
+        assert_eq!(team.get::<i32>(at(GAINS)), 60_000);
+        assert_eq!(team.get::<u8>(at(0x3d8 + 0x13)), 0);
+        assert_eq!(team.get::<u8>(at(0x3d8 + ENTRY + 0x13)), 1, "no partner, kept");
     }
 
     /// Over the original's pair (SeasonEnd364 → NewSeason000): its new

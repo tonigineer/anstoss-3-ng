@@ -89,6 +89,11 @@ pub struct Offer {
 pub fn offer_jobs(season: &mut Season, world: &World, rules: &Rules) {
     let clubless: Vec<usize> =
         (0..season.managers.len()).filter(|&m| season.managers[m].club.is_none()).collect();
+    offer_jobs_to(season, world, rules, &clubless);
+}
+
+/// The offers of some managers without a club, the first season's way.
+pub fn offer_jobs_to(season: &mut Season, world: &World, rules: &Rules, clubless: &[usize]) {
     let main = season.main;
     let Some(country) = world.country(main) else { return };
     let Some(hiring) = hiring_leagues(country.nation) else { return };
@@ -99,21 +104,28 @@ pub fn offer_jobs(season: &mut Season, world: &World, rules: &Rules) {
         .filter(|&(i, _)| hiring(i))
         .flat_map(|(i, league)| league.clubs.iter().enumerate().map(move |(pos, &c)| (i, c, pos)))
         .collect();
+    // In the order of the country's teams (`FUN_007572ba`).
+    pool.sort_by_key(|&(_, club, _)| club);
     let random = &mut season.random;
-    // Shuffled the game's way: each place drawn until a free one comes up.
-    let mut free = vec![true; pool.len()];
-    let mut shuffled = Vec::with_capacity(pool.len());
-    while shuffled.len() < pool.len() {
-        let i = random.below(pool.len() as u32) as usize;
-        if free[i] {
-            free[i] = false;
-            shuffled.push(pool[i]);
+    // Shuffled the game's way (`FUN_00675630`): the k-th club goes to the
+    // place drawn, drawn again until a free one comes up.
+    let mut order = vec![None; pool.len()];
+    for k in 0..pool.len() {
+        loop {
+            let i = random.below(pool.len() as u32) as usize;
+            if order[i].is_none() {
+                order[i] = Some(k);
+                break;
+            }
         }
     }
-    pool = shuffled;
+    pool = order.into_iter().flatten().map(|k| pool[k]).collect();
     pool.truncate(POOL_PER_MANAGER * season.managers.len());
 
+    // Every manager's clubs are picked first (`FUN_00754c95`), then the
+    // offers are made, manager by manager (`FUN_007565f9`).
     let mut taken = vec![false; pool.len()];
+    let mut picks = Vec::with_capacity(clubless.len());
     for (k, &m) in clubless.iter().enumerate() {
         let mut picked = Vec::new();
         if season.managers[m].difficulty == EASIEST {
@@ -141,6 +153,9 @@ pub fn offer_jobs(season: &mut Season, world: &World, rules: &Rules) {
             taken[i] = true;
             picked.push(i);
         }
+        picks.push((m, picked));
+    }
+    for (m, picked) in picks {
         let level = season.managers[m].level;
         let offers = picked
             .into_iter()
@@ -509,22 +524,25 @@ mod tests {
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn clubless_managers_get_offers_from_the_lower_leagues() {
-        use crate::season::NewManager;
         let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
-        let world = World::load(&dir.join("Data.a3")).unwrap();
-        let exe = a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap();
-        let rules = Rules::load(&exe).unwrap();
-        let manager = |name: &str, difficulty| NewManager {
+        let data = crate::data::Data::load(&dir).unwrap();
+        let world = &data.world;
+        let trainer = |name: &str, difficulty| crate::newgame::Trainer {
             first_name: name.into(),
             last_name: "Test".into(),
-            club: None,
-            national_team: None,
-            level: 2,
             difficulty,
-            negotiating: 2,
+            ..crate::newgame::Trainer::default()
         };
-        let managers = vec![manager("A", 0), manager("B", 2)];
-        let season = Season::first(&world, &rules, vec![0], 0, managers, Random::new(7));
+        // Two managers as a new game writes them, one the easy way.
+        let mut records = crate::records::Records::blank();
+        let mut random = Random::new(7);
+        for (name, difficulty) in [("A", 0), ("B", 2)] {
+            let trainer = trainer(name, difficulty);
+            crate::land_managers::create(&mut records, &data.rules, &trainer, &mut random).unwrap();
+        }
+        let mut season = crate::load::season(&records, &data, random);
+        season.managers.iter_mut().zip([0, 2]).for_each(|(m, d)| m.difficulty = d);
+        offer_jobs(&mut season, world, &data.rules);
         for m in &season.managers {
             assert!(!m.offers.is_empty() && m.offers.len() <= MAX_OFFERS);
             for o in &m.offers {

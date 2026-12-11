@@ -19,7 +19,7 @@ use crate::duties;
 use crate::jobs::Offer;
 use crate::lineup::{self, FIELD, FULL_MORALE, Lineup, NEUTRAL_MOOD, Tables};
 use crate::random::Random;
-use crate::world::{GOALKEEPER, Player, STRIKER, World};
+use crate::world::{Player, World};
 
 /// A new manager's board starts at 65 to 68 %, plus half the level and three
 /// times what the club's file says of its board, up to 100 %.
@@ -63,8 +63,22 @@ const BAR_SYMBOLS_AT: u32 = 0x8a364c;
 const BAR_TIPS_AT: u32 = 0x8a3560;
 const BAR_WITHOUT_CLUB_AT: u32 = 0x8a3600;
 pub const BAR_SYMBOLS: usize = 19;
-/// A training camp's conditions as a manager starts: in the middle
-/// (`FUN_0074d622`).
+/// The national bar's (`CLeisteNat`, `FUN_0068458b`): where each of its
+/// nine symbols starts, its tooltip's text id, and the code it sends.
+const NATIONAL_BAR_SYMBOLS_AT: u32 = 0x8a3760;
+const NATIONAL_BAR_TIPS_AT: u32 = 0x8a3718;
+const NATIONAL_BAR_CODES_AT: u32 = 0x8a3798;
+/// The symbols the national bar switches off before a match
+/// (`FUN_00683e66`'s copy of 0x8a373c, which `FUN_0068458b` makes when
+/// its line-up opens in that turn): the options'.
+const NATIONAL_BAR_OFF_AT: u32 = 0x8a373c;
+pub const NATIONAL_BAR_SYMBOLS: usize = 9;
+/// The key a national team stands under among the season's clubs, its
+/// nation beside it: no country slot of the world.
+pub const NATIONAL_SLOT: usize = usize::MAX;
+/// A training camp's conditions as a manager takes a club: in the middle
+/// (`FUN_0074d622`, the plan's reset `FUN_006fd390` calls); nought
+/// before (`FUN_006a3b61`).
 const CAMP_RULE: u8 = 2;
 /// Season goals by number: 0 the championship … 10 staying up.
 const PROMOTED_GOAL: usize = 10;
@@ -72,10 +86,6 @@ const PROMOTED_GOAL: usize = 10;
 /// of 17 in 102 for every step it is short of 6.
 const AMBITION: u32 = 17;
 const AMBITION_DIE: u32 = 102;
-/// Squad rating: the best two goalkeepers, six defenders, five midfielders
-/// and three strikers.
-const RATED: [(u8, u8, usize); 4] =
-    [(GOALKEEPER, GOALKEEPER, 2), (2, 5, 6), (6, 9, 5), (STRIKER, STRIKER, 3)];
 /// How last season ended, in a club's file.
 const LAST_SEASON_RESULT: i64 = 7;
 pub const PROMOTED: i64 = 4;
@@ -106,6 +116,12 @@ pub struct Rules {
     pub bar_symbols: Vec<u16>,
     pub bar_tips: Vec<u32>,
     pub bar_without_club: Vec<bool>,
+    /// The national bar: where each symbol starts, its tooltip, its code.
+    pub national_bar_symbols: Vec<u16>,
+    pub national_bar_tips: Vec<u32>,
+    pub national_bar_codes: Vec<u32>,
+    /// Which of its symbols are off in the turn before a match.
+    pub national_bar_off: Vec<bool>,
     /// What players are worth.
     pub value: crate::value::ValueTables,
     /// What the screens call a player's things.
@@ -124,12 +140,16 @@ pub struct Rules {
     pub training: crate::training::TrainingTables,
     /// The individual training's difficulties and intensities.
     pub individual: crate::individual::IndividualTables,
+    /// The computer clubs' own weekly training plans.
+    pub computer_training: crate::computer_training::Tables,
     /// The year calendar's kinds, events, parties and camps' places.
     pub year: crate::year::YearTables,
     /// The forecasts' months left and perimeter advertising.
     pub forecast: crate::forecast::ForecastTables,
     /// What players ask and make of their contracts.
     pub contract: crate::contract::ContractTables,
+    /// What a new game's first season opens its played clubs' men with.
+    pub first_season: crate::first_season::Tables,
     /// Alerts the game writes itself, not from its texts: by where they
     /// are in the program.
     pub messages: std::collections::HashMap<u32, String>,
@@ -143,7 +163,15 @@ pub struct Rules {
     pub stadium: crate::stadium::StadiumTables,
     /// The kinds of merchandise a club may sell.
     pub merchandise: crate::merchandise::MerchandiseTables,
+    /// The interview after the match: its facts' cases and its texts.
+    pub interview: crate::interview::Tables,
+    /// The nations' odds of calling a squad of their own, a byte per
+    /// nation (`0x8a5770`, [`crate::internationals::week_calls`]).
+    pub national_odds: Vec<u8>,
 }
+
+/// The nations' odds of a squad's call (`FUN_006bd31f`).
+const NATIONAL_ODDS_AT: u32 = 0x8a5770;
 
 impl Rules {
     pub fn load(exe: &Exe) -> io::Result<Self> {
@@ -176,7 +204,16 @@ impl Rules {
                 .into_iter()
                 .map(|off| off != 0)
                 .collect(),
+            national_bar_symbols: exe.u16s(NATIONAL_BAR_SYMBOLS_AT, NATIONAL_BAR_SYMBOLS)?,
+            national_bar_tips: exe.u32s(NATIONAL_BAR_TIPS_AT, NATIONAL_BAR_SYMBOLS)?,
+            national_bar_codes: exe.u32s(NATIONAL_BAR_CODES_AT, NATIONAL_BAR_SYMBOLS)?,
+            national_bar_off: exe
+                .u32s(NATIONAL_BAR_OFF_AT, NATIONAL_BAR_SYMBOLS)?
+                .into_iter()
+                .map(|off| off != 0)
+                .collect(),
             value: crate::value::ValueTables::load(exe)?,
+            first_season: crate::first_season::Tables::load(exe)?,
             words: crate::words::Words::load(exe)?,
             discipline: crate::discipline::DisciplineTables::load(exe)?,
             market: crate::market::MarketTables::load(exe)?,
@@ -185,6 +222,7 @@ impl Rules {
             tactics: crate::tactics::TacticsTables::load(exe)?,
             training: crate::training::TrainingTables::load(exe)?,
             individual: crate::individual::IndividualTables::load(exe)?,
+            computer_training: crate::computer_training::Tables::load(exe)?,
             year: crate::year::YearTables::load(exe)?,
             forecast: crate::forecast::ForecastTables::load(exe)?,
             contract: crate::contract::ContractTables::load(exe)?,
@@ -193,6 +231,8 @@ impl Rules {
             noracsa: crate::noracsa::NoracsaTables::load(exe)?,
             stadium: crate::stadium::StadiumTables::load(exe)?,
             merchandise: crate::merchandise::MerchandiseTables::load(exe)?,
+            interview: crate::interview::Tables::load(exe)?,
+            national_odds: exe.bytes(NATIONAL_ODDS_AT, 0x80)?.to_vec(),
             messages: crate::youth::MESSAGES
                 .into_iter()
                 .map(|at| (at, exe.text_at(at).unwrap_or_default()))
@@ -313,19 +353,11 @@ impl Rules {
 /// against the goal its board asked (+0x136) in a league of its size — a
 /// club below the sixth level counted as of 18.
 pub fn close_goals(records: &mut crate::records::Records, rules: &Rules) {
-    const PLACE_AT: usize = 0x132;
-    const GOAL_AT: usize = 0x136;
     const VERDICT_AT: usize = 0x137;
     for country in crate::opponent::played_nations(records) {
         for number in 0..records.countries.team_count(usize::from(country)).max(0) as u16 {
             let Some(team) = records.team(country, number) else { continue };
-            let level = team.level();
-            let size = if level < 6 {
-                crate::opponent::League::of(records, country, level).map_or(0, |l| l.teams() as i32)
-            } else {
-                18
-            };
-            let verdict = rules.goal_verdict(size, i32::from(team.get::<u8>(PLACE_AT)), i32::from(team.get::<i8>(GOAL_AT)));
+            let verdict = club_verdict(records, rules, team);
             if let Some(team) = records.team_mut(country, number) {
                 team.put::<i8>(VERDICT_AT, verdict as i8);
             }
@@ -333,40 +365,63 @@ pub fn close_goals(records: &mut crate::records::Records, rules: &Rules) {
     }
 }
 
+/// How far a club stands past its season's goal, in places
+/// (`FUN_00775fd7` over `FUN_00692a88`): its place (+0x132) against the
+/// goal its board asked (+0x136) in a league of its size, a club below
+/// the sixth level counted as of 18 ([`Rules::goal_verdict`]).
+pub(crate) fn club_verdict(records: &crate::records::Records, rules: &Rules, team: &crate::records::Team) -> i32 {
+    const PLACE_AT: usize = 0x132;
+    const GOAL_AT: usize = 0x136;
+    let level = team.level();
+    let size = if level < 6 {
+        crate::opponent::League::of(records, u16::from(team.country()), level).map_or(0, |l| l.teams() as i32)
+    } else {
+        18
+    };
+    rules.goal_verdict(size, i32::from(team.get::<u8>(PLACE_AT)), i32::from(team.get::<i8>(GOAL_AT)))
+}
+
 /// The board's goals of every played club for the new season, by its
 /// squad's rank ([`Rules::season_goals`]; a club in no league 1 and 1),
 /// a human trainer's goal class taking the club's (manager +0x170).
 pub fn open_goals(records: &mut crate::records::Records, rules: &Rules, random: &mut Random) {
+    for country in crate::opponent::played_nations(records) {
+        for number in 0..records.countries.team_count(usize::from(country)).max(0) as u16 {
+            open_club_goals(records, rules, (country, number), random);
+        }
+    }
+}
+
+/// One club's goals as [`open_goals`] sets them: `FUN_00772bee` past the
+/// first season sets them right after the club's tactics (the draw in
+/// 102 at 0x773354, after the one in 3 at 0x773213).
+pub(crate) fn open_club_goals(records: &mut crate::records::Records, rules: &Rules, (country, number): (u16, u16), random: &mut Random) {
     const RANK_AT: usize = 0x130;
     const GOALS_AT: [usize; 2] = [0x135, 0x136];
     const FLAGS_AT: usize = 0x110;
     const PROMOTED_FLAG: u16 = 4;
-    for country in crate::opponent::played_nations(records) {
-        for number in 0..records.countries.team_count(usize::from(country)).max(0) as u16 {
-            let Some(team) = records.team(country, number) else { continue };
-            let level = team.level();
-            let goals = if level >= 10 {
-                (1, 1)
-            } else {
-                let size = crate::opponent::League::of(records, country, level).map_or(24, |l| l.teams());
-                rules.season_goals(
-                    size,
-                    usize::from(team.get::<u8>(RANK_AT)),
-                    team.get::<u16>(FLAGS_AT) & PROMOTED_FLAG != 0,
-                    i32::from(team.board()),
-                    level == 0,
-                    team.linked()[0] >= 0,
-                    random,
-                )
-            };
-            let human = team.humans()[0];
-            let Some(team) = records.team_mut(country, number) else { continue };
-            team.put::<u8>(GOALS_AT[0], goals.0);
-            team.put::<u8>(GOALS_AT[1], goals.1);
-            if let Some(m) = usize::from(human).checked_sub(1).and_then(|k| records.managers.get_mut(k)) {
-                m.set_goal_class(i16::from(goals.1 as i8));
-            }
-        }
+    let Some(team) = records.team(country, number) else { return };
+    let level = team.level();
+    let goals = if level >= 10 {
+        (1, 1)
+    } else {
+        let size = crate::opponent::League::of(records, country, level).map_or(24, |l| l.teams());
+        rules.season_goals(
+            size,
+            usize::from(team.get::<u8>(RANK_AT)),
+            team.get::<u16>(FLAGS_AT) & PROMOTED_FLAG != 0,
+            i32::from(team.board()),
+            level == 0,
+            team.linked()[0] >= 0,
+            random,
+        )
+    };
+    let human = team.humans()[0];
+    let Some(team) = records.team_mut(country, number) else { return };
+    team.put::<u8>(GOALS_AT[0], goals.0);
+    team.put::<u8>(GOALS_AT[1], goals.1);
+    if let Some(m) = usize::from(human).checked_sub(1).and_then(|k| records.managers.get_mut(k)) {
+        m.set_goal_class(i16::from(goals.1 as i8));
     }
 }
 
@@ -414,13 +469,107 @@ pub struct Season {
     /// text of its kind ("Einzelgespräch", "Krankenbesuch") and the last
     /// name of the manager who had it (`IDC_ABLAUF_WOCHE_MELDUNG`).
     pub planner_message: Option<(u16, String)>,
+    /// The human managers' talks of the day, by slot (`0x1c5b9e8`).
+    pub day_talks: [crate::transfers::DayTalk; 4],
+    /// The fee talk a human seller is answering (`0x1c5bf38`), while it
+    /// runs.
+    pub fee_talk: Option<crate::fee_talk::FeeTalk>,
+    /// The loan talk a human bidder takes his turn in (`0x1c5bf58`), while
+    /// his dialog is up.
+    pub loan_talk: Option<crate::transfers::LoanTalk>,
+    /// The purchase talk whose rounds wait on a human frame's turn
+    /// (`0x1c5bf38`), while his dialog 319 is up.
+    pub purchase_talk: Option<crate::transfers::PurchaseTalk>,
+    /// The interview after the match while it runs (`FUN_00660895`), and
+    /// the last thirty questions asked in this run of the game, which no
+    /// save keeps (`DAT_00b621d8`).
+    pub interview: Option<crate::interview::Interview>,
+    pub interview_recent: crate::interview::Recent,
+    /// The trainer's interview on his club's league match while it
+    /// runs (dialog 444, [`crate::sukint`]): the day's settlement
+    /// settled his two questions, the dialog asks them.
+    pub sukint: Option<crate::sukint::Interview>,
+    /// The day's interview fixtures, which wait behind the cup results'
+    /// windows: the original flushes its day's displays first
+    /// (`FUN_007108d3`'s `FUN_0072f6f3`, whose cup draw window rolls its
+    /// order) and only then asks whether an interview is due
+    /// (`FUN_00660a72`).
+    pub interview_fixtures: Vec<crate::interview::Fixture>,
+    /// The last information before the day's human matches while dialog
+    /// 96 shows it, a page a match (`CInfoseiteHaupt`'s copy of the list
+    /// at `0x1bdd7b8`, `FUN_006fa703`).
+    pub prematch: Vec<crate::prematch::Page>,
+    /// The day's breaks at half time of the human sides' matches, and the
+    /// one dialogs 93 and 499 show (`FUN_0064987a`'s blocks).
+    pub halftime: Vec<crate::halftime::Break>,
+    pub halftime_at: usize,
+    /// The team meeting before a human club's match while dialog 390
+    /// holds it (event 0xc5, [`crate::team_meeting`]).
+    pub meeting: Option<crate::team_meeting::Meeting>,
+    /// The day's human matches while the match screen shows them
+    /// (dialog 203, [`crate::live`]), and the minute it stands at.
+    pub live: Vec<crate::live::LiveMatch>,
+    pub live_minute: i16,
+    /// The whole day's row and the tables its sidebar shows.
+    pub live_day: crate::live::LiveDay,
     /// Whether the turns are the ones before the clubs' matches, which close
     /// the money's and the club's screens (`FUN_00652a86`).
     pub before_match: bool,
+    /// The nation whose coach's week turn runs (`CMyStartDialog::
+    /// FUN_00653bab`, event 0xc1): its team stands in [`Season::clubs`]
+    /// under [`NATIONAL_SLOT`] while it does.
+    pub national_turn: Option<u16>,
     pub random: Random,
     /// The week's donations to other humans' clubs (`CSpenden`, the table
     /// at 0x1bac688, which no save keeps).
     pub donations: Vec<Donation>,
+    /// The ticker of jobs come free and lost (`CGefaehrdeteJobs`' list at
+    /// `DAT_00a2e55c`, at most fifty entries).
+    pub job_notes: Vec<crate::career::JobNote>,
+    /// The players' development as dialog 22 shows it, from the last
+    /// time they developed (`DAT_008e2cb4`, which no save keeps).
+    pub development: crate::development::Report,
+    /// The winter break's development waits for its day's morning, the
+    /// half week's tick having run at the end of the day before.
+    pub winter_due: bool,
+    /// The questions the half week's exam drew for the humans
+    /// ([`crate::exam`]), waiting for dialog 65, which sits it.
+    pub exam: Option<crate::exam::Exam>,
+    /// The board election the week's vote at the humans' own club came
+    /// out at ([`crate::board_election`]), waiting for dialog 438,
+    /// which animates its counts.
+    pub ballot: Option<crate::board_election::Poll>,
+    /// The loans' ends the options' half week told or asked the humans
+    /// ([`crate::deals::decide_options`]), waiting for their dialogs.
+    pub loan_ends: Vec<crate::deals::LoanEnd>,
+    /// A human club's men the list's closing for loans took off
+    /// ([`crate::transfer_week::close_loans`]), waiting for dialog 288.
+    pub loans_withdrawn: Vec<crate::transfer_week::LoanWithdrawn>,
+    /// The men struck from the transfer list as the day's start copied
+    /// them for dialog 321 (`FUN_007cfb84`, read back by `FUN_007cfa73`).
+    pub struck: Vec<crate::transfer_week::Struck>,
+    /// The staff the week's look found endangered (`FUN_005df411`,
+    /// `FUN_005df335`), waiting for dialog 77's post and zeroed behind it
+    /// (`FUN_007580f0`).
+    pub endangered_jobs: Vec<crate::jobs_at_risk::JobRisk>,
+    /// The managers the week's sackings dismissed (`FUN_005df644`,
+    /// `FUN_005df566`), waiting for dialog 77's post and zeroed behind it
+    /// (`FUN_007580f0`).
+    pub dismissed_jobs: Vec<crate::jobs_at_risk::JobRisk>,
+    /// The three lists of jobs at risk as dialog 77's post copied them
+    /// (`FUN_004aa8df`, event 0xaf).
+    pub jobs_report: Option<crate::jobs_at_risk::JobsReport>,
+    /// The moved human clubs whose sponsor contract the new season's
+    /// clubs' walk dissolved ([`crate::settlement::SponsorEnded`]),
+    /// waiting for dialog 21.
+    pub sponsor_ends: Vec<crate::settlement::SponsorEnded>,
+    /// The player-managers the half week's 0x61 took out of their squads
+    /// ([`crate::player_coach::retire`]), waiting for dialog 221.
+    pub coach_retired: Vec<usize>,
+    /// The humans whose standing the week's judging raised, each told as
+    /// event 0x106 ([`crate::judging`]), waiting for dialog 375
+    /// ([`crate::skills_raised`]).
+    pub skills_raised: Vec<usize>,
     /// Whether the season's statement — dialog 417 as the season end
     /// posts it — has come up in this game.
     pub statement: bool,
@@ -432,6 +581,31 @@ pub struct Season {
     /// The friendlies' opponents offered this turn (`CDatenGegnerliste`,
     /// which no save keeps): empty in a fresh program, as after a load.
     pub opponents: crate::friendly::Cache,
+    /// The tournaments' screens the day leaves for the human, which the
+    /// week shows over itself: the dialog and the tournament.
+    pub tournament_screens: Vec<(u16, u32)>,
+    /// The halls a human played this session, for their screen.
+    pub halls: Vec<crate::hall::Hall>,
+    /// The events lately met, twenty at most (`DAT_00a32738`, with
+    /// `FUN_005e5e90` asking and `FUN_005e5ee0` adding): a training's
+    /// player event is not met twice while it stands here. No save keeps
+    /// it, so a load starts it empty.
+    pub recent_events: Vec<i32>,
+    /// Which humans each human has reported to the association for
+    /// doping, by their numbers less one: reporter, then reported
+    /// (`DAT_00a2e016`, a row of 0x28 bytes per reporter). No save
+    /// keeps it, so a load starts it clear.
+    pub reported: [[bool; crate::records::MANAGERS]; crate::records::MANAGERS],
+    /// The newspaper's headlines waiting for the next day
+    /// (`DAT_01c6ac60`). No save keeps them.
+    pub headlines: crate::headlines::Queue,
+    /// The item the day's paper went out with, standing for its dialog
+    /// until the queue's clear would have followed the close. No save
+    /// keeps it.
+    pub newspaper: Option<crate::headlines::Item>,
+    /// The departures the clubs noted, waiting for their day
+    /// (`DAT_00a2ea68`). No save keeps them.
+    pub notices: crate::goodbye::Notices,
 }
 
 /// A donation to another human's club: by the giving manager, to the club
@@ -464,6 +638,9 @@ pub struct ClubState {
     pub status: Vec<Status>,
     /// Whether the club has a co-trainer, who can line the team up.
     pub co_trainer: bool,
+    /// For a national team, the seasons the game has run (`DAT_00b5cbc8`),
+    /// which its cohesion counts; `None` for a club.
+    pub national_seasons: Option<i32>,
     /// The line-up's special settings: bit 1 the co-trainer lines the team
     /// up before a match in a system of his choosing, bit 2 in the one it
     /// stands in (the club's extra data +0x2824).
@@ -568,6 +745,9 @@ pub struct Status {
     /// them (meaning not traced yet).
     pub matches: u8,
     pub matches_less: [u8; 2],
+    /// His caps (L+0x61, the record's +0x266), which a national team's
+    /// cohesion counts.
+    pub caps: u8,
     /// His id in the save, 0 in a new game; who he understands blindly on
     /// the pitch, and who he does not get on with there, by id.
     pub id: u16,
@@ -667,6 +847,7 @@ impl ClubState {
             fitness,
             status: Vec::new(),
             co_trainer: false,
+            national_seasons: None,
             line_up_flags: 0,
             foreigner_rule: false,
             strengths: None,
@@ -756,88 +937,31 @@ pub struct NewManager {
     pub negotiating: i32,
 }
 
-impl Season {
-    /// The calculation of the first season.
-    pub fn first(
-        world: &World,
-        rules: &Rules,
-        countries: Vec<usize>,
-        main: usize,
-        managers: Vec<NewManager>,
-        mut random: Random,
-    ) -> Self {
-        let mut expected = BTreeMap::new();
-        for &slot in &countries {
-            let Some(country) = world.country(slot) else { continue };
-            for league in world.leagues_in_play(slot, main) {
-                let mut ranked: Vec<usize> = league.clubs.clone();
-                ranked.sort_by_key(|&c| std::cmp::Reverse(rating(&country.clubs[c].players)));
-                for (rank, &c) in ranked.iter().enumerate() {
-                    let club = &country.clubs[c];
-                    let goal = rules.club_goal(
-                        league.clubs.len(),
-                        rank,
-                        club.last_season,
-                        club.board,
-                        &mut random,
-                    );
-                    expected.insert((slot, c), (rank, goal));
-                }
-            }
-        }
-        let managers = managers
-            .into_iter()
-            .map(|m| {
-                let confidence = m.club.map_or(0, |club| {
-                    let taken = taking_confidence(world, club, m.level, &mut random);
-                    season_start_confidence(world, club, taken)
-                });
-                Manager {
-                    first_name: m.first_name,
-                    last_name: m.last_name,
-                    club: m.club,
-                    national_team: m.national_team,
-                    level: m.level,
-                    difficulty: m.difficulty,
-                    negotiating: m.negotiating,
-                    confidence,
-                    offers: Vec::new(),
-                    menu: 0,
-                    list_view: false,
-                    formations: rules.pitch.new_formations(),
-                    templates: Vec::new(),
-                    weeks: vec![Default::default(); crate::records::WEEKS],
-                    individual_rule: 0,
-                    camp_rules: [CAMP_RULE; 3],
-                    training_pictures: false,
-                }
-            })
-            .collect();
-        let mut season = Self {
-            year: world.start_year,
-            day: 0,
-            managers,
-            current: 0,
-            main,
-            expected,
-            clubs: BTreeMap::new(),
-            planner_message: None,
-            before_match: false,
-            random,
-            donations: Vec::new(),
-            statement: false,
-            week_hold: false,
-            opponents: Default::default(),
-        };
-        for m in 0..season.managers.len() {
-            if let Some(club) = season.managers[m].club {
-                season.follow(world, rules, m, club);
-            }
-        }
-        crate::jobs::offer_jobs(&mut season, world, rules);
-        season
+/// A human manager as he enters the game, without a turn played.
+fn new_manager(m: NewManager, confidence: i32, rules: &Rules) -> Manager {
+    Manager {
+        first_name: m.first_name,
+        last_name: m.last_name,
+        club: m.club,
+        national_team: m.national_team,
+        level: m.level,
+        difficulty: m.difficulty,
+        negotiating: m.negotiating,
+        confidence,
+        offers: Vec::new(),
+        menu: 0,
+        list_view: false,
+        formations: rules.pitch.new_formations(),
+        // The game's own eighteen (`FUN_0074bfa8`).
+        templates: rules.training.originals.clone(),
+        weeks: vec![Default::default(); crate::records::WEEKS],
+        individual_rule: 0,
+        camp_rules: if m.club.is_some() { [CAMP_RULE; 3] } else { [0; 3] },
+        training_pictures: false,
     }
+}
 
+impl Season {
     /// Starts following a human club: its season tickets and its players'
     /// fitness, which the game rolls for every player as it loads a new
     /// game, and which the easiest difficulty raises when a manager takes
@@ -910,8 +1034,20 @@ impl Season {
         self.clubs.insert((slot, index), state);
     }
 
-    /// A day passes for the followed clubs: season tickets sell before the
-    /// league starts, fitness recovers — there is no training to wear it.
+    /// A day of a game held in records passed for the followed clubs:
+    /// each stands as the day left its records ([`crate::load::follow`]),
+    /// and the week's record takes the team's condition and freshness.
+    /// Nothing is drawn here — the original's day drew all it draws.
+    pub fn follow_records(&mut self, records: &crate::records::Records, data: &crate::data::Data) {
+        for (&key, state) in &mut self.clubs {
+            crate::load::follow(records, data, key, state);
+            state.week.push(team_fitness(&state.lineup, &state.fitness));
+        }
+    }
+
+    /// A day passes for the followed clubs of a new game, which keeps no
+    /// records yet: season tickets sell before the league starts, fitness
+    /// recovers — there is no training to wear it.
     pub fn pass_day(&mut self) {
         let preseason = self.day < PRESEASON_DAYS;
         let difficulties: BTreeMap<(usize, usize), usize> =
@@ -929,6 +1065,24 @@ impl Season {
                 f.condition = (f.condition - DAILY_CONDITION_LOSS).max(0);
             }
             state.week.push(team_fitness(&state.lineup, &state.fitness));
+        }
+    }
+
+    /// The men a deal took from a followed club leave its state as they
+    /// left its records ([`ClubState::leave`]): the original keeps no club
+    /// state apart, its club objects load from the records
+    /// (`FUN_0063dd1c`). Nothing is drawn.
+    pub fn drop_departed(&mut self, records: &crate::records::Records, data: &crate::data::Data) {
+        for (&key, state) in &mut self.clubs {
+            let team = data
+                .world
+                .country(key.0)
+                .zip(u16::try_from(key.1).ok())
+                .and_then(|(country, number)| records.team(country.nation, number));
+            let Some(squad) = team.map(|t| t.players()) else { continue };
+            while let Some(at) = state.status.iter().position(|s| s.id != 0 && !squad.contains(&s.id)) {
+                state.leave(key, at);
+            }
         }
     }
 
@@ -987,7 +1141,30 @@ impl Season {
         m.club = Some(club);
         m.confidence = season_start_confidence(world, club, confidence);
         m.offers.clear();
+        m.camp_rules = [CAMP_RULE; 3];
         self.follow(world, rules, manager, club);
+    }
+
+    /// The manager takes the club as a game held in records does: the
+    /// taking drew in the records ([`crate::accept::take`]) and the club is
+    /// followed as they hold it, so nothing is drawn here.
+    pub fn take_held_club(&mut self, manager: usize, club: (usize, usize), confidence: i32) {
+        let m = &mut self.managers[manager];
+        m.club = Some(club);
+        m.confidence = confidence;
+        m.offers.clear();
+        m.camp_rules = [CAMP_RULE; 3];
+    }
+
+    /// A human joining the running game (`FUN_006c5005`) stands at `at`
+    /// among the managers, without a club; the managers behind him move
+    /// down, the current one with them.
+    pub fn newcomer(&mut self, rules: &Rules, at: usize, m: NewManager) {
+        let at = at.min(self.managers.len());
+        self.managers.insert(at, new_manager(m, 0, rules));
+        if self.current >= at && self.managers.len() > 1 {
+            self.current += 1;
+        }
     }
 
     pub fn date(&self) -> NaiveDate {
@@ -996,6 +1173,15 @@ impl Season {
 
     pub fn manager(&self) -> Option<&Manager> {
         self.managers.get(self.current)
+    }
+
+    /// The team the turn's line-up works on: the national team (the
+    /// hub's club 200) through its coach's week turn, else his club.
+    pub fn lined_up(&self) -> Option<(usize, usize)> {
+        match self.national_turn {
+            Some(nation) => Some((NATIONAL_SLOT, usize::from(nation))),
+            None => self.manager()?.club,
+        }
     }
 
     /// A club's next league match from today on.
@@ -1092,22 +1278,6 @@ fn team_fitness(lineup: &Lineup, fitness: &[Fitness]) -> (i32, i32) {
     ((condition / n + 1).min(100), (freshness / n + 1).min(100))
 }
 
-/// How good a squad is on paper: its best players by position, ten points
-/// for every point of strength, averaged.
-fn rating(players: &[Player]) -> i32 {
-    let mut values = Vec::new();
-    for (from, to, wanted) in RATED {
-        let mut fitting: Vec<i32> = players
-            .iter()
-            .filter(|p| (from..=to).contains(&p.positions[0]))
-            .map(|p| i32::from(p.strength) * 10)
-            .collect();
-        fitting.sort_unstable_by(|a, b| b.cmp(a));
-        values.extend(fitting.into_iter().take(wanted));
-    }
-    if values.is_empty() { 0 } else { values.iter().sum::<i32>() * 10 / values.len() as i32 }
-}
-
 #[cfg(test)]
 mod form_tests {
     /// From the original's SeasonEnd364 every played club's verdict on its
@@ -1195,6 +1365,84 @@ mod form_tests {
             assert_eq!(clubs[&key].status[i].last_form, Some(form));
         }
     }
+
+    /// A day of the kept saves' worlds: the round takes fifty of every
+    /// human player's condition in the records and the date steps. Each
+    /// club the season follows then stands as a load of the day reads it
+    /// — fitness, the injuries a day shorter, the season tickets — and
+    /// following it draws nothing, where the replica's own day drew for
+    /// the tickets.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_loaded_games_clubs_follow_the_days_records() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let data = crate::data::Data::load(&dir).unwrap();
+        let (mut healing, mut followed) = (0, 0);
+        for name in ["A", "A2", "Probe1", "S2", "S2c", "S2late", "S2late3"] {
+            let path = keeps.join(format!("{name}.an3"));
+            let mut records = crate::records::Records::from_save(Save::read(&path).unwrap()).unwrap();
+            let mut season = crate::load::season(&records, &data, Random::from_state(12345, 67890));
+            followed += season.clubs.len();
+            season.start_week();
+            let before: BTreeMap<(usize, usize), Vec<(i32, i32)>> = season
+                .clubs
+                .iter()
+                .map(|(&key, club)| (key, club.fitness.iter().zip(&club.status).map(|(f, s)| (f.condition, s.injured)).collect()))
+                .collect();
+            let mut dice = Random::from_state(1, 2);
+            let weekday = i32::from(records.globals.day()) % 7;
+            crate::world_day::day(&mut records, weekday, &data.rules.discipline.mood, &mut dice);
+            let held = season.random.clone();
+            season.follow_records(&records, &data);
+            assert!(season.random == held, "{name}: following the records draws nothing");
+            for (&key, club) in &season.clubs {
+                let read = crate::load::club(&records, &data, key).unwrap();
+                assert_eq!(club.fitness, read.fitness, "{name}");
+                assert_eq!(club.status, read.status, "{name}");
+                assert_eq!(club.tickets, read.tickets, "{name}");
+                for (&(condition, injured), (f, s)) in before[&key].iter().zip(club.fitness.iter().zip(&club.status)) {
+                    assert_eq!(f.condition, (condition - 50).max(0), "{name}: player {}", s.id);
+                    assert_eq!(s.injured, (injured - 1).max(0), "{name}: player {}", s.id);
+                    healing += usize::from(injured > 0);
+                }
+                assert_eq!(club.week.len(), 2);
+                assert_eq!(club.week[1], team_fitness(&club.lineup, &club.fitness));
+            }
+        }
+        assert!(followed >= 3 && healing > 0, "{followed} clubs followed, {healing} injured");
+    }
+
+    /// A day's news frees tomorrow's units in the club's records
+    /// (`FUN_0074d5a6`); the followed club takes its plan from there, so
+    /// the next day's training finds them free, and the week's start
+    /// writes the club's plan back.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_followed_clubs_training_plan_is_the_one_its_records_hold() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let path = dir.parent().unwrap().join("saves-kept").join("A.an3");
+        let data = crate::data::Data::load(&dir).unwrap();
+        let mut records = crate::records::Records::from_save(Save::read(&path).unwrap()).unwrap();
+        let mut season = crate::load::season(&records, &data, Random::from_state(12345, 67890));
+        let human = |records: &crate::records::Records, (slot, index): (usize, usize)| {
+            let nation = data.world.country(slot)?.nation;
+            usize::from(records.team(nation, u16::try_from(index).ok()?)?.human()).checked_sub(1)
+        };
+        let key = *season.clubs.keys().find(|&&key| human(&records, key).is_some()).expect("a human club");
+        let h = human(&records, key).unwrap();
+        let mut plan = records.extras[h].plan();
+        plan[4 * crate::training::SESSIONS..5 * crate::training::SESSIONS].fill(crate::training::FREE);
+        plan[0] = 16;
+        records.extras[h].set_plan(plan);
+        season.follow_records(&records, &data);
+        assert_eq!(season.clubs[&key].training.plan(), plan);
+        season.clubs.get_mut(&key).unwrap().training.set_unit(4, 0, 6);
+        crate::load::store_plan(&mut records, &data, key, &season.clubs[&key]);
+        assert_eq!(records.extras[h].plan()[4 * crate::training::SESSIONS], 6);
+    }
 }
 
 #[cfg(test)]
@@ -1203,32 +1451,35 @@ mod tests {
 
     use super::*;
 
+    /// Four managers as a new game writes them into its records, three of
+    /// them taking a club; the seed runs the records' reading and the
+    /// clubs' follow.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn the_same_seed_gives_the_same_week() {
         let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
-        let world = World::load(&dir.join("Data.a3")).unwrap();
-        let rules = Rules::load(&Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap();
+        let data = crate::data::Data::load(&dir).unwrap();
+        let world = &data.world;
         let germany = world.country(0).unwrap();
         let club = |name: &str| germany.clubs.iter().position(|c| c.name == name).map(|c| (0, c));
-        let manager = |club, difficulty| NewManager {
-            first_name: "A".into(),
+        let trainer = |name: &str| crate::newgame::Trainer {
+            first_name: name.into(),
             last_name: "Test".into(),
-            club,
-            national_team: None,
-            level: 2,
-            difficulty,
-            negotiating: 2,
+            ..crate::newgame::Trainer::default()
         };
         // Several followed clubs, so that the order they are passed in counts.
         let week = |seed| {
-            let managers = vec![
-                manager(club("FC Bayern München"), 0),
-                manager(club("SpVgg Unterhaching"), 2),
-                manager(club("Hamburger SV"), 4),
-                manager(None, 1),
-            ];
-            let mut season = Season::first(&world, &rules, vec![0], 0, managers, Random::new(seed));
+            let mut records = crate::records::Records::blank();
+            let mut random = Random::new(seed);
+            for name in ["A", "B", "C", "D"] {
+                crate::land_managers::create(&mut records, &data.rules, &trainer(name), &mut random)
+                    .unwrap();
+            }
+            let mut season = crate::load::season(&records, &data, random);
+            season.managers.iter_mut().zip([0, 2, 4, 1]).for_each(|(m, d)| m.difficulty = d);
+            for (m, name) in (0..3).zip(["FC Bayern München", "SpVgg Unterhaching", "Hamburger SV"]) {
+                season.take_club(world, &data.rules, m, club(name).unwrap());
+            }
             assert_eq!(season.clubs.len(), 3);
             season.start_week();
             for _ in 0..7 {

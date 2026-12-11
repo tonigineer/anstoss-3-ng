@@ -29,9 +29,10 @@ const NOTICE_CAPTION: u16 = 2502;
 /// The ball of the question, playing its frames forth and back.
 const QUESTION_BALL: u16 = 4740;
 const QUESTION_BALL_FRAMES: std::ops::RangeInclusive<u16> = 1745..=1753;
-/// The ball of the other small popups, looping.
-const BALLS: [u16; 3] = [1336, 2116, 4732];
-const BALL_FRAMES: std::ops::RangeInclusive<u16> = 1762..=1773;
+/// The ball of the other small popups, looping (2128 the agency's
+/// signing, 108).
+const BALLS: [u16; 4] = [1336, 2116, 4732, 2128];
+pub(crate) const BALL_FRAMES: std::ops::RangeInclusive<u16> = 1762..=1773;
 /// The balls of the alert's styles 3 and 4 (`0x89fd10`, `0x89fd20`).
 const STYLE_FRAMES: [&[u16]; 2] = [&[1611, 1612, 1613], &[1614, 1615, 1616, 1617]];
 /// The words of the strip's second "Sind Sie sicher?" (dialog 242).
@@ -115,6 +116,35 @@ impl Screen for Question {
     }
 }
 
+/// "Angebot zu niedrig" (dialog 316, `CVerhandlungAngebotZuNiedrig`): its
+/// ball (4120) plays the frames at `0x89f2f4` every 200 ms
+/// (`FUN_005b9905`), its OK (4119) closes it.
+pub const OFFER_TOO_LOW: u16 = 316;
+const TOO_LOW_OK: u16 = 4119;
+const TOO_LOW_BALL: u16 = 4120;
+
+pub struct OfferTooLow;
+
+impl Screen for OfferTooLow {
+    fn ids(&self) -> &[u16] {
+        &[OFFER_TOO_LOW]
+    }
+
+    fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
+        if let Some(ball) = control(cx.dialog, TOO_LOW_BALL).and_then(|b| view.anim_mut(b)) {
+            ball.frames = BALL_FRAMES.collect();
+            ball.playing = true;
+        }
+    }
+
+    fn input(&mut self, cx: &mut Cx, _: &mut View, target: Target, _: bool) -> Outcome {
+        match target {
+            Target::Button(c) if cx.dialog.controls[c].id == Some(TOO_LOW_OK) => Outcome::Close(Reply::Ok),
+            _ => Outcome::Stay,
+        }
+    }
+}
+
 /// A notice with a button to take it in.
 pub struct Notice;
 
@@ -129,6 +159,18 @@ impl Screen for Notice {
         set(view, cx.dialog, super::discipline::CAPTION_ID, caption);
         let text = match args {
             Args::Text(text) => cx.game.text(text).to_owned(),
+            Args::TextAtClub(text, country, number) => {
+                let name = cx.game.club_name(cx.state.records.as_ref(), country, number);
+                let caption = format!("{} - {name}", cx.game.text(NOTICE_CAPTION));
+                set(view, cx.dialog, super::discipline::CAPTION_ID, caption);
+                cx.game.text(text).to_owned()
+            }
+            Args::ClubAlert { title, text, country, number } => {
+                let name = cx.game.club_name(cx.state.records.as_ref(), country, number);
+                let caption = cx.game.text(title).replacen("%s", &name, 1);
+                set(view, cx.dialog, super::discipline::CAPTION_ID, caption);
+                cx.game.text(text).to_owned()
+            }
             Args::Message(at) => cx.game.rules.messages.get(&at).cloned().unwrap_or_default(),
             Args::Texts(first, second) => match first {
                 0 => cx.game.text(second).to_owned(),
@@ -150,6 +192,17 @@ impl Screen for Notice {
                 let name = cx.state.records.as_ref().and_then(|r| r.known_as(player));
                 cx.game.text(text).replacen("%s", &name.unwrap_or_default(), 1)
             }
+            Args::PlayerMove { title, text, player } => {
+                set(view, cx.dialog, super::discipline::CAPTION_ID, cx.game.text(title).to_owned());
+                let records = cx.state.records.as_ref();
+                let name = records.and_then(|r| r.known_as(player)).unwrap_or_default();
+                let text = cx.game.text(text).replacen("%s", &name, 1);
+                let club = records.and_then(|r| r.player(player)).map(|r| r.club());
+                match club.and_then(|[country, number]| Some((cx.game.world.slot_of(country.into())?, number))) {
+                    Some((slot, number)) => cx.game.with_club(&text, (slot, usize::from(number))),
+                    None => text,
+                }
+            }
             Args::TextForDate(text, day) => {
                 let year = cx.state.season.as_ref().map_or(0, |s| s.year);
                 let date = super::hub::date_text(cx.game, a3_core::calendar::date(year, day));
@@ -166,6 +219,13 @@ impl Screen for Notice {
             }
             Args::Printf(text, fills) => printed(cx, text, fills),
             Args::Cooperation { partner, year } => super::contacts::running_text(cx, partner, year),
+            // The president's crisis call (`FUN_006d36bd`): the alert's
+            // one line names the club's president between the greeting
+            // and the closing word, both from the text tables.
+            Args::PresidentWords { intro, club } => {
+                let name = cx.state.records.as_ref().map_or_else(String::new, |r| a3_core::event_text::president(r, club));
+                format!("{} {} {}", cx.game.text(intro), name, cx.game.text(a3_core::board_election::TALK_CLOSE))
+            }
             _ => return,
         };
         set(view, cx.dialog, NOTICE_TEXT, text);
@@ -448,7 +508,7 @@ fn printed(cx: &Cx, text: u16, fills: [Fill; 2]) -> String {
 }
 
 /// The frames of a question's ball, played forth and back.
-fn question_frames() -> Vec<u16> {
+pub(crate) fn question_frames() -> Vec<u16> {
     let mut frames: Vec<u16> =
         QUESTION_BALL_FRAMES.chain(QUESTION_BALL_FRAMES.rev().skip(1)).collect();
     frames.pop();

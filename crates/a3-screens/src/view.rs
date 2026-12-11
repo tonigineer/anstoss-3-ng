@@ -103,7 +103,7 @@ impl View {
                 let list = self.list(control)?;
                 list.row_boxes.get(list.scroll + row)?.clone()?
             }
-            Grip::Tile { .. } | Grip::Option { .. } => return None,
+            Grip::Tile { .. } | Grip::Option { .. } | Grip::Point { .. } => return None,
         };
         if !shown.filled {
             return None;

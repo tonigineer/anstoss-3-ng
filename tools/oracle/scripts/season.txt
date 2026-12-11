@@ -1,0 +1,80 @@
+# A's season to its end, headless: load the save, open the first line-up,
+# and walk week after week to the season's last day (364) and into its
+# turn, until the new season's day 0, answering the news, events and
+# notices as they come. tools/oracle/season.sh plays this
+# on the oracle and on the replica; the test `a_recorded_season_replays_
+# with_its_events` sets the generator at the line-up to the state of the
+# dump taken there and holds the replica's draws against the original's.
+once 9 choose 4771 1; ok
+on 424 row 5144 0; ok
+# The week's news and notices, the board's and the season start's.
+on 422 ok
+on 419 ok
+on 420 ok
+on 421 ok
+on 287 ok
+on 321 ok
+on 25 ok
+on 341 ok
+on 120 ok
+on 51 ok
+on 392 ok
+on 435 ok
+on 360 ok
+on 338 ok
+on 50 click at 300 303; ok
+# The marketing man's new fan article: take it.
+on 371 ok
+on 96 ok
+on 390 ok
+on 98 ok
+on 161 ok
+on 477 ok
+on 364 ok
+on 380 press 4731
+on 89 press 1875
+on 22 ok
+on 37 press 1369
+on 39 press 1374
+on 301 press 4032
+on 152 press 2594
+# The questions the walk asks, answered no; the week and its wait walk on.
+on 384 press 4741
+on 381 wait
+on 147 click bar 18
+on 302 click bar 18
+on 2 wait
+# The season end's statement, the contracts and the leaving men.
+on 417 press 1
+on 93 press 1943
+on 499 ok
+on 41 ok
+on 332 ok
+on 269 ok
+on 308 choose 4095 0
+on 383 click at 460 210
+on 99 press 2
+on 307 click at 320 240
+on 310 click at 320 240
+on 319 press 4153
+on 4 press 1176
+on 359 press 4575
+on 331 press 4303
+# The training exam: its six questions, each answered with the first row
+# once the last one's verdict has passed (a click before that is dropped),
+# and then its OK, which shows only after the sixth answer.
+on 65 click at 165 330; press 1650
+on 423 ok
+# The board's dismissal (day ~288) and, out of work, the jobs at risk and
+# the pictures of the finals.
+on 49 press 1443
+on 77 ok
+on 508 ok
+on 1 click at 320 357
+on 375 click at 617 182; press 4715
+on 461 ok
+on 270 ok
+on 356 press 4542
+on 379 ok
+on 314 ok
+until season

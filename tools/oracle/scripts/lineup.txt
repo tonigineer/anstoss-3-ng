@@ -15,7 +15,9 @@ on 120 ok
 on 51 ok
 on 392 ok
 on 435 ok
+on 360 ok
 on 96 ok
 on 161 ok
 on 380 press 4731
+on 477 ok
 until dialog 147

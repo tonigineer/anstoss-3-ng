@@ -1,4 +1,5 @@
-//! A replica of ANSTOSS 3: the intro video, the "Spielvorbereitung" start
+//! A replica of ANSTOSS 3: the intro video, the extro the game plays before
+//! it leaves, the "Spielvorbereitung" start
 //! menu and the screens behind it, the calculation of the first season, the
 //! job offers, and the preseason weeks up to the first matchday — every turn
 //! on the line-up with the game's menu bar — in the classic look and a
@@ -23,6 +24,7 @@
 //! dialogs the replica's screens run, one id a line.
 
 mod dialog;
+mod extro;
 mod fps;
 mod intro;
 mod look;
@@ -63,6 +65,9 @@ pub enum Screen {
     Intro,
     /// The game's first screen is on its way.
     Starting,
+    /// The extro, played once "Spiel beenden" ended the game cycle; the
+    /// program leaves with it.
+    Extro,
     /// A dialog of the game, by its id in the dialog file.
     Dialog(u16),
 }
@@ -140,7 +145,14 @@ fn main() -> AppExit {
         .insert_resource(game)
         .init_state::<Screen>()
         .add_systems(Startup, (spawn_camera, load_fonts))
-        .add_plugins((look::plugin, intro::plugin, dialog::plugin, fps::plugin, pace::plugin))
+        .add_plugins((
+            look::plugin,
+            intro::plugin,
+            extro::plugin,
+            dialog::plugin,
+            fps::plugin,
+            pace::plugin,
+        ))
         .add_plugins(music::plugin)
         .run()
 }
@@ -254,8 +266,10 @@ fn play(
         }
         if let Some(shot) = shot {
             // The screen, and every popup over it on what is under it.
+            // A window the cycle asked for stands over the full screen
+            // it came over.
             let mut frame: Option<image::RgbaImage> = None;
-            for view in runner.host.views() {
+            for view in runner.host.backdrop().into_iter().chain(runner.host.views()) {
                 let Some(dialog) = game.dialogs.get(&view.id) else {
                     eprintln!("no dialog {} to draw", view.id);
                     return AppExit::error();

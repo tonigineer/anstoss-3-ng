@@ -122,6 +122,11 @@ impl Sub {
         a3_files::sav::cp1252(&bytes[..end])
     }
 
+    /// The comfort and surroundings bits (+0x64).
+    pub fn bits(&self) -> u16 {
+        self.u16_(COMFORT)
+    }
+
     /// 0 none, 1 a stadium, more a dream stadium.
     pub fn kind(&self) -> i16 {
         self.u16_(KIND) as i16
@@ -156,6 +161,10 @@ impl Sub {
         self.0[WEEKS + stand]
     }
 
+    pub fn set_weeks(&mut self, stand: usize, weeks: u8) {
+        self.0[WEEKS + stand] = weeks;
+    }
+
     /// A stand's condition, 0 new to 6 a ruin.
     pub fn condition(&self, stand: usize) -> usize {
         usize::from((self.0[AGE + stand] / AGE_STEP).min(WORST))
@@ -177,7 +186,7 @@ impl Sub {
         self.u16_(COMFORT) & comfort.bit() != 0
     }
 
-    fn add(&mut self, comfort: Comfort) {
+    pub(crate) fn add(&mut self, comfort: Comfort) {
         let bits = self.u16_(COMFORT) | comfort.bit();
         self.put_u16(COMFORT, bits);
     }
@@ -188,6 +197,10 @@ impl Sub {
 
     pub fn wear(&self) -> u8 {
         self.0[WEAR]
+    }
+
+    pub fn set_wear(&mut self, wear: u8) {
+        self.0[WEAR] = wear;
     }
 
     /// Whether its view is the large one (249) or the small (510).

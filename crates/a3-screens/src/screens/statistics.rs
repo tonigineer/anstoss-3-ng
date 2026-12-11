@@ -1934,7 +1934,7 @@ const OWN_INK: [u8; 3] = [255, 0, 0];
 const INK: [u8; 3] = [0, 0, 0];
 /// The places' boxes by their code (COLORREFs 0xffff, 0x8080, 0xa000,
 /// 0xa0a0ff, 0xc800, 0xc8, 0x808000).
-const MARK_COLOURS: [[u8; 3]; 7] = [
+pub(crate) const MARK_COLOURS: [[u8; 3]; 7] = [
     [255, 255, 0],
     [128, 128, 0],
     [0, 160, 0],
@@ -1972,6 +1972,7 @@ pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>, rules: &Rules) {
         ink: [0; 3],
     });
     hub::add_bar(dialog, rules);
+    hub::add_national_bar(dialog, rules);
 }
 
 #[derive(Default)]
@@ -2046,7 +2047,7 @@ fn season_text(year: i32) -> String {
 }
 
 /// A club's name with its letters: "FC Bayern München (M)".
-fn lettered(game: &Game, records: &Records, country: u16, team: i16) -> String {
+pub(crate) fn lettered(game: &Game, records: &Records, country: u16, team: i16) -> String {
     let name = game.club_name(Some(records), country as u8, team);
     let flags = statistics::letters(records, country, team);
     let letters: Vec<char> = game.text(LETTERS).chars().collect();
@@ -2315,7 +2316,7 @@ fn tenths(value: f64) -> String {
 
 /// A double to `places` places as printf writes it, a half rounded up
 /// by the next digit of its exact decimal expansion.
-fn fixed(value: f64, places: usize) -> String {
+pub(crate) fn fixed(value: f64, places: usize) -> String {
     let exact = format!("{:.60}", value.abs());
     let (whole, fraction) = exact.split_once('.').unwrap_or((&exact, "0"));
     let digit = |k: usize| u64::from(fraction.as_bytes().get(k).map_or(0, |b| b - b'0'));
@@ -2854,7 +2855,7 @@ impl Statistics {
                 t.graph = None;
             }
         }
-        mark_inert(view, dialog, |t| hub::on_bar(dialog, t).is_none_or(hub::bar_works));
+        mark_inert(view, dialog, |t| hub::bars_work(cx, t));
         if let (false, Some(c)) = (built, table) {
             view.inert.push(Target::Control(c));
         }
@@ -7940,6 +7941,7 @@ impl Screen for Statistics {
     fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
         let (game, dialog) = (cx.game, cx.dialog);
         hub::open_bar(cx, view, STATISTICS_SYMBOL);
+        hub::open_turn_bar(cx, view, STATISTICS_SYMBOL);
         if let Some(season) = cx.state.season.as_ref() {
             let caption = hub::manager_title_of(game, season, game.text(CAPTION));
             set(view, dialog, CAPTION_ID, caption);
@@ -7958,8 +7960,7 @@ impl Screen for Statistics {
 
     fn input(&mut self, cx: &mut Cx, view: &mut View, target: Target, _: bool) -> Outcome {
         let dialog = cx.dialog;
-        if let Some(item) = hub::on_bar(dialog, target) {
-            let outcome = hub::bar_click(cx, view, item, STATISTICS_SYMBOL);
+        if let Some(outcome) = hub::bars_click(cx, view, target, STATISTICS_SYMBOL) {
             self.whistle = matches!(outcome, Outcome::Popup(_));
             return outcome;
         }

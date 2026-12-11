@@ -36,6 +36,10 @@ pub struct Host {
     by_dialog: HashMap<u16, usize>,
     /// The open screens with their views, popups on top.
     open: Vec<(usize, View)>,
+    /// The full screen a window the cycle asked for stands over: the
+    /// original opens its modal windows (the open day 270 the week's walk
+    /// asks for) over the screen that was up, which stays drawn beneath.
+    backdrop: Option<View>,
     /// Whether the screen the cycle asked for has replied, and stays until
     /// the next request.
     answered: bool,
@@ -61,7 +65,7 @@ impl Host {
         let state = Arc::new(Mutex::new(first));
         let cycle = cycle::spawn(game.data.clone(), state.clone(), seed);
         let (requests, replies) = (Mutex::new(cycle.requests), cycle.replies);
-        Self { screens, by_dialog, open: Vec::new(), answered: false, state, requests, replies }
+        Self { screens, by_dialog, open: Vec::new(), backdrop: None, answered: false, state, requests, replies }
     }
 
     /// Every dialog a screen runs.
@@ -88,6 +92,12 @@ impl Host {
     /// popups over it after.
     pub fn views(&self) -> impl Iterator<Item = &View> {
         self.open.iter().map(|(_, view)| view)
+    }
+
+    /// The full screen drawn beneath a window the cycle asked for, if one
+    /// stands under it.
+    pub fn backdrop(&self) -> Option<&View> {
+        self.backdrop.as_ref()
     }
 
     pub fn view_mut(&mut self) -> &mut View {
@@ -168,11 +178,21 @@ impl Host {
                 return Change::Same;
             }
         }
+        let window = game.dialogs.get(&request.screen).is_some_and(|d| d.frame.is_some());
         match self.opened(game, request) {
             Some(opened) => {
-                self.open.clear();
+                // A window keeps the full screen it came over beneath it
+                // (or the one that screen kept); a full screen drops it.
+                let bottom = self.open.drain(..).next().map(|(_, view)| view);
+                let full = |v: &View| game.dialogs.get(&v.id).is_some_and(|d| d.frame.is_none());
+                if !window {
+                    self.backdrop = None;
+                } else if let Some(bottom) = bottom.filter(full) {
+                    self.backdrop = Some(bottom);
+                }
                 self.open.push(opened);
                 self.answered = false;
+                self.shown(game);
                 Change::Screen
             }
             // The cycle goes on as if the screen had been cancelled.
@@ -186,10 +206,25 @@ impl Host {
             Outcome::Popup(request) => match self.opened(game, request) {
                 Some(opened) => {
                     self.open.push(opened);
-                    Change::Screen
+                    match self.shown(game) {
+                        Change::Quit => Change::Quit,
+                        _ => Change::Screen,
+                    }
                 }
                 None => Change::Same,
             },
+            // The player info's pages are one dialog's
+            // (`CSpielerInfoKomplett`, its arrows `FUN_0055dbe9`): its
+            // arrows swap the page in place, whoever opened it none the
+            // wiser.
+            Outcome::Close(Reply::Goto(next))
+                if self.open.len() > 1
+                    && self.open.last().is_some_and(|(_, v)| info_page(v.id))
+                    && info_page(next) =>
+            {
+                self.open.pop();
+                self.apply(game, Outcome::Popup(Request::new(next)))
+            }
             Outcome::Close(reply) if self.open.len() > 1 => {
                 // A popup replies to the screen below it, the pointer
                 // where the popup left it — though the screen is not told
@@ -243,6 +278,13 @@ impl Host {
         Some((screen, view))
     }
 
+    /// The screen just put on top, once it is there: what it opens over
+    /// itself at once, or its close where it has nothing to show.
+    fn shown(&mut self, game: &Game) -> Change {
+        let outcome = self.with_top(game, |screen, cx, view| screen.shown(cx, view));
+        self.apply(game, outcome)
+    }
+
     /// Calls the screen on top with its view.
     fn with_top(
         &mut self,
@@ -255,6 +297,11 @@ impl Host {
         let mut cx = Cx { game, dialog, state: &mut state };
         call(self.screens[*screen].as_mut(), &mut cx, view)
     }
+}
+
+/// Whether a dialog is a page of the player info.
+fn info_page(id: u16) -> bool {
+    crate::screens::playerinfo::PAGES_IN_ORDER.contains(&id)
 }
 
 /// Whether the second click of a double click does nothing on a target: on

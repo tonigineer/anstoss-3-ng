@@ -21,7 +21,7 @@ use crate::world::Player;
 use crate::{autolineup, cohesion, duties, individual};
 
 /// A manager under contract (`records::Manager::status`).
-const HIRED: u8 = 3;
+pub(crate) const HIRED: u8 = 3;
 /// The difficulty a new game starts at, until the records name it.
 const DIFFICULTY: usize = 2;
 
@@ -73,16 +73,53 @@ pub fn season(records: &Records, data: &Data, random: Random) -> Season {
         expected: BTreeMap::new(),
         clubs,
         planner_message: None,
+        day_talks: Default::default(),
+        fee_talk: None,
+        loan_talk: None,
+        purchase_talk: None,
+        interview: None,
+        sukint: None,
+        interview_recent: Default::default(),
+        interview_fixtures: Vec::new(),
+        prematch: Vec::new(),
+        halftime: Vec::new(),
+        halftime_at: 0,
+        meeting: None,
+        live: Vec::new(),
+        live_minute: 0,
+        live_day: Default::default(),
         // A game saved in the middle of a matchday goes on with the turns
         // before its matches.
         before_match: records.globals.resume() == MATCHES_RESUMED,
+        national_turn: None,
         random,
         donations: Vec::new(),
+        job_notes: Vec::new(),
+        development: Vec::new(),
+        winter_due: false,
+        exam: None,
+        ballot: None,
+        loan_ends: Vec::new(),
+        loans_withdrawn: Vec::new(),
+        struck: Vec::new(),
+        endangered_jobs: Vec::new(),
+        dismissed_jobs: Vec::new(),
+        jobs_report: None,
+        sponsor_ends: Vec::new(),
+        coach_retired: Vec::new(),
+        skills_raised: Vec::new(),
         statement: false,
         // The game stands freshly loaded: its load's hold (`CDiLoad`)
         // keeps the first week end from rolling the market.
         week_hold: true,
         opponents: Default::default(),
+        tournament_screens: Vec::new(),
+        halls: Vec::new(),
+        recent_events: Vec::new(),
+        reported: Default::default(),
+        headlines: Default::default(),
+        newspaper: None,
+        notices: Default::default(),
     }
 }
 
@@ -100,7 +137,19 @@ pub fn club_state_of(records: &Records, team: &Team, data: &Data) -> ClubState {
     club_state(records, team, data)
 }
 
+/// A club's state as its team record stands it, eleven and bench as they
+/// are: what a match in play reads (the original's club object, +0xa9a),
+/// never lined up anew by the co-trainer of a game saved mid-matchday —
+/// a swap's man, a man sent off stay as the minute left them.
+pub fn club_state_as_it_stands(records: &Records, team: &Team, data: &Data) -> ClubState {
+    club_state_with(records, team, data, false)
+}
+
 pub(crate) fn club_state(records: &Records, team: &Team, data: &Data) -> ClubState {
+    club_state_with(records, team, data, true)
+}
+
+fn club_state_with(records: &Records, team: &Team, data: &Data, resume: bool) -> ClubState {
     let squad: Vec<(u16, &records::Player)> =
         team.players().into_iter().filter_map(|id| Some((id, records.player(id)?))).collect();
     let players = squad.iter().map(|(_, record)| player(records, record)).collect();
@@ -186,10 +235,60 @@ pub(crate) fn club_state(records: &Records, team: &Team, data: &Data) -> ClubSta
     };
     // A game saved in the middle of a matchday goes on with its matches: the
     // human's turn before his, which lets the co-trainer line the team up.
-    if records.globals.resume() == MATCHES_RESUMED {
+    if resume && records.globals.resume() == MATCHES_RESUMED {
         autolineup::before_match(pitch, &mut club);
     }
     club
+}
+
+/// A followed club as the day left its records. The original keeps no
+/// copy of its human clubs beside the records: the day's round
+/// (`FUN_006504b6` → `FUN_007845aa`) moves the players' freshness and
+/// condition there, the training and its events their condition, morale
+/// and injuries, the sales the season tickets (team +0x710), the turn
+/// before a match the marking its tactics lay
+/// ([`crate::marking::lay_by_tactics`]), and every absence is a date the
+/// screens count the days to from the date the day just stepped. So each
+/// player the club follows by id stands again as a load reads him, its
+/// tickets and marking as the team has them, and a human's training plan
+/// as his club's records hold it (the club object's +0xc0a, the extra
+/// data's [`records::Extra::plan`]: a day's news may free tomorrow's
+/// units there, `FUN_0074d5a6`, and `FUN_00749508` trains what it finds);
+/// the line-up and the other plans the screens set stay.
+pub fn follow(records: &Records, data: &Data, (slot, index): (usize, usize), club: &mut ClubState) {
+    let medical = &data.rules.medical;
+    for (p, kept) in club.status.iter_mut().enumerate() {
+        let Some(record) = records.player(kept.id).filter(|_| kept.id != 0) else { continue };
+        if let Some(f) = club.fitness.get_mut(p) {
+            *f = fitness(record);
+        }
+        *kept = status(records, medical, record);
+    }
+    let team = data
+        .world
+        .country(slot)
+        .zip(u16::try_from(index).ok())
+        .and_then(|(country, number)| records.team(country.nation, number));
+    if let Some(team) = team {
+        club.tickets = team.tickets().into();
+        club.marking = Marking::of(team);
+        if let Some(extra) = usize::from(team.human()).checked_sub(1).and_then(|h| records.extras.get(h)) {
+            club.training = Training::new(extra.plan(), club.training.flags);
+        }
+    }
+}
+
+/// A followed club's training plan into its human's records, where the
+/// original keeps it (the club object's +0xc0a): the week's start writes
+/// the week's template there (`FUN_0074e870`).
+pub fn store_plan(records: &mut Records, data: &Data, (slot, index): (usize, usize), club: &ClubState) {
+    let Some(nation) = data.world.country(slot).map(|c| c.nation) else { return };
+    let Some(team) = u16::try_from(index).ok().and_then(|number| records.team(nation, number)) else { return };
+    if let Some(h) = usize::from(team.human()).checked_sub(1)
+        && let Some(extra) = records.extras.get_mut(h)
+    {
+        extra.set_plan(club.training.plan());
+    }
 }
 
 /// The tactics' players, by their ids: the own two in the squad, the
@@ -226,7 +325,7 @@ const MATCHES_RESUMED: u16 = 0x3e6;
 const GERMANY: usize = 14;
 
 /// A player record as the world has the players of the data files.
-fn player(records: &Records, record: &records::Player) -> Player {
+pub(crate) fn player(records: &Records, record: &records::Player) -> Player {
     Player {
         last_name: records.name(record.last_name()).to_owned(),
         first_name: records.name(record.first_name()).to_owned(),
@@ -273,10 +372,11 @@ const STRENGTH_UNKNOWN: u8 = 0x20;
 /// The top two bits of `picks` at 1 or 3 (`FUN_00706acd`).
 const STRENGTH_HIDDEN: u8 = 0x40;
 
-fn status(records: &Records, medical: &MedicalTables, record: &records::Player) -> Status {
+pub(crate) fn status(records: &Records, medical: &MedicalTables, record: &records::Player) -> Status {
     let globals = &records.globals;
     Status {
         last_form: Some(record.last_form().into()),
+        caps: record.kind_12_matches(),
         long: days_to(globals, record.long_to()),
         long_unknown: record.long_unknown() & UNKNOWN != 0,
         injured: days_to(globals, record.injured_to()),

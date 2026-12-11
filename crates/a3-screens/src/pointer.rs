@@ -18,6 +18,9 @@ pub enum Grip {
     Tile { control: usize, x: usize, y: usize },
     /// An option of a group, as a right click finds it.
     Option { control: usize, item: usize },
+    /// A spot of a drawn picture, as a right click finds it (the kit
+    /// editor's parts); nothing takes hold of it to drag.
+    Point { control: usize, x: i16, y: i16 },
 }
 
 impl Grip {
@@ -41,6 +44,7 @@ impl Grip {
             Self::Row { control, row } => Target::Row { control, row },
             Self::Tile { control, x, y } => Target::Tile { control, x, y },
             Self::Option { control, item } => Target::Option { control, item },
+            Self::Point { control, x, y } => Target::Point { control, x, y },
         }
     }
 }

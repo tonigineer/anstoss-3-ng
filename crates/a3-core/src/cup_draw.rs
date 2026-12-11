@@ -23,7 +23,8 @@
 //! 0x876ed0: the top clubs' ties first). The entrants' season flags gain
 //! 0x8800 (`FUN_006d0b8a`).
 //!
-//! Left out: the cups' first season (`FUN_006cf031`), Germany's rules
+//! In the game's first season the clubs the files send to the cup come
+//! first, each of its league's class (`FUN_006cf031`). Left out: Germany's rules
 //! before 2000, the other main countries' own entrants
 //! (`FUN_006cf964`, `FUN_006cfc09`, `FUN_006d057c`, …, which fall back to
 //! the plain rule here). England's league cup is drawn the same way
@@ -57,6 +58,8 @@ const AMATEUR: u8 = 10;
 const BELOW: u8 = 2;
 /// The flags a cup's entrant takes (team +0x110).
 const ENTERED: u16 = 0x8800;
+/// The flag a club out of the cup loses (`FUN_00422b35`).
+const LOST_OUT: u16 = 0x8000;
 /// The order of a tie by its two clubs' classes, capped at 4 (0x876ed0).
 const ORDER: [[i32; 5]; 5] =
     [[0, 1, 2, 3, 4], [1, 5, 6, 7, 8], [2, 6, 9, 10, 11], [3, 7, 10, 12, 13], [4, 8, 11, 13, 14]];
@@ -76,9 +79,6 @@ const ROUNDS: [[(usize, usize, usize, usize); 3]; 6] = [
 pub(crate) fn joining(kind: usize, round: usize) -> (usize, usize) {
     ROUNDS.get(kind).and_then(|r| r.get(round)).map_or((0, 0), |&(_, _, from, count)| (from, count))
 }
-
-/// The entrants' table of a cup object, four bytes each.
-pub(crate) const ENTRANTS_AT: usize = ENTRANTS;
 
 /// England's league cup (the object `0x1ba7488`, a cup's layout).
 const ENGLAND: u16 = 0x10;
@@ -151,6 +151,25 @@ impl Entrants {
     }
 }
 
+/// The game's first season (`DAT_00b5cbc8`).
+const FIRST_SEASON: u16 = 1;
+/// The team's flag of a club that plays the cup from its file (team
+/// +0x124, `FUN_0069d491`).
+const CUP_CLUB: u8 = 0x80;
+const CUP_FLAGS: usize = 0x124;
+
+/// The cups' first season (`FUN_006cf031`): before any league, every club
+/// of the country its file sends to the cup, in their order, each of the
+/// class of its league (the club's +0x105).
+fn enter_first_season(records: &Records, country: u16, entrants: &mut Entrants) {
+    for number in 0..records.countries.team_count(usize::from(country)).max(0) as u16 {
+        let Some(team) = records.team(country, number) else { continue };
+        if team.get::<u8>(CUP_FLAGS) & CUP_CLUB != 0 {
+            entrants.enter(number as i16, team.level());
+        }
+    }
+}
+
 fn list(records: &Records, country: u16, level: u8) -> Vec<i16> {
     League::of(records, country, level).map_or_else(Vec::new, |l| (0..l.teams()).map(|i| l.team(i)).collect())
 }
@@ -196,6 +215,9 @@ fn draw_cup(records: &mut Records, country: u16, main: u16, random: &mut Random)
     let (case, rule) = if country == GERMANY && country == main { (3, 1) } else { (u8::from(clubs > 19) + 2, u16::from(country == GERMANY)) };
     let (kind, round, capacity) = setup(case, country == main);
     let mut entrants = Entrants { country: country as u8, capacity: usize::from(capacity), list: Vec::new() };
+    if records.globals.seasons() == FIRST_SEASON {
+        enter_first_season(records, country, &mut entrants);
+    }
     if country == GERMANY && country == main {
         for level in 0..2u8 {
             for team in list(records, country, level) {
@@ -267,41 +289,14 @@ fn draw_league_cup(records: &mut Records, main: u16, random: &mut Random) {
     write_draw(records, LEAGUE_CUP, (ENGLAND, main), (0, kind, round, capacity), &entrants, random);
 }
 
-/// A cup's first drawn round into its object: the round's ties in the
-/// entrants' order, every side shuffled, the home rule, the ties by their
-/// clubs' classes, the setup and the entrants written and the entrants'
-/// season flags (`FUN_006cf2c9`, `FUN_00411935`, `FUN_006d0b8a`).
-fn write_draw(
-    records: &mut Records,
-    name: &str,
-    (country, main): (u16, u16),
-    (rule, kind, round, capacity): (u16, u16, u16, u16),
-    entrants: &Entrants,
-    random: &mut Random,
-) {
-    let clubs = usize::try_from(records.countries.team_count(usize::from(country))).unwrap_or(0);
-    // The round's ties, in the entrants' order.
-    let Some(&(first, ties, from, count)) = ROUNDS.get(usize::from(kind)).and_then(|r| r.get(usize::from(round)))
-    else {
-        return;
-    };
-    let mut sides: Vec<[u8; ENTRANT]> = vec![[0; ENTRANT]; 2 * ties];
-    let start = ties.saturating_sub(count / 2);
-    let odd = count % 2 == 1;
-    let entrant = |k: usize| entrants.list.get(from + k).copied().unwrap_or([0; ENTRANT]);
-    if odd && start > 0 {
-        sides[2 * (start - 1) + 1] = entrant(0);
-    }
-    let mut tie = start;
-    let mut k = usize::from(odd);
-    while k < count && tie < ties {
-        sides[2 * tie] = entrant(k);
-        sides[2 * tie + 1] = entrant(k + 1);
-        tie += 1;
-        k += 2;
-    }
+/// A round's sides dealt into its ties (`FUN_00411935`): every side to
+/// a random place (`FUN_00675698` over all of them, `FUN_00411fc0`), the
+/// home rule — a club of the top two leagues drawn at home against one
+/// below them changes sides —, then the ties by their two clubs' classes
+/// (`FUN_00411272`, a selection sort).
+fn deal(records: &Records, mut sides: Vec<[u8; ENTRANT]>, rule: u16, main: u16, random: &mut Random) -> Vec<[[u8; ENTRANT]; 2]> {
     // Every side to a random place, and the home rule (`FUN_00411fc0`).
-    let n = 2 * ties;
+    let n = sides.len();
     let mut perm = choose(n, n, random);
     for e in 0..n.saturating_sub(1) {
         let p = perm[e];
@@ -336,6 +331,132 @@ fn write_draw(
             keys.swap(i, best);
         }
     }
+    pairs
+}
+
+/// The next round drawn once a round of a cup is through (`FUN_006d0ed0`
+/// with the round played, from `FUN_006cdfb7` and the league cup's
+/// `FUN_006ceedc`): the round drawn (+0x28) one on; from the cup's first
+/// round on, the winners of each two ties in their order the two sides of
+/// a next tie (`FUN_00422a7c`, each side's four bytes — country, class
+/// and number — as its entry stood), every loser's season flag 0x8000
+/// cleared (`FUN_00422b35` through `FUN_0063e0d1`), the round's own
+/// entrants after them (`FUN_006cf2c9`), and the sides dealt
+/// ([`deal`]). The final's round (6) and a cup not drawn up to its first
+/// round draw nothing. `FUN_00630044`'s look at the loser (a club of the
+/// cup alone gives back its men) waits.
+pub(crate) fn draw_next(records: &mut Records, name: &str, round: usize, random: &mut Random) {
+    let Some(cup) = records.block(name) else { return };
+    let word = |at: usize| cup.get(at..at + 2).map_or(0, |w| u16::from_le_bytes([w[0], w[1]]));
+    let (country, rule, kind) = (word(COUNTRY), word(HOME_RULE), usize::from(word(KIND)));
+    let first_round = usize::from(word(ROUND));
+    let main = u16::try_from(records.globals.main_country()).unwrap_or(0);
+    if round + 1 >= 7 || round < first_round {
+        if let Some(w) = records.block_mut(name).and_then(|c| c.get_mut(DRAWN..DRAWN + 2)) {
+            w.copy_from_slice(&(round as u16 + 1).to_le_bytes());
+        }
+        return;
+    }
+    let (Some((start, count)), Some((next, ties))) =
+        (crate::opponent::cup_pairings(kind, round), crate::opponent::cup_pairings(kind, round + 1))
+    else {
+        return;
+    };
+    let pairing = |q: usize| cup.get(PAIRINGS + q * PAIRING..PAIRINGS + (q + 1) * PAIRING).map(<[u8]>::to_vec).unwrap_or_default();
+    let mut sides: Vec<[u8; ENTRANT]> = (0..2 * ties)
+        .map(|k| {
+            let p = pairing(next + k / 2);
+            let at = (k % 2) * ENTRANT;
+            p.get(at..at + ENTRANT).map_or([0; ENTRANT], |b| [b[0], b[1], b[2], b[3]])
+        })
+        .collect();
+    let mut losers = Vec::new();
+    for k in 0..count {
+        let p = pairing(start + k);
+        if p.len() < PAIRING {
+            continue;
+        }
+        let won = usize::from(p[0xd] != 0) * ENTRANT;
+        let lost = ENTRANT - won;
+        if let Some(side) = sides.get_mut(k) {
+            *side = [p[won], p[won + 1], p[won + 2], p[won + 3]];
+        }
+        losers.push((u16::from(p[lost]), u16::from_le_bytes([p[lost + 2], p[lost + 3]])));
+    }
+    // The round's own entrants (`FUN_006cf2c9`).
+    let (from, joining) = joining(kind, round + 1);
+    let entrant = |k: usize| {
+        let at = ENTRANTS + (from + k) * ENTRANT;
+        cup.get(at..at + ENTRANT).map_or([0; ENTRANT], |b| [b[0], b[1], b[2], b[3]])
+    };
+    let mut tie = ties.saturating_sub(joining / 2);
+    let odd = joining % 2 == 1;
+    if odd && tie > 0 {
+        sides[2 * (tie - 1) + 1] = entrant(0);
+    }
+    let mut k = usize::from(odd);
+    while k < joining && tie < ties {
+        sides[2 * tie] = entrant(k);
+        sides[2 * tie + 1] = entrant(k + 1);
+        tie += 1;
+        k += 2;
+    }
+    let pairs = deal(records, sides, rule, main, random);
+    let clubs = i32::from(records.countries.team_count(usize::from(country)));
+    for (c, n) in losers {
+        if records.countries.kind(usize::from(c)) == 1 && i32::from(n) < clubs && n != 200
+            && let Some(t) = records.team_mut(c, n)
+        {
+            t.put::<u16>(0x110, t.get::<u16>(0x110) & !LOST_OUT);
+        }
+    }
+    let Some(cup) = records.block_mut(name) else { return };
+    if let Some(w) = cup.get_mut(DRAWN..DRAWN + 2) {
+        w.copy_from_slice(&(round as u16 + 1).to_le_bytes());
+    }
+    for (k, pair) in pairs.iter().enumerate() {
+        let at = PAIRINGS + (next + k) * PAIRING;
+        if let Some(p) = cup.get_mut(at..at + 2 * ENTRANT) {
+            p[..ENTRANT].copy_from_slice(&pair[0]);
+            p[ENTRANT..].copy_from_slice(&pair[1]);
+        }
+    }
+}
+
+/// A cup's first drawn round into its object: the round's ties in the
+/// entrants' order, every side shuffled, the home rule, the ties by their
+/// clubs' classes, the setup and the entrants written and the entrants'
+/// season flags (`FUN_006cf2c9`, `FUN_00411935`, `FUN_006d0b8a`).
+fn write_draw(
+    records: &mut Records,
+    name: &str,
+    (country, main): (u16, u16),
+    (rule, kind, round, capacity): (u16, u16, u16, u16),
+    entrants: &Entrants,
+    random: &mut Random,
+) {
+    let clubs = usize::try_from(records.countries.team_count(usize::from(country))).unwrap_or(0);
+    // The round's ties, in the entrants' order.
+    let Some(&(first, ties, from, count)) = ROUNDS.get(usize::from(kind)).and_then(|r| r.get(usize::from(round)))
+    else {
+        return;
+    };
+    let mut sides: Vec<[u8; ENTRANT]> = vec![[0; ENTRANT]; 2 * ties];
+    let start = ties.saturating_sub(count / 2);
+    let odd = count % 2 == 1;
+    let entrant = |k: usize| entrants.list.get(from + k).copied().unwrap_or([0; ENTRANT]);
+    if odd && start > 0 {
+        sides[2 * (start - 1) + 1] = entrant(0);
+    }
+    let mut tie = start;
+    let mut k = usize::from(odd);
+    while k < count && tie < ties {
+        sides[2 * tie] = entrant(k);
+        sides[2 * tie + 1] = entrant(k + 1);
+        tie += 1;
+        k += 2;
+    }
+    let pairs = deal(records, sides, rule, main, random);
     let Some(cup) = records.block_mut(name) else { return };
     let mut put = |at: usize, v: u16| {
         if let Some(w) = cup.get_mut(at..at + 2) {
@@ -456,6 +577,53 @@ mod tests {
                 assert_eq!(t.get::<u16>(0x110) & ENTERED, ENTERED, "{country}/{} entered", u16::from_le_bytes([e[2], e[3]]));
             }
         }
+    }
+
+    /// A new game's first cup rounds as the original's (the oracle's new
+    /// game, its first-turn dump): the generator as the original's stood
+    /// before `FUN_006cc3ff` there, replayed from the run's trace of draws
+    /// (`tools/probe/draws.py`, s1 41 from the loader's rand(), s2 the 20
+    /// of .data 31 draws on, 775,468 draws before), the clubs the files
+    /// send to the cup ahead of the leagues, every played country's cup
+    /// block comes out as the original's, in 283 draws.
+    #[test]
+    #[ignore = "reads the oracle's dumps from $ANSTOSS3_ORACLE"]
+    fn a_new_game_draws_its_first_cups_as_the_original() {
+        let Some(oracle) = std::env::var_os("ANSTOSS3_ORACLE") else {
+            eprintln!("no oracle dump of a new game's first turn among the saves: ANSTOSS3_ORACLE is not set");
+            return;
+        };
+        let path = std::path::PathBuf::from(oracle).join("runs/new-game/first-turn.an3");
+        if !path.exists() {
+            eprintln!("no oracle dump of a new game's first turn among the saves");
+            return;
+        }
+        let dump = a3_files::an3::Save::read(&path).unwrap();
+        let (mut ours, theirs) = (Records::from_save(dump.clone()).unwrap(), Records::from_save(dump).unwrap());
+        assert_eq!(ours.globals.seasons(), FIRST_SEASON);
+        let mut random = Random::from_state(1_916_268_493, 272_537_466);
+        let mut count = Random::from_state(1_916_268_493, 272_537_466);
+        let after = Random::from_state(1_739_958_953, 1_508_417_667);
+        let mut names = vec![LEAGUE_CUP.to_string()];
+        for country in crate::opponent::played_nations(&ours) {
+            let slot = ours.countries.slot(usize::from(country));
+            let name = format!("{CUPS_AT:#x}[{slot}]");
+            ours.block_mut(&name).unwrap().fill(0);
+            names.push(name);
+        }
+        draw(&mut ours, &mut random);
+        for name in &names {
+            assert_eq!(ours.block(name), theirs.block(name), "{name}");
+        }
+        let drawn = (0..1000).position(|_| {
+            if count == random {
+                return true;
+            }
+            count.below(2);
+            false
+        });
+        assert_eq!(drawn, Some(283));
+        assert_eq!(random, after);
     }
 
     /// England's league cup over the same turn: set up as the original's,
