@@ -19,6 +19,7 @@ use a3_files::rch::Dialog;
 use super::finances::money64;
 use super::hub::{self, Command};
 use super::playerinfo::money;
+use super::popups::{NO_INTEREST, WILL_NOT_TALK};
 use super::{Args, Cx, Outcome, Reply, Screen, control, mark_inert, set};
 use crate::pointer::{Grip, Target};
 use crate::view::View;
@@ -444,8 +445,8 @@ impl TransferList {
                 return Outcome::Stay;
             };
             self.dealing = true;
-            if let Some(text) = refusal(cx, id, Checks::None) {
-                return Outcome::Popup(Request::with(NOTICE, Args::Text(text)));
+            if let Some(outcome) = refusal(cx, id, Checks::None) {
+                return outcome;
             }
             let outcome = purchase(cx, id, &listing).unwrap_or(Outcome::Stay);
             self.loan = to_terms(outcome).then_some(id);
@@ -1051,8 +1052,8 @@ impl Screen for Appointments {
                 if self.week_start {
                     return self.ask_who(cx, listing);
                 }
-                if let Some(text) = refusal(cx, id, Checks::Credit) {
-                    return Outcome::Popup(Request::with(NOTICE, Args::Text(text)));
+                if let Some(outcome) = refusal(cx, id, Checks::Credit) {
+                    return outcome;
                 }
                 let outcome = purchase(cx, id, &listing).unwrap_or(Outcome::Stay);
                 self.loan = to_terms(outcome).then_some(id);
@@ -1442,32 +1443,58 @@ enum Checks {
     None,
 }
 
+/// A refusal the notices give.
+fn notice(text: u16) -> Outcome {
+    Outcome::Popup(Request::with(NOTICE, Args::Text(text)))
+}
+
 /// The checks before a negotiation, as far as the replica can tell them,
-/// in the game's order (it cannot tell 267, 263 and 4804): the notice to
-/// give, if any.
-fn refusal(cx: &Cx, id: u16, checks: Checks) -> Option<u16> {
+/// in the game's order: the outcome to show — a notice, or the man's own
+/// no opening a dialog of its own. Of `FUN_005a5ac2`'s four codes the
+/// replica cannot tell only the last, 4804.
+fn refusal(cx: &Cx, id: u16, checks: Checks) -> Option<Outcome> {
     let records = cx.state.records.as_ref()?;
     let own = own_side(cx)?;
     let talks = transfers::appointments(records);
     if talks.iter().any(|t| t.player == id && t.clubs.contains(&own)) {
-        return Some(ALREADY_IN);
+        return Some(notice(ALREADY_IN));
     }
     let r = records.player(id)?;
+    // The man's own nos, `FUN_005a5ac2`'s codes 2 and 3. The selling club
+    // refuses talks for him once its Team record byte at +0x30c carries
+    // the buying manager's bit (`FUN_007583e1`): the day-ratio routine
+    // `FUN_0076e9c1` sets it, and it shares that byte with the shirt sums
+    // the settlement writes — the original reads the same aliased byte, so
+    // the replica carries it with the record unchanged. And a man has no
+    // interest in a club his strength is wanted no further up than
+    // (`FUN_00758468`'s no, [`a3_core::bids::suits`]).
+    let bit = own_manager(cx, records).map_or(0, |m| u32::from(m.human())) & 0x1f;
+    let [country, number] = r.club();
+    if country != 0
+        && records
+            .team(u16::from(country), u16::from(number))
+            .is_some_and(|club| club.get::<u8>(0x30c) & (1u8 << bit) != 0)
+    {
+        return Some(Outcome::Popup(Request::with(WILL_NOT_TALK, Args::Record(id))));
+    }
+    if own_team(cx).is_some_and(|(_, club)| !a3_core::bids::suits(records, &r, club)) {
+        return Some(Outcome::Popup(Request::with(NO_INTEREST, Args::Record(id))));
+    }
     if r.retiring() & 0x80 != 0 {
-        return Some(RETIRING_TEXT);
+        return Some(notice(RETIRING_TEXT));
     }
     if r.get::<u8>(0x14c) != 0 {
-        return Some(SIGNED_ELSEWHERE);
+        return Some(notice(SIGNED_ELSEWHERE));
     }
     if checks == Checks::Poaching {
         if talks.iter().any(|t| t.player == id) {
-            return Some(TALK_THIS_WEEK);
+            return Some(notice(TALK_THIS_WEEK));
         }
         if present_club(records, id) == own {
-            return Some(IN_OWN_TEAM);
+            return Some(notice(IN_OWN_TEAM));
         }
         if transfers::listings(records).iter().any(|e| e.id == id) {
-            return Some(ON_LIST);
+            return Some(notice(ON_LIST));
         }
     }
     // A fixed release fee must be within credit until the season's late
@@ -1479,10 +1506,10 @@ fn refusal(cx: &Cx, id: u16, checks: Checks) -> Option<u16> {
         && records.globals.day() <= LATE
         && investable(cx) < i64::from(r.fixed_fee()) * FEE_UNIT
     {
-        return Some(NO_CREDIT);
+        return Some(notice(NO_CREDIT));
     }
     if transfers::talks_in_week(records, own) >= TALKS_A_WEEK {
-        return Some(THREE_TALKS);
+        return Some(notice(THREE_TALKS));
     }
     None
 }
@@ -1491,8 +1518,8 @@ fn refusal(cx: &Cx, id: u16, checks: Checks) -> Option<u16> {
 /// planner to book it in, with the contract's terms or without; whether
 /// it asks for the wished day.
 pub(crate) fn negotiate(cx: &Cx, id: u16, terms: bool, chosen: bool) -> Outcome {
-    if let Some(text) = refusal(cx, id, Checks::Poaching) {
-        return Outcome::Popup(Request::with(NOTICE, Args::Text(text)));
+    if let Some(outcome) = refusal(cx, id, Checks::Poaching) {
+        return outcome;
     }
     let n = Negotiation {
         player: id,

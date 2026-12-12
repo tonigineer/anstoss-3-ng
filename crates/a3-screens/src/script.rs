@@ -19094,4 +19094,166 @@ mod tests {
         runner.run(&Script::parse("now ok\nuntil dialog 332").unwrap()).unwrap();
         assert_eq!(runner.host.view().id, 332, "OK closed the line-ups back onto the report");
     }
+
+    /// The transfer list's checks open "Spieler will nicht" (267) for a man
+    /// whose selling club's Team byte at +0x30c carries the buying
+    /// manager's bit: its line (3718) is the file's text with his name in
+    /// place of the "%s", its caption names him after the title, its ball
+    /// (3720) turns through the notice's frames, and its OK (3719) closes
+    /// back onto the list.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_refused_talk_opens_spieler_will_nicht() {
+        use a3_core::transfers;
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        let game = game();
+        let list = "now click bar 10\nuntil dialog 218\nnow choose 6371 0\nuntil dialog 287";
+        let Some(runner) = on_save(&game, "Probe1", list) else { return };
+        let rows = control(&game.dialogs[&287], 3937).unwrap();
+        let keys: Vec<u16> =
+            runner.host.view().list(rows).unwrap().keys.iter().map(|&k| k as u16).collect();
+        let target = {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let listed = transfers::listings(records);
+            let talks = transfers::appointments(records);
+            *keys
+                .iter()
+                .find(|&&id| {
+                    records.player(id).is_some_and(|r| {
+                        listed.iter().any(|e| e.id == id && e.kind == transfers::SALE)
+                            && r.club()[0] != 0
+                            && r.retiring() & 0x80 == 0
+                            && r.get::<u8>(0x14c) == 0
+                            && !talks.iter().any(|t| t.player == id)
+                    })
+                })
+                .expect("a listed man of another club past the plain checks")
+        };
+        let root = patched(&dir, "Probe1", "sums-nix", |records| {
+            let manager = records.humans().next().unwrap();
+            let bit = 1u8 << (manager.human() & 0x1f);
+            let [country, number] = records.player(target).unwrap().club();
+            records.team_mut(u16::from(country), u16::from(number)).unwrap().put::<u8>(0x30c, bit);
+        });
+        let mut sums = Game::load(&root).unwrap();
+        compose(&mut sums);
+        let runner = on_save(&sums, "sums-nix", list).unwrap();
+        let rows = control(&sums.dialogs[&287], 3937).unwrap();
+        let pos = runner
+            .host
+            .view()
+            .list(rows)
+            .unwrap()
+            .keys
+            .iter()
+            .position(|&k| k as u16 == target)
+            .unwrap();
+        drop(runner);
+        let then = format!("{list}\nnow row 3937 {pos}\nuntil dialog 267");
+        let mut runner = on_save(&sums, "sums-nix", &then).unwrap();
+        assert_eq!(runner.host.view().id, 267, "the man's own no");
+        let dialog = &sums.dialogs[&267];
+        let at = |id: u16| control(dialog, id).unwrap();
+        let state = runner.host.state();
+        let name = state.records.as_ref().unwrap().known_as(target).unwrap();
+        let view = runner.host.view();
+        let line = dialog.controls[at(3718)].text.replace("%s", &name);
+        assert_eq!(view.text(at(3718)), line, "the line names him");
+        assert_eq!(
+            view.text(at(crate::screens::discipline::CAPTION_ID)),
+            format!("{} - {name}", dialog.title),
+            "the caption names him too"
+        );
+        let ball = view.anim(at(3720)).unwrap();
+        assert_eq!(ball.frames.len(), 12, "the ball's frames");
+        assert!(ball.playing, "the ball turns");
+        drop(view);
+        drop(state);
+        runner.run(&Script::parse("now press 3719\nuntil dialog 287").unwrap()).unwrap();
+        assert_eq!(runner.host.view().id, 287, "OK closed back onto the list");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The same checks open "Keine Lust" (263) where the asking club stands
+    /// in a league that wants less than the man's strength: with the club
+    /// two levels up and the man at strength 11 — wanted nowhere above the
+    /// first — and his selling club's Team byte at +0x30c cleared, the line
+    /// (3706) names him, the caption names him after the title, the ball
+    /// (3708) turns, and OK (3707) closes back onto the list.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn an_uninterested_man_opens_keine_lust() {
+        use a3_core::transfers;
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        let game = game();
+        let list = "now click bar 10\nuntil dialog 218\nnow choose 6371 0\nuntil dialog 287";
+        let Some(runner) = on_save(&game, "Probe1", list) else { return };
+        let rows = control(&game.dialogs[&287], 3937).unwrap();
+        let keys: Vec<u16> =
+            runner.host.view().list(rows).unwrap().keys.iter().map(|&k| k as u16).collect();
+        let target = {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let listed = transfers::listings(records);
+            let talks = transfers::appointments(records);
+            *keys
+                .iter()
+                .find(|&&id| {
+                    records.player(id).is_some_and(|r| {
+                        listed.iter().any(|e| e.id == id && e.kind == transfers::SALE)
+                            && r.club()[0] != 0
+                            && r.retiring() & 0x80 == 0
+                            && r.get::<u8>(0x14c) == 0
+                            && !talks.iter().any(|t| t.player == id)
+                    })
+                })
+                .expect("a listed man of another club past the plain checks")
+        };
+        let root = patched(&dir, "Probe1", "sums-lust", |records| {
+            let manager = records.humans().next().unwrap();
+            let (own_country, own_number) = (manager.country(), manager.team());
+            let [country, number] = records.player(target).unwrap().club();
+            records.team_mut(u16::from(country), u16::from(number)).unwrap().put::<i32>(0x30c, 0);
+            records.team_mut(own_country, own_number).unwrap().set_level(2);
+            records.player_mut(target).unwrap().set_strength(11);
+        });
+        let mut sums = Game::load(&root).unwrap();
+        compose(&mut sums);
+        let runner = on_save(&sums, "sums-lust", list).unwrap();
+        let rows = control(&sums.dialogs[&287], 3937).unwrap();
+        let pos = runner
+            .host
+            .view()
+            .list(rows)
+            .unwrap()
+            .keys
+            .iter()
+            .position(|&k| k as u16 == target)
+            .unwrap();
+        drop(runner);
+        let then = format!("{list}\nnow row 3937 {pos}\nuntil dialog 263");
+        let mut runner = on_save(&sums, "sums-lust", &then).unwrap();
+        assert_eq!(runner.host.view().id, 263, "the man's own no");
+        let dialog = &sums.dialogs[&263];
+        let at = |id: u16| control(dialog, id).unwrap();
+        let state = runner.host.state();
+        let name = state.records.as_ref().unwrap().known_as(target).unwrap();
+        let view = runner.host.view();
+        let line = dialog.controls[at(3706)].text.replace("%s", &name);
+        assert_eq!(view.text(at(3706)), line, "the line names him");
+        assert_eq!(
+            view.text(at(crate::screens::discipline::CAPTION_ID)),
+            format!("{} - {name}", dialog.title),
+            "the caption names him too"
+        );
+        let ball = view.anim(at(3708)).unwrap();
+        assert_eq!(ball.frames.len(), 12, "the ball's frames");
+        assert!(ball.playing, "the ball turns");
+        drop(view);
+        drop(state);
+        runner.run(&Script::parse("now press 3707\nuntil dialog 287").unwrap()).unwrap();
+        assert_eq!(runner.host.view().id, 287, "OK closed back onto the list");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

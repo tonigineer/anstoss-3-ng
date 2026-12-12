@@ -215,6 +215,8 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(popups::Question),
         Box::new(popups::Notice),
         Box::new(popups::OfferTooLow),
+        Box::new(popups::NoInterest),
+        Box::new(popups::WillNotTalk),
         Box::new(popups::Safe),
         Box::new(popups::Files::default()),
         Box::new(calendar::Wait::default()),

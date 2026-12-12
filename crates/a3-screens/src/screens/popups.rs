@@ -145,6 +145,90 @@ impl Screen for OfferTooLow {
     }
 }
 
+/// "Keine Lust" (dialog 263, `CSummeKeineLust`): a man whose strength is
+/// wanted no further up than the club asking for him says so himself — the
+/// no of [`a3_core::bids::suits`] in the checks before a negotiation
+/// (`FUN_00758468`). Its init `FUN_00584af4` puts his name into the file's
+/// line (3706), names him in the caption after the title, and starts the
+/// ball (3708) through the frames at `0x89f2f4` every 200 ms; its OK
+/// (3707) closes it.
+pub const NO_INTEREST: u16 = 263;
+const LUST_TEXT: u16 = 3706;
+const LUST_OK: u16 = 3707;
+const LUST_BALL: u16 = 3708;
+
+pub struct NoInterest;
+
+impl Screen for NoInterest {
+    fn ids(&self) -> &[u16] {
+        &[NO_INTEREST]
+    }
+
+    fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
+        let Args::Record(player) = args else { return };
+        let name = cx.state.records.as_ref().and_then(|r| r.known_as(player)).unwrap_or_default();
+        if let Some(at) = control(cx.dialog, LUST_TEXT) {
+            let line = cx.dialog.controls[at].text.replace("%s", &name);
+            set(view, cx.dialog, LUST_TEXT, line);
+        }
+        let caption = format!("{} - {name}", cx.dialog.title);
+        set(view, cx.dialog, super::discipline::CAPTION_ID, caption);
+        if let Some(ball) = control(cx.dialog, LUST_BALL).and_then(|b| view.anim_mut(b)) {
+            ball.frames = BALL_FRAMES.collect();
+            ball.playing = true;
+        }
+    }
+
+    fn input(&mut self, cx: &mut Cx, _: &mut View, target: Target, _: bool) -> Outcome {
+        match target {
+            Target::Button(c) if cx.dialog.controls[c].id == Some(LUST_OK) => Outcome::Close(Reply::Ok),
+            _ => Outcome::Stay,
+        }
+    }
+}
+
+/// "Spieler will nicht" (dialog 267, `CSummeVerhandlungWarNix`): a man the
+/// selling club has shut off from talks says he won't negotiate after the
+/// last round of them — the selling club's Team record byte at +0x30c
+/// carries the buying manager's bit (`FUN_007583e1`, set from the man's
+/// day ratio by `FUN_0076e9c1`). Its init `FUN_005860e2` does the same as
+/// "Keine Lust": name in the line (3718), caption and ball (3720); its OK
+/// (3719) closes it.
+pub const WILL_NOT_TALK: u16 = 267;
+const NIX_TEXT: u16 = 3718;
+const NIX_OK: u16 = 3719;
+const NIX_BALL: u16 = 3720;
+
+pub struct WillNotTalk;
+
+impl Screen for WillNotTalk {
+    fn ids(&self) -> &[u16] {
+        &[WILL_NOT_TALK]
+    }
+
+    fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
+        let Args::Record(player) = args else { return };
+        let name = cx.state.records.as_ref().and_then(|r| r.known_as(player)).unwrap_or_default();
+        if let Some(at) = control(cx.dialog, NIX_TEXT) {
+            let line = cx.dialog.controls[at].text.replace("%s", &name);
+            set(view, cx.dialog, NIX_TEXT, line);
+        }
+        let caption = format!("{} - {name}", cx.dialog.title);
+        set(view, cx.dialog, super::discipline::CAPTION_ID, caption);
+        if let Some(ball) = control(cx.dialog, NIX_BALL).and_then(|b| view.anim_mut(b)) {
+            ball.frames = BALL_FRAMES.collect();
+            ball.playing = true;
+        }
+    }
+
+    fn input(&mut self, cx: &mut Cx, _: &mut View, target: Target, _: bool) -> Outcome {
+        match target {
+            Target::Button(c) if cx.dialog.controls[c].id == Some(NIX_OK) => Outcome::Close(Reply::Ok),
+            _ => Outcome::Stay,
+        }
+    }
+}
+
 /// A notice with a button to take it in.
 pub struct Notice;
 

@@ -190,7 +190,7 @@ fn price(records: &Records, rules: &crate::season::Rules, p: &Player) -> u32 {
 /// matchdays of a played country's league (`FUN_00692923`) when it stands
 /// in the last three places, one down in the first three, at most the
 /// level his strength is still wanted at (`0x8abbcc`).
-fn suits(records: &Records, p: &Player, team: &Team) -> bool {
+pub fn suits(records: &Records, p: &Player, team: &Team) -> bool {
     let (country, level) = (u16::from(team.country()), team.level());
     let mut lv = club_level(records, country, level);
     if late_in_league(records, country, level) {
