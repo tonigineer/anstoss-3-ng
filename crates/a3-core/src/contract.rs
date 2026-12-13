@@ -442,7 +442,7 @@ impl ContractTables {
     }
 
     /// How well new terms would suit him (`FUN_00709299`).
-    fn terms(&self, p: &Signee, club: &Club, t: &Terms, a: i32) -> i32 {
+    pub(crate) fn terms(&self, p: &Signee, club: &Club, t: &Terms, a: i32) -> i32 {
         let w = self.weights[p.age_class()];
         let d = self.demand(p) / THOUSAND;
         let mut s = if d != 0 { f64::from(t.salary) * w[0] / f64::from(d) } else { 1.0 };

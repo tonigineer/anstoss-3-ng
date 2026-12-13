@@ -11,9 +11,9 @@
 //! speech picked for the notice, game text 3083 + the tone
 //! ([`a3_core::goodbye::dismissal_tone`]). The speech's wav
 //! ("entlassung/en<tone+1>.wav") stays silent as in the other dialogs.
-//! OK (`FUN_00494339` again) closes it; the severance dialog 1
-//! `CAbfindungDialog` the original opens after it when the notice's
-//! severance stands is not built (dlg-contract-dissolution).
+//! OK (`FUN_00494339` again) closes it; where the notice's severance
+//! stands, the pump asks the man himself in [`super::severance`] whether
+//! he takes it or keeps his salary.
 
 use std::collections::HashMap;
 

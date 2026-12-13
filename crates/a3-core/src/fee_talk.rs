@@ -565,6 +565,309 @@ impl FeeTalk {
     }
 }
 
+/// What the failed fee talk leaves the seller to make up for (`FUN_00769e12`'s
+/// parameters, held in `Season::salary_raise` while dialog 4 runs): the
+/// man, the seller's club, the club the fee was refused at, the club of
+/// the talk's winning bid frame (`c1ec`'s frame, while any bid won it),
+/// the best offer in thousands, the seller's mood weight and patience
+/// from the talk, the man's own contract terms and the winning frame's
+/// terms as shown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Raise {
+    pub player: u16,
+    pub seller: Side,
+    pub bidder: Side,
+    pub winner: Option<Side>,
+    pub fee: i32,
+    pub mood: i16,
+    pub patience: i16,
+    pub terms: [u8; crate::transfers::TERMS],
+    pub offered: [u8; crate::transfers::TERMS],
+}
+
+/// A failed talk's silent compensation at a computer seller
+/// (`FUN_00769e12`): weigh the best offer against what the man's own
+/// terms are worth at the winning bid's club, his mood in the talk
+/// lifting the worth; where the offer exceeds that by more than forty
+/// per cent,
+/// the seller signs him a fresh contract at his own club, its salary and
+/// bonuses raised by half the ratio again (between one and two times),
+/// the salary rounded down to fifties once over a thousand. Only these
+/// three words go back to the man; the fee and the contract run on.
+/// Whether it raised.
+///
+/// The original weighs the raw contract block at the winner (its byte 12
+/// the contract's low byte), the replica its normalised terms (byte 12
+/// the years); the difference reaches the ratio only for men whose fee
+/// words matter there, and the replica keeps one layout.
+pub fn computer_raise(
+    records: &mut Records,
+    tables: (&crate::contract::ContractTables, &crate::value::ValueTables),
+    random: &mut crate::random::Random,
+    raise: &Raise,
+) -> bool {
+    // The winning frame's club, `c1ec`'s frame; while no bid has won the
+    // talk the original weighs at whatever its index leaves in the block
+    // — with no winner its offer word is the stand-in one, which never
+    // clears the ratio anyway.
+    let Some(winner) = raise.winner else {
+        return false;
+    };
+    let (winner, seller) = (
+        records.team(u16::from(winner.0), winner.1 as u16),
+        records.team(u16::from(raise.seller.0), raise.seller.1 as u16),
+    );
+    let (Some(player), Some(winner), Some(seller)) = (records.player(raise.player), winner, seller) else {
+        return false;
+    };
+    let Some(worth) = crate::transfers::offer_worth(records, tables, player, winner, &raise.terms) else {
+        return false;
+    };
+    let divisor = worth + i32::from(raise.mood);
+    // Single precision, as the original divides.
+    let ratio = if divisor == 0 { 1.0 } else { raise.fee as f32 / divisor as f32 };
+    if ratio <= 1.4 {
+        return false;
+    }
+    let Some(fresh) = crate::free_agents::fresh_contract(records, raise.player, seller.level(), tables, random) else {
+        return false;
+    };
+    let factor = (ratio / 2.0 + 0.5).clamp(1.0, 2.0);
+    let word = |at: usize| u16::from_le_bytes([fresh[at], fresh[at + 1]]);
+    let scaled = |at: usize| crate::tickets::ftol(f64::from(word(at)) * f64::from(factor)) as u16;
+    let mut salary = scaled(0);
+    if salary > 1000 {
+        // `FUN_0067575a`: the fifties it keeps.
+        salary /= 50;
+        salary *= 50;
+    }
+    let (appearance, goal) = (scaled(2), scaled(4));
+    if let Some(p) = records.player_mut(raise.player) {
+        p.set_salary(salary);
+        p.set_appearance_bonus(appearance);
+        p.set_goal_bonus(goal);
+    }
+    true
+}
+
+/// What a broken-off fee talk weighs (`FUN_0076e9c1`): the band of how
+/// far the winning bid's terms beat the man's own at the seller's club,
+/// and the step the fee the talk had already agreed adds to it as a
+/// share of his market value. A talk that breaks off has agreed on
+/// nothing, so that step stays at its nought-ratio rung of five and
+/// only a band-1 talk — the bid's terms past two and a half times his
+/// own — sums under seven and touches the man or either club at all;
+/// every recorded break-off stays at the higher bands and shuts.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Broken {
+    pub raise: Raise,
+    /// The band `local_32`: 1 when the bid's terms far beat his own,
+    /// 6 when they barely do.
+    pub band: i16,
+    /// Whether band and step together stayed under seven.
+    pub reacts: bool,
+}
+
+/// Read the broken-off talk (`FUN_0076e9c1`): weigh the winning bid
+/// frame's terms against the man's own at the seller's own club — the
+/// talk's frame nought, not the bidder's — bare and before its years are
+/// averaged (`FUN_00709299`, the bid's own signing word against a plain
+/// nought), and set that band against the fee the talk had already
+/// agreed to as a share of his market value.
+pub fn broken_off(
+    records: &Records,
+    tables: (&crate::contract::ContractTables, &crate::value::ValueTables),
+    talk: &crate::transfers::PurchaseTalk,
+    fee: &FeeTalk,
+) -> Broken {
+    let winner = talk.winner.and_then(|k| if k == 0 { Some(talk.seller) } else { talk.bidders.get(k - 1).copied() });
+    let raise = Raise {
+        player: talk.player,
+        seller: talk.seller,
+        bidder: fee.buyer,
+        winner,
+        fee: talk.best,
+        mood: talk.asking.mood,
+        patience: talk.asking.patience,
+        terms: crate::transfers::terms(records, talk.player),
+        // `c1ec`'s frame; while no bid has won the talk the original
+        // reads terms out before frame nought, the replica its asking.
+        offered: talk
+            .winner
+            .and_then(|k| talk.frame(k))
+            .or_else(|| talk.frame(0))
+            .map_or([0; crate::transfers::TERMS], |f| f.terms),
+    };
+    let (Some(player), Some(seller)) = (
+        records.player(raise.player),
+        records.team(u16::from(raise.seller.0), raise.seller.1 as u16),
+    ) else {
+        return Broken { raise, band: 6, reacts: false };
+    };
+    let signing = |t: &[u8; crate::transfers::TERMS]| {
+        u32::from_le_bytes([t[8], t[9], t[10], t[11]]) as i32
+    };
+    let offered = crate::transfers::offer_score(records, tables, player, seller, &raise.offered, signing(&raise.offered));
+    let own = crate::transfers::offer_score(records, tables, player, seller, &raise.terms, 0);
+    let band = terms_band(offered.unwrap_or(0), own.unwrap_or(0));
+    let value = market_value(records, tables.1, player);
+    // The fee the talk has agreed to against his market value, in single
+    // precision as the original divides. No break-off writes that word
+    // (the talk record's +0x7c, only the agreed move does — `fee.seen`
+    // stays nought here), so the recorded season's and the league's
+    // break-offs, at bands 4 to 6, all add five and stay shut; the one
+    // dialog 4 the season recording pressed waits for a band-1 talk.
+    let offer = if value == 0 { 1.0 } else { fee.seen as f32 * 1000.0 / value as f32 };
+    let step = offer_step(offer);
+    Broken { raise, band, reacts: band + step < 7 }
+}
+
+/// How much better the winning bid's terms are for the man than his
+/// own, as the broken-off talk bands them (`FUN_0076e9c1`'s `local_32`):
+/// six when they barely beat what he has, one past two and a half times
+/// its worth. A man whose own terms are worth nothing lands in six.
+fn terms_band(offered: i32, own: i32) -> i16 {
+    if own == 0 {
+        return 6;
+    }
+    let ratio = offered as f32 / own as f32;
+    if ratio <= 1.2 {
+        6
+    } else if ratio <= 1.4 {
+        5
+    } else if ratio <= 1.7 {
+        4
+    } else if ratio <= 2.1 {
+        3
+    } else if ratio <= 2.5 {
+        2
+    } else {
+        1
+    }
+}
+
+/// The step the band takes over an offer standing at `ratio` of what it
+/// must beat: generous far under it, mean far over (`FUN_0076e9c1`, the
+/// same table `FUN_0043a743` uses for the dialog's patience).
+fn offer_step(ratio: f32) -> i16 {
+    if ratio < 0.5 {
+        5
+    } else if ratio < 0.8 {
+        4
+    } else if ratio < 1.0 {
+        3
+    } else if ratio < 1.05 {
+        2
+    } else if ratio < 1.15 {
+        1
+    } else if ratio <= 1.6 {
+        0
+    } else {
+        -1
+    }
+}
+
+/// The mood the broken-off talk leaves the man with once the raise has
+/// been dealt with (`FUN_0076e9c1`'s `local_1c` and its switch): the bid
+/// worth against what his own terms are worth at the seller's club — the
+/// gate pops that club here, its other pop only feeding an unported
+/// branch — his mood in the talk lifting the worth, stepping the band; the bitter
+/// bands give him reasons against the club and the league, and all of
+/// them sour him on the trainer. From the stepped band eight up nothing
+/// moves, which is how the original leaves most broken-off talks at
+/// nothing at all. Read it from the records as `computer_raise` left
+/// them — the raised salary weighs.
+pub fn broken_off_mood(
+    records: &Records,
+    tables: (&crate::contract::ContractTables, &crate::value::ValueTables),
+    raise: &Raise,
+    band: i16,
+) -> Option<(u32, i32)> {
+    let (Some(player), Some(seller)) = (
+        records.player(raise.player),
+        records.team(u16::from(raise.seller.0), raise.seller.1 as u16),
+    ) else {
+        return None;
+    };
+    let worth = crate::transfers::offer_worth(records, tables, player, seller, &raise.terms).unwrap_or(0);
+    let divisor = worth + i32::from(raise.mood);
+    // Single precision, as the original divides.
+    let ratio = if divisor < 1 { 2.0 } else { raise.fee as f32 / divisor as f32 };
+    match band + offer_step(ratio) {
+        0 | 1 => Some((0x4000 | 0x20, -8)),
+        2 => Some((0x4000 | 0x20, -5)),
+        3 => Some((0x4000 | 0x20, -3)),
+        4 => Some((0x20, -5)),
+        5 => Some((0x20, -3)),
+        6 => Some((0, -4)),
+        7 => Some((0, -2)),
+        _ => None,
+    }
+}
+
+/// Hand the broken-off talk's mood over to the man (`FUN_00770800` once
+/// per reason, `FUN_007007a1` for the trainer).
+pub fn apply_broken_off_mood(
+    records: &mut Records,
+    mood: &crate::mood::MoodTables,
+    player: u16,
+    effect: Option<(u32, i32)>,
+) {
+    let Some((reasons, trainer)) = effect else {
+        return;
+    };
+    if let Some(p) = records.player_mut(player) {
+        for bit in [0x4000, 0x20] {
+            if reasons & bit != 0 {
+                mood.set_reasons(p, bit);
+            }
+        }
+        crate::mood::change_trainer(p, trainer);
+    }
+}
+
+/// His market value (`FUN_00708836`) by his contract's years left.
+fn market_value(records: &Records, values: &crate::value::ValueTables, p: &crate::records::Player) -> i64 {
+    let years = (i32::from(p.contract() & 0xfff) - i32::from(records.globals.start_year())).max(0);
+    let position = p.positions()[0];
+    let worth = crate::value::Worth {
+        strength: p.strength(),
+        position,
+        talent: p.talent(),
+        age: crate::free_agents::age(records, p),
+        good: p.good(),
+        character: p.traits(),
+        qualities: p.qualities(),
+        star: records.globals.stars().get(usize::from(position)) == Some(&p.id()),
+        kind_12_matches: p.kind_12_matches(),
+    };
+    values.market_value(&worth, years, u32::from(records.globals.date()[1]))
+}
+
+/// The patience the dialog's OK leaves the seller with (`FUN_0043a743`):
+/// the best offer against what the edited terms are worth at his own
+/// club — the dialog asks him to raise them there — his mood lifting the
+/// worth. The lower the offer stands under that worth, the more patient
+/// he is made; a hundred and sixty per cent over costs him a point. The
+/// talk's patience plus the step, kept within 0 to 7.
+pub fn raise_patience(
+    records: &Records,
+    tables: (&crate::contract::ContractTables, &crate::value::ValueTables),
+    raise: &Raise,
+) -> i16 {
+    let (Some(player), Some(seller)) = (
+        records.player(raise.player),
+        records.team(u16::from(raise.seller.0), raise.seller.1 as u16),
+    ) else {
+        return raise.patience;
+    };
+    let worth = crate::transfers::offer_worth(records, tables, player, seller, &raise.terms).unwrap_or(0);
+    let divisor = worth + i32::from(raise.mood);
+    // Single precision, as the original divides.
+    let ratio = if divisor < 1 { 2.0 } else { raise.fee as f32 / divisor as f32 };
+    (raise.patience + offer_step(ratio)).clamp(0, 7)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -685,5 +988,115 @@ mod tests {
         let mut random = crate::random::Random::from_state(1, 1);
         let fee = FeeTalk::open(&records, &mut random, (&contract, &value), &medical, 3083, (14, 77), (14, 77), [0, 0]).unwrap();
         assert_eq!((fee.value, fee.most), (1_108_800, 878));
+    }
+
+    /// The dialog's OK (`FUN_0043a743`) weighs the best offer at the
+    /// seller's own club, not at the winning bidder's: an offer exactly at
+    /// what the man's terms are worth there lifts the talk's patience by
+    /// two, a hundred per cent over costs him one, and a mood dragging
+    /// the worth under nought stands him at the double ratio — one off.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR and save A beside it"]
+    fn the_dialogs_ok_weighs_the_offer_at_the_sellers_own_club() {
+        let Some(dir) = std::env::var_os("ANSTOSS3_DIR").map(std::path::PathBuf::from) else {
+            eprintln!("no save A among the saves: ANSTOSS3_DIR is not set");
+            return;
+        };
+        let Ok(save) = a3_files::an3::Save::read(&dir.parent().unwrap().join("saves-kept").join("A.an3")) else {
+            eprintln!("no A among the saves");
+            return;
+        };
+        let records = Records::from_save(save).unwrap();
+        let exe = a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap();
+        let contract = crate::contract::ContractTables::load(&exe).unwrap();
+        let value = crate::value::ValueTables::load(&exe).unwrap();
+        let terms = crate::transfers::terms(&records, 3262);
+        let worth_at = |club: (u8, i16)| {
+            let (p, team) = (records.player(3262).unwrap(), records.team(u16::from(club.0), club.1 as u16).unwrap());
+            crate::transfers::offer_worth(&records, (&contract, &value), p, team, &terms).unwrap()
+        };
+        let (worth_seller, worth_bidder) = (worth_at((14, 84)), worth_at((59, 3)));
+        // The two clubs must weigh his terms more than five per cent
+        // apart, or the bands cannot tell whose club the dialog weighed at.
+        assert!(20 * (worth_seller - worth_bidder).abs() >= worth_seller, "{worth_seller} vs {worth_bidder}");
+        let base = Raise {
+            player: 3262,
+            seller: (14, 84),
+            bidder: (59, 3),
+            winner: Some((59, 3)),
+            fee: worth_seller,
+            mood: 0,
+            patience: 1,
+            terms,
+            offered: terms,
+        };
+        // At his own worth: the 1.0 band lifts him two; weighed at the
+        // bidder's club it would not.
+        assert_eq!(raise_patience(&records, (&contract, &value), &base), 3);
+        // Double the worth: past 1.6 one point off, and nought floors.
+        let base = Raise { fee: 2 * worth_seller, patience: 0, ..base };
+        assert_eq!(raise_patience(&records, (&contract, &value), &base), 0);
+        // A mood dragging the worth under nought: the two-times ratio.
+        let base = Raise { mood: i16::MIN, patience: 3, ..base };
+        assert_eq!(raise_patience(&records, (&contract, &value), &base), 2);
+    }
+
+    /// A computer seller's silent make-good (`FUN_00769e12`): at not over
+    /// a hundred and forty per cent of what the man's terms are worth at
+    /// the winning bidder nothing moves; over it the seller signs him a
+    /// fresh contract at his own club, salary and bonuses by half the
+    /// ratio again, the salary kept to fifties — fee and contract run on.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR and save A beside it"]
+    fn a_computer_seller_raises_his_mans_pay_when_the_bid_doubles_his_worth() {
+        let Some(dir) = std::env::var_os("ANSTOSS3_DIR").map(std::path::PathBuf::from) else {
+            eprintln!("no save A among the saves: ANSTOSS3_DIR is not set");
+            return;
+        };
+        let Ok(save) = a3_files::an3::Save::read(&dir.parent().unwrap().join("saves-kept").join("A.an3")) else {
+            eprintln!("no A among the saves");
+            return;
+        };
+        let mut records = Records::from_save(save).unwrap();
+        let exe = a3_files::exe::Exe::open(&dir.join("anstoss3.exe")).unwrap();
+        let contract = crate::contract::ContractTables::load(&exe).unwrap();
+        let value = crate::value::ValueTables::load(&exe).unwrap();
+        let tables = (&contract, &value);
+        let terms = crate::transfers::terms(&records, 3262);
+        let (p, bidder) = (records.player(3262).unwrap(), records.team(59, 3).unwrap());
+        let worth = crate::transfers::offer_worth(&records, tables, p, bidder, &terms).unwrap();
+        let (p, seller) = (records.player(3262).unwrap(), records.team(14, 84).unwrap());
+        let level = seller.level();
+        let before = (p.salary(), p.appearance_bonus(), p.goal_bonus(), p.contract(), p.fixed_fee());
+        let base = Raise {
+            player: 3262,
+            seller: (14, 84),
+            bidder: (59, 3),
+            winner: Some((59, 3)),
+            fee: worth,
+            mood: 0,
+            patience: 4,
+            terms,
+            offered: terms,
+        };
+        // An offer at the worth itself: not over a hundred and forty per
+        // cent, and nothing moves.
+        assert!(!computer_raise(&mut records, tables, &mut crate::random::Random::from_state(12345, 67890), &base));
+        let p = records.player(3262).unwrap();
+        assert_eq!((p.salary(), p.appearance_bonus(), p.goal_bonus(), p.contract(), p.fixed_fee()), before);
+        // Twice the worth: half the ratio again over the fresh terms his
+        // own club signs him, the fifties the salary over a thousand keeps.
+        let fresh = crate::free_agents::fresh_contract(&records, 3262, level, tables, &mut crate::random::Random::from_state(12345, 67890)).unwrap();
+        let word = |at: usize| u16::from_le_bytes([fresh[at], fresh[at + 1]]);
+        let scaled = |at: usize| crate::tickets::ftol(f64::from(word(at)) * 1.5) as u16;
+        let mut salary = scaled(0);
+        if salary > 1000 {
+            salary = salary / 50 * 50;
+        }
+        let raise = Raise { fee: 2 * worth, ..base };
+        assert!(computer_raise(&mut records, tables, &mut crate::random::Random::from_state(12345, 67890), &raise));
+        let p = records.player(3262).unwrap();
+        assert_eq!((p.salary(), p.appearance_bonus(), p.goal_bonus()), (salary, scaled(2), scaled(4)));
+        assert_eq!((p.contract(), p.fixed_fee()), (before.3, before.4));
     }
 }

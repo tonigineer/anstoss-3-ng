@@ -408,6 +408,20 @@ pub mod dialogs {
     /// press conference over letting him go, in
     /// the tone his notice and its standing pick.
     pub const DISMISSAL: u16 = 49;
+    /// The severance a dismissed human's club offers him instead of his
+    /// running salary (`CAbfindungDialog`, `IDD_ABFINDUNG`, asked right
+    /// after [`DISMISSAL`] when his notice carries a severance): the row
+    /// chosen pays it or leaves him on his pay
+    /// ([`crate::staff_sackings::take_severance`],
+    /// [`crate::staff_sackings::keep_salary`]).
+    pub const SEVERANCE: u16 = 1;
+    /// A fee talk broken off, put to its human seller as a raise of the
+    /// man's salary to keep him (`CAbloeseverhandlungGescheitert`,
+    /// `IDD_ABLOESEVERHANDLUNG_GESCHEITERT`, message 0xa7): the bidder's
+    /// terms beside his club's own, which he edits and sends back
+    /// ([`crate::transfers::accept_raise`]; a computer seller is raised
+    /// without a word, [`crate::fee_talk::computer_raise`]).
+    pub const SALARY_RAISE: u16 = 4;
     /// A purchase talk's end told (messages 0x11c, 0x11b, 0x112,
     /// [`crate::transfers::MoveNotice`]): the man goes for his release fee
     /// at the season's end (`IDD_SPIELERWECHSEL_FIXE_ABLOESE_SAISONENDE`)
@@ -721,6 +735,11 @@ pub enum Args {
     /// the dialog opened (`FUN_00494624`'s chain; the speech is game
     /// text 3083 + the tone).
     Dismissal { notice: crate::goodbye::Notice, tone: i16 },
+    /// The severance his departure notice counted for a dismissed human
+    /// (`CAbfindungDialog`): the reply is the row chosen, nought leaving
+    /// him on his running salary, one taking the severance
+    /// ([`crate::staff_sackings::KEEP`], [`crate::staff_sackings::TAKE`]).
+    Severance(crate::goodbye::Notice),
     /// A man's salary dispute put to his club's manager in the same
     /// window (`FUN_0060aa05`'s `FUN_005f2813`, question 0x11); the reply
     /// is [`crate::salary_dispute::Answer::reply`].
@@ -1651,6 +1670,30 @@ impl Cycle {
                     };
                     self.season(|s| s.current = man);
                     self.ask(Request::with(dialogs::DISMISSAL, Args::Dismissal { notice, tone }))?;
+                    // The severance his notice counted, offered right
+                    // after the press conference (`FUN_00494339`'s answer
+                    // opens `CAbfindungDialog` when the notice's dword is
+                    // set, `OnClicked_IDC_ABFINDUNG_GEHALT` on the row he
+                    // picks): the second pays it, the first leaves him on
+                    // his running salary.
+                    if notice.extra != 0 {
+                        let reply = self.ask(Request::with(dialogs::SEVERANCE, Args::Severance(notice)))?;
+                        if let Reply::Choice(row) = reply {
+                            let mut guard = self.state();
+                            if let Some(records) = guard.records.as_mut() {
+                                if row == crate::staff_sackings::TAKE {
+                                    crate::staff_sackings::take_severance(
+                                        records,
+                                        slot,
+                                        (notice.country, notice.number),
+                                        notice.extra as i32,
+                                    );
+                                } else {
+                                    crate::staff_sackings::keep_salary(records, slot, (notice.country, notice.number));
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if wait && !closing {
@@ -3845,8 +3888,7 @@ impl Cycle {
             if let Some(talk) = talk.filter(|t| t.fee.is_some()) {
                 let fee = talk.fee.clone().expect("fee talk");
                 self.season(|s| s.fee_talk = Some(fee));
-                let mut ended = None;
-                loop {
+                let ended = loop {
                     // The seller's turn: his dialog with a human
                     // manager, `FUN_0076e018`'s turn for a computer one.
                     let human = self
@@ -3855,7 +3897,7 @@ impl Cycle {
                     if human {
                         self.ask(Request::new(FEE_TALK))?;
                     }
-                    ended = self
+                    let ended = self
                         .season(|s| {
                             let fee = s.fee_talk.as_mut()?;
                             if fee.managers[0] == 0 {
@@ -3865,25 +3907,112 @@ impl Cycle {
                         })
                         .flatten();
                     if ended.is_some() {
-                        break;
+                        break ended;
                     }
-                }
+                };
                 let fee = self.season(|s| s.fee_talk.take()).flatten();
-                if let (Some(fee), Some(crate::fee_talk::Ending::Agreed(money))) = (fee, ended) {
-                    // The human seller agreed: he moves on the winner's
-                    // terms.
-                    let terms = talk
-                        .winner
-                        .filter(|&k| k > 0)
-                        .and_then(|k| talk.offers.get(k - 1))
-                        .map(|o| o.terms);
-                    if let Some(terms) = terms {
-                        let mut guard = self.state();
-                        let state = &mut *guard;
-                        if let (Some(season), Some(records)) = (state.season.as_mut(), state.records.as_mut()) {
-                            crate::transfers::move_for_fee(records, &mut season.random, &fee, money as u32, &terms);
+                match (fee, ended) {
+                    (Some(fee), Some(crate::fee_talk::Ending::Agreed(money))) => {
+                        // The human seller agreed: he moves on the winner's
+                        // terms.
+                        let terms = talk
+                            .winner
+                            .filter(|&k| k > 0)
+                            .and_then(|k| talk.offers.get(k - 1))
+                            .map(|o| o.terms);
+                        if let Some(terms) = terms {
+                            let mut guard = self.state();
+                            let state = &mut *guard;
+                            if let (Some(season), Some(records)) = (state.season.as_mut(), state.records.as_mut()) {
+                                crate::transfers::move_for_fee(records, &mut season.random, &fee, money as u32, &terms);
+                            }
                         }
                     }
+                    (Some(fee), Some(crate::fee_talk::Ending::Failed)) => {
+                        // The talk's end weighs the bid's terms against
+                        // the man's own and the bid against his market
+                        // value (`FUN_0076e9c1`); only while the two
+                        // together stay under seven does the game act:
+                        // `FUN_00769e12` asks a human seller in his
+                        // dialog 4 to top the bidder's terms, and raises
+                        // a computer seller's man at his club in silence;
+                        // afterwards the man takes his mood out on the
+                        // trainer, on the record as the raise left it.
+                        let broken = {
+                            let guard = self.state();
+                            guard.records.as_ref().map(|records| {
+                                crate::fee_talk::broken_off(
+                                    records,
+                                    (&self.data.rules.contract, &self.data.rules.value),
+                                    &talk,
+                                    &fee,
+                                )
+                            })
+                        };
+                        if let Some(broken) = broken.filter(|b| b.reacts) {
+                            if fee.managers[0] != 0 {
+                                let mood = {
+                                    let guard = self.state();
+                                    guard.records.as_ref().and_then(|records| {
+                                        crate::fee_talk::broken_off_mood(
+                                            records,
+                                            (&self.data.rules.contract, &self.data.rules.value),
+                                            &broken.raise,
+                                            broken.band,
+                                        )
+                                    })
+                                };
+                                {
+                                    // The original reckons the mood while
+                                    // its dialog 4 is still only posted,
+                                    // so before the dialog has moved the
+                                    // man's contract.
+                                    let mut guard = self.state();
+                                    if let Some(records) = guard.records.as_mut() {
+                                        crate::fee_talk::apply_broken_off_mood(
+                                            records,
+                                            &self.data.rules.discipline.mood,
+                                            broken.raise.player,
+                                            mood,
+                                        );
+                                    }
+                                }
+                                self.season(|s| s.salary_raise = Some(broken.raise));
+                                let reply = self.ask(Request::new(dialogs::SALARY_RAISE))?;
+                                let applied = self.season(|s| s.salary_raise.take()).flatten();
+                                // `FUN_00769c6c` sends the terms back only
+                                // for the dialog's OK; closing it another
+                                // way keeps his contract as it stands.
+                                if let (Reply::Ok, Some(raise)) = (reply, applied) {
+                                    let mut guard = self.state();
+                                    if let Some(records) = guard.records.as_mut() {
+                                        crate::transfers::accept_raise(records, raise.player, &raise.terms);
+                                    }
+                                }
+                            } else {
+                                let mut guard = self.state();
+                                let state = &mut *guard;
+                                if let (Some(season), Some(records)) = (state.season.as_mut(), state.records.as_mut())
+                                {
+                                    let tables = (&self.data.rules.contract, &self.data.rules.value);
+                                    crate::fee_talk::computer_raise(records, tables, &mut season.random, &broken.raise);
+                                    let mood = crate::fee_talk::broken_off_mood(
+                                        records,
+                                        tables,
+                                        &broken.raise,
+                                        broken.band,
+                                    );
+                                    crate::fee_talk::apply_broken_off_mood(
+                                        records,
+                                        &self.data.rules.discipline.mood,
+                                        broken.raise.player,
+                                        mood,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
             let mut guard = self.state();

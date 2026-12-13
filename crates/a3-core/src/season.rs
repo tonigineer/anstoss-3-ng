@@ -480,6 +480,9 @@ pub struct Season {
     /// The purchase talk whose rounds wait on a human frame's turn
     /// (`0x1c5bf38`), while his dialog 319 is up.
     pub purchase_talk: Option<crate::transfers::PurchaseTalk>,
+    /// The failed fee talk a human seller makes his terms up for, while
+    /// his dialog 4 edits them (`0x1c5bfb2`'s frame at the dialog).
+    pub salary_raise: Option<crate::fee_talk::Raise>,
     /// The interview after the match while it runs (`FUN_00660895`), and
     /// the last thirty questions asked in this run of the game, which no
     /// save keeps (`DAT_00b621d8`).

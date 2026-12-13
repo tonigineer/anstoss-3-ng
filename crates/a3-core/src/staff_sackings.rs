@@ -19,9 +19,12 @@
 //! ([`crate::career::goodbye`]). Either way he stands without a club.
 //! The club notes the dismissal for the day's loop, which shows it in
 //! the press conference `CEntlassung` ([`crate::goodbye`], dialog
-//! [`crate::cycle::dialogs::DISMISSAL`]); the severance dialog
-//! `CAbfindungDialog` it opens after, and the offers of a running season
-//! to a clubless human, are not built.
+//! [`crate::cycle::dialogs::DISMISSAL`]). Where the dismissal offered a
+//! severance, the severance dialog `CAbfindungDialog`
+//! ([`crate::cycle::dialogs::SEVERANCE`]) then asks its two rows: take
+//! it ([`take_severance`]) or have the club go on paying his salary
+//! ([`keep_salary`]). The offers of a running season to a clubless
+//! human are not built.
 //!
 //! The man let go and the human dismissed put their row on the dismissed
 //! list of `CGefaehrdeteJobs` ([`crate::jobs_at_risk`], `FUN_005df644`,
@@ -334,6 +337,47 @@ fn severance(records: &Records, years: i16, salary: i32, random: &mut Random) ->
     let part = (f64::from(salary) / SEVERANCE_EIGHTH * f64::from(months)) as f32;
     let share = i64::from(random.below(SEVERANCE_DIE)) + SEVERANCE_FROM;
     crate::tickets::ftol(share as f64 * f64::from(part) / 100.0 / 12.0).max(SEVERANCE_LEAST)
+}
+
+/// The rows of the severance dialog, as its answer comes back: 0 lets
+/// the club go on paying, 1 takes the severance (`CAbfindungDialog`'s
+/// chosen row, 1 the one it sends to `FUN_006225c1`).
+pub const KEEP: usize = 0;
+pub const TAKE: usize = 1;
+/// The flag a clubless contract runs under, the club that goes on
+/// paying it with its number, and the posts he held there (the manager
+/// record's +0x156, +0x158 and +0x15a; [`crate::career`]'s turn counts
+/// those years down while the flag stands).
+const CLUBLESS: usize = 0x156;
+const PAID_BY: usize = 0x158;
+const PAID_POSTS: usize = 0x15a;
+/// The managers' line of the club's season plan, club +0x154, which the
+/// clearing re-plans ([`crate::settlement`]'s staff plan).
+const PLAN_MANAGERS: usize = 0x154 + crate::finances::CLUB_TO_TEAM;
+
+/// The severance dialog's taking row (`FUN_006225c1`, the posts' kind 3
+/// hard in the click): the money goes to the man's own, to the club's
+/// staff costs and to the managers' line of its season plan alike, and
+/// the clubless flag goes back to nought — no further salary.
+pub fn take_severance(records: &mut Records, slot: usize, club: (u8, u16), money: i32) {
+    if let Some(m) = records.managers.get_mut(slot) {
+        m.set_cash(m.cash().wrapping_add(money));
+        m.put(CLUBLESS, 0u8);
+    }
+    let Some(team) = records.team_mut(u16::from(club.0), club.1) else { return };
+    team.put::<i32>(STAFF_COSTS, team.get::<i32>(STAFF_COSTS).wrapping_add(money));
+    team.put::<i32>(PLAN_MANAGERS, team.get::<i32>(PLAN_MANAGERS).wrapping_add(money));
+}
+
+/// The severance dialog's paying row (`FUN_00622639`): he holds no post,
+/// but the flag a clubless contract runs under stands at the club's
+/// country, with its number and the kind 3 hard in the click; its years
+/// are counted down as he stays clubless ([`crate::career`]).
+pub fn keep_salary(records: &mut Records, slot: usize, club: (u8, u16)) {
+    let Some(m) = records.managers.get_mut(slot) else { return };
+    m.put::<u8>(CLUBLESS, club.0);
+    m.put::<u16>(PAID_BY, club.1);
+    m.put::<u16>(PAID_POSTS, 3);
 }
 
 /// The man's record changed in both copies the replica keeps: the pool's
@@ -743,5 +787,48 @@ mod tests {
             let t = records.team(GERMANY, n).unwrap();
             assert!(t.staff()[1] != 0 && t.staff()[2] != 0, "{n}");
         }
+    }
+
+    /// His dialog 1's taking row (`FUN_006225c1`): a man the club lets go
+    /// takes his severance — into his own cash, into the club's staff
+    /// costs and its managers' plan line alike — and the clubless flag
+    /// goes back to nought, so no further salary runs.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_taken_severance_goes_to_the_man_and_his_old_club_alike() {
+        let Some(mut records) = save_a() else { return };
+        let (slot, club) = quiet(&mut records);
+        records.managers[slot].put::<u8>(CLUBLESS, 1);
+        let (cash, staff, plan) = {
+            let team = records.team(club.0, club.1).unwrap();
+            (records.managers[slot].cash(), team.get::<i32>(STAFF_COSTS), team.get::<i32>(PLAN_MANAGERS))
+        };
+        take_severance(&mut records, slot, (u8::try_from(club.0).unwrap(), club.1), 250_000);
+        let m = &records.managers[slot];
+        assert_eq!((m.cash(), m.get::<u8>(CLUBLESS)), (cash + 250_000, 0));
+        let team = records.team(club.0, club.1).unwrap();
+        assert_eq!(
+            (team.get::<i32>(STAFF_COSTS), team.get::<i32>(PLAN_MANAGERS)),
+            (staff + 250_000, plan + 250_000)
+        );
+    }
+
+    /// His dialog 1's paying row (`FUN_00622639`): he leaves the money and
+    /// keeps his salary instead — the flag a clubless contract runs under
+    /// stands at the club he left, with its number and the kind 3 posts
+    /// hard in the click, and neither purse moves.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn keeping_his_salary_lends_a_sacked_man_to_his_old_club() {
+        let Some(mut records) = save_a() else { return };
+        let (slot, club) = quiet(&mut records);
+        let cash = records.managers[slot].cash();
+        keep_salary(&mut records, slot, (u8::try_from(club.0).unwrap(), club.1));
+        let m = &records.managers[slot];
+        assert_eq!(
+            (m.get::<u8>(CLUBLESS), m.get::<u16>(PAID_BY), m.get::<u16>(PAID_POSTS)),
+            (club.0 as u8, club.1, 3)
+        );
+        assert_eq!(m.cash(), cash);
     }
 }

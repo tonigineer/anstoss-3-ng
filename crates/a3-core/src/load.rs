@@ -77,6 +77,7 @@ pub fn season(records: &Records, data: &Data, random: Random) -> Season {
         fee_talk: None,
         loan_talk: None,
         purchase_talk: None,
+        salary_raise: None,
         interview: None,
         sukint: None,
         interview_recent: Default::default(),

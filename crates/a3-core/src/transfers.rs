@@ -571,6 +571,25 @@ pub fn terms(records: &Records, player: u16) -> [u8; TERMS] {
     t
 }
 
+/// The raise the seller's failed-talk dialog sends back into his contract
+/// (`FUN_006fe7c8`, reached from `FUN_00769c6c` on the dialog's OK): the
+/// dialog's words for the salary, the bonuses and the release fee, and
+/// the terms' flags as it edited them over the old contract's option
+/// bits. The contract's low byte adds to itself — the original doubles
+/// its own never-edited copy of it, the replica the record's — and its
+/// high byte stays.
+pub fn accept_raise(records: &mut Records, player: u16, terms: &[u8; TERMS]) {
+    let Some(p) = records.player_mut(player) else { return };
+    let word = |at: usize| u16::from_le_bytes([terms[at], terms[at + 1]]);
+    let (old, old_terms) = (p.contract(), p.terms());
+    p.set_salary(word(0));
+    p.set_appearance_bonus(word(2));
+    p.set_goal_bonus(word(4));
+    p.set_fixed_fee(word(6));
+    p.set_contract((old & 0xff00) | u16::from((old as u8).wrapping_add(old as u8)));
+    p.set_terms(word(14) | (old_terms & 0x810));
+}
+
 /// A listing's terms as the club sets them: 1 for a fee, 2 "ablösefrei".
 pub const FOR_A_FEE: u8 = 1;
 
@@ -2356,6 +2375,50 @@ pub(crate) fn offer_worth(
     Some(tables.0.offer_value(&signee, &club, &t, signing))
 }
 
+/// How well terms would suit the man at a club, before the contract's
+/// years are averaged in (`FUN_00709299` — `FUN_0076e9c1` weighs the
+/// bid's and the man's own terms that bare way): the same reading as
+/// `offer_worth`, but the signing fee in the score is given rather than
+/// read from the block, since the original hands the block's own word
+/// for a bid frame and a plain nought for the man's current contract.
+pub(crate) fn offer_score(
+    records: &Records,
+    tables: (&crate::contract::ContractTables, &crate::value::ValueTables),
+    p: &crate::records::Player,
+    team: &crate::records::Team,
+    terms: &[u8; TERMS],
+    signing: i32,
+) -> Option<i32> {
+    use crate::contract::{Club, Signee, Terms};
+    let age = crate::free_agents::age(records, p);
+    let star = records.globals.stars().get(usize::from(p.positions()[0])) == Some(&p.id());
+    let form = crate::statistics::form_today(p);
+    let signee = Signee::of(p, age, form, tables.1, star, records.globals.start_year());
+    let squad: Vec<_> = team
+        .players()
+        .into_iter()
+        .filter_map(|id| records.player(id).map(|q| (id, q.positions()[0], q.strength())))
+        .collect();
+    let (_, played) = crate::tickets::league_days(records, team);
+    let matchdays = if records.globals.played(i16::from(team.country())) {
+        i32::from(crate::statistics::league_length(records, team))
+    } else {
+        NOT_PLAYED_MATCHDAYS
+    };
+    let month = usize::from(records.globals.date()[1]);
+    let club = Club { level: team.level(), squad: &squad, matchdays, played, month };
+    let word = |at: usize| u16::from_le_bytes([terms[at], terms[at + 1]]);
+    let t = Terms {
+        salary: word(0),
+        appearance: word(2),
+        goal: word(4),
+        fee: word(6),
+        years: terms[12] as i8,
+        flags: word(14),
+    };
+    Some(tables.0.terms(&signee, &club, &t, signing))
+}
+
 /// One raise of a computer club's bid (`FUN_0076efbb`): the bits of the
 /// club's league in the terms (1 for a country not played, else its
 /// level up to 2 and one when the man's luck lies below the odds of his
@@ -3349,4 +3412,41 @@ mod tests {
         }
     }
 
+    /// An accepted raise from his dialog 4 (`FUN_006fe7c8`): the dialog's
+    /// words for the salary, the bonuses and the release fee land on the
+    /// man, the contract's low byte adds to itself while its high byte
+    /// stays, and the terms' flags keep only the old option bits.
+    #[test]
+    #[ignore = "reads the kept saves next to $ANSTOSS3_DIR"]
+    fn an_accepted_raise_doubles_the_contract_years_and_keeps_his_option_bits() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let save = dir.parent().unwrap().join("saves-kept").join("A.an3");
+        if !save.exists() {
+            eprintln!("no A among the saves");
+            return;
+        }
+        let mut records = Records::from_save(Save::read(&save).unwrap()).unwrap();
+        let id = records.teams.iter().find(|t| t.human() != 0).unwrap().players()[0];
+        {
+            let p = records.player_mut(id).unwrap();
+            p.set_contract(0x05ff);
+            p.set_terms(0x810 | 0x200);
+        }
+        let mut terms = [0; TERMS];
+        terms[0..2].copy_from_slice(&1234u16.to_le_bytes());
+        terms[2..4].copy_from_slice(&56u16.to_le_bytes());
+        terms[4..6].copy_from_slice(&78u16.to_le_bytes());
+        terms[6..8].copy_from_slice(&999u16.to_le_bytes());
+        terms[14..16].copy_from_slice(&0x0400u16.to_le_bytes());
+        accept_raise(&mut records, id, &terms);
+        let p = records.player(id).unwrap();
+        assert_eq!(
+            (p.salary(), p.appearance_bonus(), p.goal_bonus(), p.fixed_fee()),
+            (1234, 56, 78, 999)
+        );
+        // 0xff doubled wraps to 0xfe; the high byte runs on.
+        assert_eq!(p.contract(), 0x05fe);
+        assert_eq!(p.terms(), 0x0400 | 0x810);
+    }
 }

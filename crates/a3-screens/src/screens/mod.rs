@@ -97,9 +97,11 @@ pub mod render;
 pub mod fee;
 pub mod popups;
 pub mod save;
+pub mod salary_raise;
 pub mod search;
 pub mod season_start;
 pub mod season_terms;
+pub mod severance;
 pub mod special;
 pub mod sponsor_ended;
 pub mod squad;
@@ -390,6 +392,8 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(season_terms::SeasonTerms::default()),
         Box::new(sponsor_ended::SponsorEnded),
         Box::new(dismissal::Dismissal),
+        Box::new(severance::Severance),
+        Box::new(salary_raise::SalaryRaise::default()),
         Box::new(season_start::SeasonStart::default()),
         Box::new(cup_results::CupResults::default()),
         Box::new(cup_draw::CupDraw::default()),
@@ -525,6 +529,7 @@ pub fn compose(game: &mut Game) {
     season_terms::compose(&mut game.dialogs);
     sponsor_ended::compose(&mut game.dialogs);
     dismissal::compose(&mut game.dialogs);
+    severance::compose(&mut game.dialogs);
     game_end::compose(&mut game.dialogs);
     national_offer::compose(&mut game.dialogs);
     season_start::compose(&mut game.dialogs);
