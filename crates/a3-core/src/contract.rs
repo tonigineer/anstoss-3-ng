@@ -496,7 +496,7 @@ impl ContractTables {
     /// Whether he takes one year more on his terms (`FUN_004b784c`): sure,
     /// never, or by luck below `chance` in a hundred.
     pub fn extension(&self, p: &Signee, club: &Club) -> Extension {
-        let need = will(p, club, i32::from(p.strength));
+        let need = will(p, club, i32::from(p.strength), STAY);
         let m = CONTENT.get(p.content_level).copied().unwrap_or(0);
         let t = Terms { years: p.terms.years + 1, ..p.terms };
         let w = self.satisfaction(p, club, &t);
@@ -510,16 +510,31 @@ impl ContractTables {
     }
 }
 
+/// How much a man's standing lifts what new terms must bring him over his
+/// strength: the base, what form adds, what youth adds, and what retiring
+/// or being difficult adds. Weighing whether to stay at all (`FUN_004b784c`
+/// and the poaching talk's `FUN_005b7add`) asks higher numbers than the
+/// extension talk's own demand (`FUN_005c4049`).
+struct Ask {
+    base: i32,
+    form: i32,
+    young: i32,
+    hard: i32,
+}
+
+const STAY: Ask = Ask { base: 100, form: 8, young: 3, hard: 20 };
+const EXTEND: Ask = Ask { base: 90, form: 4, young: 2, hard: 15 };
+
 /// What a player's will to stay asks of new terms (`FUN_004b784c`, the
-/// end of `FUN_005b7add`): his strength, as the caller weighs it, and a
-/// hundred, his good and bad abilities, his form, his season's form once
-/// ten matchdays are played, his youth, retiring and being difficult.
-fn will(p: &Signee, club: &Club, strength: i32) -> i32 {
+/// end of `FUN_005b7add`): his strength, as the caller weighs it, `ask`'s
+/// base, his good and bad abilities, his form, his season's form once ten
+/// matchdays are played, his youth, retiring and being difficult.
+fn will(p: &Signee, club: &Club, strength: i32, ask: Ask) -> i32 {
     let count = if p.position == GOALKEEPER { KEEPER_BITS } else { BITS };
     let bits = |w: u16| (0..count).filter(|&b| w & (1 << b) != 0).count() as i32;
-    let mut need = strength + 100 + bits(p.good) + bits(p.bad);
+    let mut need = strength + ask.base + bits(p.good) + bits(p.bad);
     if p.form > 12 {
-        need += 8;
+        need += ask.form;
     }
     if p.form > 15 {
         need += 2;
@@ -536,13 +551,13 @@ fn will(p: &Signee, club: &Club, strength: i32) -> i32 {
         }
     }
     if p.age < 25 {
-        need += (25 - p.age) * 3;
+        need += (25 - p.age) * ask.young;
     }
     if p.retiring {
-        need += 20;
+        need += ask.hard;
     }
     if p.traits[1] & DIFFICULT != 0 {
-        need += 20;
+        need += ask.hard;
     }
     need
 }
@@ -551,7 +566,15 @@ fn will(p: &Signee, club: &Club, strength: i32) -> i32 {
 /// +0x1daa): the will to leave his club, his strength counting half again,
 /// and how content he is there (`DAT_008819b4` by `FUN_00770877`).
 pub fn poaching_will(p: &Signee, club: &Club) -> (i32, i32) {
-    let need = will(p, club, i32::from(p.strength) * 3 / 2);
+    let need = will(p, club, i32::from(p.strength) * 3 / 2, STAY);
+    (need, CONTENT.get(p.content_level).copied().unwrap_or(0))
+}
+
+/// What the extension talk's man asks of the fresh terms (`FUN_005c4049`,
+/// +0x23ae and +0x23b0): his will at the lower numbers, and the
+/// contentment that eases his demand while the talk stands.
+pub fn extension_will(p: &Signee, club: &Club) -> (i32, i32) {
+    let need = will(p, club, i32::from(p.strength), EXTEND);
     (need, CONTENT.get(p.content_level).copied().unwrap_or(0))
 }
 
@@ -567,6 +590,29 @@ pub fn haggle(value: i32, (need, content): (i32, i32), floor: u8, patience: i16)
     if value - content >= need && value >= i32::from(floor) * 8 / 10 {
         return None;
     }
+    Some(refused(value, need, patience))
+}
+
+/// One "Verhandeln" in an extension talk (`FUN_005c54f4`): his own club
+/// must reach the demand with the offer's value together with his
+/// contentment, and the value four fifths of his floor (+0x99); the
+/// patience lost runs on the same per-cent steps as in a poaching talk.
+/// `None` is agreed.
+pub fn extension_haggle(
+    value: i32,
+    (need, slack): (i32, i32),
+    floor: u8,
+    patience: i16,
+) -> Option<i16> {
+    if need <= value + slack && i32::from(floor) * 8 / 10 <= value {
+        return None;
+    }
+    Some(refused(value, need, patience))
+}
+
+/// The patience left after an offer that reached only this per cent of the
+/// demand is refused (`FUN_005b8ae8`, `FUN_005c54f4`).
+fn refused(value: i32, need: i32, patience: i16) -> i16 {
     let share = if need < 1 { 1 } else { value * 100 / need };
     let less = match share {
         ..71 => 4,
@@ -574,7 +620,7 @@ pub fn haggle(value: i32, (need, content): (i32, i32), floor: u8, patience: i16)
         81..91 => 2,
         _ => 1,
     };
-    Some(patience - less)
+    patience - less
 }
 
 /// A player's answer to a year more.
@@ -800,7 +846,7 @@ pub fn extension_offer(
 
 #[cfg(test)]
 mod tests {
-    use super::haggle;
+    use super::{extension_haggle, haggle};
 
     #[test]
     fn a_poaching_offer_agrees_or_costs_patience_by_how_short_it_falls() {
@@ -812,5 +858,18 @@ mod tests {
         assert_eq!(haggle(135, (150, 15), 0, 7), Some(5));
         assert_eq!(haggle(120, (150, 15), 0, 7), Some(4));
         assert_eq!(haggle(100, (150, 15), 0, 2), Some(-2));
+    }
+
+    #[test]
+    fn an_extension_offer_needs_his_whole_demand_less_his_contentment() {
+        // Demand 150 reaches the value exactly; 135 plus 15 slack does
+        // too, and the floor counts as it does in a poaching talk.
+        assert_eq!(extension_haggle(150, (150, 0), 0, 7), None);
+        assert_eq!(extension_haggle(135, (150, 15), 0, 7), None);
+        assert_eq!(extension_haggle(150, (150, 0), 210, 7), Some(6));
+        // 145 is short and 96 %: one off; 130 is 86 %: two; 100 is 66 %: four.
+        assert_eq!(extension_haggle(145, (150, 0), 0, 7), Some(6));
+        assert_eq!(extension_haggle(130, (150, 15), 0, 7), Some(5));
+        assert_eq!(extension_haggle(100, (150, 15), 0, 7), Some(3));
     }
 }

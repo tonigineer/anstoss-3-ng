@@ -229,6 +229,43 @@ impl Screen for WillNotTalk {
     }
 }
 
+/// "Vertragsverlängerung gescheitert" (dialog 318,
+/// `CVertragsverlaengerungFlop`): an extension talk whose man ran out of
+/// patience tells the club of it. Its init `FUN_005c2f57` names him in the
+/// line 4123 (the sprintf's second argument stands in no `%s` there) and
+/// runs the ball through the frames at `0x89f2f4` every 200 ms; its OK
+/// (4124) closes it, and the talk behind cancels itself.
+pub const EXTENSION_FLOP: u16 = 318;
+const FLOP_TEXT: u16 = 4123;
+const FLOP_OK: u16 = 4124;
+
+pub struct ExtensionFlop;
+
+impl Screen for ExtensionFlop {
+    fn ids(&self) -> &[u16] {
+        &[EXTENSION_FLOP]
+    }
+
+    fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
+        let Args::Record(player) = args else { return };
+        let name = cx.state.records.as_ref().and_then(|r| r.known_as(player)).unwrap_or_default();
+        set(view, cx.dialog, FLOP_TEXT, cx.game.text(FLOP_TEXT).replacen("%s", &name, 1));
+        for ball in indices(cx.dialog, |k| matches!(k, Kind::Anim)) {
+            if let Some(ball) = view.anim_mut(ball) {
+                ball.frames = BALL_FRAMES.collect();
+                ball.playing = true;
+            }
+        }
+    }
+
+    fn input(&mut self, cx: &mut Cx, _: &mut View, target: Target, _: bool) -> Outcome {
+        match target {
+            Target::Button(c) if cx.dialog.controls[c].id == Some(FLOP_OK) => Outcome::Close(Reply::Ok),
+            _ => Outcome::Stay,
+        }
+    }
+}
+
 /// A notice with a button to take it in.
 pub struct Notice;
 

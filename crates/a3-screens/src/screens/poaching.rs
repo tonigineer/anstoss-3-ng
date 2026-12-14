@@ -13,7 +13,10 @@
 //! and appearance bonus, the years by his age. Its fill writes a bare "-"
 //! where the other talks name the start of the contract (`FUN_005c4e92`),
 //! and "Zeitpunkt", "Spielerinfo" and "Gehälter" have no handler there.
-//! Its "Verhandeln" and the talk it leads into are not built yet.
+//! Its "Verhandeln" (`FUN_005c54f4`) weighs the offer against his demand
+//! till his patience runs out and the Flop dialog breaks the talk off;
+//! his agreement — the new floor of `FUN_006fe7c8`, the Erfolg dialog 317
+//! and the rewritten contract of `FUN_0075a71f` — is still to come.
 //!
 //! The same template is a human frame's turn in a purchase talk's rounds
 //! (`CVertragsverhandlungMitSpieler`, message 0x9a code 3 by
@@ -27,7 +30,7 @@
 use a3_core::cycle::dialogs::POACHING_TALK;
 use a3_core::transfers::TERMS;
 
-use super::popups::NOTICE;
+use super::popups::{EXTENSION_FLOP, NOTICE};
 use super::{Args, Cx, Outcome, Reply, Request, Screen, control, mark_inert, set};
 use crate::controls::ControlState;
 use crate::controls::bitmap::Picture;
@@ -128,6 +131,14 @@ pub(crate) const POSITIONS: [u16; 6] = [1090, 1134, 1135, 1138, 1136, 1137];
 const THOUSAND: i64 = 1000;
 const HUNDRED: i64 = 100;
 const RELEASE_UNIT: i64 = 50_000;
+/// A signing fee above this many times the release clause is refused
+/// straight away in the extension talk (`DAT_00a3b3bc`, `FUN_005c54f4`).
+const CLAUSE_UNIT: i64 = 10_000;
+/// The man's pay floor: +0x99 in the player, in the record at `0x160`
+/// where `Signee::of` reads it.
+const FLOOR_AT: usize = 0x160;
+/// The signing fee does not go with the clause (`FUN_005c54f4`).
+const FEE_ABOVE_CLAUSE: u16 = 0xe6c;
 /// The terms' flags (+0xe).
 const REGULAR: u16 = 0x4000;
 const CLUB_OPTION: u16 = 0x2000;
@@ -201,9 +212,8 @@ impl Screen for PoachingTalk {
             }
         };
         // The purchase's own "Verhandeln" is not built; its "Spielerinfo"
-        // is (`FUN_005c23f9`). The extension's "Verhandeln" walks into
-        // the haggle, which is still to come, and nothing else in its
-        // group has a handler.
+        // is (`FUN_005c23f9`). The extension's "Verhandeln" walks into the
+        // haggle, and nothing else in its group has a handler there.
         mark_inert(view, dialog, |t| match t {
             Target::Button(c) => dialog.controls[c].id.is_some_and(works),
             Target::Option { control: c, item } => {
@@ -332,10 +342,12 @@ impl Screen for PoachingTalk {
                 return super::playerinfo::alone(self.player);
             }
             _ if self.purchase => return Outcome::Stay,
-            // The extension's "Verhandeln" walks into the haggle, which
-            // is still to come, and its "Spielerinfo" has no handler
-            // there (`FUN_005c5dd7`).
-            Target::Option { .. } if self.extension => return Outcome::Stay,
+            // In the extension only "Verhandeln" answers; its
+            // "Spielerinfo" has no handler there (`FUN_005c5dd7`).
+            Target::Option { control: c, item } if self.extension => {
+                let talks = id(c) == CHOICE && item == HAGGLE;
+                return if talks { self.haggle_extension(cx, view) } else { Outcome::Stay };
+            }
             Target::Option { control: c, item: HAGGLE } if id(c) == CHOICE => return self.haggle(cx, view),
             // `FUN_005b90a3` … `FUN_005b926e`: the spin's position to its
             // amount (`FUN_005c69c9`).
@@ -411,7 +423,7 @@ impl PoachingTalk {
     /// dialog's OK; else his patience shrinks, and run out, he breaks the
     /// talk off (`FUN_005b9708`).
     fn haggle(&mut self, cx: &mut Cx, view: &mut View) -> Outcome {
-        let Some((will, floor, value)) = reckon(cx, self.player, &self.offer) else { return Outcome::Stay };
+        let Some((will, floor, value)) = reckon(cx, self.player, &self.offer, false) else { return Outcome::Stay };
         let face = |view: &mut View, frame: usize| {
             if let Some(face) = control(cx.dialog, FACE).and_then(|f| view.anim_mut(f)) {
                 face.frame = frame;
@@ -451,6 +463,81 @@ impl PoachingTalk {
         self.ending = Some(Reply::Cancel);
         Outcome::Popup(Request::with(NOTICE, Args::PlayerMove { title: MOVE_TITLE, text: BROKEN_OFF, player }))
     }
+
+    /// One "Verhandeln" in the extension talk (`FUN_005c54f4`): the
+    /// terms' years first grow by those the contract still holds — one
+    /// less once past day `LAST_DAY` — and a signing fee that far tops
+    /// the clause is turned down at once. Else the offer is weighed
+    /// against his demand as in [`a3_core::contract::extension_haggle`],
+    /// his face growing angrier as his patience runs out; run out, the
+    /// Flop dialog tells the club, and its OK cancels the talk.
+    fn haggle_extension(&mut self, cx: &mut Cx, view: &mut View) -> Outcome {
+        let day = cx.state.records.as_ref().map_or(0, |r| r.globals.day());
+        let left = cx
+            .state
+            .records
+            .as_ref()
+            .map_or(0, |r| i32::from(a3_core::transfers::terms(r, self.player)[12] as i8));
+        let years = (self.offer[12] as i8).wrapping_add((left - i32::from(day > LAST_DAY)) as i8);
+        self.offer[12] = years as u8;
+        if let Some(spin) = control(cx.dialog, YEARS_SPIN).and_then(|c| view.value_mut(c)) {
+            spin.set(i32::from(years));
+        }
+        fill_column(cx, view, &OFFER, &self.offer, true);
+        let clause = u16::from_le_bytes([self.offer[6], self.offer[7]]);
+        let fee = u32::from_le_bytes([self.offer[8], self.offer[9], self.offer[10], self.offer[11]]);
+        if clause != 0 && i64::from(fee) > i64::from(clause) * CLAUSE_UNIT {
+            return Outcome::Popup(Request::with(NOTICE, Args::Text(FEE_ABOVE_CLAUSE)));
+        }
+        let player = self.player;
+        // The years below one the contract still holds lead the original
+        // into a fresh terms test (`FUN_00708836`, `FUN_0070a534`) that
+        // stands for men without one; an extension talk is only booked
+        // for men under contract, so their years never fall below one.
+        let Some(((will, slack), floor, value)) = reckon(cx, player, &self.offer, true) else {
+            return Outcome::Stay;
+        };
+        let face = |view: &mut View, frame: usize| {
+            if let Some(face) = control(cx.dialog, FACE).and_then(|f| view.anim_mut(f)) {
+                face.frame = frame;
+            }
+        };
+        let Some(patience) = a3_core::contract::extension_haggle(value, (will, slack), floor, self.patience)
+        else {
+            // His agreed face for now; the new floor of `FUN_006fe7c8`,
+            // the Erfolg dialog 317 and the contract of `FUN_0075a71f`
+            // are the next part's.
+            face(view, FACE_BY_PATIENCE[7]);
+            return Outcome::Stay;
+        };
+        self.patience = patience;
+        face(view, FACE_BY_PATIENCE[usize::try_from(patience).unwrap_or(0).min(7)]);
+        if patience >= 1 {
+            return Outcome::Stay;
+        }
+        // Run out, the talk is the Flop's, and its OK (`FUN_005c63cc`)
+        // takes five off his floor while it stands above eighty and has
+        // him hold the broken talk against the club (`FUN_004b7a57`, as
+        // at a poaching talk's end; its marks at +0xba are not ported).
+        // The alerts 2902 and 2463, and the patience an opener's flag at
+        // +0x23d0 zeroes with its sound, stand behind flags this booked
+        // day walk never sets.
+        let mood = &cx.game.rules.discipline.mood;
+        if let Some(records) = cx.state.records.as_mut() {
+            let start = i32::from(records.globals.start_year());
+            if let Some(r) = records.player_mut(player) {
+                let floor = r.get::<u8>(FLOOR_AT);
+                if floor > 0x50 {
+                    r.put::<u8>(FLOOR_AT, floor - 5);
+                }
+                if i32::from(r.contract() & 0xfff) > start {
+                    mood.set_reasons(r, BROKE_OFF_REASON);
+                }
+            }
+        }
+        self.ending = Some(Reply::Cancel);
+        Outcome::Popup(Request::with(EXTENSION_FLOP, Args::Record(player)))
+    }
 }
 
 /// Puts the offer into the current manager's talk of the day.
@@ -461,9 +548,11 @@ fn write_offer(cx: &mut Cx, offer: [u8; TERMS]) {
     }
 }
 
-/// What the talk weighs: his will to leave and his contentment, his
-/// floor, and the offer's value at the manager's club (`FUN_00709c52`).
-fn reckon(cx: &Cx, player: u16, offer: &[u8; TERMS]) -> Option<((i32, i32), u8, i32)> {
+/// What the talk weighs: his will and contentment — in the extension at
+/// its own lower demand and floored at his pay floor, in a poaching talk
+/// at his will to leave and the terms' floor byte — and the offer's
+/// value at the manager's club (`FUN_00709c52`, `FUN_005c4049`).
+fn reckon(cx: &Cx, player: u16, offer: &[u8; TERMS], extension: bool) -> Option<((i32, i32), u8, i32)> {
     use a3_core::contract::{Club, Signee, Terms};
     let records = cx.state.records.as_ref()?;
     let season = cx.state.season.as_ref()?;
@@ -500,7 +589,12 @@ fn reckon(cx: &Cx, player: u16, offer: &[u8; TERMS]) -> Option<((i32, i32), u8, 
     };
     let signing = u32::from_le_bytes([offer[8], offer[9], offer[10], offer[11]]) as i32;
     let value = cx.game.rules.contract.offer_value(&p, &club, &terms, signing);
-    Some((a3_core::contract::poaching_will(&p, &club), offer[17], value))
+    let (will, floor) = if extension {
+        (a3_core::contract::extension_will(&p, &club), p.floor)
+    } else {
+        (a3_core::contract::poaching_will(&p, &club), offer[17])
+    };
+    Some((will, floor, value))
 }
 
 /// A column's texts and checks from its terms (`FUN_005b84d5`); the
