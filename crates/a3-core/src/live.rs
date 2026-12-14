@@ -437,6 +437,7 @@ pub(crate) struct Log {
     pub chances: Vec<(Sides, i16, [u8; 2])>,
     pub boxes: Vec<(Sides, i16, ChanceBox)>,
     pub penalties: Vec<(Sides, i16, PenaltyBox)>,
+    pub takers: Vec<(Sides, i16, [Vec<u16>; 2])>,
     pub cards: Vec<(Sides, i16, CardBox)>,
 }
 
@@ -472,6 +473,16 @@ pub(crate) fn chance_box(m: &sim::Match, at: i16, c: ChanceBox) {
 /// A shootout's kick's box at the shootout's minute.
 pub(crate) fn penalty_box(m: &sim::Match, at: i16, b: PenaltyBox) {
     log(m, |log, sides| log.penalties.push((sides, at, PenaltyBox { sides, ..b })));
+}
+
+/// A shootout's listed takers at its minute, a human club's side's
+/// alone: the walk runs before any screen opens, so it hands the order
+/// it used over to the "Elfmeterschützen" dialog the original opened
+/// before the round (dialog 48).
+pub(crate) fn shootout_takers(m: &sim::Match, at: i16, takers: [Vec<u16>; 2]) {
+    if takers.iter().any(|t| !t.is_empty()) {
+        log(m, move |log, sides| log.takers.push((sides, at, takers)));
+    }
 }
 
 /// A card's box at the minute shown, the man of the side `which`.
@@ -534,6 +545,11 @@ pub struct LiveMatch {
     pub chance_boxes: Vec<(i16, ChanceBox)>,
     /// With the goal boxes on, the shootout's kicks' boxes.
     pub penalty_boxes: Vec<(i16, PenaltyBox)>,
+    /// The shoot-out's minute and each side's takers in the order the
+    /// walk listed them, a human club's own list alone: empty where the
+    /// picker drew, so the screen opens no "Elfmeterschützen" dialog
+    /// for that side.
+    pub takers: Option<(i16, [Vec<u16>; 2])>,
     /// With the goal boxes on, the cards' boxes by the minute posted.
     pub card_boxes: Vec<(i16, CardBox)>,
 }
@@ -624,6 +640,7 @@ pub struct Walked {
     pub chances: Vec<(i16, [u8; 2])>,
     pub boxes: Vec<(i16, ChanceBox)>,
     pub penalties: Vec<(i16, PenaltyBox)>,
+    pub takers: Option<(i16, [Vec<u16>; 2])>,
     pub cards: Vec<(i16, CardBox)>,
 }
 
@@ -643,6 +660,7 @@ impl Walked {
             chances: Vec::new(),
             boxes: Vec::new(),
             penalties: Vec::new(),
+            takers: None,
             cards: Vec::new(),
         }
     }
@@ -794,6 +812,7 @@ pub fn after(live: &mut [LiveMatch], walked: &[Walked], faced: &[crate::matches:
             m.chances = w.chances.clone();
             m.chance_boxes = w.boxes.clone();
             m.penalty_boxes = w.penalties.clone();
+            m.takers = w.takers.clone();
             m.card_boxes = w.cards.clone();
         }
         if let Some(f) = faced.iter().find(|f| f.sides == m.sides) {

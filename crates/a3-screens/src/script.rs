@@ -4149,7 +4149,8 @@ mod tests {
         let (hg, ag) = (pairing(q)[8], pairing(q)[9]);
         // A tie the shootout decided holds its penalties in the score
         // (flag 0x40), which no man's books take: both sides' scorers
-        // then stand level, below the score.
+        // then stand level, below the score or at it for a side whose
+        // takers all missed.
         let shootout = pairing(q)[0xc] & 0x40 != 0;
         let mut level: Vec<(i64, i64)> = Vec::new();
         for (num, before) in cup_marks {
@@ -4167,7 +4168,7 @@ mod tests {
             }
             let score = i64::from(if num == cup_gate.0 { hg } else { ag });
             if shootout {
-                assert!(after.0 - before.0 < score, "club {num}'s season cup goals past the shootout's {hg}:{ag}");
+                assert!(after.0 - before.0 <= score, "club {num}'s season cup goals past the shootout's {hg}:{ag}");
                 level.push((after.0 - before.0, after.1 - before.1));
             } else {
                 assert_eq!(
@@ -19684,5 +19685,67 @@ mod tests {
             (before.0 & 0xff00) | u16::from((before.0 as u8).wrapping_add(before.3 as u8)),
             "the offer's years went onto his contract"
         );
+    }
+
+    /// Union's 4th matchday from A: a shoot-out's takers put into
+    /// Union's match at the 60th minute, as the walk hands a human club's
+    /// list over. The match screen opens dialog 48 over itself, with the
+    /// caption "Elfmeterliste" and the club's name (text 1145), a row
+    /// per listed man in the list's order and the club's penalty line
+    /// below; a click on the third man puts him first, those above him
+    /// one down, and OK goes back to the match.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_match_screen_opens_the_shootout_takers_before_the_kicks() {
+        let game = game();
+        let ways = "now click bar 17\nuntil dialog 302\nnow choose 4035 6\nuntil dialog 503\n\
+                    now press 6336\nnow press 6336\nnow press 6336\nnow press 6336\nnow press 1\nuntil dialog 302\n\
+                    on 89 press 1875\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\n\
+                    on 120 ok\non 51 ok\non 392 ok\non 435 ok\non 360 ok\non 419 ok\non 380 press 4731\non 381 wait\n\
+                    on 2 wait\non 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 270 ok\non 461 ok\n\
+                    on 308 choose 4095 0\non 4 ok\non 96 ok\non 41 ok";
+        let Some(mut runner) = on_save(&game, "A", &format!("{ways}\non 203 wait\nuntil dialog 93")) else { return };
+        let (club, listed) = {
+            let mut state = runner.host.state();
+            let state = &mut *state;
+            let records = state.records.as_ref().unwrap();
+            let m = &mut state.season.as_mut().unwrap().live[0];
+            let side = (0..2)
+                .find(|&s| {
+                    let (nation, number) = m.sides[s];
+                    records.team(u16::from(nation), number as u16).is_some_and(|t| t.human() != 0)
+                })
+                .expect("Union's side");
+            let mut listed: Vec<u16> = m.elevens[side].iter().rev().copied().filter(|&id| id != 0).collect();
+            listed.truncate(11);
+            let mut takers = [Vec::new(), Vec::new()];
+            takers[side] = listed.clone();
+            m.takers = Some((60, takers));
+            (game.club_name(Some(records), m.sides[side].0, m.sides[side].1), listed)
+        };
+        runner.run(&Script::parse("on 93 press 1943\non 203 wait\nuntil dialog 48").unwrap()).unwrap();
+        let dialog = &game.dialogs[&48];
+        let at = |id: u16| dialog.controls.iter().position(|c| c.id == Some(id)).unwrap();
+        let rows = |runner: &Runner| runner.host.view().list(at(1425)).unwrap().rows.clone();
+        assert_eq!(runner.host.view().text(at(9935)), format!("ANSTOSS 3 - Elfmeterliste {club}"));
+        let before = rows(&runner);
+        assert_eq!(before.len(), listed.len(), "{before:?}");
+        for (rank, row) in before.iter().enumerate() {
+            assert!(row.starts_with(&format!("{}\t", rank + 1)), "{row}");
+            assert_eq!(row.split('\t').count(), 6, "{row}");
+        }
+        let footer = runner.host.view().list(at(1426)).unwrap().rows.clone();
+        assert!(footer[0].starts_with(&format!("{club}\t")), "{footer:?}");
+        let name = |row: &str| row.split('\t').nth(1).unwrap().to_owned();
+        runner.run(&Script::parse("now row 1425 2").unwrap()).unwrap();
+        let after = rows(&runner);
+        assert_eq!(
+            after.iter().map(|r| name(r)).collect::<Vec<_>>()[..3],
+            [name(&before[2]), name(&before[0]), name(&before[1])],
+            "the third man goes first"
+        );
+        assert_eq!(after[0].split('\t').next(), Some("1"));
+        runner.run(&Script::parse("now ok").unwrap()).unwrap();
+        assert_eq!(runner.dialog(), Some(203));
     }
 }

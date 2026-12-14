@@ -807,6 +807,10 @@ pub enum Args {
     ChanceBox(crate::live::ChanceBox),
     /// A marked match's shootout kick in its box (dialog 340).
     PenaltyBox(crate::live::PenaltyBox),
+    /// A human club's shoot-out takers, its men on the pitch in the
+    /// order listed, nought past the last (dialog 48, opened before the
+    /// round's first kick), with the club they are for.
+    ShootoutTakers { club: (u8, i16), takers: [u16; 11] },
     /// A marked match's card in its box (dialog 136).
     CardBox(crate::live::CardBox),
     /// A match screen entry's last scorer and top scorers (dialog 505).

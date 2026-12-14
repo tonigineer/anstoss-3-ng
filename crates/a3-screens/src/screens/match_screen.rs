@@ -69,6 +69,7 @@ use super::chance_box::{CHANCE_BOX, NO_GOAL_BOX};
 use super::goal_box::GOAL_BOX;
 use super::last_scorer::LAST_SCORER;
 use super::penalty_box::PENALTY_BOX;
+use super::shootout_takers::SHOOTOUT_TAKERS;
 use super::card_box::CARD_BOX;
 use super::{Args, Cx, Outcome, Reply, Request, Screen, control, mark_inert, set};
 use crate::controls::options::NONE;
@@ -662,10 +663,25 @@ pub struct MatchScreen {
 }
 
 /// A match's boxes by their minute: its chances' (dialog 368, a missed
-/// one's no-goal box 369 behind it), then its goals' (279), then its
-/// shootout's kicks' (340), then its cards' (136).
-fn boxes(m: &LiveMatch) -> Vec<(i16, u16, Args)> {
+/// one's no-goal box 369 behind it), then its goals' (279), then a human
+/// side's shoot-out takers (48), then its shootout's kicks' (340), then
+/// its cards' (136). The takers' list opens with the goal boxes off as
+/// well: the match thread asks for it whatever the boxes are set to
+/// (`FUN_005de952`'s message 0x132).
+fn boxes(m: &LiveMatch, boxed: bool) -> Vec<(i16, u16, Args)> {
     let mut boxes = Vec::new();
+    let takers = m.takers.iter().flat_map(|(at, takers)| {
+        (0..2).filter(|&side| !takers[side].is_empty()).map(move |side| {
+            let mut listed = [0u16; 11];
+            for (slot, &id) in listed.iter_mut().zip(&takers[side]) {
+                *slot = id;
+            }
+            (*at, SHOOTOUT_TAKERS, Args::ShootoutTakers { club: m.sides[side], takers: listed })
+        })
+    });
+    if !boxed {
+        return takers.collect();
+    }
     for &(at, c) in &m.chance_boxes {
         boxes.push((at, CHANCE_BOX, Args::ChanceBox(c)));
         if !c.goal {
@@ -673,6 +689,7 @@ fn boxes(m: &LiveMatch) -> Vec<(i16, u16, Args)> {
         }
     }
     boxes.extend(m.goal_boxes().into_iter().map(|(at, b)| (at, GOAL_BOX, Args::GoalBox(b))));
+    boxes.extend(takers);
     boxes.extend(m.penalty_boxes.iter().map(|&(at, b)| (at, PENALTY_BOX, Args::PenaltyBox(b))));
     boxes.extend(m.card_boxes.iter().map(|&(at, b)| (at, CARD_BOX, Args::CardBox(b))));
     boxes
@@ -930,7 +947,7 @@ impl Screen for MatchScreen {
         // a chance's no-goal box behind it), those up to the minute
         // opened before.
         let boxed = cx.state.records.as_ref().is_some_and(a3_core::live::goal_boxes);
-        self.boxes = season.live.iter().take(self.slots.len()).filter(|_| boxed).flat_map(boxes).collect();
+        self.boxes = season.live.iter().take(self.slots.len()).flat_map(|m| boxes(m, boxed)).collect();
         self.boxes.sort_by_key(|b| b.0);
         self.boxed = self.boxes.iter().take_while(|b| b.0 <= self.minute).count();
         let (_, under, picture) = PAGES[shown];
