@@ -2,8 +2,7 @@
 """Writes the README's progress badge as a shields.io endpoint file in
 `.github/badges/`: how many of the original's screens the replica runs.
 
-Counting the screens needs an installed game, which CI does not have, so the
-badge is made here and committed with each pull request:
+CI never refreshes it; it is made here and committed with each pull request:
 
     ANSTOSS3_DIR="/path/to/ANSTOSS 3" python3 -I tools/badges.py
 """

@@ -1771,7 +1771,8 @@ mod tests {
         let game = game();
         // The settings (391) write the days, the units, the nine
         // Schwerpunkte's units and the load beside their spins and sliders,
-        // in place of the dialog file's placeholder 12.
+        // in place of the dialog file's placeholders: 12 for the days and
+        // the units, 5 for each of the nine and 100 for the load.
         let Some(run) = on_save(&game, "Probe1", "now click bar 3\nuntil dialog 345\nnow press 4417\nuntil dialog 391")
         else {
             return;

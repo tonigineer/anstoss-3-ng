@@ -1,14 +1,15 @@
 name: CI
 
 # On every push to main and every pull request: the tests that need no game
-# on Linux, measured for their coverage, and a build on Windows. The tests
-# with the game run locally. The coverage of the others reaches the README
-# through the badges branch, which a push to main writes. A pull request must come
-# from a feature/ or fix/ branch, and a feature/ branch must raise the version
-# above main's (fix/ branches may keep it): main's ruleset requires all four
-# checks. Started by hand on a branch (gh workflow run ci.yml --ref
-# feature/…), the same four checks land on its head commit, measured against
-# main, for a pull request whose own events started no run.
+# on Linux, measured for their coverage, and a build on Windows. CI has no
+# copy of the game, so the tests with it run locally, and the README's
+# coverage badge, which a push to main writes to the badges branch, measures
+# the others alone. A pull request must come from a feature/ or fix/ branch,
+# and a feature/ branch must raise the version above main's (fix/ branches
+# may keep it): main's ruleset requires all four checks. Started by hand on
+# a branch (gh workflow run ci.yml --ref feature/…), the same four checks
+# land on its head commit, measured against main, for a pull request whose
+# own events started no run.
 on:
   push:
     branches: [main]

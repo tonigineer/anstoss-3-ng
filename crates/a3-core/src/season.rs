@@ -86,6 +86,8 @@ const PROMOTED_GOAL: usize = 10;
 /// of 17 in 102 for every step it is short of 6.
 const AMBITION: u32 = 17;
 const AMBITION_DIE: u32 = 102;
+/// The results a club's [`crate::world::Club::last_season`] holds in its
+/// low three bits.
 pub const PROMOTED: i64 = 4;
 pub const CHAMPION: i64 = 1;
 

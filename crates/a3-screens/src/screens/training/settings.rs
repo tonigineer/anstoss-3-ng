@@ -180,8 +180,9 @@ impl CoTrainerSettings {
 
     /// The numbers, the days' and the units' and the nine, and the load's
     /// percent: half the units over the days. Not named `shown`: the
-    /// [`Screen`] trait's own `shown` takes `&mut self`, so a call of that
-    /// name from here resolves to the trait's and this one never runs.
+    /// trait's [`Screen::shown`] takes `&mut self`, so a call of that name
+    /// from a method holding `&mut self` resolves to the trait's, and an
+    /// inherent `shown(&self)` would never run.
     fn show_numbers(&self, cx: &mut Cx, view: &mut View) {
         let (dialog, days, units) = (cx.dialog, i32::from(self.plan.days), i32::from(self.plan.units));
         set(view, dialog, DAYS_SHOWN, days.to_string());

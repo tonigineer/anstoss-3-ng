@@ -5,7 +5,7 @@
   <a href="https://github.com/tonigineer/anstoss-3-ng/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/tonigineer/anstoss-3-ng/ci.yml?branch=main&label=CI" alt="CI"></a>
   <a href="https://github.com/tonigineer/anstoss-3-ng/actions/workflows/ci.yml"><img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/tonigineer/anstoss-3-ng/badges/coverage.json" alt="Coverage"></a>
   <br>
-  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/Rust-1.97%2B-orange?logo=rust" alt="Rust 1.97+"></a>
+  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/Rust-1.97.1%2B-orange?logo=rust" alt="Rust 1.97.1+"></a>
   <a href="https://bevyengine.org"><img src="https://img.shields.io/badge/Bevy-0.20-232326" alt="Bevy 0.20"></a>
   <a href="#getting-started"><img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows-blue" alt="Platforms: Linux, Windows"></a>
 </p>
@@ -91,7 +91,7 @@ udev, and X11 or Wayland.
 
 ## Building from source
 
-Rust 1.97 or newer (Bevy 0.20's requirement); distro packages are usually
+Rust 1.97.1 or newer (Bevy 0.20's requirement); distro packages are usually
 older, so use [rustup](https://rustup.rs). The binary lands at
 `target/release/anstoss-3-1`.
 
