@@ -823,7 +823,7 @@ fn lay_final_round_record(
     b[2..4].copy_from_slice(&group.to_le_bytes());
     b[4..6].copy_from_slice(&8i16.to_le_bytes());
     b[8..12].copy_from_slice(&0i32.to_le_bytes());
-    let mut put = |b: &mut [u8], at: usize, v: i16| b[at..at + 2].copy_from_slice(&v.to_le_bytes());
+    let put = |b: &mut [u8], at: usize, v: i16| b[at..at + 2].copy_from_slice(&v.to_le_bytes());
     if group == 0 {
         for k in 0..8 {
             put(b, PLAYOFF_NUMBERS + k * 2, table[k].0);
@@ -1687,6 +1687,8 @@ fn offer(list: &mut [u8], new: [u8; MOST_ENTRY]) {
     }
 }
 
+const LAST_PERSON: u16 = 0x5db;
+
 /// The squads of the season's promoted and relegated clubs count it
 /// (`FUN_007104dc`, `FUN_00710373` per played country: `FUN_0071021f`,
 /// `FUN_00710309`): every player one promotion or relegation more, and
@@ -1696,9 +1698,6 @@ fn offer(list: &mut [u8], new: [u8; MOST_ENTRY]) {
 /// its trainer's, manager's and manager-trainer's person +0x44 one more
 /// (`FUN_006b53ad` with kind 2, `FUN_00408e0a`) and its row anew in the
 /// trainers' all-time list ([`crate::honours::credit`]).
-const STAFF_PROMOTIONS: usize = 0x44;
-const LAST_PERSON: u16 = 0x5db;
-
 pub fn count(records: &mut Records) {
     let main = u16::try_from(records.globals.main_country()).unwrap_or(0);
     for country in crate::opponent::played_nations(records) {
@@ -1999,6 +1998,10 @@ pub fn place(records: &mut Records) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A person's promotions in his career, which [`crate::honours::credit`]
+    /// counts up.
+    const STAFF_PROMOTIONS: usize = 0x44;
 
     #[test]
     fn a_permutation_takes_every_place_once() {

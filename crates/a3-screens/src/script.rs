@@ -1767,6 +1767,31 @@ mod tests {
 
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_co_trainer_settings_show_their_numbers() {
+        let game = game();
+        // The settings (391) write the days, the units, the nine
+        // Schwerpunkte's units and the load beside their spins and sliders,
+        // in place of the dialog file's placeholders: 12 for the days and
+        // the units, 5 for each of the nine and 100 for the load.
+        let Some(run) = on_save(&game, "Probe1", "now click bar 3\nuntil dialog 345\nnow press 4417\nuntil dialog 391")
+        else {
+            return;
+        };
+        let state = run.host.state();
+        let season = state.season.as_ref().unwrap();
+        let plan = season.clubs.get(&season.manager().unwrap().club.unwrap()).unwrap().co_training;
+        let view = run.host.view();
+        let dialog = &game.dialogs[&391];
+        let text = |id: u16| view.text(crate::screens::control(dialog, id).unwrap()).to_owned();
+        assert_eq!((text(4798), text(4799)), (plan.days.to_string(), plan.units.to_string()));
+        let focus: Vec<String> = (4800..=4808).map(text).collect();
+        assert_eq!(focus, plan.focus.iter().map(u8::to_string).collect::<Vec<_>>());
+        let sum: i32 = plan.focus.iter().map(|&f| i32::from(f)).sum();
+        assert_eq!(text(4809), format!("{}%", 50 * sum / i32::from(plan.days)));
+    }
+
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn the_opponents_squad_stands_over_the_comparison() {
         let game = game();
         // The comparison's "Gegner" (button 5664 of 78) puts up the
@@ -11390,7 +11415,6 @@ mod tests {
                         on 356 press 4542\non 21 ok\non 379 ok\non 314 ok\non 50 click at 300 303; ok\non 371 ok\non 373 ok\non 319 press 4153\n\
                         on 408 ok\n";
         let turns = "until dialog 417\nnow press 1\n".repeat(TURNS);
-        let turns = "until dialog 417\nnow press 1\n".repeat(TURNS);
         let then = format!(
             "{handlers}now click bar 9\nuntil dialog 417\nnow click bar 18\nuntil dialog 417\n\
              now press 1\n{turns}until dialog 422\nuntil day 30"
@@ -12344,7 +12368,6 @@ mod tests {
             ]
         );
         assert!(control(dialog, 2).is_none() && control(dialog, 1).is_some());
-        drop(view);
         drop(runner);
         let Some(runner) = on_save(&game, "A", "") else { return };
         assert_eq!(seen(&runner, 477), 1, "{}", runner.log.join("\n"));
@@ -19169,7 +19192,6 @@ mod tests {
         let ball = view.anim(at(3720)).unwrap();
         assert_eq!(ball.frames.len(), 12, "the ball's frames");
         assert!(ball.playing, "the ball turns");
-        drop(view);
         drop(state);
         runner.run(&Script::parse("now press 3719\nuntil dialog 287").unwrap()).unwrap();
         assert_eq!(runner.host.view().id, 287, "OK closed back onto the list");
@@ -19251,7 +19273,6 @@ mod tests {
         let ball = view.anim(at(3708)).unwrap();
         assert_eq!(ball.frames.len(), 12, "the ball's frames");
         assert!(ball.playing, "the ball turns");
-        drop(view);
         drop(state);
         runner.run(&Script::parse("now press 3707\nuntil dialog 287").unwrap()).unwrap();
         assert_eq!(runner.host.view().id, 287, "OK closed back onto the list");
@@ -19327,7 +19348,6 @@ mod tests {
             rows.off.len().saturating_sub(2),
             "only the two rows light"
         );
-        drop(view);
         let before = runner.host.state().records.as_ref().unwrap().managers[slot].cash();
         run(&mut runner, "now choose 1002 1");
         // An answered screen stays open until the cycle's next request, so

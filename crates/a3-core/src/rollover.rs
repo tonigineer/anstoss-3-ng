@@ -1630,7 +1630,7 @@ mod tests {
         assert_eq!(team.second_coach(), 0, "the man at his last year");
         assert_eq!(probe.block(&format!("0xbe17f8[{coach}]")).unwrap()[STAFF_YEARS], 0);
         let mut probe = read("SeasonEnd364.an3");
-        if let Some(mut team) = probe.team_mut(nation, place) {
+        if let Some(team) = probe.team_mut(nation, place) {
             team.set_co_trainer(9000);
             team.set_second_coach(-5);
         }

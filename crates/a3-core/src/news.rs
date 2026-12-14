@@ -3667,7 +3667,6 @@ fn expect(records: &mut Records, id: u16, due: i32) -> bool {
         p.put::<u8>(at + k, b);
     }
     p.set_shown(p.shown() & !WISH | EXPECTING);
-    drop(p);
     if let Some(d) = date {
         crate::bookings::book(
             records,
@@ -7652,7 +7651,7 @@ mod tests {
         };
         let mood = |r: &Records| r.team(club.0, club.1).unwrap().mood();
         let set_mood = |r: &mut Records, value: u8| {
-            let mut team = r.team_mut(club.0, club.1).unwrap();
+            let team = r.team_mut(club.0, club.1).unwrap();
             team.set_mood(value);
         };
         let run = |r: &mut Records, s: u64| {

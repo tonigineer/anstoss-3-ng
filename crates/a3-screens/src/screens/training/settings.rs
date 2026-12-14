@@ -122,7 +122,7 @@ impl Screen for CoTrainerSettings {
                     self.plan.focus[i] = value.value.max(0) as u8;
                 }
                 self.changed = true;
-                self.shown(cx, view);
+                self.show_numbers(cx, view);
             }
             Target::Check(c) if id(c) == BOX => {
                 self.checked = view.check(c).is_some_and(|b| b.checked);
@@ -175,12 +175,15 @@ impl CoTrainerSettings {
                 c.set(value);
             }
         }
-        self.shown(cx, view);
+        self.show_numbers(cx, view);
     }
 
     /// The numbers, the days' and the units' and the nine, and the load's
-    /// percent: half the units over the days.
-    fn shown(&self, cx: &mut Cx, view: &mut View) {
+    /// percent: half the units over the days. Not named `shown`: the
+    /// trait's [`Screen::shown`] takes `&mut self`, so a call of that name
+    /// from a method holding `&mut self` resolves to the trait's, and an
+    /// inherent `shown(&self)` would never run.
+    fn show_numbers(&self, cx: &mut Cx, view: &mut View) {
         let (dialog, days, units) = (cx.dialog, i32::from(self.plan.days), i32::from(self.plan.units));
         set(view, dialog, DAYS_SHOWN, days.to_string());
         set(view, dialog, UNITS_SHOWN, units.to_string());

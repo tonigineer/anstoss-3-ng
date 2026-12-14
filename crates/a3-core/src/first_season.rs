@@ -832,19 +832,6 @@ mod tests {
         let rules = crate::season::Rules::load(&exe).unwrap();
         let dump = a3_files::an3::Save::read(&path).unwrap();
         let (mut ours, theirs) = (Records::from_save(dump.clone()).unwrap(), Records::from_save(dump).unwrap());
-        let early_path = std::path::PathBuf::from(&oracle).join("runs/new-game/day-000.an3");
-        let early = early_path.exists().then(|| Records::from_save(a3_files::an3::Save::read(&early_path).unwrap()).unwrap());
-        let days: Vec<Records> = (0..8)
-            .map(|d| {
-                let p = std::path::PathBuf::from(&oracle)
-                    .join(format!("runs/new-game/day-{d:03}.an3"));
-                if !p.exists() {
-                    return None;
-                }
-                Records::from_save(a3_files::an3::Save::read(&p).unwrap()).ok()
-            })
-            .collect::<Option<Vec<_>>>()
-            .unwrap_or_default();
         assert_eq!(crate::opponent::played_nations(&ours), vec![14]);
         let clubs: Vec<u16> = (0..ours.countries.team_count(14).max(0) as u16).collect();
         let (from, to) = crate::newplayer::class_range(&ours, usize::from(crate::newplayer::COUNTRY_CLASS[14]));

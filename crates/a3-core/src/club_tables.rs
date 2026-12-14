@@ -41,7 +41,10 @@ struct List {
     clear: Clear,
     /// Bytes the original leaves as its stack held them (the row's byte
     /// behind a country stored as a byte, the fans' row's last word); the
-    /// replica writes nought.
+    /// replica writes nought, so only the test against the original's kept
+    /// saves (`a_league_day_rebuilds_the_tables_a_save_keeps`) reads them,
+    /// to mask them out.
+    #[cfg_attr(not(test), allow(dead_code))]
     loose: &'static [usize],
 }
 

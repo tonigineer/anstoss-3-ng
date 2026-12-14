@@ -86,8 +86,8 @@ const PROMOTED_GOAL: usize = 10;
 /// of 17 in 102 for every step it is short of 6.
 const AMBITION: u32 = 17;
 const AMBITION_DIE: u32 = 102;
-/// How last season ended, in a club's file.
-const LAST_SEASON_RESULT: i64 = 7;
+/// The results a club's [`crate::world::Club::last_season`] holds in its
+/// low three bits.
 pub const PROMOTED: i64 = 4;
 pub const CHAMPION: i64 = 1;
 
@@ -323,28 +323,6 @@ impl Rules {
             return -(place - k - 1);
         }
         0
-    }
-
-    /// A club's own goal for the season, from how big its league is and
-    /// where its squad ranks in it.
-    fn club_goal(
-        &self,
-        size: usize,
-        rank: usize,
-        last_season: i64,
-        board: i64,
-        random: &mut Random,
-    ) -> usize {
-        let row = (size / 2).saturating_sub(5).min(self.club_goals.len() - 1);
-        let mut goal = usize::from(self.club_goals[row][rank.min(GOAL_RANKS - 1)]);
-        if last_season & LAST_SEASON_RESULT == PROMOTED {
-            goal = PROMOTED_GOAL;
-        }
-        let short = (6 - board).max(0) as u32;
-        if random.below(AMBITION_DIE) < AMBITION * short {
-            goal = usize::from(self.harder[goal.min(GOALS - 1)]);
-        }
-        goal
     }
 }
 
