@@ -19489,4 +19489,93 @@ mod tests {
         }
         assert_eq!(seen(&runner, 4), 2, "the notice's close came back onto dialog 4 once, and only then");
     }
+
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_booked_extension_talk_opens_its_dialog_on_its_day() {
+        // Save A as the dialog-4 test cheapens it, walked to its day-64
+        // talk like that test walks it, with an extension talk booked one
+        // day on: the planner kind the board's "Vertrag verlängern"
+        // leaves behind beside its list (`contract::book_extension`).
+        use a3_core::transfers::TERMS;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let root = patched(&dir, "A", "ext-talk", |records| {
+            let p = records.player_mut(3262).unwrap();
+            p.set_salary(p.salary() / 3);
+            p.set_appearance_bonus(0);
+            p.set_goal_bonus(0);
+            p.set_terms(p.terms() & !0x5000);
+            let slot = records
+                .managers
+                .iter()
+                .position(|m| m.country() == 14 && m.team() == 84)
+                .unwrap();
+            let mut entry = [0u8; a3_core::records::PLANNER_ENTRY];
+            entry[0] = a3_core::contract::EXTENSION_KIND;
+            entry[1] = 1;
+            entry[4..6].copy_from_slice(&3262u16.to_le_bytes());
+            records.planners[slot].set_entry(65, entry);
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let steps = "now random 12345 67890\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\n\
+                    on 341 ok\non 120 ok\non 51 ok\non 392 ok\non 435 ok\non 360 ok\non 96 ok\non 93 press 1943\non 499 ok\non 161 ok\non 422 ok\n\
+                    on 419 ok\non 419 ok\non 477 ok\non 380 press 4731\non 381 wait\non 2 wait\n\
+                    on 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 270 ok\n\
+                    on 308 choose 4095 0\nuntil dialog 4\non 4 press 1176\nuntil dialog 319";
+        let Some(mut runner) = on_save(&game, "ext-talk", steps) else { return };
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")))
+        };
+        let dialog = &game.dialogs[&319];
+        let at = |id: u16| control(dialog, id).unwrap();
+        let text = |runner: &Runner, id: u16| runner.host.view().text(at(id)).to_owned();
+        assert_eq!(text(&runner, 4149), "1.FC Union Berlin", "his own club fills the club row");
+        assert!(
+            text(&runner, 4151).starts_with("Stanley Nsoki, Pos. IV, Stärke "),
+            "the extension header names him in full: {}",
+            text(&runner, 4151)
+        );
+        assert_eq!(text(&runner, 6005), "-", "an extension names no start of its contract");
+        assert_eq!(text(&runner, 6004), "-", "nor does the offer");
+        assert_eq!(text(&runner, 4139), "zusätzliche Laufzeit", "the template's own years label");
+        assert_eq!(
+            runner.host.view().chosen(at(4154)),
+            crate::controls::options::NONE,
+            "the extension opens with neither choice standing"
+        );
+        let (now, age) = {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let p = records.player(3262).unwrap();
+            let [d, m, y] = records.globals.date();
+            let today = chrono::NaiveDate::from_ymd_opt(i32::from(y), u32::from(m), u32::from(d)).unwrap();
+            (a3_core::transfers::terms(records, 3262), a3_core::statistics::age_on(p, today))
+        };
+        assert!(
+            text(&runner, 4151).contains(&format!("Alter {age},")),
+            "text 2175 glues his contract text to his age: {}",
+            text(&runner, 4151)
+        );
+        let word = |t: &[u8; TERMS], at: usize| u16::from_le_bytes([t[at], t[at + 1]]);
+        let money = |v: i64| crate::screens::playerinfo::money(&game, v);
+        assert_eq!(
+            [4126, 4127, 4128].map(|id| text(&runner, id)),
+            [
+                money(i64::from(word(&now, 0)) * 1000),
+                money(i64::from(word(&now, 2)) * 100),
+                money(i64::from(word(&now, 4)) * 100),
+            ],
+            "his contract stands in the left column"
+        );
+        let years = if age < 24 { 1 } else if age < 31 { 3 } else { 4 };
+        assert_eq!(
+            runner.host.view().value(at(4142)).unwrap().value,
+            years,
+            "the years spin sits at his age rule (age {age})"
+        );
+        run(&mut runner, "now press 4153\nuntil day 66");
+        assert_eq!(runner.host.state().season.as_ref().unwrap().day, 66, "his refusal let the season walk on");
+        assert_eq!(seen(&runner, 319), 1, "the talk opened once, on its day");
+    }
 }

@@ -770,6 +770,34 @@ pub fn book_extension(
     true
 }
 
+/// The terms the extension talk opens with (`FUN_0076b2ba`): new terms
+/// at his club's league (`FUN_00709fb6`), his salary and appearance
+/// bonus kept at what the contract holds when the fresh ones fall short,
+/// the goal bonus and release clause as they come, the years by his age
+/// — one under 24, three under 31, four older (`FUN_00708acd`) — and no
+/// signing fee. The field after the fee is zeroed after the fresh terms
+/// are reckoned (`local_1378 = 0`), taken as offer flags of nought; no
+/// "ab sofort" and no league either, which this dialog does not bind.
+pub fn extension_offer(
+    records: &Records,
+    id: u16,
+    level: u8,
+    tables: (&ContractTables, &ValueTables),
+    random: &mut crate::random::Random,
+) -> Option<[u8; crate::transfers::TERMS]> {
+    let fresh = crate::free_agents::fresh_contract(records, id, level, tables, random)?;
+    let p = records.player(id)?;
+    let word = |b: &[u8; 0x14], at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
+    let mut t = [0; crate::transfers::TERMS];
+    t[0..2].copy_from_slice(&word(&fresh, 0).max(p.salary()).to_le_bytes());
+    t[2..4].copy_from_slice(&word(&fresh, 2).max(p.appearance_bonus()).to_le_bytes());
+    t[4..6].copy_from_slice(&fresh[4..6]);
+    t[6..8].copy_from_slice(&fresh[6..8]);
+    let age = crate::free_agents::age(records, p);
+    t[12] = if age < 24 { 1 } else if age < 31 { 3 } else { 4 };
+    Some(t)
+}
+
 #[cfg(test)]
 mod tests {
     use super::haggle;

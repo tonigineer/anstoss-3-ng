@@ -681,6 +681,11 @@ pub enum Args {
     Player(usize),
     /// A player of the game, by his record's id.
     Record(u16),
+    /// A contract-extension talk booked with his own player, on its day:
+    /// dialog 319 filled by `FUN_0076b2ba` (the talk listed at
+    /// `0x1c53ee8`, planner kind `contract::EXTENSION_KIND`), by his
+    /// record's id.
+    Extension(u16),
     /// A player of the game, and the club (country, number) a popup about
     /// him is for: its caption ends in the club's name.
     RecordAt(u16, u8, i16),
@@ -4171,6 +4176,13 @@ impl Cycle {
                                 draw: reaction.draw,
                             },
                         ))
+                    }
+                    // The extension talk the board booked (`FUN_0076b2ba`):
+                    // the day's message opens the dialog on him at once.
+                    // The talk's questions and alerts before it — the mode
+                    // the dialog opens in — come with its "Verhandeln".
+                    Some((b, _)) if b.kind == crate::contract::EXTENSION_KIND => {
+                        Some((POACHING_TALK, Args::Extension(b.player)))
                     }
                     _ => None,
                 }

@@ -7,6 +7,14 @@
 //! or breaks the talk off. Still to come: the fill disabling "ab sofort"
 //! (6004) when he may not come at once (L+0x98 0).
 //!
+//! It is also the extension talk with one of the manager's own,
+//! booked with his board (`CVertragverlSpielerStd`, `FUN_0076b2ba`): his
+//! contract beside fresh terms at his club's league, floored at his salary
+//! and appearance bonus, the years by his age. Its fill writes a bare "-"
+//! where the other talks name the start of the contract (`FUN_005c4e92`),
+//! and "Zeitpunkt", "Spielerinfo" and "Gehälter" have no handler there.
+//! Its "Verhandeln" and the talk it leads into are not built yet.
+//!
 //! The same template is a human frame's turn in a purchase talk's rounds
 //! (`CVertragsverhandlungMitSpieler`, message 0x9a code 3 by
 //! `FUN_0076a19b`): the player's contract beside the terms his frame
@@ -94,8 +102,11 @@ const LAST_DAY: u16 = 0xd8;
 const NOW: [u16; 13] = [4126, 4127, 4128, 4136, 4140, 4143, 4145, 4146, 6005, 6006, 6009, 6011, 6012];
 const OFFER: [u16; 13] = [4130, 4131, 4132, 4138, 4141, 4144, 4147, 4148, 6004, 6007, 6010, 6013, 6014];
 
-/// Texts of the game.
+/// Texts of the game. The extension's header names him in full and puts
+/// the position before the strength (`IDS_VVERL_STD_NAME` 2175, joined to
+/// the contract's length by the "," literal of `FUN_005c4049`).
 const HEADER_TEXT: u16 = 3221;
+const NAME_LINE: u16 = 2175;
 const YES: u16 = 1028;
 const NO: u16 = 1029;
 const AT_ONCE: u16 = 1030;
@@ -141,6 +152,8 @@ pub struct PoachingTalk {
     ending: Option<Reply>,
     /// A purchase talk's turn rather than a poaching talk.
     purchase: bool,
+    /// An extension talk rather than a poaching talk.
+    extension: bool,
 }
 
 impl Screen for PoachingTalk {
@@ -156,10 +169,11 @@ impl Screen for PoachingTalk {
             let frame = t.frame(t.rounds.turn?)?;
             Some((t.player, frame.terms))
         });
-        let (id, standing) = match args {
-            Args::Record(id) => (id, None),
+        let (id, standing, extension) = match args {
+            Args::Record(id) => (id, None, false),
+            Args::Extension(id) => (id, None, true),
             Args::None => match turn {
-                Some((id, terms)) => (id, Some(terms)),
+                Some((id, terms)) => (id, Some(terms), false),
                 None => return,
             },
             _ => return,
@@ -167,6 +181,7 @@ impl Screen for PoachingTalk {
         let (game, dialog) = (cx.game, cx.dialog);
         self.player = id;
         self.purchase = standing.is_some();
+        self.extension = extension;
         self.patience = a3_core::contract::POACHING_PATIENCE;
         self.ending = None;
         if let Some(face) = control(dialog, FACE).and_then(|f| view.anim_mut(f)) {
@@ -175,28 +190,58 @@ impl Screen for PoachingTalk {
         }
         let purchase = self.purchase;
         let works = |id: u16| {
-            id == CANCEL || (!purchase && (id == WHEN || id == LEAGUE_TOGGLE || TOGGLES.iter().any(|t| t.0 == id)))
+            if extension {
+                // "CVertragverlSpielerStd" answers clicks on the cancel
+                // and on every toggle; "Gehälter" and the group stand
+                // plain there even without a handler of their own.
+                true
+            } else {
+                id == CANCEL
+                    || (!purchase && (id == WHEN || id == LEAGUE_TOGGLE || TOGGLES.iter().any(|t| t.0 == id)))
+            }
         };
         // The purchase's own "Verhandeln" is not built; its "Spielerinfo"
-        // is (`FUN_005c23f9`).
+        // is (`FUN_005c23f9`). The extension's "Verhandeln" walks into
+        // the haggle, which is still to come, and nothing else in its
+        // group has a handler.
         mark_inert(view, dialog, |t| match t {
             Target::Button(c) => dialog.controls[c].id.is_some_and(works),
             Target::Option { control: c, item } => {
-                dialog.controls[c].id == Some(CHOICE) && (item == INFO || !purchase)
+                extension || (dialog.controls[c].id == Some(CHOICE) && (item == INFO || !purchase))
             }
             _ => false,
         });
-        let (Some(records), Some(season)) = (cx.state.records.as_ref(), cx.state.season.as_ref()) else {
+        let (Some(records), Some(season)) = (cx.state.records.as_ref(), cx.state.season.as_mut()) else {
             return;
         };
         let now = a3_core::transfers::terms(records, id);
-        let offer = standing.unwrap_or_else(|| offer(now, records.globals.day() as i16));
-        self.offer = offer;
         // The manager's club: its name, league and crest.
         let club = records
             .human_slot(season.current)
             .and_then(|slot| records.managers.get(slot))
             .map(|m| (m.country() as u8, m.team() as i16));
+        // The opening offer: the frame's terms in a purchase, his
+        // contract's in a poaching, and in the extension the fresh ones
+        // floored on what he has (`FUN_0076b2ba`).
+        let offer = match standing {
+            Some(terms) => terms,
+            None if extension => {
+                let level = club
+                    .and_then(|(country, number)| records.team(country.into(), number as u16))
+                    .map_or(0, |t| t.level());
+                a3_core::contract::extension_offer(
+                    records,
+                    id,
+                    level,
+                    (&cx.game.rules.contract, &cx.game.rules.value),
+                    &mut season.random,
+                )
+                .unwrap_or(now)
+            }
+            None => offer(now, records.globals.day() as i16),
+        };
+        self.offer = offer;
+        let today = season.date();
         if let Some((country, number)) = club {
             set(view, dialog, CLUB, game.club_name(Some(records), country, number));
             if let Some(team) = records.team(country.into(), number as u16) {
@@ -211,9 +256,11 @@ impl Screen for PoachingTalk {
                 view.set_picture(c, crest.map(Picture::file));
             }
         }
-        // Both columns (`FUN_005b8492` → `FUN_005b84d5`).
-        fill_column(cx, view, &NOW, &now);
-        fill_column(cx, view, &OFFER, &offer);
+        // Both columns (`FUN_005b8492` → `FUN_005b84d5`, and the
+        // extension's own `FUN_005c4e92`): all thirteen controls, the
+        // extension naming no start of its contract.
+        fill_column(cx, view, &NOW, &now, extension);
+        fill_column(cx, view, &OFFER, &offer, extension);
         // The spins on the offer (`FUN_005b7add`, `FUN_005c690b`).
         for (id, steps, most, at) in MONEY_SPINS {
             let v = if at == 8 {
@@ -230,24 +277,47 @@ impl Screen for PoachingTalk {
             spin.range = (1, 10);
             spin.set(i32::from((offer[12] as i8).max(1)));
         }
-        set(view, dialog, YEARS_LABEL, game.text(RUNS).to_owned());
-        // "Name, F., contract, Alter: n, Stärke: n, Hpt: position".
+        if !extension {
+            set(view, dialog, YEARS_LABEL, game.text(RUNS).to_owned());
+        }
+        // A group of the template stores no chosen option; the poaching's
+        // init chooses "Verhandeln" and the extension's leaves it plain,
+        // as the original draws all three of its buttons the same.
+        if extension {
+            if let Some(c) = control(dialog, CHOICE) {
+                view.set_chosen(c, crate::controls::options::NONE);
+            }
+        }
         let Some((player, _, _)) = a3_core::load::any_player(records, &game.data, id) else { return };
         let picks = records.player(id).map_or(0, |r| r.picks());
         let strength =
             if matches!((picks & 0xc0) >> 6, 1 | 3) { "?".to_owned() } else { player.strength.to_string() };
-        let today = season.date();
         let position = POSITIONS.get(usize::from(player.positions[0])).map_or("", |&p| game.text(p));
-        let header = super::finances::printf(
-            game.text(HEADER_TEXT),
-            &[
-                &super::duties::short_name(cx, &player, id),
-                &contract_text(cx, now[12] as i8, today),
-                &player.age(today),
-                &strength,
-                &position,
-            ],
-        );
+        // "Name, F., contract, Alter: n, Stärke: n, Hpt: position"; the
+        // extension's "Vorname Nachname, Pos. P, Stärke S, Alter A,"
+        // followed by the years his contract runs.
+        let header = if extension {
+            super::finances::printf(
+                game.text(NAME_LINE),
+                &[
+                    &format!("{} {}", player.first_name, player.last_name),
+                    &position,
+                    &strength,
+                    &player.age(today),
+                ],
+            ) + "," + &contract_text(cx, now[12] as i8, today)
+        } else {
+            super::finances::printf(
+                game.text(HEADER_TEXT),
+                &[
+                    &super::duties::short_name(cx, &player, id),
+                    &contract_text(cx, now[12] as i8, today),
+                    &player.age(today),
+                    &strength,
+                    &position,
+                ],
+            )
+        };
         set(view, dialog, HEADER, header);
     }
 
@@ -258,10 +328,14 @@ impl Screen for PoachingTalk {
         match target {
             Target::Button(c) if id(c) == CANCEL => return Outcome::Close(Reply::Cancel),
             // `FUN_005b8a36`, `FUN_005c23f9`: the info on him alone.
-            Target::Option { control: c, item: INFO } if id(c) == CHOICE => {
+            Target::Option { control: c, item: INFO } if id(c) == CHOICE && !self.extension => {
                 return super::playerinfo::alone(self.player);
             }
             _ if self.purchase => return Outcome::Stay,
+            // The extension's "Verhandeln" walks into the haggle, which
+            // is still to come, and its "Spielerinfo" has no handler
+            // there (`FUN_005c5dd7`).
+            Target::Option { .. } if self.extension => return Outcome::Stay,
             Target::Option { control: c, item: HAGGLE } if id(c) == CHOICE => return self.haggle(cx, view),
             // `FUN_005b90a3` … `FUN_005b926e`: the spin's position to its
             // amount (`FUN_005c69c9`).
@@ -284,7 +358,7 @@ impl Screen for PoachingTalk {
                 let id = id(c);
                 if let Some(&(_, flag)) = TOGGLES.iter().find(|t| t.0 == id) {
                     put(&mut self.offer, flags ^ flag);
-                } else if id == WHEN {
+                } else if id == WHEN && !self.extension {
                     // `OnClicked_IDC_VVERL_STD_AN_ABWANN` (+0x1dbc 0 in a
                     // poaching talk).
                     let day = cx.state.records.as_ref().map_or(0, |r| r.globals.day());
@@ -307,7 +381,7 @@ impl Screen for PoachingTalk {
             _ => return Outcome::Stay,
         }
         let offer = self.offer;
-        fill_column(cx, view, &OFFER, &offer);
+        fill_column(cx, view, &OFFER, &offer, self.extension);
         Outcome::Stay
     }
 
@@ -429,8 +503,10 @@ fn reckon(cx: &Cx, player: u16, offer: &[u8; TERMS]) -> Option<((i32, i32), u8, 
     Some((a3_core::contract::poaching_will(&p, &club), offer[17], value))
 }
 
-/// A column's texts and checks from its terms (`FUN_005b84d5`).
-fn fill_column(cx: &Cx, view: &mut View, ids: &[u16; 13], t: &[u8; TERMS]) {
+/// A column's texts and checks from its terms (`FUN_005b84d5`); the
+/// extension writes a bare "-" as the start of its contract instead
+/// (`FUN_005c4e92`, the literal at `DAT_0088cc42`).
+fn fill_column(cx: &Cx, view: &mut View, ids: &[u16], t: &[u8; TERMS], extension: bool) {
     let (game, dialog) = (cx.game, cx.dialog);
     let yes_no = |on: bool| game.text(if on { YES } else { NO }).to_owned();
     let word = |at: usize| i64::from(u16::from_le_bytes([t[at], t[at + 1]]));
@@ -445,14 +521,18 @@ fn fill_column(cx: &Cx, view: &mut View, ids: &[u16; 13], t: &[u8; TERMS]) {
         yes_no(f & REGULAR != 0),
         yes_no(f & CLUB_OPTION != 0),
         yes_no(f & PLAYER_OPTION != 0),
-        game.text(if f & AT_ONCE_FLAG != 0 { AT_ONCE } else { NEXT_SEASON }).to_owned(),
+        if extension {
+            "-".to_owned()
+        } else {
+            game.text(if f & AT_ONCE_FLAG != 0 { AT_ONCE } else { NEXT_SEASON }).to_owned()
+        },
         money(i64::from(u32::from_le_bytes([t[8], t[9], t[10], t[11]])) * THOUSAND),
         game.text(LEAGUES + (f & 3)).to_owned(),
     ];
     for (&id, text) in ids.iter().zip(texts) {
         set(view, dialog, id, text);
     }
-    for (&id, on) in ids[11..].iter().zip([f & SQUAD_PLAYER != 0, f & TWENTY_GAMES != 0]) {
+    for (&id, on) in ids.iter().skip(11).zip([f & SQUAD_PLAYER != 0, f & TWENTY_GAMES != 0]) {
         if let Some(ControlState::Check(check)) = control(dialog, id).map(|c| &mut view.controls[c].state) {
             check.checked = on;
         }
