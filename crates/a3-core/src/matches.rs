@@ -104,6 +104,7 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
         };
         faced.extend(cup_day(records, data, nation, day, walked(CUP_CODE), &mut season.random, &mut cups, &mut reports));
         supercup_day(records, data, nation, day, walked(SUPERCUP_CODE), &mut season.random);
+        supercup_round_marks(records, data, nation, day, &mut season.random);
         league_cup_day(records, data, nation, day, walked(LEAGUE_CUP_CODE), &mut season.random);
         for level in 0..records.countries.leagues(usize::from(nation)) {
             let level = level as u8;
@@ -1336,6 +1337,56 @@ fn supercup_day(records: &mut Records, data: &crate::data::Data, nation: u16, da
         for &(country, number) in &sides {
             crate::year::note_next_match(records, data, u16::from(country), number, day, random);
         }
+    }
+}
+
+/// The supercup day's round set-up (`FUN_0062eac3`'s branch for the code
+/// 0x30, `FUN_006ccbca` → `FUN_006cd69a`), once the day's game is settled
+/// and its winner has moved on: each club it reaches has its next match
+/// noted, its men marked for it and, without a human trainer, its line-up
+/// computed (`FUN_006cc3bf` → `FUN_00710893`). In the tournament rounds 0
+/// and 1 reach their tie's two clubs and the seed the settlement put in
+/// the away side of the semi-final its winner moved into; round 2 the
+/// first semi-final's two, round 3 both semi-finals'; any other round, and
+/// the only one of a country whose supercup is one game or two legs, the
+/// final's two sides. Run after the game, a seed's marks stand from its
+/// first round's day to its semi-final: a man a pre-season red banned
+/// from that day on misses the semi-final although his ban has run out
+/// before it is played, as the original's own dumps of Germany's first
+/// season show (1047 of 14/1, sent off in day 19's friendlies and banned
+/// two games until day 33, marked 2 on day 33 and kept out of the day-40
+/// semi-final).
+fn supercup_round_marks(records: &mut Records, data: &crate::data::Data, nation: u16, day: usize, random: &mut Random) {
+    use crate::supercup::{FINAL_TIE, TIE, TIES};
+    let calendar = &data.calendar;
+    let Some(row) = calendar.row(nation, 0) else { return };
+    if calendar.entry(row, day) & LISTING_KIND != SUPERCUP_CODE {
+        return;
+    }
+    let round = usize::try_from(calendar.entry(row, day) & 0x3f).unwrap_or(0);
+    let tournament = crate::supercup::is_tournament(records, nation);
+    if !tournament && round != SUPERCUP_FINAL {
+        return;
+    }
+    let slot = records.countries.slot(usize::from(nation));
+    let Some(object) = records.block(&format!("{:#x}[{slot}]", crate::supercup::OBJECT)) else { return };
+    let side = |at: usize| (object[at], u16::from_le_bytes([object[at + 2], object[at + 3]]));
+    let tie = |k: usize| TIES + k * TIE;
+    let mut clubs: Vec<(u8, u16)> = match round {
+        0 | 1 => vec![side(tie(round)), side(tie(round) + 4), side(tie(round + 2) + 4)],
+        2 | 3 => vec![side(tie(2)), side(tie(2) + 4)],
+        _ => vec![side(FINAL_TIE), side(FINAL_TIE + 4)],
+    };
+    if round == 3 {
+        clubs.extend([side(tie(3)), side(tie(3) + 4)]);
+    }
+    for (country, number) in clubs {
+        if country == 0 {
+            continue;
+        }
+        crate::year::note_next_match(records, data, u16::from(country), number, day, random);
+        crate::europe_day::mark_for_next(records, calendar, (country, number), day);
+        crate::autolineup::line_up_computer(records, data, u16::from(country), number);
     }
 }
 
@@ -2594,7 +2645,7 @@ fn human_matchday(records: &mut Records, (nation, team): (u16, u16), at: usize, 
 /// over four (`FUN_00674a06`) and lengthen a yellow's ban by the
 /// matchdays played (`FUN_00746658`).
 pub(crate) const RED_BANS: [u8; 32] = [0, 2, 2, 0, 4, 0, 0, 2, 2, 5, 10, 4, 2, 8, 4, 2, 4, 10, 10, 10, 2, 4, 8, 6, 6, 4, 2, 2, 1, 1, 1, 1];
-const RED_BANS_SHORTER: [u16; 2] = [0x10, 0x3f];
+pub(crate) const RED_BANS_SHORTER: [u16; 2] = [0x10, 0x3f];
 const YELLOW_BANS_LONGER: [u16; 2] = [0x10, 0x39];
 /// The league ban's kinds (its second byte, R+0x230): a second yellow's,
 /// a yellow's, a straight red's; the first byte's 0x80 leaves a human

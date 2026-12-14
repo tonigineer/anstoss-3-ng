@@ -135,6 +135,13 @@ pub fn play_day(data: &crate::data::Data, records: &mut Records, today: i16, ran
     if !row.is_empty() {
         sim::play_matches(&mut row, false, Some(records), None, Some(data), random);
     }
+    for m in &row {
+        for (which, side) in m.sides.iter().enumerate() {
+            for &(id, kind) in side.red_kinds.iter().filter(|r| r.0 != 0) {
+                red_ban(records, m.ids[which * 2] as u8, id, kind, today);
+            }
+        }
+    }
     // The games scored by their minutes (`FUN_006f3b7a`'s last loop): the
     // goals (+0x0e, +0x10, a shootout's counted in) into the game's bytes
     // +8 and +9, the winning side by them, the away side on a draw
@@ -170,6 +177,41 @@ pub fn play_day(data: &crate::data::Data, records: &mut Records, today: i16, ran
     }
     shown.results = tournament::evening(records, today);
     shown
+}
+
+/// A straight red's ban marked a red's (R+0x230's 0x80), and the games
+/// past which an exhibition's ban is halved and past which the shorter
+/// countries take six tenths of it.
+const BAN_RED: u8 = 0x80;
+const HALVED_PAST: u8 = 10;
+const SHORTER_PAST: u8 = 6;
+
+/// A straight red's ban out of a friendly or a tournament's game, as the
+/// original books it on the live man at the sending-off: `FUN_00674e74`
+/// sends a game whose list mark (+0x24) is set to `FUN_00674953` rather
+/// than the competitions' `FUN_00674a06`. It counts in league games all
+/// the same (R+0x22f, kind and 0x80 in R+0x230), so a pre-season
+/// friendly's red keeps a man out of the season's first games. The length
+/// is the kind's ([`crate::matches::RED_BANS`]), halved past ten but never
+/// below ten, and six tenths of it past six in the shorter countries —
+/// not past four as in the competitions. Its day (R+0x1f2) is the games'
+/// weeks and one day past the game's counter (`DAT_00b5cbd4`), which in
+/// the original still stands at the day before the list's `today`: the
+/// campaign's dumps hold every exhibition red so (1047 of 14/1, sent off
+/// in day 19's list for two games, banned until day 33).
+fn red_ban(records: &mut Records, country: u8, id: u16, kind: i16, today: i16) {
+    let mut games = crate::matches::RED_BANS[(kind & 0x1f) as usize];
+    if games > HALVED_PAST {
+        games = (games / 2).max(HALVED_PAST);
+    }
+    if games > SHORTER_PAST && crate::matches::RED_BANS_SHORTER.contains(&u16::from(country)) {
+        games = (u16::from(games) * 6 / 10) as u8;
+    }
+    let counter = today.wrapping_sub(1);
+    if let Some(p) = records.player_mut(id) {
+        p.set_league_ban([games, kind as u8 | BAN_RED]);
+        p.set_sent_off_on(counter.wrapping_add(1).wrapping_add(i16::from(games) * 7));
+    }
 }
 
 /// Fewer men than this in a side's formation lose its game
@@ -555,6 +597,26 @@ mod saves {
         assert!(d_near > 0 && d_union == d_near, "{d_union} {d_near}");
         assert_eq!(records.extras[0].get::<i32>(LAST_SHARE), d_union);
         assert_eq!(records.extras[0].together(), together + 2);
+    }
+
+    /// A friendly's straight red bans in league games as the original's
+    /// campaign dumps show: a kind-8 foul in day 19's list bans the man two
+    /// games as a red's (0x88) until day 33; a kind of ten games bans an
+    /// English man six, past six where the competitions shorten past four.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_friendlys_straight_red_bans_in_league_games() {
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut records = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let german = records.team(14, 1).unwrap().players()[0];
+        let english = records.team(0x10, 0).unwrap().players()[0];
+        red_ban(&mut records, 14, german, 8, 19);
+        let p = records.player(german).unwrap();
+        assert_eq!((p.league_ban(), p.sent_off_on()), ([2, 0x88], 33));
+        red_ban(&mut records, 0x10, english, 17, 19);
+        let p = records.player(english).unwrap();
+        assert_eq!((p.league_ban(), p.sent_off_on()), ([6, 0x91], 19 + 42));
     }
 
     /// The friendlies walk in the engine: on A's 17th of September Union's
