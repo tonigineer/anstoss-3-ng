@@ -496,9 +496,11 @@ const ALL_GONE_FROM: i32 = 100;
 /// nothing drawn, told all the same.
 const SHIRT_YEARS_AT: usize = 0x5a9;
 
-/// The trainer's family and its sixteen happenings, alike in weight
-/// (`FUN_005f4bab`): one met lately stands among the recent events as
-/// its code plus 18000; a second draw after one, none after two.
+/// The trainer's family and its sixteen happenings (`FUN_005f4bab`):
+/// the table at `0x88e420` that `FUN_005f4b93` registers, where the
+/// sixth alone weighs two, so the draw goes below 17. One met lately
+/// stands among the recent events as its code plus 18000; a second
+/// draw after one, none after two.
 const TRAINER_FAMILY: u16 = 5;
 const TRAINER: [(u32, u16); 16] = [
     (1, 1),
@@ -506,7 +508,7 @@ const TRAINER: [(u32, u16); 16] = [
     (1, 3),
     (1, 4),
     (1, 5),
-    (1, 6),
+    (2, 6),
     (1, 7),
     (1, 8),
     (1, 9),
@@ -2685,6 +2687,17 @@ mod tests {
         assert!(random == expected, "two met draw nothing more");
     }
 
+    /// The campaign's day 46 parted here: the original's trainer draw goes
+    /// below 17, where a table of even weights drew below 16.
+    #[test]
+    fn the_trainers_sixth_happening_weighs_two() {
+        let code = |roll: u32| {
+            let s = (0..10_000u64).find(|&s| Random::new(s).below(17) == roll).unwrap();
+            crate::news::weighed_within(&TRAINER, 0, &mut Random::new(s))
+        };
+        assert_eq!([0, 4, 5, 6, 7, 16].map(code), [1, 5, 6, 6, 7, 16]);
+    }
+
     #[test]
     fn the_families_weigh_1761_of_ten_thousand() {
         assert_eq!(FAMILIES.iter().map(|&(w, _)| w).sum::<u32>(), 1761);
@@ -3137,7 +3150,7 @@ mod tests {
 
         let liked = r.managers[slot].popularity()[0];
         let raw = r.managers[slot].confidence();
-        let s = seed(&|random| trainer_day(random) && random.below(16) == 3);
+        let s = seed(&|random| trainer_day(random) && random.below(17) == 3);
         let mut posted = Vec::new();
         assert_eq!(day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut recent, (&mut posted, &mut Vec::new()), &mut Random::new(s)), TRAINER_FAMILY);
         assert_eq!(posted, [Posted::plain(club, BOARD_EVENT, 0x1e1)]);
@@ -3146,19 +3159,19 @@ mod tests {
         assert_eq!(recent, [18_004]);
 
         r.managers[slot].set_confidence(100);
-        let s = seed(&|random| trainer_day(random) && random.below(16) == 3 && random.below(16) == 12);
+        let s = seed(&|random| trainer_day(random) && random.below(17) == 3 && random.below(17) == 13);
         let mut random = Random::new(s);
         let mut posted = Vec::new();
         day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut recent, (&mut posted, &mut Vec::new()), &mut random);
         let mut expected = Random::new(s);
-        assert!(trainer_day(&mut expected) && expected.below(16) == 3 && expected.below(16) == 12);
+        assert!(trainer_day(&mut expected) && expected.below(17) == 3 && expected.below(17) == 13);
         assert!(random == expected, "two draws, nothing past them");
         assert!(posted.is_empty());
         assert_eq!(recent, [18_004], "told nothing, not met");
 
         let board = 3;
         r.team_mut(club.0, club.1).unwrap().set_board(board);
-        let s = seed(&|random| trainer_day(random) && random.below(16) == 0);
+        let s = seed(&|random| trainer_day(random) && random.below(17) == 0);
         for dismissals in [0, 1] {
             r.globals.put::<u8>(DISMISSALS, dismissals);
             let mut posted = Vec::new();
@@ -3189,7 +3202,7 @@ mod tests {
                 if best.0 < form { (form, id) } else { best }
             })
             .1;
-        let s = seed(&|random| trainer_day(random) && random.below(16) == 9);
+        let s = seed(&|random| trainer_day(random) && random.below(17) == 10);
         let mut posted = Vec::new();
         day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
         assert_eq!(posted, [Posted { club, code: BOARD_EVENT, text: 0x1e7, fill: Fill::Named(best) }]);
@@ -3198,7 +3211,7 @@ mod tests {
         // The birthday: under full confidence, on his day only.
         r.managers[slot].set_confidence(70);
         assert!(crate::stock::confidence(&r, slot) < 100);
-        let s = seed(&|random| trainer_day(random) && random.below(16) == 15);
+        let s = seed(&|random| trainer_day(random) && random.below(17) == 16);
         let mut posted = Vec::new();
         day(&mut r, club, today, (&league, &mood(), false, &medical(), &calendar()), &mut Vec::new(), (&mut posted, &mut Vec::new()), &mut Random::new(s));
         assert!(posted.is_empty(), "not his day");
