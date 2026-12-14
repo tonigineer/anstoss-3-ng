@@ -1,12 +1,15 @@
 //! Looking for players: through any club's squad (dialog 306,
 //! `CVereineAbsuchen`), with NORACSA's search (154, `CNoracsaSFB`) and its
 //! result (155, `CNoracsaSFBGefunden`), and NORACSA's request (156,
-//! `CNoracsaSpielerGesucht`; VEREINE-NORACSA.md §1–4 in the RE repo).
+//! `CNoracsaSpielerGesucht`) with what it found (157,
+//! `CNoracsaWarErfolgreich`; VEREINE-NORACSA.md §1–4 in the RE repo).
 
 use std::collections::HashMap;
 
 use a3_core::cycle::Request;
-use a3_core::cycle::dialogs::{CLUB_SEARCH, NORACSA_FOUND, NORACSA_REQUEST, NORACSA_SEARCH};
+use a3_core::cycle::dialogs::{
+    CLUB_SEARCH, NORACSA_FOUND, NORACSA_REQUEST, NORACSA_SEARCH, NORACSA_SUCCESS,
+};
 use a3_core::noracsa::{self, Criteria, Wanted, field};
 use a3_core::records::Records;
 use a3_files::rch::Dialog;
@@ -937,4 +940,144 @@ fn own_manager_mut<'a>(cx: &'a mut Cx) -> Option<&'a mut a3_core::records::Manag
     let records = cx.state.records.as_mut()?;
     let slot = records.human_slot(current)?;
     records.managers.get_mut(slot)
+}
+
+/// What a request found (157, `CNoracsaWarErfolgreich`): a hit at a
+/// time (`FUN_00527e0b`); "Verhandlungstermin ausmachen" books its talk
+/// and turns to the next, "Spieler ablehnen" only turns, and after the
+/// last either closes. The original never gets here as 156 writes a
+/// request (VEREINE-NORACSA.md §4.3): both abilities' masks stay set.
+#[derive(Default)]
+pub struct NoracsaSuccess {
+    hits: Vec<u16>,
+    at: usize,
+    /// Whether the planner is open to book the hit's talk.
+    booking: bool,
+}
+
+const SUCCESS_FLAG: u16 = 2673;
+const SUCCESS_NAME: u16 = 2674;
+const SUCCESS_CLUB: u16 = 2675;
+const SUCCESS_LEAGUE: u16 = 2676;
+const SUCCESS_POSITION: u16 = 2677;
+const SUCCESS_STRENGTH: u16 = 2678;
+const SUCCESS_AGE: u16 = 2679;
+const SUCCESS_FEE: u16 = 2680;
+const SUCCESS_INFO: u16 = 2681;
+const SUCCESS_CHOICES: u16 = 2682;
+const BOOK: usize = 0;
+/// The league shown counts the third for every lower one.
+const LOWEST_LEVEL: i32 = 2;
+
+impl NoracsaSuccess {
+    /// The hit's rows (`FUN_00527e0b`): his league "?" without a club;
+    /// his fee "-" without a fixed one, without a contract running past
+    /// this season, or in its last year once the season is late
+    /// (`FUN_0075827a`).
+    fn fill(&self, cx: &Cx, view: &mut View) {
+        let (game, dialog) = (cx.game, cx.dialog);
+        let (Some(records), Some(season)) = (cx.state.records.as_ref(), cx.state.season.as_ref())
+        else {
+            return;
+        };
+        let Some(&id) = self.hits.get(self.at) else { return };
+        let Some(r) = records.player(id) else { return };
+        let [country, number] = r.club();
+        let league = if country == 0 {
+            "?".to_owned()
+        } else {
+            (super::market::league_level(records, country, number.into()).min(LOWEST_LEVEL) + 1)
+                .to_string()
+        };
+        let year = i32::from(records.globals.start_year());
+        let years = (i32::from(r.contract() & CONTRACT_YEAR) - year) as i8;
+        let late = records.globals.day() > LATE_DAY;
+        let fee = if r.fixed_fee() == 0 || years < 1 || (years == 1 && late) {
+            "-".to_owned()
+        } else {
+            super::playerinfo::money(game, i64::from(r.fixed_fee()) * FEE_UNIT)
+        };
+        let age = super::playerinfo::age(r.birthday(), season.date());
+        let age_text = control(dialog, SUCCESS_AGE)
+            .map(|c| dialog.controls[c].text.replace("%d", &age.to_string()))
+            .unwrap_or_default();
+        let rows = [
+            (SUCCESS_NAME, records.known_as(id).unwrap_or_default()),
+            (SUCCESS_CLUB, game.club_name(Some(records), country, number.into())),
+            (SUCCESS_LEAGUE, league),
+            (SUCCESS_POSITION, hub::abbreviation(game, r.positions()[0])),
+            (SUCCESS_STRENGTH, r.strength().to_string()),
+            (SUCCESS_AGE, age_text),
+            (SUCCESS_FEE, fee),
+        ];
+        for (id, text) in rows {
+            set(view, dialog, id, text);
+        }
+        if let Some(bitmap) = control(dialog, SUCCESS_FLAG).and_then(|c| view.bitmap_mut(c)) {
+            bitmap.picture = Some(super::playerinfo::flag(r.nation()));
+        }
+        if let Some(c) = control(dialog, SUCCESS_CHOICES) {
+            view.set_chosen(c, crate::controls::options::NONE);
+        }
+    }
+
+    /// The next hit, or the end after the last.
+    fn next(&mut self, cx: &Cx, view: &mut View) -> Outcome {
+        self.at += 1;
+        if self.at >= self.hits.len() {
+            return Outcome::Close(Reply::Ok);
+        }
+        self.fill(cx, view);
+        Outcome::Stay
+    }
+}
+
+impl Screen for NoracsaSuccess {
+    fn ids(&self) -> &[u16] {
+        &[NORACSA_SUCCESS]
+    }
+
+    fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
+        let dialog = cx.dialog;
+        let request = own_manager(cx).map(Wanted::of);
+        self.hits = request.map(|r| r.hits().iter().map(|h| h.id).collect()).unwrap_or_default();
+        self.at = 0;
+        self.booking = false;
+        self.fill(cx, view);
+        mark_inert(view, dialog, |_| true);
+    }
+
+    fn input(&mut self, cx: &mut Cx, view: &mut View, target: Target, _: bool) -> Outcome {
+        let dialog = cx.dialog;
+        let Some(&id) = self.hits.get(self.at) else { return Outcome::Close(Reply::Ok) };
+        match target {
+            Target::Button(c) if dialog.controls[c].id == Some(SUCCESS_INFO) => {
+                cx.state.paging_ids = Some(vec![id]);
+                Outcome::Popup(Request::with(super::playerinfo::CURRENT, Args::Record(id)))
+            }
+            Target::Option { control: c, item } if dialog.controls[c].id == Some(SUCCESS_CHOICES) => {
+                if item != BOOK {
+                    return self.next(cx, view);
+                }
+                let outcome = super::market::negotiate_found(cx, id);
+                self.booking = matches!(
+                    outcome,
+                    Outcome::Popup(Request { screen: super::planner::PLANNER, .. })
+                );
+                outcome
+            }
+            _ => Outcome::Stay,
+        }
+    }
+
+    /// The planner done, the next hit; a refusal leaves this one up.
+    fn answer(&mut self, cx: &mut Cx, view: &mut View, _: Reply) -> Outcome {
+        if std::mem::take(&mut self.booking) {
+            return self.next(cx, view);
+        }
+        if let Some(c) = control(cx.dialog, SUCCESS_CHOICES) {
+            view.set_chosen(c, crate::controls::options::NONE);
+        }
+        Outcome::Stay
+    }
 }

@@ -662,9 +662,10 @@ struct Clock {
 /// `live` is the original's third parameter to `FUN_006f352e`: a watched
 /// day's walk, in which a marked match (`Match::nat_bits`, the human's
 /// own) plays its minutes too; the league day passes it as
-/// `FUN_006f38b0` does but for the modes 0x1a and 0x21 of dialog 0x74,
-/// whose finishers for the marked matches (`FUN_006f3884`,
-/// `FUN_006f389a`) wait.
+/// `FUN_006f38b0` does but for mode 0x21 of dialog 0x74, whose finisher
+/// for the marked matches (`FUN_006f389a`) waits. Mode 0x1a walks the
+/// row through [`walk_minutes`] and [`close_one`] instead, the marked
+/// matches after it ([`crate::live::simulated`]).
 ///
 /// All the day's matches walk together, one minute at a time, and the
 /// added time is drawn for every match of the row — the original draws
@@ -691,6 +692,45 @@ pub fn play_matches(
     data: Option<&crate::data::Data>,
     random: &mut Random,
 ) {
+    let walk = walk_minutes(matches, live, records.as_deref_mut(), data, random);
+    if let Some(records) = records {
+        for m in matches.iter_mut() {
+            close_one(m, live, walk.minute, records, lessons, data, random);
+        }
+        walk.stand_back(records);
+    }
+}
+
+/// A walk's minutes over, its close still to come: the clock's last
+/// minute, and each side's formation as the walk found it.
+pub(crate) struct Walk {
+    pub(crate) minute: i16,
+    restore: Vec<((u16, u16), ([u16; 11], [u16; 7], [[i16; 2]; 11]))>,
+}
+
+impl Walk {
+    /// Stands the record's formations back as the walk found them, once
+    /// the close has read them.
+    pub(crate) fn stand_back(self, records: &mut Records) {
+        for ((country, number), (lineup, bench, spots)) in self.restore {
+            if let Some(team) = records.team_mut(country, number) {
+                team.set_lineup(lineup);
+                team.set_bench(bench);
+                team.set_spots(spots);
+            }
+        }
+    }
+}
+
+/// The minutes of [`play_matches`] without its close, for a day whose
+/// close waits on the 3D engine's matches (`FUN_006f38b0`).
+pub(crate) fn walk_minutes(
+    matches: &mut [Match],
+    live: bool,
+    mut records: Option<&mut Records>,
+    data: Option<&crate::data::Data>,
+    random: &mut Random,
+) -> Walk {
     let mut clock = Clock {
         live_text: live && records.as_deref().is_some_and(|r| crate::live::told(r, matches)),
         boxed: live && records.as_deref().is_some_and(|r| crate::live::boxed(r, matches)),
@@ -701,10 +741,10 @@ pub fn play_matches(
     // day's close never copies back: the season's saves keep each side's
     // eleven exactly as its line-up pass stored it (the oracle's day-105
     // save of team 84 still reads the co-trainer's eleven, full bench and
-    // spots, after the day-104 match took two men off). Stand the
-    // record's formation back as the walk found it once the minutes are
-    // over; what the match leaves on the men stands on them already,
-    // from the walk's own ledger.
+    // spots, after the day-104 match took two men off). The caller
+    // stands the record's formation back as the walk found it once the
+    // close is done (`Walk::stand_back`); what the match leaves on the
+    // men stands on them already, from the walk's own ledger.
     let mut restore: Vec<((u16, u16), ([u16; 11], [u16; 7], [[i16; 2]; 11]))> = Vec::new();
     if let Some(records) = records.as_deref() {
         for m in matches.iter() {
@@ -787,34 +827,35 @@ pub fn play_matches(
             tick(matches, live, 0x78, &mut clock, records.as_deref_mut(), data, random);
         }
     }
-    // The day loop's per-match passes: what the ninety minutes leave on
-    // the men who stood the pitch, and what their goals leave in the
-    // assist and own-goal counters. They run on the walk's own matches,
-    // the way the loop walks the row after `FUN_006f352e` ended it; the
-    // national ties bulk-simulated at pre-match wait with their lists.
-    // Only the grades draw, one number a graded man.
-    if let Some(records) = records.as_deref_mut() {
-        for m in matches.iter_mut() {
-            if m.exhibition {
-                // The friendlies' walk ends on the plain pass alone
-                // (`FUN_006f3b7a`'s last loop, `FUN_006f8f44` with the
-                // fifth parameter nought).
-                exhibition_wear(m, records);
-                exhibition_marks(m, records);
-                match_bytes(m, records);
-            } else if live || m.nat_bits == 0 {
-                close_match(m, clock.minute, records, lessons, data, random);
-            }
-        }
-    }
-    if let Some(records) = records.as_deref_mut() {
-        for ((country, number), (lineup, bench, spots)) in restore {
-            if let Some(team) = records.team_mut(country, number) {
-                team.set_lineup(lineup);
-                team.set_bench(bench);
-                team.set_spots(spots);
-            }
-        }
+    Walk { minute: clock.minute, restore }
+}
+
+/// One match's close after the walk, [`play_matches`]' last loop: the
+/// day loop's per-match passes, what the ninety minutes leave on the men
+/// who stood the pitch, and what their goals leave in the assist and
+/// own-goal counters. They run on the walk's own matches, the way the
+/// loop walks the row after `FUN_006f352e` ended it; the national ties
+/// that the pre-match simulates in bulk wait, with their lists. A marked
+/// match closes only after a `live` walk, the one that played its
+/// minutes. Only the grades draw, one number a graded man.
+pub(crate) fn close_one(
+    m: &mut Match,
+    live: bool,
+    minute: i16,
+    records: &mut Records,
+    lessons: Option<&IndividualTables>,
+    data: Option<&crate::data::Data>,
+    random: &mut Random,
+) {
+    if m.exhibition {
+        // The friendlies' walk ends on the plain pass alone
+        // (`FUN_006f3b7a`'s last loop, `FUN_006f8f44` with the
+        // fifth parameter nought).
+        exhibition_wear(m, records);
+        exhibition_marks(m, records);
+        match_bytes(m, records);
+    } else if live || m.nat_bits == 0 {
+        close_match(m, minute, records, lessons, data, random);
     }
 }
 
@@ -2798,9 +2839,11 @@ fn tick(
     } else {
         for m in matches.iter_mut() {
             if (live || m.nat_bits == 0) && m.flags & FINISHED == 0 && m.flags & PENS != 0 {
-                for b in penalties(m, records.as_deref(), random) {
+                let (boxes, takers) = penalties(m, records.as_deref(), random);
+                for b in boxes {
                     crate::live::penalty_box(m, minute, b);
                 }
+                crate::live::shootout_takers(m, minute, takers);
                 crate::live::post(m, minute, crate::live::Post::Called(crate::live::DECIDED));
             }
         }
@@ -6244,14 +6287,15 @@ const JOKER_TRAIT: u16 = 0x2000;
 /// settles on penalties over the sides' men as the save's records keep
 /// them. Without the records the minute comes to nothing and draws no
 /// number, as the pickers' events do. Its kicks' boxes, a marked
-/// match's, go to the log.
-fn penalties(m: &mut Match, records: Option<&Records>, random: &mut Random) -> Vec<crate::live::PenaltyBox> {
+/// match's, go to the log, and a human club's listed takers with them
+/// for its takers' dialog (48).
+fn penalties(m: &mut Match, records: Option<&Records>, random: &mut Random) -> (Vec<crate::live::PenaltyBox>, [Vec<u16>; 2]) {
     let Some(records) = records else {
-        return Vec::new();
+        return (Vec::new(), [Vec::new(), Vec::new()]);
     };
     let att = side_men(m, 0, records);
     let def = side_men(m, 1, records);
-    penalty_shootout(m, (&att, &def), random)
+    penalty_shootout(m, (&att, &def), Some(records), random)
 }
 
 /// The half's end for one match of the row (`FUN_0064987a`'s last loop,
@@ -7535,13 +7579,27 @@ pub fn post_match_lessons(m: &Match, records: &mut Records, tables: &IndividualT
 /// original's arithmetic kept as it stands. The shootout writes nothing
 /// else: the morale stays, the ledger sees no shot, and the original's
 /// two book calls (`FUN_006fca60`, `FUN_006fcada`) answer for national
-/// clubs alone. A national side's kicks run instead on its designated
-/// takers (`FUN_005de952`) and a detailed roll (`FUN_0073e017`); both
-/// wait, the replica's ties stand on clubs. Each kick with a taker
-/// gives its box (`FUN_0065c545`, which the detailed roll posts for a
-/// marked match's kicks): the kicking side, the shootout's score after
-/// it and whether he missed.
-pub fn penalty_shootout(m: &mut Match, men: (&[&Player], &[&Player]), random: &mut Random) -> Vec<crate::live::PenaltyBox> {
+/// clubs alone. A human club's side draws no taker
+/// (`FUN_005de669`'s branch off the club's +0x8a, `FUN_005de952`): its
+/// men standing on the pitch are listed whole in the order its manager's
+/// saved penalty list puts them in ([`shootout_order`]), and the original
+/// showed that list in its "Elfmeterschützen" dialog before the round,
+/// where the manager's clicks set the kicks' order. It opened the dialog
+/// again before each sudden-death kick while more than one man was left
+/// from the round's place on. The replica walks the day whole before any
+/// screen opens, so it hands the list out beside the boxes for the dialog
+/// to show once, and the kicks follow the saved order. The detailed roll
+/// (`FUN_0073e017`) that `FUN_005ddcc5` takes for a kick of a match with
+/// its +0x474 set, outside the displays 0x1a and 0x21, waits. Each kick
+/// with a taker gives its box (`FUN_0065c545`, which the detailed roll
+/// posts for a marked match's kicks): the kicking side, the shootout's
+/// score after it and whether he missed.
+pub fn penalty_shootout(
+    m: &mut Match,
+    men: (&[&Player], &[&Player]),
+    records: Option<&Records>,
+    random: &mut Random,
+) -> (Vec<crate::live::PenaltyBox>, [Vec<u16>; 2]) {
     let men = [men.0, men.1];
     let mut boxes = Vec::new();
     let kicked = |boxes: &mut Vec<crate::live::PenaltyBox>, side: usize, taker: Option<&Player>, scored: &[i32; 2], goal: bool| {
@@ -7561,12 +7619,20 @@ pub fn penalty_shootout(m: &mut Match, men: (&[&Player], &[&Player]), random: &m
             m.goals[0] += 3;
             m.goals[1] += 1;
         }
-        return boxes;
+        return (boxes, [Vec::new(), Vec::new()]);
     }
+    let order = [shootout_order(m, 0, men[0], records), shootout_order(m, 1, men[1], records)];
     let mut first = usize::from(random.below(2) == 0);
     let mut list = [[0u16; SHOOTOUT_SLOTS]; 2];
     for side in 0..2 {
-        fill_takers(men[side], &mut list[side], 0, SHOOTOUT_TAKERS, random);
+        match &order[side] {
+            Some(order) => {
+                for (slot, &id) in list[side].iter_mut().zip(order) {
+                    *slot = id;
+                }
+            }
+            None => fill_takers(men[side], &mut list[side], 0, SHOOTOUT_TAKERS, random),
+        }
     }
     let mut kicks = [0usize; 2];
     let mut scored = [0i32; 2];
@@ -7592,7 +7658,12 @@ pub fn penalty_shootout(m: &mut Match, men: (&[&Player], &[&Player]), random: &m
         let mut slot = [0usize; 2];
         for side in 0..2 {
             slot[side] = kicks[side] % usize::from(m.sides[side].men.max(1));
-            fill_takers(men[side], &mut list[side], slot[side], 1, random);
+            // The original lists a human club again from the round's place
+            // (`FUN_005de952`), which draws nothing and leaves a list that
+            // already holds every man on its pitch as it is.
+            if order[side].is_none() {
+                fill_takers(men[side], &mut list[side], slot[side], 1, random);
+            }
         }
         let past = i32::from(m.goals[0]) + scored[0] > SHOOTOUT_PAST
             || i32::from(m.goals[1]) + scored[1] > SHOOTOUT_PAST;
@@ -7617,16 +7688,41 @@ pub fn penalty_shootout(m: &mut Match, men: (&[&Player], &[&Player]), random: &m
             winner = Some(if scored[0] > scored[1] { 0 } else { 1 });
         }
     }
-    boxes
+    let handed = order.map(Option::unwrap_or_default);
+    (boxes, handed)
 }
 
-/// The shootout's taker picker (`FUN_005de669`'s club path): `need` more
+/// A human club's shootout list (`FUN_005de952` on the round's first
+/// place): its men standing on the pitch in the order every reader of its
+/// manager's saved penalty list puts the squad in ([`duty_order`]: the
+/// listed men first, then the rest by strength; the copy back into the
+/// club object touches the runtime record alone), then any man the squad
+/// does not hold, in the pitch's order. A national side and a computer
+/// club, whose clubs keep the manager's number at +0x8a nought, draw
+/// theirs instead, `None`.
+fn shootout_order(m: &Match, which: usize, men: &[&Player], records: Option<&Records>) -> Option<Vec<u16>> {
+    let at = which * 2;
+    let records = records?;
+    if national_side(m.ids[at + 1]) {
+        return None;
+    }
+    let team = records.team(m.ids[at], m.ids[at + 1])?;
+    let extra = records.extras.get(usize::from(team.human()).checked_sub(1)?)?;
+    let pool: Vec<u16> = men.iter().map(|p| p.id()).collect();
+    let order = duty_order(records, &team.players(), &extra.duty_lists()[Duty::Penalty.stored()]);
+    let mut takers: Vec<u16> = order.into_iter().filter(|id| pool.contains(id)).collect();
+    let rest: Vec<u16> = pool.iter().copied().filter(|id| !takers.contains(id)).collect();
+    takers.extend(rest);
+    Some(takers)
+}
+
+/// The shootout's taker picker for a club without a human manager
+/// (`FUN_005de669`, gathering its pool with `FUN_005df133`): `need` more
 /// men listed from `start` on, drawn one below the pool's shrinking size
 /// out of the side's men not already listed ahead — five from eleven
 /// gives below eleven, ten, nine, eight, seven. A pool too thin for the
 /// order takes the first standing man for every slot instead, and an
-/// empty pitch leaves the slots as they were. A national side hands the
-/// order to its designated takers (`FUN_005de952`), which waits.
+/// empty pitch leaves the slots as they were.
 fn fill_takers(
     men: &[&Player],
     list: &mut [u16],
@@ -9493,12 +9589,12 @@ mod tests {
         let mut m = fixture();
         assert_eq!([m.sides[0].men, m.sides[1].men], [11, 11]);
         let mut r = Random::new(11);
-        penalty_shootout(&mut m, (&few, &many), &mut r);
+        penalty_shootout(&mut m, (&few, &many), None, &mut r);
         assert_eq!([m.goals[0], m.goals[1]], [1, 3]);
         // an equal pair of thin pitches gives the three to the first side,
         // and neither walk draws a number
         let mut m = fixture();
-        penalty_shootout(&mut m, (&few, &also), &mut r);
+        penalty_shootout(&mut m, (&few, &also), None, &mut r);
         assert_eq!([m.goals[0], m.goals[1]], [3, 1]);
         assert_eq!(r, Random::new(11), "the away-hand walk draws nothing");
     }
@@ -9598,7 +9694,7 @@ mod tests {
         let b: Vec<&Player> = b.iter().collect();
         let mut m = fixture();
         let mut r = Random::new(7);
-        let boxes = penalty_shootout(&mut m, (&a, &b), &mut r);
+        let (boxes, _) = penalty_shootout(&mut m, (&a, &b), None, &mut r);
         // five apiece in the round, then the sudden death decides in its
         // third one: at seven and seven the past-twelve weight lifts the
         // first side's kick and weighs the second's down, so the first
@@ -9662,7 +9758,7 @@ mod tests {
         for seed in seeds {
             let mut m = fixture();
             let mut r = Random::new(seed);
-            penalty_shootout(&mut m, (&a, &b), &mut r);
+            penalty_shootout(&mut m, (&a, &b), None, &mut r);
             assert_eq!([m.goals[0], m.goals[1]], [3, 0], "seed {seed}");
             let mut expect = Random::new(seed);
             expect.below(2);
@@ -9694,8 +9790,46 @@ mod tests {
         let att = side_men(&m, 0, &records);
         let def = side_men(&m, 1, &records);
         assert_eq!([att.len(), def.len()], [11, 11]);
-        penalty_shootout(&mut m, (&att, &def), &mut Random::new(7));
+        penalty_shootout(&mut m, (&att, &def), None, &mut Random::new(7));
         assert!(m.goals[0] != m.goals[1], "{:?}", m.goals);
+    }
+
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_human_clubs_shootout_lists_its_pitch_in_the_saved_penalty_order() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        // Union with its squad's first five men listed as penalty
+        // takers, last listed first
+        let team = records.team(14, 84).expect("Union");
+        let at = usize::from(team.human()).checked_sub(1).expect("a human manager");
+        let squad = team.players();
+        let mut lists = records.extras[at].duty_lists();
+        lists[Duty::Penalty.stored()] = duties::to_ids(&squad, &[4, 3, 2, 1, 0]);
+        records.extras[at].set_duty_lists(lists);
+        let mut m = fixture();
+        m.ids = [14, 84, 14, 84];
+        let att = side_men(&m, 0, &records);
+        let mut r = Random::new(7);
+        let (boxes, takers) = penalty_shootout(&mut m, (&att, &att), Some(&records), &mut r);
+        // the whole pitch is listed, the designated men on it ahead in
+        // the list's order
+        assert_eq!(takers[0].len(), att.len());
+        assert_eq!(takers[0], takers[1], "the club stands both pitches");
+        let led: Vec<u16> = squad[..5].iter().rev().copied().filter(|id| att.iter().any(|p| p.id() == *id)).collect();
+        assert!(!led.is_empty(), "the save must stand a designated man: {takers:?}");
+        assert_eq!(&takers[0][..led.len()], led.as_slice(), "the listed men take the front");
+        // the kicks come in that order, and nothing but the coin and the
+        // kicks themselves draws a number
+        let kicked: Vec<u16> = boxes.iter().filter(|b| b.first_kicks).map(|b| b.taker).collect();
+        assert_eq!(kicked.as_slice(), &takers[0][..kicked.len()], "the boxes follow the order");
+        let mut expect = Random::new(7);
+        expect.below(2);
+        for _ in 0..boxes.len() {
+            expect.below(100);
+        }
+        assert_eq!(r, expect, "a human side draws no taker");
     }
 
     #[test]

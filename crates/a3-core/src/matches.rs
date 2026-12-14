@@ -74,6 +74,7 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
                 chances: log.chances.iter().filter(|(s, ..)| *s == walked.sides).map(|&(_, at, c)| (at, c)).collect(),
                 boxes: log.boxes.iter().filter(|(s, ..)| *s == walked.sides).map(|&(_, at, c)| (at, c)).collect(),
                 penalties: log.penalties.iter().filter(|(s, ..)| *s == walked.sides).map(|&(_, at, b)| (at, b)).collect(),
+                takers: log.takers.iter().find(|(s, ..)| *s == walked.sides).map(|(_, at, t)| (*at, t.clone())),
                 cards: log.cards.iter().filter(|(s, ..)| *s == walked.sides).map(|&(_, at, b)| (at, b)).collect(),
                 ..walked
             }
@@ -103,6 +104,7 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
         };
         faced.extend(cup_day(records, data, nation, day, walked(CUP_CODE), &mut season.random, &mut cups, &mut reports));
         supercup_day(records, data, nation, day, walked(SUPERCUP_CODE), &mut season.random);
+        supercup_round_marks(records, data, nation, day, &mut season.random);
         league_cup_day(records, data, nation, day, walked(LEAGUE_CUP_CODE), &mut season.random);
         for level in 0..records.countries.leagues(usize::from(nation)) {
             let level = level as u8;
@@ -164,10 +166,11 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
 }
 
 /// The day's listed league matches in one row ([`walk_row`]), walked
-/// and played: the watched day (`FUN_006f38b0`'s `FUN_006f352e(count,
-/// row, 1)`, unless dialog 0x74 picks its modes 0x1a or 0x21, which
-/// wait), so the human's marked match plays its minutes with the rest;
-/// then the humans' nerves ([`crate::career::nerves_after_walk`]).
+/// and played ([`play_row`]): the watched day (`FUN_006f38b0`'s
+/// `FUN_006f352e(count, row, 1)`), so the human's marked match plays its
+/// minutes with the rest, unless dialog 0x74 picks its mode 0x1a, which
+/// plays it after the row, or 0x21, which waits; then the humans' nerves
+/// ([`crate::career::nerves_after_walk`]).
 /// The row, the leagues' spans in it, what the walk told the human
 /// clubs and the meetings' report lines, one per meeting. The walk's
 /// lessons wait: the settlement's scorers teach theirs.
@@ -240,10 +243,47 @@ pub(crate) fn walk_day(
                 }
             }
         }
-        sim::play_matches(&mut row, true, Some(records), None, Some(data), random);
+        play_row(&mut row, records, data, random);
         crate::career::nerves_after_walk(records, &row, random);
     }
     (row, spans, cups, posted, notices)
+}
+
+/// The row's minutes, `FUN_006f38b0`: the whole row walks together, the
+/// marked matches with it, unless the display hands those to the 3D
+/// engine ([`crate::live::simulated`]) — then the row walks without them
+/// (`FUN_006f352e`'s third parameter nought) and each marked match plays
+/// after it, the engine's set-up drawn first ([`crate::engine_setup`]).
+/// The engine's own simulation (`FUN_006f1900` talking to dialog 0xd4)
+/// stays unported: the marked matches play their minutes alone from the
+/// kick-off as a watched walk would, so the human's result still books.
+/// The row's close waits for them: the campaign's day 49 draws the
+/// set-up and the engine's first minute before any grade.
+fn play_row(row: &mut [sim::Match], records: &mut Records, data: &crate::data::Data, random: &mut Random) {
+    if !crate::live::simulated(records, row) {
+        sim::play_matches(row, true, Some(records), None, Some(data), random);
+        return;
+    }
+    let kicked: Vec<sim::Match> = row.to_vec();
+    let walked = sim::walk_minutes(row, false, Some(records), Some(data), random);
+    let mut alone: Vec<(usize, [sim::Match; 1], sim::Walk)> = Vec::new();
+    for k in (0..row.len()).filter(|&k| row[k].nat_bits != 0) {
+        crate::engine_setup::set_up(random);
+        let mut one = [kicked[k]];
+        let walk = sim::walk_minutes(&mut one, true, Some(records), Some(data), random);
+        alone.push((k, one, walk));
+    }
+    for k in 0..row.len() {
+        match alone.iter_mut().find(|(at, ..)| *at == k) {
+            Some((_, one, walk)) => sim::close_one(&mut one[0], true, walk.minute, records, None, Some(data), random),
+            None => sim::close_one(&mut row[k], false, walked.minute, records, None, Some(data), random),
+        }
+    }
+    for (k, one, walk) in alone {
+        walk.stand_back(records);
+        row[k] = one[0];
+    }
+    walked.stand_back(records);
 }
 
 /// A calendar entry's competition, its top bits (`& 0x7f000000`); none
@@ -1335,6 +1375,56 @@ fn supercup_day(records: &mut Records, data: &crate::data::Data, nation: u16, da
         for &(country, number) in &sides {
             crate::year::note_next_match(records, data, u16::from(country), number, day, random);
         }
+    }
+}
+
+/// The supercup day's round set-up (`FUN_0062eac3`'s branch for the code
+/// 0x30, `FUN_006ccbca` → `FUN_006cd69a`), once the day's game is settled
+/// and its winner has moved on: each club it reaches has its next match
+/// noted, its men marked for it and, without a human trainer, its line-up
+/// computed (`FUN_006cc3bf` → `FUN_00710893`). In the tournament rounds 0
+/// and 1 reach their tie's two clubs and the seed the settlement put in
+/// the away side of the semi-final its winner moved into; round 2 the
+/// first semi-final's two, round 3 both semi-finals'; any other round, and
+/// the only one of a country whose supercup is one game or two legs, the
+/// final's two sides. Run after the game, a seed's marks stand from its
+/// first round's day to its semi-final: a man a pre-season red banned
+/// from that day on misses the semi-final although his ban has run out
+/// before it is played, as the original's own dumps of Germany's first
+/// season show (1047 of 14/1, sent off in day 19's friendlies and banned
+/// two games until day 33, marked 2 on day 33 and kept out of the day-40
+/// semi-final).
+fn supercup_round_marks(records: &mut Records, data: &crate::data::Data, nation: u16, day: usize, random: &mut Random) {
+    use crate::supercup::{FINAL_TIE, TIE, TIES};
+    let calendar = &data.calendar;
+    let Some(row) = calendar.row(nation, 0) else { return };
+    if calendar.entry(row, day) & LISTING_KIND != SUPERCUP_CODE {
+        return;
+    }
+    let round = usize::try_from(calendar.entry(row, day) & 0x3f).unwrap_or(0);
+    let tournament = crate::supercup::is_tournament(records, nation);
+    if !tournament && round != SUPERCUP_FINAL {
+        return;
+    }
+    let slot = records.countries.slot(usize::from(nation));
+    let Some(object) = records.block(&format!("{:#x}[{slot}]", crate::supercup::OBJECT)) else { return };
+    let side = |at: usize| (object[at], u16::from_le_bytes([object[at + 2], object[at + 3]]));
+    let tie = |k: usize| TIES + k * TIE;
+    let mut clubs: Vec<(u8, u16)> = match round {
+        0 | 1 => vec![side(tie(round)), side(tie(round) + 4), side(tie(round + 2) + 4)],
+        2 | 3 => vec![side(tie(2)), side(tie(2) + 4)],
+        _ => vec![side(FINAL_TIE), side(FINAL_TIE + 4)],
+    };
+    if round == 3 {
+        clubs.extend([side(tie(3)), side(tie(3) + 4)]);
+    }
+    for (country, number) in clubs {
+        if country == 0 {
+            continue;
+        }
+        crate::year::note_next_match(records, data, u16::from(country), number, day, random);
+        crate::europe_day::mark_for_next(records, calendar, (country, number), day);
+        crate::autolineup::line_up_computer(records, data, u16::from(country), number);
     }
 }
 
@@ -2593,7 +2683,7 @@ fn human_matchday(records: &mut Records, (nation, team): (u16, u16), at: usize, 
 /// over four (`FUN_00674a06`) and lengthen a yellow's ban by the
 /// matchdays played (`FUN_00746658`).
 pub(crate) const RED_BANS: [u8; 32] = [0, 2, 2, 0, 4, 0, 0, 2, 2, 5, 10, 4, 2, 8, 4, 2, 4, 10, 10, 10, 2, 4, 8, 6, 6, 4, 2, 2, 1, 1, 1, 1];
-const RED_BANS_SHORTER: [u16; 2] = [0x10, 0x3f];
+pub(crate) const RED_BANS_SHORTER: [u16; 2] = [0x10, 0x3f];
 const YELLOW_BANS_LONGER: [u16; 2] = [0x10, 0x39];
 /// The league ban's kinds (its second byte, R+0x230): a second yellow's,
 /// a yellow's, a straight red's; the first byte's 0x80 leaves a human

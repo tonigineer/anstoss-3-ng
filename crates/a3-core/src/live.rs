@@ -35,6 +35,10 @@ const DISPLAY_ON: usize = 0x13;
 /// Text mode and the goal boxes run the match screen (`FUN_006f3b7a`).
 const TEXT_MODE: u8 = 0x1b;
 const GOAL_BOXES: u8 = 0x22;
+/// The display that hands a watched day's marked matches to the 3D
+/// engine's simulation (`FUN_006f1900`, "Ake startet Simu", dialog 0xd4),
+/// the new game's setting in the campaign the oracle recorded.
+const SIMULATION: u8 = 0x1a;
 /// The switches that run the screen on any day the flag is up (bytes 0
 /// and 1 at `0xb5d13c`): the national sides' row's (its first match's
 /// club 200) and the clubs'.
@@ -189,6 +193,16 @@ pub(crate) fn told(records: &Records, row: &[sim::Match]) -> bool {
 /// [`told`] asks it.
 pub(crate) fn boxed(records: &Records, row: &[sim::Match]) -> bool {
     goal_boxes(records) && watched(records, row)
+}
+
+/// Whether the day's marked matches leave the row's minutes for the 3D
+/// engine's simulation (`FUN_006f38b0`): on a day the screen runs, the
+/// display (`DAT_00b5d14c`, which dialog 0x74 hands back as it found it)
+/// at [`SIMULATION`] walks the row with `FUN_006f352e(count, row, 0)` and
+/// then simulates each marked match on its own (`FUN_006f3884`). On a day
+/// the screen stays dark the mode falls to nought and the row walks whole.
+pub(crate) fn simulated(records: &Records, row: &[sim::Match]) -> bool {
+    records.globals.game_options()[DISPLAY] == SIMULATION && watched(records, row)
 }
 
 /// Whether the screen runs on the day of the row (`DAT_01bad05c`).
@@ -437,6 +451,7 @@ pub(crate) struct Log {
     pub chances: Vec<(Sides, i16, [u8; 2])>,
     pub boxes: Vec<(Sides, i16, ChanceBox)>,
     pub penalties: Vec<(Sides, i16, PenaltyBox)>,
+    pub takers: Vec<(Sides, i16, [Vec<u16>; 2])>,
     pub cards: Vec<(Sides, i16, CardBox)>,
 }
 
@@ -472,6 +487,16 @@ pub(crate) fn chance_box(m: &sim::Match, at: i16, c: ChanceBox) {
 /// A shootout's kick's box at the shootout's minute.
 pub(crate) fn penalty_box(m: &sim::Match, at: i16, b: PenaltyBox) {
     log(m, |log, sides| log.penalties.push((sides, at, PenaltyBox { sides, ..b })));
+}
+
+/// A shootout's listed takers at its minute, a human club's side's
+/// alone: the walk runs before any screen opens, so it hands the order
+/// it used over to the "Elfmeterschützen" dialog the original opened
+/// before the round (dialog 48).
+pub(crate) fn shootout_takers(m: &sim::Match, at: i16, takers: [Vec<u16>; 2]) {
+    if takers.iter().any(|t| !t.is_empty()) {
+        log(m, move |log, sides| log.takers.push((sides, at, takers)));
+    }
 }
 
 /// A card's box at the minute shown, the man of the side `which`.
@@ -534,6 +559,11 @@ pub struct LiveMatch {
     pub chance_boxes: Vec<(i16, ChanceBox)>,
     /// With the goal boxes on, the shootout's kicks' boxes.
     pub penalty_boxes: Vec<(i16, PenaltyBox)>,
+    /// The shootout's minute and each side's takers in the order the
+    /// walk listed them, a human club's own list alone: empty where the
+    /// picker drew, so the screen opens no "Elfmeterschützen" dialog
+    /// for that side.
+    pub takers: Option<(i16, [Vec<u16>; 2])>,
     /// With the goal boxes on, the cards' boxes by the minute posted.
     pub card_boxes: Vec<(i16, CardBox)>,
 }
@@ -624,6 +654,7 @@ pub struct Walked {
     pub chances: Vec<(i16, [u8; 2])>,
     pub boxes: Vec<(i16, ChanceBox)>,
     pub penalties: Vec<(i16, PenaltyBox)>,
+    pub takers: Option<(i16, [Vec<u16>; 2])>,
     pub cards: Vec<(i16, CardBox)>,
 }
 
@@ -643,6 +674,7 @@ impl Walked {
             chances: Vec::new(),
             boxes: Vec::new(),
             penalties: Vec::new(),
+            takers: None,
             cards: Vec::new(),
         }
     }
@@ -794,6 +826,7 @@ pub fn after(live: &mut [LiveMatch], walked: &[Walked], faced: &[crate::matches:
             m.chances = w.chances.clone();
             m.chance_boxes = w.boxes.clone();
             m.penalty_boxes = w.penalties.clone();
+            m.takers = w.takers.clone();
             m.card_boxes = w.cards.clone();
         }
         if let Some(f) = faced.iter().find(|f| f.sides == m.sides) {
@@ -832,6 +865,28 @@ mod tests {
         let got: Vec<(i16, usize, [i16; 2], u16)> = boxes.iter().map(|(at, b)| (*at, b.scoring, b.score, b.scorer)).collect();
         assert_eq!(got, [(12, 1, [0, 1], 7), (45, 0, [2, 1], 9), (88, 1, [2, 2], 8)]);
         assert_eq!(boxes[0].1.sides, [(14, 84), (14, 8)]);
+    }
+
+    /// The campaign's trace walks its first league day (49) without the
+    /// human's match: its display 0x1a leaves a watched day's marked
+    /// matches out of the row's minutes, and no other day's.
+    #[test]
+    fn the_simulation_display_leaves_a_watched_days_marked_matches_out() {
+        let mut records = Records::blank();
+        let mut options = records.globals.game_options();
+        options[DISPLAY] = SIMULATION;
+        records.globals.set_game_options(options);
+        let marked = sim::Match { nat_bits: 0x100a, ..sim::Match::default() };
+        let row = [sim::Match::default(), marked];
+        records.globals.set_day(48);
+        assert!(simulated(&records, &row));
+        assert!(!simulated(&records, &row[..1]), "a row of computer clubs walks whole");
+        records.globals.set_day(30);
+        assert!(!simulated(&records, &row), "before day 42 the screen stays dark");
+        records.globals.set_day(48);
+        options[DISPLAY] = 0;
+        records.globals.set_game_options(options);
+        assert!(!simulated(&records, &row));
     }
 
     #[test]

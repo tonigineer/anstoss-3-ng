@@ -1,12 +1,15 @@
 //! NORACSA's player search, "Search, Find, and Buy" (VEREINE-NORACSA.md
 //! §2 in the RE repo): the criteria a manager ticks, the clubs searched in
-//! the leagues chosen, the test every player of theirs goes through.
+//! the leagues chosen, the test every player of theirs goes through. It
+//! also holds the request that "Bitte melden!" stores (156, §4), which
+//! the next week start searches and whose hits that week's turn shows.
 
 use std::io;
 
 use a3_files::exe::Exe;
 use chrono::NaiveDate;
 
+use crate::random::Random;
 use crate::records::{Player, Records};
 
 /// The league choices' special codes by the main country, 0xff ending
@@ -69,6 +72,8 @@ const UNHAPPY: usize = 3;
 pub const FIXED_FEE: u8 = 0x01;
 pub const NATIONAL: u8 = 0x40;
 pub const UNHAPPY_ONLY: u8 = 0x80;
+/// A fixed release fee's unit.
+const FEE_UNIT: u64 = 10_000;
 
 /// The choices of the screen's combos, as the exe lists them.
 pub struct NoracsaTables {
@@ -140,6 +145,9 @@ pub struct Criteria {
     pub traits: u32,
     pub contract_ending: bool,
     pub flags: u8,
+    /// The most a fixed release fee may be, 0 any (C+0x3c); a request
+    /// also caps four fifths of its hits' market values by it.
+    pub fee_limit: u32,
     /// The goal bands ticked, bits 0 to 6.
     pub goals: u16,
     /// The least talent, 0 huge to 4 none.
@@ -168,16 +176,7 @@ fn clubs(records: &Records, (country, code): (u8, u8)) -> Vec<(u8, u16)> {
             }
         }
     };
-    let league = |c: i16, i: i16, clubs: &mut Vec<(u8, u16)>| {
-        if !records.globals.played(c) || !(0..countries.leagues(c as usize)).contains(&i) {
-            return;
-        }
-        if let Some(league) = crate::opponent::League::of(records, c as u16, i as u8) {
-            for place in 0..league.teams() {
-                clubs.push((c as u8, league.team(place) as u16));
-            }
-        }
-    };
+    let league = |c: i16, i: i16, clubs: &mut Vec<(u8, u16)>| league_clubs(records, c, i, clubs);
     let further = || {
         let more = usize::try_from(records.globals.more_count()).unwrap_or(0);
         records.globals.more_countries().into_iter().take(more).collect::<Vec<i16>>()
@@ -209,21 +208,23 @@ fn clubs(records: &Records, (country, code): (u8, u8)) -> Vec<(u8, u16)> {
     clubs
 }
 
+/// A league's clubs in its record's order, when its country is played
+/// and has it (LEAGUE, `FUN_006e23cf`).
+fn league_clubs(records: &Records, c: i16, i: i16, clubs: &mut Vec<(u8, u16)>) {
+    if !records.globals.played(c) || !(0..records.countries.leagues(c as usize)).contains(&i) {
+        return;
+    }
+    if let Some(league) = crate::opponent::League::of(records, c as u16, i as u8) {
+        for place in 0..league.teams() {
+            clubs.push((c as u8, league.team(place) as u16));
+        }
+    }
+}
+
 /// The search (`FUN_006e1813`): every player of the clubs in squad order
 /// that passes the test, at most a hundred, unsorted.
 pub fn search(records: &Records, c: &Criteria, today: NaiveDate) -> Vec<Hit> {
-    let mut ages = [c.ages == 0; AGE_LIMIT];
-    for (bit, &(from, to)) in AGES.iter().enumerate() {
-        if c.ages & (1 << bit) != 0 {
-            ages[from..=to].fill(true);
-        }
-    }
-    let mut goals = [c.goals == 0; GOAL_LIMIT];
-    for (bit, &(from, to)) in GOALS.iter().enumerate() {
-        if c.goals & (1 << bit) != 0 {
-            goals[from..=to].fill(true);
-        }
-    }
+    let (ages, goals) = masks(c);
     let pattern = c.name.to_ascii_uppercase();
     let mut hits = Vec::new();
     for (country, number) in clubs(records, c.league) {
@@ -239,6 +240,23 @@ pub fn search(records: &Records, c: &Criteria, today: NaiveDate) -> Vec<Hit> {
         }
     }
     hits
+}
+
+/// The ages and the goals the criteria's bands let through.
+fn masks(c: &Criteria) -> ([bool; AGE_LIMIT], [bool; GOAL_LIMIT]) {
+    let mut ages = [c.ages == 0; AGE_LIMIT];
+    for (bit, &(from, to)) in AGES.iter().enumerate() {
+        if c.ages & (1 << bit) != 0 {
+            ages[from..=to].fill(true);
+        }
+    }
+    let mut goals = [c.goals == 0; GOAL_LIMIT];
+    for (bit, &(from, to)) in GOALS.iter().enumerate() {
+        if c.goals & (1 << bit) != 0 {
+            goals[from..=to].fill(true);
+        }
+    }
+    (ages, goals)
 }
 
 /// The test, rejecting at the first criterion that fails
@@ -293,7 +311,8 @@ fn passes(
     if c.contract_ending && years >= 2 {
         return false;
     }
-    if c.flags & FIXED_FEE != 0 && r.fixed_fee() == 0 {
+    let fee = u64::from(r.fixed_fee()) * FEE_UNIT;
+    if c.flags & FIXED_FEE != 0 && (r.fixed_fee() == 0 || (c.fee_limit != 0 && fee > u64::from(c.fee_limit))) {
         return false;
     }
     if c.flags & UNHAPPY_ONLY != 0 && crate::mood::content_level(crate::mood::parts(r)) != UNHAPPY {
@@ -354,12 +373,28 @@ pub mod field {
     pub const KEEPER_ABILITIES: usize = 0x2c;
     pub const TRAITS: usize = 0x30;
     pub const CONTRACT: usize = 0x38;
+    pub const FLAGS: usize = 0x39;
+    pub const FEE_LIMIT: usize = 0x3c;
+    pub const GOALS: usize = 0x40;
     pub const TALENT: usize = 0x42;
 }
 const HITS: usize = 0x2a0;
+/// The hits, six bytes each: the id, the club's country and level, its
+/// number.
+const FOUND: usize = 0x48;
+const HIT: usize = 6;
 /// A request's states: none, stored, searched.
 pub const STORED: i16 = 1;
-const SEARCHED: i16 = 2;
+pub const SEARCHED: i16 = 2;
+/// A searched request keeps two hits, drawn from more.
+const KEPT: usize = 2;
+/// The draws for two hits apart: past the fifth pair the original keeps
+/// the last even when it names one hit twice (`FUN_006e1d1d`).
+const PICK_TRIES: usize = 5;
+/// CLUB in a request's mode takes a man of form below 15, and of form 10
+/// or more one time in two (`FUN_006e2518`).
+const FORM_LIMIT: i32 = 15;
+const SURE_FORM: i32 = 10;
 
 impl Wanted {
     pub fn of(manager: &crate::records::Manager) -> Self {
@@ -406,6 +441,64 @@ impl Wanted {
         u32::from_le_bytes(self.0[C + at..C + at + 4].try_into().unwrap())
     }
 
+    pub fn i8_at(&self, at: usize) -> i8 {
+        self.0[C + at] as i8
+    }
+
+    /// The criteria as the search reads them; the name is wiped first.
+    pub fn criteria(&self) -> Criteria {
+        Criteria {
+            name: String::new(),
+            strengths: self.u16_at(field::STRENGTHS),
+            ages: self.u16_at(field::AGES),
+            positions: self.u16_at(field::POSITIONS),
+            league: (self.0[C + field::LEAGUE], self.0[C + field::LEAGUE + 1]),
+            nationality: self.0[C + field::NATIONALITY],
+            own_country: self.0[C + field::OWN_COUNTRY],
+            abilities: self.u32_at(field::ABILITIES),
+            keeper_abilities: self.u32_at(field::KEEPER_ABILITIES),
+            traits: self.u32_at(field::TRAITS),
+            contract_ending: self.0[C + field::CONTRACT] != 0,
+            flags: self.0[C + field::FLAGS],
+            fee_limit: self.u32_at(field::FEE_LIMIT),
+            goals: self.u16_at(field::GOALS),
+            talent: self.i8_at(field::TALENT),
+        }
+    }
+
+    /// The hits a search left, in their order.
+    pub fn hits(&self) -> Vec<Hit> {
+        let count = usize::try_from(self.u16_at(HITS) as i16).unwrap_or(0).min(MOST_HITS);
+        (0..count)
+            .map(|k| {
+                let at = FOUND + k * HIT;
+                Hit {
+                    id: self.u16_at(at),
+                    country: self.0[C + at + 2],
+                    level: self.0[C + at + 3],
+                    number: self.u16_at(at + 4),
+                }
+            })
+            .collect()
+    }
+
+    pub fn set_hits(&mut self, hits: &[Hit]) {
+        for (k, h) in hits.iter().enumerate() {
+            let at = FOUND + k * HIT;
+            self.put_u16(at, h.id);
+            self.put_u8(at + 2, h.country);
+            self.put_u8(at + 3, h.level);
+            self.put_u16(at + 4, h.number);
+        }
+        self.put_u16(HITS, hits.len() as u16);
+    }
+
+    /// Whether the hub shows the hits this week (157, `FUN_00650b84`
+    /// asm 0x651258): searched, with any found.
+    pub fn found(&self) -> bool {
+        self.state() == SEARCHED && self.u16_at(HITS) as i16 > 0
+    }
+
     /// The name, its 19 letters and an end (`strncpy(C, …, 0x13)`).
     pub fn set_name(&mut self, name: &str) {
         let name_field = &mut self.0[C + field::NAME..C + field::NAME + field::NAME_LEN];
@@ -417,24 +510,130 @@ impl Wanted {
 }
 
 /// The requests at a week start (`FUN_006e1d1d`): a stored one is
-/// searched — and as the game writes it, its abilities' masks reject
-/// everybody, so it finds none — its name wiped; any other is done with.
-pub fn age_requests(records: &mut Records) {
+/// searched, its name wiped, and of more than two hits two kept by a draw;
+/// any other is done with. As 156 writes a request, both abilities' masks
+/// reject everybody, so it finds none and draws nothing.
+pub fn age_requests(
+    records: &mut Records,
+    values: &crate::value::ValueTables,
+    today: NaiveDate,
+    random: &mut Random,
+) {
     let slots: Vec<usize> = (0..records.managers.len())
         .filter(|&slot| records.globals.slots().get(slot).is_some_and(|&s| s > 0))
         .collect();
     for slot in slots {
-        let Some(manager) = records.managers.get_mut(slot) else { continue };
+        let Some(manager) = records.managers.get(slot) else { continue };
         let mut request = Wanted::of(manager);
         if request.state() == STORED {
             request.put_u8(field::NAME, 0);
-            request.put_u16(HITS, 0);
+            let mut hits = request_search(records, values, &request.criteria(), today, random);
+            if hits.len() > KEPT {
+                let n = hits.len() as u32;
+                let (mut a, mut b) = (0, 0);
+                for _ in 0..PICK_TRIES {
+                    a = random.below(n) as usize;
+                    b = random.below(n) as usize;
+                    if a != b {
+                        break;
+                    }
+                }
+                let (lo, hi) = (a.min(b), a.max(b));
+                if lo > 0 {
+                    hits[0] = hits[lo];
+                }
+                if hi > 1 {
+                    hits[1] = hits[hi];
+                }
+                hits.truncate(KEPT);
+            }
+            request.set_hits(&hits);
             request.set_state(SEARCHED);
         } else {
             request.set_state(0);
         }
-        request.store(manager);
+        if let Some(manager) = records.managers.get_mut(slot) {
+            request.store(manager);
+        }
     }
+}
+
+/// The clubs a request searches (`FUN_006e1f2f`): the code byte alone
+/// decides, the country byte unread. Unlike 154's walk, "Alle" takes no
+/// kind-2 country and every league, England's third and fourth leagues
+/// only the third, the regional leagues ignore the year, "Ausland" every
+/// team record of every country unchecked — and a league of the main
+/// country (100 + i) searches nothing.
+fn request_clubs(records: &Records, code: u8) -> Vec<(u8, u16)> {
+    let countries = &records.countries;
+    let main = records.globals.main_country();
+    let mut clubs = Vec::new();
+    let every_league = |c: i16, clubs: &mut Vec<(u8, u16)>| {
+        (0..countries.leagues(c as usize)).for_each(|i| league_clubs(records, c, i, clubs))
+    };
+    match code {
+        ALL => (1..=LAST_COUNTRY as i16).for_each(|c| every_league(c, &mut clubs)),
+        MAIN => every_league(main, &mut clubs),
+        MAIN_FIRST => league_clubs(records, main, 0, &mut clubs),
+        MAIN_SECOND => league_clubs(records, main, 1, &mut clubs),
+        ENGLAND_LOW => league_clubs(records, ENGLAND, 2, &mut clubs),
+        REGIONAL => (2..=5).for_each(|i| league_clubs(records, GERMANY, i, &mut clubs)),
+        BONUS => {
+            let more = usize::try_from(records.globals.more_count()).unwrap_or(0);
+            for c in records.globals.more_countries().into_iter().take(more) {
+                league_clubs(records, c, 0, &mut clubs);
+            }
+        }
+        ABROAD => {
+            for k in 1..=LAST_COUNTRY {
+                let count = countries.team_count(usize::from(k)).max(0) as u16;
+                clubs.extend((0..count).map(|n| (k as u8, n)));
+            }
+        }
+        _ => {}
+    }
+    clubs
+}
+
+/// A request's search (`FUN_006e1f2f`, CLUB in mode 0 `FUN_006e2518`):
+/// a man whose contract runs to next summer at most, of form below 15,
+/// who passes the test, of form below 10 or on a draw of one in two, and
+/// whose market value's four fifths stay within the limit; a hundred at
+/// most.
+fn request_search(
+    records: &Records,
+    values: &crate::value::ValueTables,
+    c: &Criteria,
+    today: NaiveDate,
+    random: &mut Random,
+) -> Vec<Hit> {
+    let (ages, goals) = masks(c);
+    let year = i32::from(records.globals.start_year());
+    let mut hits = Vec::new();
+    for (country, number) in request_clubs(records, c.league.1) {
+        let Some(team) = records.team(country.into(), number) else { continue };
+        for id in team.players() {
+            if hits.len() == MOST_HITS {
+                return hits;
+            }
+            let Some(r) = records.player(id) else { continue };
+            let years = ((i32::from(r.contract() & CONTRACT_YEAR) - year) as i8).max(0);
+            let form = crate::statistics::form_today(r);
+            if years >= 2
+                || form >= FORM_LIMIT
+                || !passes(records, r, id, c, "", today, (&ages, &goals))
+                || (form >= SURE_FORM && random.below(2) != 0)
+            {
+                continue;
+            }
+            let value = crate::fee_talk::market_value(records, values, r);
+            if c.fee_limit != 0 && (value as u32 / 5) * 4 > c.fee_limit {
+                continue;
+            }
+            hits.push(Hit { id, country, level: team.level(), number });
+        }
+    }
+    hits
 }
 
 #[cfg(test)]
@@ -444,6 +643,11 @@ mod tests {
     use a3_files::an3::Save;
 
     use super::*;
+
+    fn values() -> crate::value::ValueTables {
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        crate::value::ValueTables::load(&Exe::open(&dir.join("anstoss3.exe")).unwrap()).unwrap()
+    }
 
     fn probe() -> Option<Records> {
         let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
@@ -498,10 +702,65 @@ mod tests {
         request.set_name("Kane");
         request.set_state(STORED);
         request.store(&mut records.managers[slot]);
-        age_requests(&mut records);
+        let today = NaiveDate::from_ymd_opt(2025, 8, 11).unwrap();
+        let mut random = Random::new(1);
+        age_requests(&mut records, &values(), today, &mut random);
         let request = Wanted::of(&records.managers[slot]);
         assert_eq!((request.state(), request.0[C + field::NAME]), (SEARCHED, 0));
-        age_requests(&mut records);
+        age_requests(&mut records, &values(), today, &mut random);
         assert_eq!(Wanted::of(&records.managers[slot]).state(), 0);
+    }
+
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_request_as_156_writes_it_finds_nobody_and_draws_nothing() {
+        let Some(mut records) = probe() else { return };
+        let slot = records.human_slot(0).unwrap();
+        let mut request = Wanted(vec![0; REQUEST]);
+        request.put_u16(field::AGES, 1);
+        request.put_u16(field::STRENGTHS, 2);
+        request.put_u16(field::POSITIONS, 2);
+        for at in [field::TRAITS, field::ABILITIES, field::KEEPER_ABILITIES] {
+            request.put_u32(at, 100);
+        }
+        request.put_u16(field::TALENT, 2);
+        request.set_state(STORED);
+        request.store(&mut records.managers[slot]);
+        let mut random = Random::new(1);
+        let before = random.clone();
+        age_requests(&mut records, &values(), NaiveDate::from_ymd_opt(2025, 8, 11).unwrap(), &mut random);
+        let request = Wanted::of(&records.managers[slot]);
+        assert!(!request.found() && request.hits().is_empty());
+        assert_eq!(random, before, "without a hit there is no draw");
+    }
+
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_request_open_to_all_keeps_two_of_its_hits() {
+        // Both abilities' masks cleared, as no 156 writes them: the first
+        // league's men whose contract ends by next summer and whose form
+        // is below 15 pass, and two of them are kept.
+        let Some(mut records) = probe() else { return };
+        let slot = records.human_slot(0).unwrap();
+        let mut request = Wanted(vec![0; REQUEST]);
+        request.put_u8(field::LEAGUE + 1, MAIN_FIRST);
+        request.put_u16(field::TALENT, 4);
+        request.set_state(STORED);
+        request.store(&mut records.managers[slot]);
+        let today = NaiveDate::from_ymd_opt(2025, 8, 11).unwrap();
+        let all = request_search(&records, &values(), &request.criteria(), today, &mut Random::new(7));
+        assert!(all.len() > 2, "{} hits", all.len());
+        age_requests(&mut records, &values(), today, &mut Random::new(7));
+        let request = Wanted::of(&records.managers[slot]);
+        assert!(request.found());
+        let hits = request.hits();
+        assert_eq!(hits.len(), 2);
+        let year = i32::from(records.globals.start_year());
+        for h in &hits {
+            let r = records.player(h.id).unwrap();
+            assert!(i32::from(r.contract() & CONTRACT_YEAR) - year < 2);
+            assert!(crate::statistics::form_today(r) < FORM_LIMIT);
+            assert_eq!(h.level, 0);
+        }
     }
 }

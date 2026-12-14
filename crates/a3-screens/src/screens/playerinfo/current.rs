@@ -250,7 +250,7 @@ pub(super) fn show(s: &Shown, view: &mut View) {
 }
 
 /// A flag's picture (`FUN_00696030`).
-fn flag(nation: u8) -> Picture {
+pub(crate) fn flag(nation: u8) -> Picture {
     let n = nation.clamp(1, 0x74);
     Picture {
         source: PictureSource::Archive(format!("klein/Flag{n:02}.bmp")),

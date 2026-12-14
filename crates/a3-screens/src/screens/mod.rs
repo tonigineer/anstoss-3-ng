@@ -26,6 +26,7 @@ pub mod doping_control;
 pub mod doping_report;
 pub mod goal_box;
 pub mod penalty_box;
+pub mod shootout_takers;
 pub mod card_box;
 pub mod chance_box;
 pub mod duties;
@@ -354,6 +355,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(search::NoracsaSearch::default()),
         Box::new(search::NoracsaFound::default()),
         Box::new(search::NoracsaRequest::default()),
+        Box::new(search::NoracsaSuccess::default()),
         Box::new(youth::Poaching::default()),
         Box::new(youth::PreContract),
         Box::new(youth::Youths::default()),
@@ -423,6 +425,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(match_screen::MatchScreen::default()),
         Box::new(goal_box::GoalBoxScreen::default()),
         Box::new(penalty_box::PenaltyBoxScreen::default()),
+        Box::new(shootout_takers::ShootoutTakersScreen::default()),
         Box::new(card_box::CardBoxScreen::default()),
         Box::new(chance_box::ChanceBoxScreen::default()),
         Box::new(chance_box::NoGoalBoxScreen::default()),
@@ -468,6 +471,7 @@ pub fn compose(game: &mut Game) {
     special::compose(&mut game.dialogs);
     fee::compose(&mut game.dialogs);
     duties::compose(&mut game.dialogs);
+    shootout_takers::compose(&mut game.dialogs);
     medical::compose(&mut game.dialogs);
     medical::compose_visit(&mut game.dialogs);
     open_day::compose_open_day(&mut game.dialogs);
