@@ -686,6 +686,9 @@ pub enum Args {
     /// `0x1c53ee8`, planner kind `contract::EXTENSION_KIND`), by his
     /// record's id.
     Extension(u16),
+    /// An extension talk agreed: the man and the years he signed on for,
+    /// for dialog 317's line.
+    ExtensionAgreed { player: u16, years: i8 },
     /// A player of the game, and the club (country, number) a popup about
     /// him is for: its caption ends in the club's name.
     RecordAt(u16, u8, i16),

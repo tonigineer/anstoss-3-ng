@@ -19578,4 +19578,111 @@ mod tests {
         assert_eq!(runner.host.state().season.as_ref().unwrap().day, 66, "his refusal let the season walk on");
         assert_eq!(seen(&runner, 319), 1, "the talk opened once, on its day");
     }
+
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn an_agreed_extension_talk_signs_the_man_and_shows_the_erfolg_dialog() {
+        // Save A walked to its booked day-65 talk as in the day test, but
+        // with the offer's pay spun over his demand and a signing fee on:
+        // "Verhandeln" agrees, dialog 317 names him, and its OK closes the
+        // talk with the contract written and the club's money booked.
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let root = patched(&dir, "A", "ext-yes", |records| {
+            let p = records.player_mut(3262).unwrap();
+            p.set_salary(p.salary() / 3);
+            p.set_appearance_bonus(0);
+            p.set_goal_bonus(0);
+            p.set_terms(p.terms() & !0x5000);
+            let slot = records
+                .managers
+                .iter()
+                .position(|m| m.country() == 14 && m.team() == 84)
+                .unwrap();
+            let mut entry = [0u8; a3_core::records::PLANNER_ENTRY];
+            entry[0] = a3_core::contract::EXTENSION_KIND;
+            entry[1] = 1;
+            entry[4..6].copy_from_slice(&3262u16.to_le_bytes());
+            records.planners[slot].set_entry(65, entry);
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let steps = "now random 12345 67890\non 422 ok\non 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\n\
+                    on 341 ok\non 120 ok\non 51 ok\non 392 ok\non 435 ok\non 360 ok\non 96 ok\non 93 press 1943\non 499 ok\non 161 ok\non 422 ok\n\
+                    on 419 ok\non 419 ok\non 477 ok\non 380 press 4731\non 381 wait\non 2 wait\n\
+                    on 147 click bar 18\non 302 click bar 18\non 384 press 4741\non 270 ok\n\
+                    on 308 choose 4095 0\nuntil dialog 4\non 4 press 1176\nuntil dialog 319";
+        let Some(mut runner) = on_save(&game, "ext-yes", steps) else { return };
+        let run = |runner: &mut Runner, steps: &str| {
+            runner.run(&Script::parse(steps).unwrap()).unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")))
+        };
+        // Spin the pay to the spin's cap: whatever his demand, the offer
+        // must clear it.
+        let mut edit = String::new();
+        for _ in 0..200 {
+            edit.push_str("now spin 4133 up\n");
+        }
+        edit.push_str("now spin 6008 up\nnow spin 6008 up");
+        run(&mut runner, &edit);
+        let talk = &game.dialogs[&319];
+        let shown = |runner: &Runner, id: u16| {
+            runner.host.view().text(crate::screens::control(talk, id).unwrap()).to_owned()
+        };
+        let (offer_pay, offer_bonus, offer_fee) = (shown(&runner, 4130), shown(&runner, 4131), shown(&runner, 6007));
+        let before = {
+            let state = runner.host.state();
+            let records = state.records.as_ref().unwrap();
+            let p = records.player(3262).unwrap();
+            let team = records.team(14, 84).unwrap();
+            let [d, m, y] = records.globals.date();
+            let today = chrono::NaiveDate::from_ymd_opt(i32::from(y), u32::from(m), u32::from(d)).unwrap();
+            let age = a3_core::statistics::age_on(p, today);
+            (
+                p.contract(),
+                p.earned(),
+                team.get::<i32>(0x284 + a3_core::finances::CLUB_TO_TEAM),
+                if age < 24 { 1u16 } else if age < 31 { 3 } else { 4 },
+            )
+        };
+        let mut presses = 0;
+        while runner.dialog() == Some(319) {
+            run(&mut runner, "now choose 4154 0");
+            presses += 1;
+            assert!(presses <= 7, "patience wore out after {presses} haggles");
+        }
+        assert_eq!(runner.dialog(), Some(317), "the offer agreed after {presses} haggles");
+        let line = runner
+            .host
+            .view()
+            .text(crate::screens::control(&game.dialogs[&317], 4121).unwrap())
+            .to_owned();
+        let name = runner.host.state().records.as_ref().unwrap().known_as(3262).unwrap();
+        assert!(line.contains(&name), "text 4121 names him: {line}");
+        run(&mut runner, "now press 4122\nuntil day 66");
+        // The Erfolg's OK lights the talk up again on its way out, so only
+        // the openings before the popup count as the day's own.
+        let erfolg = runner.log.iter().position(|l| l == "screen 317").expect("no Erfolg in the walk");
+        let opens = runner.log[..erfolg].iter().filter(|l| l.as_str() == "screen 319").count();
+        assert_eq!(opens, 1, "the talk opened once, on its day");
+        assert_eq!(seen(&runner, 317), 1, "the Erfolg dialog showed once");
+        assert_eq!(seen(&runner, 318), 0, "he never broke the talk off");
+        let state = runner.host.state();
+        let records = state.records.as_ref().unwrap();
+        let p = records.player(3262).unwrap();
+        let team = records.team(14, 84).unwrap();
+        let money = |v: i64| crate::screens::playerinfo::money(&game, v);
+        assert_eq!(money(i64::from(p.salary()) * 1000), offer_pay, "the offer's pay stands in his contract");
+        assert_eq!(money(i64::from(p.appearance_bonus()) * 100), offer_bonus, "and its appearance bonus");
+        let earned = i64::from(p.earned() - before.1);
+        assert_eq!(money(earned), offer_fee, "the fee came to him as the offer showed it");
+        assert_eq!(
+            i64::from(team.get::<i32>(0x284 + a3_core::finances::CLUB_TO_TEAM) - before.2),
+            earned,
+            "and the club booked the same"
+        );
+        assert_eq!(
+            p.contract(),
+            (before.0 & 0xff00) | u16::from((before.0 as u8).wrapping_add(before.3 as u8)),
+            "the offer's years went onto his contract"
+        );
+    }
 }

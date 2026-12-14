@@ -844,9 +844,55 @@ pub fn extension_offer(
     Some(t)
 }
 
+/// The man's pay floor (+0x99 in the player, at `0x160` in the record as
+/// `Signee::of` reads it) and the club's wage book (its +0x284, where
+/// wages, signing fees and what it owes players are booked).
+const FLOOR_AT: usize = 0x160;
+const WAGES_AT: usize = 0x284 + crate::finances::CLUB_TO_TEAM;
+/// The terms' bits a merge keeps from the old: his move during the season
+/// and his bar from the European cups.
+const MOVED: u16 = 0x800;
+const NO_EUROPE: u16 = 0x10;
+
+/// An agreed extension talk's terms become his contract (`FUN_005c54f4`
+/// → `FUN_006fe7c8`, `FUN_007062ad`): salary, bonuses and release fee as
+/// the offer's, the offer's years added to the contract's, and the bits
+/// the offer's with his moved and no-Europe kept; the offer's value
+/// clamped to a byte becomes his new pay floor, and the club books the
+/// signing fee, in thousands, on its wage account while he earns it.
+///
+/// The original also clears a player flag and takes him off the list of
+/// men seeking a fresh contract (`FUN_0075a71f`) and marks him through
+/// `FUN_00770942`; the replica keeps neither flags nor that list, as at
+/// a poaching talk's end.
+pub fn apply_extension(
+    records: &mut Records,
+    id: u16,
+    club: (u8, i16),
+    offer: &[u8; crate::transfers::TERMS],
+    value: i32,
+) {
+    let word = |at: usize| u16::from_le_bytes([offer[at], offer[at + 1]]);
+    let fee = i32::from_le_bytes(offer[8..12].try_into().unwrap()).wrapping_mul(THOUSAND);
+    let Some(p) = records.player_mut(id) else { return };
+    p.set_salary(word(0));
+    p.set_appearance_bonus(word(2));
+    p.set_goal_bonus(word(4));
+    p.set_fixed_fee(word(6));
+    let contract = p.contract();
+    p.set_contract((contract & 0xff00) | u16::from((contract as u8).wrapping_add(offer[12])));
+    p.set_terms(word(14) | (p.terms() & (MOVED | NO_EUROPE)));
+    p.put::<u8>(FLOOR_AT, value.clamp(0, 200) as u8);
+    p.set_earned(p.earned().wrapping_add(fee));
+    if let Some(team) = u16::try_from(club.1).ok().and_then(|n| records.team_mut(u16::from(club.0), n)) {
+        let v = team.get::<i32>(WAGES_AT).wrapping_add(fee);
+        team.put::<i32>(WAGES_AT, v);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{extension_haggle, haggle};
+    use super::{apply_extension, extension_haggle, haggle, FLOOR_AT, WAGES_AT};
 
     #[test]
     fn a_poaching_offer_agrees_or_costs_patience_by_how_short_it_falls() {
@@ -871,5 +917,48 @@ mod tests {
         assert_eq!(extension_haggle(145, (150, 0), 0, 7), Some(6));
         assert_eq!(extension_haggle(130, (150, 15), 0, 7), Some(5));
         assert_eq!(extension_haggle(100, (150, 15), 0, 7), Some(3));
+    }
+
+    /// An extension talk agreed with A's Union (14/84) for Nsoki (3262):
+    /// the offer's money and three years are his, its flags carry over
+    /// with his moved bit, the offer's value of 175 is his new pay floor,
+    /// and the fee of 40 thousand is booked to the club and earned by him
+    /// — while a value over 200 clamps into the floor.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn an_agreed_extension_gives_him_the_offer_and_the_club_pays() {
+        use a3_files::an3::Save;
+        use crate::records::Records;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let Ok(save) = Save::read(&keeps.join("A.an3")) else {
+            eprintln!("no A among the saves in saves-kept");
+            return;
+        };
+        let mut records = Records::from_save(save).unwrap();
+        const NSOKI: u16 = 3262;
+        const UNION: (u8, i16) = (14, 84);
+        let paid = |r: &Records| r.team(14, 84).unwrap().get::<i32>(WAGES_AT);
+        records.player_mut(NSOKI).unwrap().put::<u8>(FLOOR_AT, 90);
+        let (before, earned, contract, terms) = {
+            let p = records.player(NSOKI).unwrap();
+            (paid(&records), p.earned(), p.contract(), p.terms())
+        };
+        let mut offer = [0u8; crate::transfers::TERMS];
+        offer[0..8].copy_from_slice(&[0xc8, 0, 20, 0, 40, 0, 0x90, 1]);
+        offer[8..12].copy_from_slice(&40i32.to_le_bytes());
+        offer[12] = 3;
+        offer[14..16].copy_from_slice(&0x4001u16.to_le_bytes());
+        apply_extension(&mut records, NSOKI, UNION, &offer, 175);
+        let p = records.player(NSOKI).unwrap();
+        assert_eq!(
+            (p.salary(), p.appearance_bonus(), p.goal_bonus(), p.fixed_fee()),
+            (200, 20, 40, 400)
+        );
+        assert_eq!((p.contract(), p.terms()), (contract + 3, 0x4001 | (terms & 0x810)));
+        assert_eq!(p.get::<u8>(FLOOR_AT), 175);
+        assert_eq!((p.earned(), paid(&records)), (earned + 40_000, before + 40_000));
+        apply_extension(&mut records, NSOKI, UNION, &offer, 300);
+        assert_eq!(records.player(NSOKI).unwrap().get::<u8>(FLOOR_AT), 200);
     }
 }

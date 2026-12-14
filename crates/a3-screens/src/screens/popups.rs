@@ -229,12 +229,21 @@ impl Screen for WillNotTalk {
     }
 }
 
+/// The line a small popup speaks, as its dialog template hands it over:
+/// the original reads it back from the control with `FUN_007b4e51` before
+/// the sprintf and writes it in with `FUN_007b4db3`. Those control ids
+/// collide with entries of the text table (4121 there reads
+/// "A-Jugendtabellen"), which stand for something else entirely.
+fn template_line(cx: &Cx, id: u16) -> String {
+    control(cx.dialog, id).map_or_else(String::new, |i| cx.dialog.controls[i].text.clone())
+}
+
 /// "Vertragsverlängerung gescheitert" (dialog 318,
 /// `CVertragsverlaengerungFlop`): an extension talk whose man ran out of
 /// patience tells the club of it. Its init `FUN_005c2f57` names him in the
-/// line 4123 (the sprintf's second argument stands in no `%s` there) and
-/// runs the ball through the frames at `0x89f2f4` every 200 ms; its OK
-/// (4124) closes it, and the talk behind cancels itself.
+/// line of its control 4123 (the sprintf's second argument stands in no
+/// `%s` there) and runs the ball through the frames at `0x89f2f4` every
+/// 200 ms; its OK (4124) closes it, and the talk behind cancels itself.
 pub const EXTENSION_FLOP: u16 = 318;
 const FLOP_TEXT: u16 = 4123;
 const FLOP_OK: u16 = 4124;
@@ -249,7 +258,7 @@ impl Screen for ExtensionFlop {
     fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
         let Args::Record(player) = args else { return };
         let name = cx.state.records.as_ref().and_then(|r| r.known_as(player)).unwrap_or_default();
-        set(view, cx.dialog, FLOP_TEXT, cx.game.text(FLOP_TEXT).replacen("%s", &name, 1));
+        set(view, cx.dialog, FLOP_TEXT, template_line(cx, FLOP_TEXT).replacen("%s", &name, 1));
         for ball in indices(cx.dialog, |k| matches!(k, Kind::Anim)) {
             if let Some(ball) = view.anim_mut(ball) {
                 ball.frames = BALL_FRAMES.collect();
@@ -261,6 +270,47 @@ impl Screen for ExtensionFlop {
     fn input(&mut self, cx: &mut Cx, _: &mut View, target: Target, _: bool) -> Outcome {
         match target {
             Target::Button(c) if cx.dialog.controls[c].id == Some(FLOP_OK) => Outcome::Close(Reply::Ok),
+            _ => Outcome::Stay,
+        }
+    }
+}
+
+/// "Vertragsverlängerung gelungen" (dialog 317,
+/// `CVertragsverlaengerungErfolg`): an extension talk the club agreed with
+/// one of its own tells the manager of it. Its init `FUN_005c2d27` names
+/// him and the years he signed on for in the line of its control 4121, the
+/// years as the talk writes them (`FUN_00730bdc`,
+/// [`super::poaching::years_text`]), and runs the ball through the frames
+/// at `0x89f2f4` every 200 ms; its OK (4122) closes it with OK, which ends
+/// the talk behind it.
+pub const EXTENSION_EFOLG: u16 = 317;
+const ERFOLG_TEXT: u16 = 4121;
+const ERFOLG_OK: u16 = 4122;
+
+pub struct ExtensionErfolg;
+
+impl Screen for ExtensionErfolg {
+    fn ids(&self) -> &[u16] {
+        &[EXTENSION_EFOLG]
+    }
+
+    fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
+        let Args::ExtensionAgreed { player, years } = args else { return };
+        let name = cx.state.records.as_ref().and_then(|r| r.known_as(player)).unwrap_or_default();
+        let for_years = super::poaching::years_text(cx, years);
+        let line = super::finances::printf(&template_line(cx, ERFOLG_TEXT), &[&name, &for_years]);
+        set(view, cx.dialog, ERFOLG_TEXT, line);
+        for ball in indices(cx.dialog, |k| matches!(k, Kind::Anim)) {
+            if let Some(ball) = view.anim_mut(ball) {
+                ball.frames = BALL_FRAMES.collect();
+                ball.playing = true;
+            }
+        }
+    }
+
+    fn input(&mut self, cx: &mut Cx, _: &mut View, target: Target, _: bool) -> Outcome {
+        match target {
+            Target::Button(c) if cx.dialog.controls[c].id == Some(ERFOLG_OK) => Outcome::Close(Reply::Ok),
             _ => Outcome::Stay,
         }
     }

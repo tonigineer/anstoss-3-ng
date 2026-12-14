@@ -15,8 +15,10 @@
 //! and "Zeitpunkt", "Spielerinfo" and "Gehälter" have no handler there.
 //! Its "Verhandeln" (`FUN_005c54f4`) weighs the offer against his demand
 //! till his patience runs out and the Flop dialog breaks the talk off;
-//! his agreement — the new floor of `FUN_006fe7c8`, the Erfolg dialog 317
-//! and the rewritten contract of `FUN_0075a71f` — is still to come.
+//! agreed, the offer becomes his contract (`FUN_006fe7c8`), the club
+//! books his signing fee and he earns it (`FUN_007062ad`), the Erfolg
+//! dialog 317 names the man and his years, and its OK ends the talk
+//! with OK.
 //!
 //! The same template is a human frame's turn in a purchase talk's rounds
 //! (`CVertragsverhandlungMitSpieler`, message 0x9a code 3 by
@@ -30,7 +32,7 @@
 use a3_core::cycle::dialogs::POACHING_TALK;
 use a3_core::transfers::TERMS;
 
-use super::popups::{EXTENSION_FLOP, NOTICE};
+use super::popups::{EXTENSION_EFOLG, EXTENSION_FLOP, NOTICE};
 use super::{Args, Cx, Outcome, Reply, Request, Screen, control, mark_inert, set};
 use crate::controls::ControlState;
 use crate::controls::bitmap::Picture;
@@ -63,8 +65,10 @@ const BROKEN_OFF: u16 = 0x104a;
 const AGREED_AT_ONCE: u16 = 0x104f;
 const AGREED_NEXT_SEASON: u16 = 0x1050;
 /// The reason his breaking off gives him (`FUN_004b7a57` →
-/// `FUN_00770800(0x2000)`) while he has a contract.
+/// `FUN_00770800(0x2000)`) while he has a contract, and the one his
+/// agreement gives him (`FUN_00770800(0x100000)`).
 const BROKE_OFF_REASON: u32 = 0x2000;
+const AGREED_REASON: u32 = 0x100000;
 /// The offer's spins (`OnVScroll_005b8fb4`): the signing fee, salary,
 /// appearance and goal bonus, release clause, with the step tables
 /// (`DAT_0088ca10` …) and maxima (`DAT_008913a8` …) they run on; and the
@@ -137,8 +141,11 @@ const CLAUSE_UNIT: i64 = 10_000;
 /// The man's pay floor: +0x99 in the player, in the record at `0x160`
 /// where `Signee::of` reads it.
 const FLOOR_AT: usize = 0x160;
-/// The signing fee does not go with the clause (`FUN_005c54f4`).
+/// The signing fee does not go with the clause (`FUN_005c54f4`). And a
+/// talk agreed though its record signed on for no years tells the club
+/// that instead of opening the Erfolg dialog (`0xcec`).
 const FEE_ABOVE_CLAUSE: u16 = 0xe6c;
+const NO_YEARS: u16 = 0xcec;
 /// The terms' flags (+0xe).
 const REGULAR: u16 = 0x4000;
 const CLUB_OPTION: u16 = 0x2000;
@@ -465,25 +472,31 @@ impl PoachingTalk {
     }
 
     /// One "Verhandeln" in the extension talk (`FUN_005c54f4`): the
-    /// terms' years first grow by those the contract still holds — one
-    /// less once past day `LAST_DAY` — and a signing fee that far tops
-    /// the clause is turned down at once. Else the offer is weighed
-    /// against his demand as in [`a3_core::contract::extension_haggle`],
-    /// his face growing angrier as his patience runs out; run out, the
-    /// Flop dialog tells the club, and its OK cancels the talk.
+    /// offer is weighed with its years grown by those the contract still
+    /// holds — one less once past day `LAST_DAY` — yet its own years
+    /// stand again once the value is in, so they never grow across
+    /// clicks, and a signing fee that far tops the clause is turned down
+    /// at once. Else the offer is weighed against his demand as in
+    /// [`a3_core::contract::extension_haggle`], his face growing angrier
+    /// as his patience runs out; run out, the Flop dialog tells the club,
+    /// and its OK cancels the talk. Agreed, the offer becomes his
+    /// contract, the Erfolg dialog 317 tells the club, and its OK ends
+    /// the talk with OK.
     fn haggle_extension(&mut self, cx: &mut Cx, view: &mut View) -> Outcome {
+        // The grown years feed the offer's value alone: the dialog puts
+        // its record's byte back before the talk goes on (0x5c553f …
+        // 0x5c5639), and neither the spin nor the column moves.
         let day = cx.state.records.as_ref().map_or(0, |r| r.globals.day());
         let left = cx
             .state
             .records
             .as_ref()
             .map_or(0, |r| i32::from(a3_core::transfers::terms(r, self.player)[12] as i8));
-        let years = (self.offer[12] as i8).wrapping_add((left - i32::from(day > LAST_DAY)) as i8);
-        self.offer[12] = years as u8;
-        if let Some(spin) = control(cx.dialog, YEARS_SPIN).and_then(|c| view.value_mut(c)) {
-            spin.set(i32::from(years));
+        let mut offer = self.offer;
+        if (self.offer[12] as i8) > 0 {
+            let grown = (self.offer[12] as i8).wrapping_add((left - i32::from(day > LAST_DAY)) as i8);
+            offer[12] = grown as u8;
         }
-        fill_column(cx, view, &OFFER, &self.offer, true);
         let clause = u16::from_le_bytes([self.offer[6], self.offer[7]]);
         let fee = u32::from_le_bytes([self.offer[8], self.offer[9], self.offer[10], self.offer[11]]);
         if clause != 0 && i64::from(fee) > i64::from(clause) * CLAUSE_UNIT {
@@ -494,7 +507,7 @@ impl PoachingTalk {
         // into a fresh terms test (`FUN_00708836`, `FUN_0070a534`) that
         // stands for men without one; an extension talk is only booked
         // for men under contract, so their years never fall below one.
-        let Some(((will, slack), floor, value)) = reckon(cx, player, &self.offer, true) else {
+        let Some(((will, slack), floor, value)) = reckon(cx, player, &offer, true) else {
             return Outcome::Stay;
         };
         let face = |view: &mut View, frame: usize| {
@@ -504,11 +517,36 @@ impl PoachingTalk {
         };
         let Some(patience) = a3_core::contract::extension_haggle(value, (will, slack), floor, self.patience)
         else {
-            // His agreed face for now; the new floor of `FUN_006fe7c8`,
-            // the Erfolg dialog 317 and the contract of `FUN_0075a71f`
-            // are the next part's.
+            // Agreed: his agreed face, and the offer becomes his
+            // contract — its money, years and bits, its value as his new
+            // pay floor, and the fee the club books while he earns it.
+            // `FUN_00770942`'s marks, the byte cleared at +0xb3 and
+            // `FUN_0075a71f`'s taking him off the men seeking a fresh
+            // contract stand in no replica state, as the marks at a
+            // poaching talk's end. He holds the deal with his club
+            // (`FUN_00770800`).
             face(view, FACE_BY_PATIENCE[7]);
-            return Outcome::Stay;
+            if let (Some(records), Some(season)) = (cx.state.records.as_mut(), cx.state.season.as_ref()) {
+                let club = records
+                    .human_slot(season.current)
+                    .and_then(|slot| records.managers.get(slot))
+                    .map(|m| (m.country() as u8, m.team() as i16));
+                if let Some(club) = club {
+                    a3_core::contract::apply_extension(records, player, club, &self.offer, value);
+                }
+                let mood = &cx.game.rules.discipline.mood;
+                if let Some(r) = records.player_mut(player) {
+                    mood.set_reasons(r, AGREED_REASON);
+                }
+            }
+            self.ending = Some(Reply::Ok);
+            // A talk that signed on for no years says just that; its
+            // spin starts at one and never lets it come that far.
+            let years = self.offer[12] as i8;
+            if years == 0 {
+                return Outcome::Popup(Request::with(NOTICE, Args::Text(NO_YEARS)));
+            }
+            return Outcome::Popup(Request::with(EXTENSION_EFOLG, Args::ExtensionAgreed { player, years }));
         };
         self.patience = patience;
         face(view, FACE_BY_PATIENCE[usize::try_from(patience).unwrap_or(0).min(7)]);
@@ -683,7 +721,7 @@ pub fn offer(now: [u8; TERMS], day: i16) -> [u8; TERMS] {
 
 /// A term in years: "ein Jahr" … "zehn Jahre", else "%d Jahre"
 /// (`FUN_00730bdc`).
-fn years_text(cx: &Cx, years: i8) -> String {
+pub(crate) fn years_text(cx: &Cx, years: i8) -> String {
     match years {
         1..=10 => cx.game.text(YEARS + years as u16 - 1).to_owned(),
         _ => super::finances::printf(cx.game.text(MANY_YEARS), &[&years]),
