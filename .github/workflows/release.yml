@@ -100,7 +100,7 @@ jobs:
           **You need your own copy of ANSTOSS 3.** This release contains no files of
           the game; it reads them from an installed copy, such as the one sold DRM-free
           on GOG. Put the program into the game's folder, or pass the folder as the
-          first argument; the README in the archive has the details.
+          first argument; https://tonigineer.github.io/anstoss-3-ng/ has the details.
 
           Not affiliated with or endorsed by Ascaron or the rights holders of ANSTOSS.
           EOF

@@ -1,0 +1,10 @@
+[book]
+title = "Anstoss 3.1"
+description = "An unofficial reimplementation of ANSTOSS 3 – Der Fußballmanager for Windows and Linux"
+language = "en"
+src = "src"
+
+[output.html]
+git-repository-url = "https://github.com/tonigineer/anstoss-3-ng"
+edit-url-template = "https://github.com/tonigineer/anstoss-3-ng/edit/main/docs/{path}"
+site-url = "/anstoss-3-ng/"
