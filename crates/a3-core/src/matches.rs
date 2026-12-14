@@ -252,23 +252,37 @@ pub(crate) fn walk_day(
 /// marked matches with it, unless the display hands those to the 3D
 /// engine ([`crate::live::simulated`]) — then the row walks without them
 /// (`FUN_006f352e`'s third parameter nought) and each marked match plays
-/// after it. The engine's own simulation (`FUN_006f1900` talking to
-/// dialog 0xd4) stays unported: the marked matches play their minutes
-/// alone from the kick-off as a watched walk would, so the human's result
-/// still books.
+/// after it, the engine's set-up drawn first ([`crate::engine_setup`]).
+/// The engine's own simulation (`FUN_006f1900` talking to dialog 0xd4)
+/// stays unported: the marked matches play their minutes alone from the
+/// kick-off as a watched walk would, so the human's result still books.
+/// The row's close waits for them: the campaign's day 49 draws the
+/// set-up and the engine's first minute before any grade.
 fn play_row(row: &mut [sim::Match], records: &mut Records, data: &crate::data::Data, random: &mut Random) {
     if !crate::live::simulated(records, row) {
         sim::play_matches(row, true, Some(records), None, Some(data), random);
         return;
     }
     let kicked: Vec<sim::Match> = row.to_vec();
-    sim::play_matches(row, false, Some(records), None, Some(data), random);
-    let marked: Vec<usize> = (0..row.len()).filter(|&k| row[k].nat_bits != 0).collect();
-    let mut alone: Vec<sim::Match> = marked.iter().map(|&k| kicked[k]).collect();
-    sim::play_matches(&mut alone, true, Some(records), None, Some(data), random);
-    for (k, m) in marked.into_iter().zip(alone) {
-        row[k] = m;
+    let walked = sim::walk_minutes(row, false, Some(records), Some(data), random);
+    let mut alone: Vec<(usize, [sim::Match; 1], sim::Walk)> = Vec::new();
+    for k in (0..row.len()).filter(|&k| row[k].nat_bits != 0) {
+        crate::engine_setup::set_up(random);
+        let mut one = [kicked[k]];
+        let walk = sim::walk_minutes(&mut one, true, Some(records), Some(data), random);
+        alone.push((k, one, walk));
     }
+    for k in 0..row.len() {
+        match alone.iter_mut().find(|(at, ..)| *at == k) {
+            Some((_, one, walk)) => sim::close_one(&mut one[0], true, walk.minute, records, None, Some(data), random),
+            None => sim::close_one(&mut row[k], false, walked.minute, records, None, Some(data), random),
+        }
+    }
+    for (k, one, walk) in alone {
+        walk.stand_back(records);
+        row[k] = one[0];
+    }
+    walked.stand_back(records);
 }
 
 /// A calendar entry's competition, its top bits (`& 0x7f000000`); none

@@ -33,6 +33,7 @@ pub mod day_eleven;
 pub mod day_tables;
 pub mod deals;
 pub mod development;
+pub mod engine_setup;
 pub mod europe_day;
 pub mod europe_entry;
 pub mod europe_groups;

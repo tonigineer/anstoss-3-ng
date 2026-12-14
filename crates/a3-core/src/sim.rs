@@ -691,6 +691,45 @@ pub fn play_matches(
     data: Option<&crate::data::Data>,
     random: &mut Random,
 ) {
+    let walk = walk_minutes(matches, live, records.as_deref_mut(), data, random);
+    if let Some(records) = records {
+        for m in matches.iter_mut() {
+            close_one(m, live, walk.minute, records, lessons, data, random);
+        }
+        walk.stand_back(records);
+    }
+}
+
+/// A walk's minutes over, its close still to come: the clock's last
+/// minute, and each side's formation as the walk found it.
+pub(crate) struct Walk {
+    pub(crate) minute: i16,
+    restore: Vec<((u16, u16), ([u16; 11], [u16; 7], [[i16; 2]; 11]))>,
+}
+
+impl Walk {
+    /// Stands the record's formations back as the walk found them, once
+    /// the close has read them.
+    pub(crate) fn stand_back(self, records: &mut Records) {
+        for ((country, number), (lineup, bench, spots)) in self.restore {
+            if let Some(team) = records.team_mut(country, number) {
+                team.set_lineup(lineup);
+                team.set_bench(bench);
+                team.set_spots(spots);
+            }
+        }
+    }
+}
+
+/// The minutes of [`play_matches`] without its close, for a day whose
+/// close waits on the 3D engine's matches (`FUN_006f38b0`).
+pub(crate) fn walk_minutes(
+    matches: &mut [Match],
+    live: bool,
+    mut records: Option<&mut Records>,
+    data: Option<&crate::data::Data>,
+    random: &mut Random,
+) -> Walk {
     let mut clock = Clock {
         live_text: live && records.as_deref().is_some_and(|r| crate::live::told(r, matches)),
         boxed: live && records.as_deref().is_some_and(|r| crate::live::boxed(r, matches)),
@@ -787,34 +826,34 @@ pub fn play_matches(
             tick(matches, live, 0x78, &mut clock, records.as_deref_mut(), data, random);
         }
     }
-    // The day loop's per-match passes: what the ninety minutes leave on
-    // the men who stood the pitch, and what their goals leave in the
-    // assist and own-goal counters. They run on the walk's own matches,
-    // the way the loop walks the row after `FUN_006f352e` ended it; the
-    // national ties bulk-simulated at pre-match wait with their lists.
-    // Only the grades draw, one number a graded man.
-    if let Some(records) = records.as_deref_mut() {
-        for m in matches.iter_mut() {
-            if m.exhibition {
-                // The friendlies' walk ends on the plain pass alone
-                // (`FUN_006f3b7a`'s last loop, `FUN_006f8f44` with the
-                // fifth parameter nought).
-                exhibition_wear(m, records);
-                exhibition_marks(m, records);
-                match_bytes(m, records);
-            } else if live || m.nat_bits == 0 {
-                close_match(m, clock.minute, records, lessons, data, random);
-            }
-        }
-    }
-    if let Some(records) = records.as_deref_mut() {
-        for ((country, number), (lineup, bench, spots)) in restore {
-            if let Some(team) = records.team_mut(country, number) {
-                team.set_lineup(lineup);
-                team.set_bench(bench);
-                team.set_spots(spots);
-            }
-        }
+    Walk { minute: clock.minute, restore }
+}
+
+/// One match's close after the walk, [`play_matches`]' last loop: the
+/// day loop's per-match passes, what the ninety minutes leave on the men
+/// who stood the pitch, and what their goals leave in the assist and
+/// own-goal counters. They run on the walk's own matches, the way the
+/// loop walks the row after `FUN_006f352e` ended it; the national ties
+/// bulk-simulated at pre-match wait with their lists. Only the grades
+/// draw, one number a graded man.
+pub(crate) fn close_one(
+    m: &mut Match,
+    live: bool,
+    minute: i16,
+    records: &mut Records,
+    lessons: Option<&IndividualTables>,
+    data: Option<&crate::data::Data>,
+    random: &mut Random,
+) {
+    if m.exhibition {
+        // The friendlies' walk ends on the plain pass alone
+        // (`FUN_006f3b7a`'s last loop, `FUN_006f8f44` with the
+        // fifth parameter nought).
+        exhibition_wear(m, records);
+        exhibition_marks(m, records);
+        match_bytes(m, records);
+    } else if live || m.nat_bits == 0 {
+        close_match(m, minute, records, lessons, data, random);
     }
 }
 
