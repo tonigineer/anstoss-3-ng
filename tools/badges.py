@@ -4,11 +4,10 @@
 
 CI never refreshes it; it is made here and committed with each pull request:
 
-    ANSTOSS3_DIR="/path/to/ANSTOSS 3" python3 -I tools/badges.py
+    python3 -I tools/badges.py
 """
 
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -37,10 +36,6 @@ def badge(name: str, label: str, message: str, color: str) -> None:
 
 
 def main() -> int:
-    if not os.environ.get("ANSTOSS3_DIR"):
-        print("ANSTOSS3_DIR must name the installed game: the screens are counted in it",
-              file=sys.stderr)
-        return 2
     OUT.mkdir(parents=True, exist_ok=True)
 
     screens = run("cargo", "run", "-q", "--bin", "anstoss-3-1", "--", "--screens")
