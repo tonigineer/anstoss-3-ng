@@ -242,10 +242,33 @@ pub(crate) fn walk_day(
                 }
             }
         }
-        sim::play_matches(&mut row, true, Some(records), None, Some(data), random);
+        play_row(&mut row, records, data, random);
         crate::career::nerves_after_walk(records, &row, random);
     }
     (row, spans, cups, posted, notices)
+}
+
+/// The row's minutes, `FUN_006f38b0`: the whole row walks together, the
+/// marked matches with it, unless the display hands those to the 3D
+/// engine ([`crate::live::simulated`]) — then the row walks without them
+/// (`FUN_006f352e`'s third parameter nought) and each marked match plays
+/// after it. The engine's own simulation (`FUN_006f1900` talking to
+/// dialog 0xd4) stays unported: the marked matches play their minutes
+/// alone from the kick-off as a watched walk would, so the human's result
+/// still books.
+fn play_row(row: &mut [sim::Match], records: &mut Records, data: &crate::data::Data, random: &mut Random) {
+    if !crate::live::simulated(records, row) {
+        sim::play_matches(row, true, Some(records), None, Some(data), random);
+        return;
+    }
+    let kicked: Vec<sim::Match> = row.to_vec();
+    sim::play_matches(row, false, Some(records), None, Some(data), random);
+    let marked: Vec<usize> = (0..row.len()).filter(|&k| row[k].nat_bits != 0).collect();
+    let mut alone: Vec<sim::Match> = marked.iter().map(|&k| kicked[k]).collect();
+    sim::play_matches(&mut alone, true, Some(records), None, Some(data), random);
+    for (k, m) in marked.into_iter().zip(alone) {
+        row[k] = m;
+    }
 }
 
 /// A calendar entry's competition, its top bits (`& 0x7f000000`); none
