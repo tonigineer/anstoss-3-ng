@@ -1358,6 +1358,10 @@ const CREDIT_REFUSED: u16 = 4073;
 const DAY_TAKEN: u16 = 2503;
 const SELLER_FULL: u16 = 4963;
 const NO_TIME: u16 = 4181;
+/// R+0x161: how often he may still move this season (L+0x98), and the
+/// notice when none is left.
+const MOVES_LEFT: usize = 0x161;
+const NO_MOVE_LEFT: u16 = 2361;
 /// A release fee's unit.
 const FEE_UNIT: i64 = 10_000;
 /// The week planner, and what it books for a poaching talk and for the
@@ -1460,25 +1464,8 @@ fn refusal(cx: &Cx, id: u16, checks: Checks) -> Option<Outcome> {
         return Some(notice(ALREADY_IN));
     }
     let r = records.player(id)?;
-    // The man's own nos, `FUN_005a5ac2`'s codes 2 and 3. The selling club
-    // refuses talks for him once its Team record byte at +0x30c carries
-    // the buying manager's bit (`FUN_007583e1`): the day-ratio routine
-    // `FUN_0076e9c1` sets it, and it shares that byte with the shirt sums
-    // the settlement writes — the original reads the same aliased byte, so
-    // the replica carries it with the record unchanged. And a man has no
-    // interest in a club his strength is wanted no further up than
-    // (`FUN_00758468`'s no, [`a3_core::bids::suits`]).
-    let bit = own_manager(cx, records).map_or(0, |m| u32::from(m.human())) & 0x1f;
-    let [country, number] = r.club();
-    if country != 0
-        && records
-            .team(u16::from(country), u16::from(number))
-            .is_some_and(|club| club.get::<u8>(0x30c) & (1u8 << bit) != 0)
-    {
-        return Some(Outcome::Popup(Request::with(WILL_NOT_TALK, Args::Record(id))));
-    }
-    if own_team(cx).is_some_and(|(_, club)| !a3_core::bids::suits(records, &r, club)) {
-        return Some(Outcome::Popup(Request::with(NO_INTEREST, Args::Record(id))));
+    if let Some(no) = own_no(cx, records, id) {
+        return Some(no);
     }
     if r.retiring() & 0x80 != 0 {
         return Some(notice(RETIRING_TEXT));
@@ -1512,6 +1499,74 @@ fn refusal(cx: &Cx, id: u16, checks: Checks) -> Option<Outcome> {
         return Some(notice(THREE_TALKS));
     }
     None
+}
+
+/// The man's own nos, `FUN_005a5ac2`'s codes 2 and 3. The selling club
+/// refuses talks for him once its Team record byte at +0x30c carries the
+/// buying manager's bit (`FUN_007583e1`): the day-ratio routine
+/// `FUN_0076e9c1` sets it, and it shares that byte with the shirt sums the
+/// settlement writes — the original reads the same aliased byte, so the
+/// replica carries it with the record unchanged. And a man has no interest
+/// in a club his strength is wanted no further up than (`FUN_00758468`'s
+/// no, [`a3_core::bids::suits`]).
+fn own_no(cx: &Cx, records: &Records, id: u16) -> Option<Outcome> {
+    let r = records.player(id)?;
+    let bit = own_manager(cx, records).map_or(0, |m| u32::from(m.human())) & 0x1f;
+    let [country, number] = r.club();
+    if country != 0
+        && records
+            .team(u16::from(country), u16::from(number))
+            .is_some_and(|club| club.get::<u8>(0x30c) & (1u8 << bit) != 0)
+    {
+        return Some(Outcome::Popup(Request::with(WILL_NOT_TALK, Args::Record(id))));
+    }
+    if own_team(cx).is_some_and(|(_, club)| !a3_core::bids::suits(records, &r, club)) {
+        return Some(Outcome::Popup(Request::with(NO_INTEREST, Args::Record(id))));
+    }
+    None
+}
+
+/// NORACSA's hit's talk (157's "Verhandlungstermin ausmachen",
+/// `FUN_007a71f7` item 0): its own checks in its order — signed
+/// elsewhere, no move left this season (L+0x98, `FUN_007588bc`, 2361),
+/// the man's own nos, on the transfer list, a talk of his already
+/// running (`FUN_007647b4`, 4181) — then the week planner books a
+/// poaching talk. `FUN_007647b4` looks him up in three lists
+/// (`FUN_00763471`, `FUN_00763087`, `FUN_00761bca`), not decoded: the
+/// replica asks the appointments alone.
+pub(crate) fn negotiate_found(cx: &Cx, id: u16) -> Outcome {
+    let refusal = || -> Option<Outcome> {
+        let records = cx.state.records.as_ref()?;
+        let r = records.player(id)?;
+        if r.get::<u8>(0x14c) != 0 {
+            return Some(notice(SIGNED_ELSEWHERE));
+        }
+        if r.get::<u8>(MOVES_LEFT) == 0 {
+            return Some(notice(NO_MOVE_LEFT));
+        }
+        if let Some(no) = own_no(cx, records, id) {
+            return Some(no);
+        }
+        if transfers::listings(records).iter().any(|e| e.id == id) {
+            return Some(notice(ON_LIST));
+        }
+        if transfers::appointments(records).iter().any(|t| t.player == id) {
+            return Some(notice(NO_TIME));
+        }
+        None
+    };
+    if let Some(outcome) = refusal() {
+        return outcome;
+    }
+    let n = Negotiation {
+        player: id,
+        kind: transfers::POACHING,
+        planner: POACHING_DAY,
+        terms: false,
+        chosen: false,
+        join: None,
+    };
+    Outcome::Popup(Request::with(PLANNER, Args::Negotiation(n)))
 }
 
 /// A poaching talk (28, 306, 155, 462): past the checks, the week

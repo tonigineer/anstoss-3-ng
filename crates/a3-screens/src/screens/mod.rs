@@ -355,6 +355,7 @@ pub fn registry() -> Vec<Box<dyn Screen>> {
         Box::new(search::NoracsaSearch::default()),
         Box::new(search::NoracsaFound::default()),
         Box::new(search::NoracsaRequest::default()),
+        Box::new(search::NoracsaSuccess::default()),
         Box::new(youth::Poaching::default()),
         Box::new(youth::PreContract),
         Box::new(youth::Youths::default()),

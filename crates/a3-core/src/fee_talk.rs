@@ -827,7 +827,7 @@ pub fn apply_broken_off_mood(
 }
 
 /// His market value (`FUN_00708836`) by his contract's years left.
-fn market_value(records: &Records, values: &crate::value::ValueTables, p: &crate::records::Player) -> i64 {
+pub(crate) fn market_value(records: &Records, values: &crate::value::ValueTables, p: &crate::records::Player) -> i64 {
     let years = (i32::from(p.contract() & 0xfff) - i32::from(records.globals.start_year())).max(0);
     let position = p.positions()[0];
     let worth = crate::value::Worth {

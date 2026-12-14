@@ -231,6 +231,8 @@ pub mod dialogs {
     pub const NORACSA_FOUND: u16 = 155;
     /// NORACSA's request for a player, kept for a week.
     pub const NORACSA_REQUEST: u16 = 156;
+    /// What the request found, shown at the next week's turn.
+    pub const NORACSA_SUCCESS: u16 = 157;
     pub const AMATEUR_PLAYERS: u16 = 427;
     pub const TRIAL: u16 = 11;
     /// The transfer market's list, the world's best players.
@@ -2993,10 +2995,13 @@ impl Cycle {
                         self.ask(Request::new(dialogs::SKILLS_RAISED))?;
                     }
                 }
-                if let Some(Some(_)) = week_start
-                    && let Some(records) = self.state().records.as_mut()
-                {
-                    crate::noracsa::age_requests(records);
+                if let Some(Some(_)) = week_start {
+                    let mut guard = self.state();
+                    let state = &mut *guard;
+                    if let (Some(season), Some(records)) = (state.season.as_mut(), state.records.as_mut()) {
+                        let today = season.date();
+                        crate::noracsa::age_requests(records, &self.data.rules.value, today, &mut season.random);
+                    }
                 }
                 self.ask(Request::new(week))?;
                 // The week's boundary was reached: turns, week's end and
@@ -4382,6 +4387,12 @@ impl Cycle {
         for broken in self.records_broken() {
             self.ask(Request::with(crate::render::RENDER, Args::Render(broken)))?;
         }
+        // Then NORACSA's hits, when the week start searched the request
+        // and found any (asm 0x651221, before the scouts' return); the
+        // dialog writes nothing back.
+        if self.noracsa_found() {
+            self.ask(Request::new(dialogs::NORACSA_SUCCESS))?;
+        }
         // A manager with a note on his page reads it before his turn screen:
         // the hub opens the notepad, and only then its own dialog — office,
         // text menu or line-up, all guarded by the same `strlen`
@@ -4592,6 +4603,15 @@ impl Cycle {
         if let (Some(club), Some(team)) = (season.clubs.get_mut(&(slot, index)), records.team(nation, number)) {
             club.marking = crate::marking::Marking::of(team);
         }
+    }
+
+    fn noracsa_found(&self) -> bool {
+        let guard = self.state();
+        let (Some(season), Some(records)) = (guard.season.as_ref(), guard.records.as_ref()) else { return false };
+        records
+            .human_slot(season.current)
+            .and_then(|slot| records.managers.get(slot))
+            .is_some_and(|m| crate::noracsa::Wanted::of(m).found())
     }
 
     fn turn_screen(&self, season: &Season) -> u16 {
