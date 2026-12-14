@@ -2,9 +2,8 @@ name: CI
 
 # On every push to main and every pull request: the tests that need no game
 # on Linux, measured for their coverage, and a build on Windows. The tests
-# with the game run locally; their count reaches the README through
-# tools/badges.py, the coverage of the others through the badges branch,
-# which a push to main writes. A pull request must come
+# with the game run locally. The coverage of the others reaches the README
+# through the badges branch, which a push to main writes. A pull request must come
 # from a feature/ or fix/ branch, and a feature/ branch must raise the version
 # above main's (fix/ branches may keep it): main's ruleset requires all four
 # checks. Started by hand on a branch (gh workflow run ci.yml --ref

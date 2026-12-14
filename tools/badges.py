@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
-"""Writes the README's changing badges as shields.io endpoint files in
-`.github/badges/`: how many of the original's screens the replica runs, and
-how many tests pass.
+"""Writes the README's progress badge as a shields.io endpoint file in
+`.github/badges/`: how many of the original's screens the replica runs.
 
-Most tests need an installed game, which CI does not have, so these badges
-are made here and committed with the work:
+Counting the screens needs an installed game, which CI does not have, so the
+badge is made here and committed with each pull request:
 
     ANSTOSS3_DIR="/path/to/ANSTOSS 3" python3 -I tools/badges.py
 """
 
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -41,12 +39,10 @@ def badge(name: str, label: str, message: str, color: str) -> None:
 
 def main() -> int:
     if not os.environ.get("ANSTOSS3_DIR"):
-        print("ANSTOSS3_DIR must name the installed game: most tests need it", file=sys.stderr)
+        print("ANSTOSS3_DIR must name the installed game: the screens are counted in it",
+              file=sys.stderr)
         return 2
     OUT.mkdir(parents=True, exist_ok=True)
-    # One test decodes the dumps tools/oracle/check.sh leaves; the oracle
-    # scripts' own default for it is this folder.
-    os.environ.setdefault("ANSTOSS3_ORACLE", str(Path.home() / ".cache/anstoss-3.1/oracle"))
 
     screens = run("cargo", "run", "-q", "--bin", "anstoss-3-1", "--", "--screens")
     if screens.returncode:
@@ -55,26 +51,6 @@ def main() -> int:
     count = len(screens.stdout.split())
     badge("progress", "progress", f"{count}/{ORIGINAL_DIALOGS} screens",
           colour(100 * count / ORIGINAL_DIALOGS))
-
-    # Not the scratch examples, which the git-ignored folders hold by the
-    # hundred: their builds would fill the disk.
-    tests = run("cargo", "test", "--workspace", "--lib", "--tests", "--bins", "--", "--include-ignored")
-    output = tests.stdout + tests.stderr
-    # A test that finds no save skips without failing; then the count lies.
-    if "among the saves" in output:
-        print("some tests found no save and skipped; is an oracle run active?",
-              file=sys.stderr)
-        return 1
-    results = re.findall(r"test result: \w+\. (\d+) passed; (\d+) failed", output)
-    if not results:
-        print(output, file=sys.stderr)
-        return 1
-    passed = sum(int(p) for p, _ in results)
-    failed = sum(int(f) for _, f in results)
-    if failed or tests.returncode:
-        badge("tests", "tests", f"{passed} passed, {failed} failed", "red")
-        return 1
-    badge("tests", "tests", f"{passed} passed", "brightgreen")
     return 0
 
 
