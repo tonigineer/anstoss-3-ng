@@ -44,7 +44,7 @@ impl SukintScreen {
     }
 
     fn show(&mut self, cx: &mut Cx, view: &mut View) {
-        let (game, dialog) = (cx.game, cx.dialog);
+        let dialog = cx.dialog;
         let Some(interview) = cx.state.season.as_ref().and_then(|s| s.sukint.as_ref()) else { return };
         let Some((section, question)) = interview.page() else { return };
         let said = |which: usize| {

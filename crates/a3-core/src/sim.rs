@@ -4758,7 +4758,7 @@ fn shown_grade(m: &Match, id: u16, stood: i16) -> u8 {
 /// clock's minute less his +0x58, the minute he came on, nought for the
 /// eleven), his goals of the match (his live +0xc3, one a goal of his
 /// side's book) and his live +0x57 bits under 0x38, 8 the caution.
-pub(crate) fn show_line_up(m: &Match, clock: &Clock, records: Option<&Records>) {
+fn show_line_up(m: &Match, clock: &Clock, records: Option<&Records>) {
     let Some(records) = records else { return };
     if !crate::live::logs(m) {
         return;
@@ -7962,7 +7962,7 @@ mod tests {
     fn strengths_follow_the_stance_and_tilt() {
         let mut m = fixture();
         m.sides[0].strengths = [100, 200, 300, 400, 500];
-        let mut clock = Clock::default();
+        let clock = Clock::default();
         let mut r = Random::new(1);
         minute_play(&mut m, &clock, None, None, &mut r);
         assert_eq!(m.sides[0].rated, [100, 300, 300, 400, 500]);
@@ -7991,7 +7991,7 @@ mod tests {
         let mut m = fixture();
         m.sides[0].morale = 200;
         m.form = -20;
-        let mut clock = Clock::default();
+        let clock = Clock::default();
         let mut r = Random::new(1);
         minute_play(&mut m, &clock, None, None, &mut r);
         assert_eq!(m.sides[0].rated[3], 132); // (100 + 200/20) = 110, plus 20 % form
@@ -8508,7 +8508,6 @@ mod tests {
         use a3_files::an3::Save;
         let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
         let data = crate::data::Data::load(&game).unwrap();
-        let records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
         let seed = (0u64..)
             .find(|&s| {
                 let mut r = Random::new(s);
@@ -8755,7 +8754,7 @@ mod tests {
         // an unwatched day's minute walk passes it by
         let mut tie = fixture();
         tie.nat_bits = 3;
-        let mut plain = fixture();
+        let plain = fixture();
         let mut ms = [tie, plain];
         let mut r = Random::new(3);
         play_matches(&mut ms, false, None, None, None, &mut r);
@@ -12895,7 +12894,7 @@ mod tests {
             for m in &td.row {
                 for which in 0..2 {
                     let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
-                    let (Some(then), Some(now)) = (records.team(country, number), next.team(country, number)) else {
+                    let (Some(then), Some(_)) = (records.team(country, number), next.team(country, number)) else {
                         continue;
                     };
                     if then.humans()[0] != 0 {

@@ -1950,7 +1950,6 @@ mod tests {
         assert_eq!(team.humans()[1], human, "the club names slot {human} as its manager");
         let (club, club_number) = (team.country(), team.number());
         let season = records.globals.seasons();
-        drop(team);
         let before: Vec<u8> = records.career(slot).unwrap().to_vec();
         let titles = records.managers[slot].titles();
 
