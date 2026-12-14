@@ -166,10 +166,11 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
 }
 
 /// The day's listed league matches in one row ([`walk_row`]), walked
-/// and played: the watched day (`FUN_006f38b0`'s `FUN_006f352e(count,
-/// row, 1)`, unless dialog 0x74 picks its modes 0x1a or 0x21, which
-/// wait), so the human's marked match plays its minutes with the rest;
-/// then the humans' nerves ([`crate::career::nerves_after_walk`]).
+/// and played ([`play_row`]): the watched day (`FUN_006f38b0`'s
+/// `FUN_006f352e(count, row, 1)`), so the human's marked match plays its
+/// minutes with the rest, unless dialog 0x74 picks its mode 0x1a, which
+/// plays it after the row, or 0x21, which waits; then the humans' nerves
+/// ([`crate::career::nerves_after_walk`]).
 /// The row, the leagues' spans in it, what the walk told the human
 /// clubs and the meetings' report lines, one per meeting. The walk's
 /// lessons wait: the settlement's scorers teach theirs.

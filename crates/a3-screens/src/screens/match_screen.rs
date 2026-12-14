@@ -664,7 +664,7 @@ pub struct MatchScreen {
 
 /// A match's boxes by their minute: its chances' (dialog 368, a missed
 /// one's no-goal box 369 behind it), then its goals' (279), then a human
-/// side's shoot-out takers (48), then its shootout's kicks' (340), then
+/// side's shootout takers (48), then its shootout's kicks' (340), then
 /// its cards' (136). The takers' list opens with the goal boxes off as
 /// well: the match thread asks for it whatever the boxes are set to
 /// (`FUN_005de952`'s message 0x132).
@@ -944,8 +944,10 @@ impl Screen for MatchScreen {
         self.rested = true;
         // The goals' boxes with the goal boxes on (`FUN_0065c446`), each
         // match's chances' first (a goal's chance box before its goal's,
-        // a chance's no-goal box behind it), those up to the minute
-        // opened before.
+        // a chance's no-goal box behind it), and the shootout takers on
+        // any setting; those up to the minute opened before. The sort
+        // must stay stable, so that this order holds within a minute and
+        // the takers come before their shootout's kicks.
         let boxed = cx.state.records.as_ref().is_some_and(a3_core::live::goal_boxes);
         self.boxes = season.live.iter().take(self.slots.len()).flat_map(|m| boxes(m, boxed)).collect();
         self.boxes.sort_by_key(|b| b.0);

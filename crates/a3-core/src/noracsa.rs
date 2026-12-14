@@ -1,6 +1,8 @@
 //! NORACSA's player search, "Search, Find, and Buy" (VEREINE-NORACSA.md
 //! §2 in the RE repo): the criteria a manager ticks, the clubs searched in
-//! the leagues chosen, the test every player of theirs goes through.
+//! the leagues chosen, the test every player of theirs goes through. It
+//! also holds the request that "Bitte melden!" stores (156, §4), which
+//! the next week start searches and whose hits that week's turn shows.
 
 use std::io;
 
@@ -143,8 +145,8 @@ pub struct Criteria {
     pub traits: u32,
     pub contract_ending: bool,
     pub flags: u8,
-    /// The most a fixed release fee may be, 0 any (C+0x3c); also the cap
-    /// on a request's market values.
+    /// The most a fixed release fee may be, 0 any (C+0x3c); a request
+    /// also caps four fifths of its hits' market values by it.
     pub fee_limit: u32,
     /// The goal bands ticked, bits 0 to 6.
     pub goals: u16,
@@ -386,6 +388,8 @@ pub const STORED: i16 = 1;
 pub const SEARCHED: i16 = 2;
 /// A searched request keeps two hits, drawn from more.
 const KEPT: usize = 2;
+/// The draws for two hits apart: past the fifth pair the original keeps
+/// the last even when it names one hit twice (`FUN_006e1d1d`).
 const PICK_TRIES: usize = 5;
 /// CLUB in a request's mode takes a man of form below 15, and of form 10
 /// or more one time in two (`FUN_006e2518`).
@@ -556,9 +560,10 @@ pub fn age_requests(
 
 /// The clubs a request searches (`FUN_006e1f2f`): the code byte alone
 /// decides, the country byte unread. Unlike 154's walk, "Alle" takes no
-/// kind-2 country and every league, the regional leagues ignore the
-/// year, "Ausland" every team record of every country unchecked — and a
-/// league of the main country (100 + i) searches nothing.
+/// kind-2 country and every league, England's third and fourth leagues
+/// only the third, the regional leagues ignore the year, "Ausland" every
+/// team record of every country unchecked — and a league of the main
+/// country (100 + i) searches nothing.
 fn request_clubs(records: &Records, code: u8) -> Vec<(u8, u16)> {
     let countries = &records.countries;
     let main = records.globals.main_country();

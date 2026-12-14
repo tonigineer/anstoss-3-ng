@@ -662,9 +662,10 @@ struct Clock {
 /// `live` is the original's third parameter to `FUN_006f352e`: a watched
 /// day's walk, in which a marked match (`Match::nat_bits`, the human's
 /// own) plays its minutes too; the league day passes it as
-/// `FUN_006f38b0` does but for the modes 0x1a and 0x21 of dialog 0x74,
-/// whose finishers for the marked matches (`FUN_006f3884`,
-/// `FUN_006f389a`) wait.
+/// `FUN_006f38b0` does but for mode 0x21 of dialog 0x74, whose finisher
+/// for the marked matches (`FUN_006f389a`) waits. Mode 0x1a walks the
+/// row through [`walk_minutes`] and [`close_one`] instead, the marked
+/// matches after it ([`crate::live::simulated`]).
 ///
 /// All the day's matches walk together, one minute at a time, and the
 /// added time is drawn for every match of the row — the original draws
@@ -740,10 +741,10 @@ pub(crate) fn walk_minutes(
     // day's close never copies back: the season's saves keep each side's
     // eleven exactly as its line-up pass stored it (the oracle's day-105
     // save of team 84 still reads the co-trainer's eleven, full bench and
-    // spots, after the day-104 match took two men off). Stand the
-    // record's formation back as the walk found it once the minutes are
-    // over; what the match leaves on the men stands on them already,
-    // from the walk's own ledger.
+    // spots, after the day-104 match took two men off). The caller
+    // stands the record's formation back as the walk found it once the
+    // close is done (`Walk::stand_back`); what the match leaves on the
+    // men stands on them already, from the walk's own ledger.
     let mut restore: Vec<((u16, u16), ([u16; 11], [u16; 7], [[i16; 2]; 11]))> = Vec::new();
     if let Some(records) = records.as_deref() {
         for m in matches.iter() {
@@ -834,8 +835,9 @@ pub(crate) fn walk_minutes(
 /// who stood the pitch, and what their goals leave in the assist and
 /// own-goal counters. They run on the walk's own matches, the way the
 /// loop walks the row after `FUN_006f352e` ended it; the national ties
-/// bulk-simulated at pre-match wait with their lists. Only the grades
-/// draw, one number a graded man.
+/// that the pre-match simulates in bulk wait, with their lists. A marked
+/// match closes only after a `live` walk, the one that played its
+/// minutes. Only the grades draw, one number a graded man.
 pub(crate) fn close_one(
     m: &mut Match,
     live: bool,
@@ -6286,7 +6288,7 @@ const JOKER_TRAIT: u16 = 0x2000;
 /// them. Without the records the minute comes to nothing and draws no
 /// number, as the pickers' events do. Its kicks' boxes, a marked
 /// match's, go to the log, and a human club's listed takers with them
-/// for the match's shoot-out dialog.
+/// for its takers' dialog (48).
 fn penalties(m: &mut Match, records: Option<&Records>, random: &mut Random) -> (Vec<crate::live::PenaltyBox>, [Vec<u16>; 2]) {
     let Some(records) = records else {
         return (Vec::new(), [Vec::new(), Vec::new()]);
@@ -7582,13 +7584,16 @@ pub fn post_match_lessons(m: &Match, records: &mut Records, tables: &IndividualT
 /// men standing on the pitch are listed whole in the order its manager's
 /// saved penalty list puts them in ([`shootout_order`]), and the original
 /// showed that list in its "Elfmeterschützen" dialog before the round,
-/// where the manager's clicks set the kicks' order. The replica walks the
-/// day whole before any screen opens, so it hands the list out beside the
-/// boxes for the dialog to show, and the kicks follow the saved order. A
-/// detailed roll (`FUN_0073e017`) waits, the replica's ties stand on
-/// clubs. Each kick with a taker gives its box (`FUN_0065c545`, which
-/// the detailed roll posts for a marked match's kicks): the kicking
-/// side, the shootout's score after it and whether he missed.
+/// where the manager's clicks set the kicks' order. It opened the dialog
+/// again before each sudden-death kick while more than one man was left
+/// from the round's place on. The replica walks the day whole before any
+/// screen opens, so it hands the list out beside the boxes for the dialog
+/// to show once, and the kicks follow the saved order. The detailed roll
+/// (`FUN_0073e017`) that `FUN_005ddcc5` takes for a kick of a match with
+/// its +0x474 set, outside the displays 0x1a and 0x21, waits. Each kick
+/// with a taker gives its box (`FUN_0065c545`, which the detailed roll
+/// posts for a marked match's kicks): the kicking side, the shootout's
+/// score after it and whether he missed.
 pub fn penalty_shootout(
     m: &mut Match,
     men: (&[&Player], &[&Player]),
@@ -7653,8 +7658,9 @@ pub fn penalty_shootout(
         let mut slot = [0usize; 2];
         for side in 0..2 {
             slot[side] = kicks[side] % usize::from(m.sides[side].men.max(1));
-            // a human club's list already holds every man on its pitch;
-            // listing it again from the round's place changes nothing
+            // The original lists a human club again from the round's place
+            // (`FUN_005de952`), which draws nothing and leaves a list that
+            // already holds every man on its pitch as it is.
             if order[side].is_none() {
                 fill_takers(men[side], &mut list[side], slot[side], 1, random);
             }
@@ -7687,12 +7693,13 @@ pub fn penalty_shootout(
 }
 
 /// A human club's shootout list (`FUN_005de952` on the round's first
-/// place): its men standing on the pitch, those its manager's saved
-/// penalty list names first in every reader's order ([`duty_order`],
-/// the copy back into the club object touching the runtime record
-/// alone), then any man the squad does not hold in the pitch's order. A
-/// national side and a computer club, whose clubs keep the manager's
-/// number at +0x8a nought, draw theirs instead, `None`.
+/// place): its men standing on the pitch in the order every reader of its
+/// manager's saved penalty list puts the squad in ([`duty_order`]: the
+/// listed men first, then the rest by strength; the copy back into the
+/// club object touches the runtime record alone), then any man the squad
+/// does not hold, in the pitch's order. A national side and a computer
+/// club, whose clubs keep the manager's number at +0x8a nought, draw
+/// theirs instead, `None`.
 fn shootout_order(m: &Match, which: usize, men: &[&Player], records: Option<&Records>) -> Option<Vec<u16>> {
     let at = which * 2;
     let records = records?;

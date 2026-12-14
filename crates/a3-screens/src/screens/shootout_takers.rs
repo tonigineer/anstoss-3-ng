@@ -1,19 +1,23 @@
-//! A human club's shoot-out takers before the round's first kick
+//! A human club's shootout takers before the round's first kick
 //! (dialog 48, `CElferlisteSpiel`), which the start dialog opens on the
-//! match thread's message 0xc000 (`CMyStartDialog::FUN_005de7ab`) once
-//! `FUN_005de952` has listed the club's men on the pitch. Its caption is
-//! text 1145 with the club's name (`FUN_00493a8c`); the list (1425,
-//! `FUN_00493ca3`, rows by `FUN_004940df`) holds every listed man found
-//! in the squad: his place, short name, position, abilities, strength or
-//! "?" where it is unknown, and his penalties this season taken and
-//! scored; the line below (1426) the club's penalties awarded, scored,
-//! missed and the share scored. A click on a man puts him first, those
-//! above him one down (`OnSelChange_IDC_ELFERLISTE_LISTEREIHENFOLGE`).
+//! match thread's message 0xc000 with code 0x132
+//! (`CMyStartDialog::FUN_005de7ab`) once `FUN_005de952` has listed the
+//! club's men on the pitch. Its caption is text 1145 with the club's name
+//! (`FUN_00493a8c`); the list (1425, `FUN_00493ca3`, rows by
+//! `FUN_004940df`) holds every listed man found in the squad: his place,
+//! short name, position, abilities, strength or "?" where it is unknown,
+//! and his penalties this season taken and scored; the line below (1426)
+//! the club's penalties awarded, scored, missed and the share scored. A
+//! click on a man puts him first, those above him one down
+//! (`OnSelChange_IDC_ELFERLISTE_LISTEREIHENFOLGE`).
 //!
-//! The original wrote the order back into the shoot-out's list on OK
-//! (`FUN_00493ffc`), and the kicks followed it. The replica walks the day
-//! whole before the match screen opens, so its kicks keep the order the
-//! saved penalty list gave, which is the order the dialog opens with.
+//! The original wrote the order back into the shootout's list on OK
+//! (`FUN_00493ffc`), and the kicks followed it; it opened the dialog
+//! again before each sudden-death kick while more than one man was left
+//! from the round's place on. The replica walks the day whole before the
+//! match screen opens, so its kicks keep the order the saved penalty list
+//! gave, which is the order the dialog opens with, and the dialog opens
+//! once.
 
 use std::collections::HashMap;
 
@@ -62,7 +66,6 @@ impl Screen for ShootoutTakersScreen {
         super::set(view, cx.dialog, CAPTION_ID, caption);
         let slot = game.world.slot_of(u16::from(nation)).unwrap_or(0);
         self.club = (slot, usize::try_from(number).unwrap_or(0));
-        // a listed man the squad no longer holds gets no row
         if let Some(club) = self.state(cx) {
             self.list = takers
                 .iter()
@@ -98,8 +101,6 @@ impl ShootoutTakersScreen {
         cx.state.season.as_ref()?.clubs.get(&self.club)
     }
 
-    /// The rows: place, name, position, abilities, strength, and the
-    /// man's penalties taken and scored.
     fn show(&self, cx: &Cx, view: &mut View) {
         let Some(club) = self.state(cx) else { return };
         let game = cx.game;

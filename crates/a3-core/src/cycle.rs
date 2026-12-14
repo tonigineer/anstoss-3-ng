@@ -809,7 +809,7 @@ pub enum Args {
     ChanceBox(crate::live::ChanceBox),
     /// A marked match's shootout kick in its box (dialog 340).
     PenaltyBox(crate::live::PenaltyBox),
-    /// A human club's shoot-out takers, its men on the pitch in the
+    /// A human club's shootout takers, its men on the pitch in the
     /// order listed, nought past the last (dialog 48, opened before the
     /// round's first kick), with the club they are for.
     ShootoutTakers { club: (u8, i16), takers: [u16; 11] },
@@ -4388,8 +4388,9 @@ impl Cycle {
             self.ask(Request::with(crate::render::RENDER, Args::Render(broken)))?;
         }
         // Then NORACSA's hits, when the week start searched the request
-        // and found any (asm 0x651221, before the scouts' return); the
-        // dialog writes nothing back.
+        // and found any (asm 0x651221, before the scouts' return). The
+        // dialog leaves the request as it stands; the next week start
+        // ends it.
         if self.noracsa_found() {
             self.ask(Request::new(dialogs::NORACSA_SUCCESS))?;
         }

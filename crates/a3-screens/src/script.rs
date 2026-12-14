@@ -19687,7 +19687,7 @@ mod tests {
         );
     }
 
-    /// Union's 4th matchday from A: a shoot-out's takers put into
+    /// Union's 4th matchday from A: a shootout's takers put into
     /// Union's match at the 60th minute, as the walk hands a human club's
     /// list over. The match screen opens dialog 48 over itself, with the
     /// caption "Elfmeterliste" and the club's name (text 1145), a row

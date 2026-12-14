@@ -71,7 +71,8 @@ impl Game {
 /// fewer than seven men losing its game ([`forfeit`]); the minutes play
 /// the row (`FUN_006f352e` in its plain mode) — a tournament's game, kind
 /// 0x80000, into extra time and penalties when level — and its plain
-/// pass wears the men; then each game's result moves the clubs
+/// pass wears the men; each straight red bans its man in league games
+/// ([`red_ban`]); then each game's result moves the clubs
 /// (`FUN_00714236`) by their strengths on the day.
 pub fn play_day(data: &crate::data::Data, records: &mut Records, today: i16, random: &mut Random) -> Shown {
     let (calendar, tables) = (&data.calendar, &data.presale);
@@ -179,8 +180,8 @@ pub fn play_day(data: &crate::data::Data, records: &mut Records, today: i16, ran
     shown
 }
 
-/// A straight red's ban marked a red's (R+0x230's 0x80), and the games
-/// past which an exhibition's ban is halved and past which the shorter
+/// The mark of a straight red's ban (R+0x230's 0x80), and the games past
+/// which an exhibition's ban is halved and past which the shorter
 /// countries take six tenths of it.
 const BAN_RED: u8 = 0x80;
 const HALVED_PAST: u8 = 10;

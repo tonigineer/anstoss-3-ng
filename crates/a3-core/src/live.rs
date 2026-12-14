@@ -195,7 +195,7 @@ pub(crate) fn boxed(records: &Records, row: &[sim::Match]) -> bool {
     goal_boxes(records) && watched(records, row)
 }
 
-/// Whether the day's marked matches leave the row's minutes to the 3D
+/// Whether the day's marked matches leave the row's minutes for the 3D
 /// engine's simulation (`FUN_006f38b0`): on a day the screen runs, the
 /// display (`DAT_00b5d14c`, which dialog 0x74 hands back as it found it)
 /// at [`SIMULATION`] walks the row with `FUN_006f352e(count, row, 0)` and
@@ -559,7 +559,7 @@ pub struct LiveMatch {
     pub chance_boxes: Vec<(i16, ChanceBox)>,
     /// With the goal boxes on, the shootout's kicks' boxes.
     pub penalty_boxes: Vec<(i16, PenaltyBox)>,
-    /// The shoot-out's minute and each side's takers in the order the
+    /// The shootout's minute and each side's takers in the order the
     /// walk listed them, a human club's own list alone: empty where the
     /// picker drew, so the screen opens no "Elfmeterschützen" dialog
     /// for that side.
@@ -867,9 +867,9 @@ mod tests {
         assert_eq!(boxes[0].1.sides, [(14, 84), (14, 8)]);
     }
 
-    /// The campaign's first league day (49) parted where ours played the
-    /// human's match among the row's minutes: its display 0x1a leaves
-    /// the marked matches out of them on a watched day, and only there.
+    /// The campaign's trace walks its first league day (49) without the
+    /// human's match: its display 0x1a leaves a watched day's marked
+    /// matches out of the row's minutes, and no other day's.
     #[test]
     fn the_simulation_display_leaves_a_watched_days_marked_matches_out() {
         let mut records = Records::blank();

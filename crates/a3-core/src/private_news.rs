@@ -2687,8 +2687,8 @@ mod tests {
         assert!(random == expected, "two met draw nothing more");
     }
 
-    /// The campaign's day 46 parted here: the original's trainer draw goes
-    /// below 17, where a table of even weights drew below 16.
+    /// The campaign's trace draws the trainer's happening below 17 on day
+    /// 46, which a table of even weights would draw below 16.
     #[test]
     fn the_trainers_sixth_happening_weighs_two() {
         let code = |roll: u32| {
