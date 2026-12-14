@@ -9,7 +9,7 @@ use a3_core::jobs::{
 use a3_core::season::{GOALS, Season};
 use a3_files::rch::{Dialog, Kind};
 
-use a3_core::cycle::dialogs::QUESTION;
+use a3_core::cycle::dialogs::{MANAGER_PORTRAIT, QUESTION};
 pub use a3_core::cycle::dialogs::{FAILED, OFFERS, SIGNED, TALKS};
 use a3_core::state::GameState;
 
@@ -67,9 +67,12 @@ const MONEY_UNITS: [i64; MONEY] = [100, 10, 10, 100, 10];
 /// The most a manager can demand: three times the club's first offer.
 const LIMIT_TIMES: i64 = 3;
 const SIGNED_TEXT: u16 = 2114;
-/// The manager's portrait, which a new manager has not chosen yet.
+/// The manager's portrait, empty for a new manager who has not chosen a
+/// face yet. Clicking it opens the choice (dialog 507).
 const PORTRAIT: u16 = 2067;
 const NO_PORTRAIT: u16 = 2632;
+/// The chosen face, fitted to its control as its `CMyBitmap` draws it.
+const MANAGER_FITTED: u64 = 0x444_0000;
 const TALKS_CREST: u16 = 2101;
 /// The club president's face: sixty frames from calm to furious, the one
 /// shown picked by the anger; after a round it morphs there a frame every
@@ -112,6 +115,8 @@ const RESULT_RELEGATED: i64 = 3;
 pub struct Offers {
     /// The offer looked at.
     tab: usize,
+    /// The popup last asked for, to know whose answer comes back.
+    asked: u16,
 }
 
 impl Screen for Offers {
@@ -122,11 +127,10 @@ impl Screen for Offers {
     fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
         self.tab = if let Args::Offer(tab) = args { tab } else { 0 };
         ball(view, cx);
+        self.asked = 0;
         let Some(season) = &cx.state.season else { return };
         show_offers(view, cx.dialog, cx.game, season, self.tab);
-        if let Some(i) = control(cx.dialog, PORTRAIT) {
-            view.set_picture(i, Some(Picture::graphic(NO_PORTRAIT)));
-        }
+        show_manager(view, cx);
     }
 
     fn input(&mut self, cx: &mut Cx, view: &mut View, target: Target, _: bool) -> Outcome {
@@ -147,19 +151,66 @@ impl Screen for Offers {
                     Outcome::Stay
                 }
             }
+            // His own picture opens the choice of his face.
+            Target::Control(c) if id_of(c) == Some(PORTRAIT) => {
+                self.asked = MANAGER_PORTRAIT;
+                Outcome::Popup(Request::new(MANAGER_PORTRAIT))
+            }
             // Going without a club needs saying twice.
-            Target::Button(_) => Outcome::Popup(Request::with(QUESTION, Args::Text(NO_CONTRACT))),
+            Target::Button(_) => {
+                self.asked = QUESTION;
+                Outcome::Popup(Request::with(QUESTION, Args::Text(NO_CONTRACT)))
+            }
             _ => Outcome::Stay,
         }
     }
 
-    /// Yes to going without a club.
-    fn answer(&mut self, _: &mut Cx, _: &mut View, reply: Reply) -> Outcome {
+    /// Yes to going without a club; the face chosen in 507 is already in
+    /// his record, only the picture has to catch up (`FUN_004d242a`).
+    fn answer(&mut self, cx: &mut Cx, view: &mut View, reply: Reply) -> Outcome {
+        if self.asked == MANAGER_PORTRAIT {
+            show_manager(view, cx);
+            return Outcome::Stay;
+        }
         match reply {
             Reply::Ok => Outcome::Close(Reply::Cancel),
             _ => Outcome::Stay,
         }
     }
+}
+
+/// The manager's own face: his chosen file of the game's `portrait/`
+/// folder, else the empty one (`FUN_004d242a`).
+fn show_manager(view: &mut View, cx: &Cx) {
+    let Some(i) = control(cx.dialog, PORTRAIT) else { return };
+    view.set_clickable(i, true);
+    let face = own_manager(cx).map_or_else(String::new, |manager| manager.portrait());
+    let image = (!face.is_empty())
+        .then(|| {
+            Picture { black_clear: false, ..Picture::file(format!("portrait/{face}")) }
+                .load(cx.game)
+                .ok()
+        })
+        .flatten()
+        .map(|image| {
+            let r = cx.dialog.controls[i].rect;
+            super::illegal::stretch(&image, r.width() as u32, r.height() as u32)
+        });
+    // The file's own name picks the picture, so a changed face is a
+    // changed picture.
+    let chosen = face.bytes().fold(0u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    let picture = match image {
+        Some(image) => Some(Picture::drawn(MANAGER_FITTED + chosen, image)),
+        None => Some(Picture::graphic(NO_PORTRAIT)),
+    };
+    view.set_picture(i, picture);
+}
+
+/// The manager looking through the offers, his record.
+fn own_manager<'a>(cx: &'a Cx) -> Option<&'a a3_core::records::Manager> {
+    let season = cx.state.season.as_ref()?;
+    let records = cx.state.records.as_ref()?;
+    records.managers.get(records.human_slot(season.current)?)
 }
 
 /// The talks: the club's offer and the manager's demand, and the club

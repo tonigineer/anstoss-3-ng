@@ -72,6 +72,17 @@ pub struct Musik {
 /// pieces (32 bits), each kept in its range as the game keeps it.
 fn settings(game: &crate::game::Game) -> (u16, u16, u32) {
     let Ok(cfg) = std::fs::read(game.dir.join("musik.cfg")) else { return NO_FILE };
+    parse(&cfg)
+}
+
+/// Whether the game makes its sounds (`DAT_01bac566`): as the stereo's
+/// OK last kept it in this session, else as `musik.cfg` holds it.
+pub(crate) fn sounds_on(cx: &Cx) -> bool {
+    let kept = cx.state.settings_files.iter().find(|(file, _)| *file == "musik.cfg");
+    kept.map_or_else(|| settings(cx.game), |(_, cfg)| parse(cfg)).1 != 0
+}
+
+fn parse(cfg: &[u8]) -> (u16, u16, u32) {
     let word = |at: usize| cfg.get(at..at + 2).map(|b| i16::from_le_bytes([b[0], b[1]]));
     let mode = word(0).map_or(NO_FILE.0, |m| m.clamp(0, 3) as u16);
     let sounds = word(2).map_or(NO_FILE.1, |s| s.clamp(0, 1) as u16);

@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io;
 
-use a3_files::an3::Save;
+use a3_files::an3::{Block, Form, Save};
 use a3_files::sav::cp1252;
 use chrono::NaiveDate;
 
@@ -123,6 +123,15 @@ pub(crate) fn text(bytes: &[u8], len: usize) -> String {
     cp1252(&bytes[..bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len())])
 }
 
+/// Writes text into a record's field as Windows-1252, NUL-padded, the
+/// last byte kept for the NUL.
+pub(crate) fn put_text(field: &mut [u8], name: &str) {
+    let bytes: Vec<u8> = name.chars().map(|c| a3_files::bitmap_font::to_cp1252(c).unwrap_or(b'?')).collect();
+    let n = bytes.len().min(field.len().saturating_sub(1));
+    field[..n].copy_from_slice(&bytes[..n]);
+    field[n..].fill(0);
+}
+
 /// Players: ids 0 to 17005, 0 none; a thousand to a block of the save.
 pub const PLAYERS: usize = 17006;
 const PLAYERS_PER_BLOCK: usize = 1000;
@@ -226,6 +235,11 @@ record! {
     /// of the kinds 3–4, 5–10 and 12–15 (the line-up's object +0x54, +0x59,
     /// +0x5f, +0x61).
     0x253 => league_matches, set_league_matches: u8;
+    /// The league matches he stood in — the line-up's object +0xc2,
+    /// which its post-match update (`FUN_00744496`) bumps together with
+    /// +0x54 exactly while he stood; code 82 weighs it against half the
+    /// matchdays played.
+    0x276 => matches_stood, set_matches_stood: u8;
     /// Two counts the cohesion takes from the league matches: the first,
     /// those he came on in as a substitute.
     0x254 => league_less, set_league_less: [u8; 2];
@@ -272,6 +286,11 @@ record! {
     0x234 => cup_ban, set_cup_ban: u8;
     0x235 => europe_cards, set_europe_cards: [u8; 3];
     0x238 => europe_ban, set_europe_ban: u8;
+    /// The national matches' yellows this season, and the matches a
+    /// straight red in one bans him (the object's +0x3c and +0x3d), both
+    /// booked at the qualifier's end (`FUN_006b8521`).
+    0x23a => national_yellows, set_national_yellows: u8;
+    0x23b => national_red_ban, set_national_red_ban: u8;
     /// Goals this season: in the league, the cup, the European cups; and in
     /// all his career in the cup and the European cups.
     0x23c => goals, set_goals: [u8; 3];
@@ -329,6 +348,11 @@ record! {
     /// Problems: gambled away at the president's (low two bits), with the
     /// language (bits 2 and 3).
     0x27f => problems, set_problems: u8;
+    /// His standing with the school, bits 3 and 4 (`FUN_00706523`): 0 at
+    /// school, 1 with a teacher who hates football, 2 with one who backs
+    /// him, 3 the school done (`FUN_007064f6`); only 1 and 2 are set, by
+    /// `FUN_0070654a` in the schoolboy's news.
+    0x280 => school, set_school: u8;
     /// Names, from the first names of the nation at +0x286: his partner's,
     /// an affair's, his children's.
     0x283 => partner_name, set_partner_name: u8;
@@ -425,6 +449,9 @@ record! {
     Team, 0x990 - HEADER, base HEADER;
     /// The co-trainer, 0 none (the club object's +0x84).
     0xa2 => co_trainer, set_co_trainer: i16;
+    /// The second coach, 0 none (the club object's +0x86, a person of
+    /// `0xbe17f8` up to 100).
+    0xa4 => second_coach, set_second_coach: i16;
     /// The computer club's staff, by person ([`Person`]): a manager who is
     /// also trainer, a trainer, a manager (the club object's +0x7e …).
     0x9c => staff, set_staff: [u16; 3];
@@ -438,6 +465,9 @@ record! {
     0xc0 => squad_strength, set_squad_strength: i16;
     /// What the board is like (`FUN_007309a3`), 0 to 5.
     0x123 => board, set_board: u8;
+    /// The article its name takes in the club phrases, 0 to 3, any other
+    /// the fifth's (`FUN_0063e6d1`).
+    0x126 => article, set_article: u8;
     /// Its place among its league's teams, and in the table.
     0x12f => league_place, set_league_place: u8;
     0x132 => table_place, set_table_place: u8;
@@ -489,6 +519,15 @@ record! {
     0xcf => intensity_states, set_intensity_states: u8;
     0xc7 => anti_offside, set_anti_offside: u8;
     0xc8 => set_pieces, set_set_pieces: u16;
+    /// A sixth tactic level 0 to 5, of no known name (the club
+    /// object's +0xa5; see `crate::settlement`, and the week's bulk
+    /// training in `crate::computer_training`, which teaches it with
+    /// the tricks).
+    0xcb => tactic_extra, set_tactic_extra: u8;
+    /// The side's strength on the day its last match's kick-off reckoned
+    /// (the club object's +0xdf2, `FUN_006f6fc7`), which the results'
+    /// moods and respect weigh.
+    0x304 => day_strength, set_day_strength: i16;
     /// Before the next match: bit 0x800 a training camp, bit 0x1000 a
     /// team meeting (the club object's +0xdf8).
     0x308 => training_flags, set_training_flags: u32;
@@ -566,6 +605,9 @@ record! {
     0x1ec => set_piece, set_set_piece: u16;
     /// The respect the team is held in, 0 to 200 (the club object's +0x92).
     0xb6 => respect, set_respect: i16;
+    /// The shareholders' last vote, in percent of the club's shares: for,
+    /// and against (the club object's +0x90, +0x91; `FUN_00406baf`).
+    0xb2 => votes, set_votes: [u8; 2];
     /// The team's will to win as it stands, before the manager's part,
     /// [`Team::will_to_win`] (`FUN_0069ee6d`).
     0x958 => will_base, set_will_base: i16;
@@ -641,6 +683,29 @@ record! {
     0xcc => duty_lists, set_duty_lists: [[u16; 35]; 6];
     /// A count cohesion takes twice (`FUN_0069d5a7`; meaning not traced).
     0x2564 => together, set_together: i16;
+    /// The speech the team meeting before the match chose, 1 to 54, 0
+    /// none (the club object's +0x11e2, [`crate::team_meeting`]).
+    0x2566 => meeting_speech, set_meeting_speech: i16;
+    /// The club object's +0x11e4, the first word of
+    /// [`crate::news`]'s rising pair (meaning beyond that untraced); less
+    /// [`Self::rising_prev`] it feeds the team meeting's news case
+    /// ([`crate::team_meeting::take_effect`]).
+    0x2568 => rising, set_rising: i16;
+    /// The club object's +0x11e6, the rising pair's other word.
+    0x256a => rising_prev, set_rising_prev: i16;
+    /// The team meeting's margin case reads this short (the club object's
+    /// +0x11e8; meaning otherwise untraced).
+    0x256c => meeting_margin, set_meeting_margin: i16;
+    /// The club object's +0x11ea, first of a word pair (meaning otherwise
+    /// untraced); less [`Self::meeting_hopes_prev`] it feeds the team
+    /// meeting's hopes case.
+    0x256e => meeting_hopes, set_meeting_hopes: i16;
+    /// The club object's +0x11ec, the hopes pair's other word.
+    0x2570 => meeting_hopes_prev, set_meeting_hopes_prev: i16;
+    /// How many kick-offs each speech 1 to 54 still stands for, one short
+    /// per speech (the club object's +0x11ee on, 55 shorts;
+    /// [`crate::team_meeting::take_effect`] takes one off per try).
+    0x2572 => meeting_uses, set_meeting_uses: [i16; 55];
     /// The tactics' players, by id (0 none): one to spare, one to collect a
     /// yellow card, the opponent's to foul and to provoke; and the special
     /// win bonus ([`crate::tactics`]).
@@ -674,11 +739,15 @@ record! {
     0x282a => co_training_focus, set_co_training_focus: [u8; 9];
     /// The player the detective watches (0 nobody).
     0x2834 => detective, set_detective: u16;
-    /// The training units given this season and last week, by unit
-    /// (the club object's +0xcd6 and +0xcaf, copied with the plan); the
-    /// four session counts above are four of the first.
+    /// The training units given this season, last week and so far this
+    /// week, by unit, a free session counting as unit 11 (the club
+    /// object's +0xcd6, +0xcaf and +0xc88, copied with the plan;
+    /// `FUN_00749508` counts them, `FUN_0074e870` moves this week's to
+    /// last week's as a week begins); the four session counts above are
+    /// four of the first.
     0x33c => season_units, set_season_units: [i16; 39];
     0x315 => week_units, set_week_units: [u8; 39];
+    0x2ee => units_this_week, set_units_this_week: [u8; 39];
     /// How many weeks of the team's fitness are kept
     /// ([`Extra::fitness_weeks`]).
     0xb90 => fitness_count, set_fitness_count: i16;
@@ -687,6 +756,16 @@ record! {
     /// How many past seasons' transfer balances are kept
     /// ([`Extra::transfers`]).
     0x202c => transfer_count, set_transfer_count: i16;
+    /// The men of the club's last match the interview names (`DAT_00a58920`:
+    /// `FUN_0069fbee` reads them, `FUN_0069fc6e` writes them; -1 more than
+    /// one): the worst, its own scorer of a penalty, the keeper, the foe's
+    /// one scorer, its first man booked, its one man in state ten, the
+    /// best, and its last man booked for a hard foul
+    /// ([`crate::interview`]). The pre-match walk empties them.
+    0x8a8 => match_men, set_match_men: [i16; 8];
+    /// The player sold this week above `DAT_00a3b308`, and his strength
+    /// (`FUN_0069fd5a`; the week's end clears them).
+    0x293a => big_sale, set_big_sale: [u16; 2];
 }
 
 /// One past season as the Saisonbilanzen page lists it (0x18 bytes): its
@@ -841,6 +920,14 @@ impl Extra {
     /// `most` rows already stand the oldest makes room by the rest sliding
     /// down onto its place — the original's `memmove` over all of them at
     /// once.
+    /// Appends a figure to the Kassenstand page's curve ([`Extra::cash_weeks`],
+    /// `FUN_00633c9b`): behind the count while there is room, and when the
+    /// fifty are full the older slide a place down for it.
+    pub fn add_cash_week(&mut self, cash: i32) {
+        let at = self.make_room(0x2264, 0x2268, 4, 50);
+        self.put(at, cash);
+    }
+
     fn make_room(&mut self, count: usize, rows: usize, width: usize, most: usize) -> usize {
         let mut held = self.get::<i16>(count).clamp(0, most as i16) as usize;
         if held == most {
@@ -900,6 +987,8 @@ record! {
     /// 1–2 wobbling, 3 and more about to go; `FUN_00732813`).
     Person, 0x54 - HEADER, base HEADER;
     0x20 => names, set_names: [u16; 2];
+    /// His competence ("Komp.", `FUN_006317c6`'s byte +6).
+    0x24 => competence, set_competence: i8;
     0x2d => job, set_job: u8;
     /// The kind of training a co-trainer plans, the row of his templates'
     /// odds (`FUN_006317c6`).
@@ -962,9 +1051,20 @@ record! {
     0x2e => birth_day, set_birth_day: u8;
     0x2f => birth_month, set_birth_month: u8;
     0x30 => birth_year, set_birth_year: u16;
+    /// His position as a player, the main one of the player standing for
+    /// him (`FUN_006a3fc7` copies it to his player's +0x21d).
+    0x32 => position, set_position: u8;
     /// His abilities at every level, seven a row: the fourth his authority
     /// (`Autorität`).
     0x34 => abilities, set_abilities: [[i16; 7]; 16];
+    /// The age the doctor stops him at: once his age passes it, the
+    /// doctor ends his game at the season's end (`FUN_006fceff`, which
+    /// reads it as the manager object's +0x30; `FUN_006a3f6a` sets it to
+    /// eighty when he is created).
+    0x11c => age_limit, set_age_limit: u8;
+    /// His nerves, 0 to 100 (the manager object's +0x32, `FUN_006be903`
+    /// clamps them; the personal page's 5568).
+    0x11e => nerves, set_nerves: i16;
     /// His years as a trainer ("Trainerjahre", the manager object's +0x38).
     0x124 => trainer_years, set_trainer_years: i16;
     /// The black cash box (the manager object's +0xec …, `FUN_006a426b`
@@ -993,6 +1093,15 @@ record! {
     0x17c => signed_day, set_signed_day: u8;
     0x17d => signed_month, set_signed_month: u8;
     0x17e => signed_year, set_signed_year: u16;
+    /// Next to the board's confidence a small count (the manager
+    /// object's +0x94, `FUN_006a426b`): the training day's player
+    /// events act at code 8 once it stands at four and the manager's
+    /// standing (`FUN_006a61e5`) below ten — the club's fit men then
+    /// lose condition.  What lifts the count is not followed (meaning
+    /// not traced further). The word behind it (+0x96) the interview's
+    /// facts read under ten and at nought (meaning not traced).
+    0x180 => unrest_count, set_unrest_count: i16;
+    0x182 => second_count, set_second_count: i16;
     /// The national team he manages, by country number, 0 when he manages
     /// none: the manager object's +0x17e6, whose name the honours page
     /// writes with text 5566 (ERFOLGE.md, `FUN_006a426b`).
@@ -1009,6 +1118,11 @@ record! {
     /// the list), the screen his turn starts on in bits 6 and 7, the
     /// short-term training as pictures in bit 8.
     0x212c => options, set_options: u32;
+    /// How often his reports of other humans' players to the association
+    /// were followed up (`f_2130`, raised to two at most by
+    /// `FUN_006a662d`): from three on the doping screen refuses another
+    /// (`FUN_006a660b`, `FUN_00517588`).
+    0x2130 => doping_reports, set_doping_reports: i16;
     /// The transfer list's filters: the least strength shown, the
     /// leagues or country, all, new or the club's own players
     /// (TRANSFERLISTE.md).
@@ -1054,6 +1168,14 @@ record! {
     /// The two counts of titles the highscore lists add up (the manager
     /// object's +0xdc and +0xde, `FUN_00656e9b`).
     0x210 => titles, set_titles: [i16; 2];
+    /// Two running figures the stations' rows carry when he leaves a club
+    /// (the manager object's +0xe0 and +0xe2, `FUN_006fddfe`), never shown.
+    0x214 => station_figures, set_station_figures: [i16; 2];
+    /// What the hub shows him over a 3D picture at his next turn, by bit:
+    /// bits 0 to 20 the records he broke, 0x4000000, 0x8000000 and
+    /// 0x10000000 three more events; cleared at that turn (the manager
+    /// object's +0xe4, [`crate::render`]).
+    0x218 => render_events, set_render_events: u32;
     /// The game's difficulty, in the low seven bits: it pulls every mark
     /// of the comparison this way or that (`FUN_006a64c7`).
     0x114 => difficulty, set_difficulty: u16;
@@ -1066,6 +1188,11 @@ record! {
     /// is: 0 not, else the least in form of all, of the eleven, of the
     /// keepers and defenders, the midfielders, the strikers.
     0x14a8 => individual_rule, set_individual_rule: u8;
+    /// What the youth trainers are told to work on, the combo's seven
+    /// choices in dialog 428 (its texts 3446 to 3452), 0 to 6; a new youth
+    /// of a human club gets its kind's bit (`FUN_006354aa`, and the switch
+    /// in [`crate::newplayer`]'s youth).
+    0x14a9 => youth_focus, set_youth_focus: u8;
     /// A training camp's conditions: food, going out, control, 0 to 4.
     0x14aa => camp_rules, set_camp_rules: [u8; 3];
     /// 1: he plays in his own team too, a player-manager (the manager
@@ -1121,6 +1248,28 @@ impl Manager {
                 (name, spots.map(|[x, y]| (x, y)))
             })
             .collect()
+    }
+
+    /// Writes one of his formations whole, its name and spots, as a new
+    /// manager gets the game's own (`FUN_00696d87`).
+    pub fn set_formation(&mut self, formation: usize, name: &str, spots: [(i16, i16); 11]) {
+        self.set_formation_name(formation, name);
+        self.set_formation_spots(formation, spots);
+    }
+
+    /// Renames one of his formations, as the formations dialog's OK keeps
+    /// the names its rename dialog gave (`FUN_0056e77a`).
+    pub fn set_formation_name(&mut self, formation: usize, name: &str) {
+        let at = FORMATIONS_AT + formation * FORMATION_SIZE;
+        put_text(&mut self.0[at..at + FORMATION_NAME], name);
+    }
+
+    /// Writes one of his week templates, its name and sessions, as a new
+    /// manager gets the game's own (`FUN_0074bfa8`).
+    pub fn set_template(&mut self, template: usize, name: &str, week: [u8; 21]) {
+        let at = TEMPLATES_AT + template * TEMPLATE_SIZE;
+        put_text(&mut self.0[at..at + TEMPLATE_NAME], name);
+        self.put(at + TEMPLATE_NAME, week);
     }
 
     /// Keeps where the eleven stand in one of his formations.
@@ -1266,10 +1415,36 @@ impl Manager {
         text(&self.0[MANAGER_LAST_NAME.0..], MANAGER_LAST_NAME.1)
     }
 
+    /// Empties the record for a newcomer and writes his names in
+    /// (`FUN_006a3b61`'s two `strcpy`).
+    pub fn clear_with_names(&mut self, first: &str, last: &str) {
+        self.0.fill(0);
+        for ((at, len), name) in [(MANAGER_FIRST_NAME, first), (MANAGER_LAST_NAME, last)] {
+            // Latin-1 stands in for Windows-1252 in the letters a name has.
+            let bytes: Vec<u8> = name.chars().map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?')).collect();
+            let n = bytes.len().min(len - 1);
+            self.0[at..at + n].copy_from_slice(&bytes[..n]);
+        }
+    }
+
     /// The file of his portrait in the game's `portrait` folder (+0x1f20,
     /// `FUN_006a6423`).
     pub fn portrait(&self) -> String {
         text(&self.0[MANAGER_PORTRAIT.0..], MANAGER_PORTRAIT.1)
+    }
+
+    /// Writes the portrait file he chose: `strncpy` of at most 33 bytes
+    /// and a NUL after them (`FUN_0067560d` with 0x21 from
+    /// `CJobsucheAngebot::FUN_006a6475`).
+    pub fn set_portrait(&mut self, name: &str) {
+        let at = MANAGER_PORTRAIT.0;
+        self.0[at..at + 0x22].fill(0);
+        let bytes: Vec<u8> = name
+            .chars()
+            .take(0x21)
+            .map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?'))
+            .collect();
+        self.0[at..at + bytes.len()].copy_from_slice(&bytes);
     }
 }
 
@@ -1463,6 +1638,16 @@ record! {
     /// The match display as last chosen, kept by the options' OK unless it
     /// is 0x23 (`CUmkleide::FUN_005b1516`).
     0xb5d19c => last_display, set_last_display: u16;
+    /// Which of a marked match's chances the live text tells
+    /// (`DAT_00b5d178`, `FUN_0073ae43`): bit 1 the open attack, 2, 4, 8
+    /// and 0x10 the duel's kinds 0xe, 0xf, 0x10 to 0x12 and 0xd; bit
+    /// 0x400 opens open play's closing duel (kind 0x16).
+    0xb5d178 => told_scenes, set_told_scenes: u16;
+    /// What the 3D page of the match display's settings (dialog 159,
+    /// `CKonfig3DSpiel`) keeps on OK (`DAT_00b5d176`, read only by the
+    /// 3D match window): its eight checks' bits, the page's order of
+    /// them taking 8, 0x10, 0x20, 0x40, 0x80, 1, 2 and 4 with them.
+    0xb5d176 => settings_3d, set_settings_3d: u16;
     /// The countries played besides the main one: how many, which.
     0xb5cbae => more_count, set_more_count: i16;
     0xb5cbb0 => main_country, set_main_country: i16;
@@ -1488,9 +1673,9 @@ record! {
     0xb5cbe0 => day_of_year, set_day_of_year: u16;
     /// Days in this year.
     0xb5cca4 => year_days, set_year_days: u16;
-    /// The European ranking: fifteen countries, a row of 0x24 bytes each
-    /// starting with the country (`DAT_00b5d1a8`).
-    0xb5d1a8 => ranking, set_ranking: [u8; 15 * 0x24];
+    /// The European ranking: 0x25 countries, a row of 0x24 bytes each
+    /// starting with the country (`DAT_00b5d1a8`, `memset` 0x534).
+    0xb5d1a8 => ranking, set_ranking: [u8; 37 * 0x24];
     /// A player for each position whose market value counts a fifth more,
     /// by id.
     0xb5dfd0 => stars, set_stars: [u16; 11];
@@ -1542,11 +1727,16 @@ impl Luck {
 
 /// The block of tables by country (`0xae5b18`, its data from `0xae5b38`).
 /// The transfers agreed for the season's end (`0x1be0b40`, `FUN_0070ffef`):
-/// a u16 count and a u16 last page, then pages of 4000 bytes, each its own
+/// a u16 count and a u16 last page, then pages of 4004 bytes, each its own
 /// count and two bytes before its 100 entries of 0x28 bytes
-/// (`FUN_0070f77a`, `FUN_0070f410`).
+/// (`FUN_0070f77a`, `FUN_0070f410`); a save keeps 4000 of each.
 const AGREED_AT: u32 = 0x1be0b40;
-const AGREED_PAGE: usize = 4000;
+/// A club abroad's squad in its block (from the record's +0x20): the
+/// count (+0x36), the ids (+0x38) up to its line-up (+0x92).
+const ABROAD_SQUAD_COUNT: usize = 0x36 - 0x20;
+const ABROAD_SQUAD: usize = 0x38 - 0x20;
+const ABROAD_LINEUP: usize = 0x92 - 0x20;
+const AGREED_PAGE: usize = a3_files::an3::LIST_PAGE;
 const AGREED_PAGE_ENTRIES: usize = 100;
 const AGREED_PAGE_HEAD: usize = 4;
 const AGREED_ENTRY: usize = 0x28;
@@ -1715,6 +1905,20 @@ pub struct SeasonMark {
     pub date: (u8, u8, u16),
 }
 
+/// One man's line in a club's book of the week's gained and lost
+/// abilities: the entry's id and the bits of what he gained and lost
+/// since the week began (the entries of `DAT_00ae3570`, read as three
+/// shorts in the original's stride of `0xe`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct WeekAbility {
+    pub id: u16,
+    pub gained: u16,
+    pub lost: u16,
+}
+
+/// The book's room: the original loops its entries over `0..0x32`.
+const WEEK_ABILITIES: usize = 0x32;
+
 /// A savegame's records, and the save itself for everything not read into
 /// them yet.
 pub struct Records {
@@ -1735,6 +1939,36 @@ pub struct Records {
     pub individual: Vec<IndividualStore>,
     /// The human managers' notepad pages, by slot.
     pub notes: Vec<Note>,
+    /// The human clubs' books of abilities gained and lost since the
+    /// week's start, by slot. Runtime only: the original keeps these at
+    /// `DAT_00ae3550`, outside the save, and `to_save` writes nothing
+    /// back.
+    pub abilities_week: Vec<Vec<WeekAbility>>,
+    /// The free men each played country's computer clubs take their
+    /// managers from, by country slot ([`crate::staff_hires`]; fifty a
+    /// slot at `DAT_008e0b58`, their counts at `DAT_008e0b40`). Runtime
+    /// only: no save keeps them, and the original builds them anew where
+    /// it reads them (`FUN_0040a31f`) — but for the new season's hiring,
+    /// which takes them as the season's end left them.
+    pub manager_lists: HashMap<u8, Vec<i16>>,
+    /// The men struck from the transfer list since the day's start
+    /// (`CDatenVonTransferliste` at `0x1c48c10`: a count at +0x20, up to
+    /// a hundred entries of 0x10 bytes at +0x22,
+    /// [`crate::transfer_week::Struck`]), shown by dialog 321. Runtime
+    /// only: no save keeps them.
+    pub struck: Vec<crate::transfer_week::Struck>,
+    /// The two fan article agencies' offers the last human season start
+    /// made ([`crate::agencies`], `DAT_01be0e18`, `DAT_01be0e20`).
+    /// Runtime only: no save keeps them, so after a load they are nought.
+    pub agency_offers: [crate::agencies::Offer; 2],
+    /// The sponsors', boards', boards agencies' and outfitters' offers
+    /// the last human season start made ([`crate::start_offers`]).
+    /// Runtime only, like the agencies'.
+    pub start_offers: crate::start_offers::StartOffers,
+    /// The celebrity's tip the last pre-match walk drew
+    /// ([`crate::sim::celebrity_tip`], `DAT_008ec6e8..`). Runtime only:
+    /// no save keeps it, so after a load it is empty.
+    pub celebrity_tip: crate::sim::CelebrityTip,
     pub luck: Luck,
     /// The pool of names the players' names point into.
     pub names: Vec<String>,
@@ -1743,6 +1977,11 @@ pub struct Records {
     /// By team index, and the foreign teams' from the first.
     pub stadiums: Vec<Stadium>,
     pub foreign_stadiums: Vec<Stadium>,
+    /// The amateur clubs as the club cache loads them, as teams
+    /// ([`crate::amateur_club`]), by their country's slot and their number
+    /// past its teams: each built when [`Records::team`] first asks for
+    /// it. Runtime only: the match day gives them back to their records.
+    pub(crate) amateurs: Vec<std::cell::OnceCell<Option<Team>>>,
     save: Save,
 }
 
@@ -1813,13 +2052,27 @@ impl Records {
             calendars,
             individual,
             notes,
+            abilities_week: (0..MANAGERS).map(|_| Vec::new()).collect(),
+            agency_offers: Default::default(),
+            start_offers: Default::default(),
+            celebrity_tip: Default::default(),
+            manager_lists: HashMap::new(),
+            struck: Vec::new(),
             luck,
             names,
             persons,
             stadiums,
             foreign_stadiums,
+            amateurs: (0..crate::amateur_club::VIEWS).map(|_| std::cell::OnceCell::new()).collect(),
             save,
         })
+    }
+
+    /// The records a new game starts from, before `FUN_00686684` and
+    /// `FUN_0068716b` read the data files into them: every block of the
+    /// save blank ([`Save::blank`]).
+    pub fn blank() -> Self {
+        Self::from_save(Save::blank()).expect("a blank save has every block the records read")
     }
 
     /// The save with the records written back into their blocks.
@@ -1910,12 +2163,55 @@ impl Records {
         Some(text(self.block(&format!("0x1a28dd8[{index}]"))?, LEN))
     }
 
+    /// How many clubs abroad a country has (`DAT_00ae5c22`).
+    pub fn abroad_count(&self, country: u8) -> u8 {
+        self.countries.get(0xae5c22 + usize::from(country))
+    }
+
+    /// The block of a club abroad (`0x1a28dd8[k]`, from its +0x20), while
+    /// its number stays below the country's count.
+    fn abroad_block(&self, country: u8, number: u16) -> Option<String> {
+        let first = usize::from(self.countries.abroad(usize::from(country)));
+        (number < u16::from(self.abroad_count(country)))
+            .then(|| first.checked_sub(1).map(|f| format!("0x1a28dd8[{}]", f + usize::from(number))))
+            .flatten()
+    }
+
+    /// The squad of a club abroad: its count at +0x36, the ids from +0x38
+    /// (`FUN_0063d5fa` loading them, `FUN_0063d860` writing them back).
+    pub fn abroad_squad(&self, country: u8, number: u16) -> Option<Vec<u16>> {
+        let b = self.block(&self.abroad_block(country, number)?)?;
+        let count = usize::from(*b.get(ABROAD_SQUAD_COUNT)?);
+        (0..count)
+            .map(|k| b.get(ABROAD_SQUAD + 2 * k..ABROAD_SQUAD + 2 * k + 2).map(|w| u16::from_le_bytes([w[0], w[1]])))
+            .collect()
+    }
+
+    pub fn set_abroad_squad(&mut self, country: u8, number: u16, ids: &[u16]) {
+        let Some(name) = self.abroad_block(country, number) else { return };
+        let Some(b) = self.block_mut(&name) else { return };
+        let room = (ABROAD_LINEUP - ABROAD_SQUAD) / 2;
+        let ids = &ids[..ids.len().min(room)];
+        for (k, id) in ids.iter().enumerate() {
+            b[ABROAD_SQUAD + 2 * k..ABROAD_SQUAD + 2 * k + 2].copy_from_slice(&id.to_le_bytes());
+        }
+        b[ABROAD_SQUAD_COUNT] = ids.len() as u8;
+    }
+
     /// A sponsor's name, by its number from 1 (`0xbdeea0`, a name every
     /// 0x16 bytes; the block holds the object past its 0x20 bytes of head).
     pub fn sponsor_name(&self, number: i16) -> Option<String> {
         const LEN: usize = 0x16;
         let k = usize::try_from(number).ok()?.checked_sub(1)?;
         Some(text(self.block("0xbdee80")?.get(k * LEN..)?, LEN))
+    }
+
+    /// An outfitter's name, by its number from 1 (`FUN_00732da7`; ten
+    /// names every 0x16 bytes at `0xbdeda0`, the save block `0xbded80`).
+    pub fn outfitter_name(&self, number: i16) -> Option<String> {
+        const LEN: usize = 0x16;
+        let k = usize::try_from(number).ok()?.checked_sub(1)?;
+        Some(text(self.block("0xbded80")?.get(k * LEN..)?, LEN))
     }
 
     /// The season records the personal pages show (block `0x1ba9f38`;
@@ -1926,6 +2222,11 @@ impl Records {
     /// what he won, where he worked, how often he was sacked.
     pub fn career(&self, n: usize) -> Option<&[u8]> {
         self.block(&format!("0xa4de58[{n}]"))
+    }
+
+    /// The same, to change.
+    pub fn career_mut(&mut self, n: usize) -> Option<&mut [u8]> {
+        self.block_mut(&format!("0xa4de58[{n}]"))
     }
 
     pub fn season_marks(&self) -> Vec<SeasonMark> {
@@ -1945,9 +2246,36 @@ impl Records {
             .collect()
     }
 
+    /// Cut one more empty `size`-byte page onto the `CPtrList` at `at`,
+    /// as `FUN_0043736a` allocates a node at the chain's end: the save
+    /// counts the pages named `0x…[n]` and writes that count, so the new
+    /// page goes after the last one it has — or after `follows`, the
+    /// block the layout puts before the list, where it has none.
+    pub fn add_page(&mut self, at: u32, follows: &str, size: usize) {
+        let head = format!("{at:#x}[");
+        let count = (0..).find(|n| !self.save.blocks.iter().any(|b| b.name == format!("{head}{n}]"))).unwrap();
+        let last = self
+            .save
+            .blocks
+            .iter()
+            .rposition(|b| b.name.starts_with(&head))
+            .or_else(|| self.save.blocks.iter().position(|b| b.name == follows))
+            .unwrap_or(0);
+        self.save.blocks.insert(
+            last + 1,
+            Block { name: format!("{head}{count}]"), offset: 0, size: 0, form: Form::Stored, data: vec![0; size] },
+        );
+    }
+
     /// The same, to change.
     pub fn block_mut(&mut self, name: &str) -> Option<&mut [u8]> {
         self.save.blocks.iter_mut().find(|b| b.name == name).map(|b| b.data.as_mut_slice())
+    }
+
+    /// A block to grow or cut: a list that takes its pages as it fills
+    /// (`0x1be0b40`).
+    pub fn block_vec_mut(&mut self, name: &str) -> Option<&mut Vec<u8>> {
+        self.save.blocks.iter_mut().find(|b| b.name == name).map(|b| &mut b.data)
     }
 
     /// A person's name: both names, or the one he has (`FUN_00637cbb`).
@@ -1969,6 +2297,26 @@ impl Records {
         let bytes = self.block(&format!("{REFEREE_AT:#x}[{id}]"))?;
         let name = u16::from_le_bytes([*bytes.get(2)?, *bytes.get(3)?]);
         Some((self.name(name), *bytes.get(5)?, *bytes.get(6)?))
+    }
+
+    /// A referee's whole record, 0x34 bytes (`FUN_0063161e` copies its
+    /// parts out of it); none outside 1 to 240.
+    pub fn referee_record(&self, id: i16) -> Option<&[u8]> {
+        let id = usize::try_from(id).ok().filter(|id| (1..=REFEREES).contains(id))?;
+        self.block(&format!("{REFEREE_AT:#x}[{id}]"))
+    }
+
+    /// The same, to change (`FUN_006316f7` writes it back).
+    pub fn referee_record_mut(&mut self, id: i16) -> Option<&mut [u8]> {
+        let id = usize::try_from(id).ok().filter(|id| (1..=REFEREES).contains(id))?;
+        self.block_mut(&format!("{REFEREE_AT:#x}[{id}]"))
+    }
+
+    /// A referee's country (his record's +4, `FUN_0063161e`), the foreign
+    /// men's own.
+    pub fn referee_country(&self, id: i16) -> Option<u8> {
+        let id = usize::try_from(id).ok().filter(|id| (1..=REFEREES).contains(id))?;
+        self.block(&format!("{REFEREE_AT:#x}[{id}]"))?.get(4).copied()
     }
 
     /// Whether a referee takes money (his record's +8, which the black
@@ -2002,18 +2350,35 @@ impl Records {
 
     /// The team of a country's club, by its number there.
     pub fn team(&self, country: u16, number: u16) -> Option<&Team> {
+        if let Some(at) = crate::amateur_club::view_at(self, country, number) {
+            return self.amateurs[at].get_or_init(|| crate::amateur_club::view(self, country, number)).as_ref();
+        }
         self.teams.get(self.team_index(country, number)?)
     }
 
-    /// Where a country's club's team stands among the teams.
+    /// Where a country's club's team stands among the teams; none for a
+    /// country whose clubs are kept abroad (`FUN_0063dd1c`: a country of
+    /// neither kind 1 nor 2 with clubs abroad loads them by
+    /// `FUN_0063d5fa`), whose first team the table leaves at nought.
     pub fn team_index(&self, country: u16, number: u16) -> Option<usize> {
+        let c = usize::from(country);
+        if !matches!(self.countries.kind(c), 1 | 2) && self.countries.abroad(c) != 0 {
+            return None;
+        }
         let first = usize::try_from(self.countries.first_team(country.into())).ok()?;
         Some(first + usize::from(number))
     }
 
     pub fn team_mut(&mut self, country: u16, number: u16) -> Option<&mut Team> {
-        let first = usize::try_from(self.countries.first_team(country.into())).ok()?;
-        self.teams.get_mut(first + usize::from(number))
+        if let Some(at) = crate::amateur_club::view_at(self, country, number) {
+            if self.amateurs[at].get().is_none() {
+                let view = crate::amateur_club::view(self, country, number);
+                let _ = self.amateurs[at].set(view);
+            }
+            return self.amateurs[at].get_mut().and_then(Option::as_mut);
+        }
+        let at = self.team_index(country, number)?;
+        self.teams.get_mut(at)
     }
 
     pub fn player(&self, id: u16) -> Option<&Player> {
@@ -2089,10 +2454,72 @@ impl Records {
         })
     }
 
+    /// The name the live text calls a player by: his nickname if he has
+    /// one shown, else his last name (`FUN_006fed6d`).
+    pub fn called(&self, id: u16) -> Option<String> {
+        let r = self.player(id)?;
+        Some(self.name(if r.shown() & 0x8000_0000 != 0 { r.nickname() } else { r.last_name() }).to_owned())
+    }
+
     /// The managers in play, in their slots.
     pub fn humans(&self) -> impl Iterator<Item = &Manager> {
         let slots = self.globals.slots();
         self.managers.iter().zip(slots).filter(|(_, slot)| *slot > 0).map(|(manager, _)| manager)
+    }
+
+    /// The club in a slot's book of abilities gained and lost since the
+    /// week's start (`DAT_00ae3550 + (slot - 1) * 0x2dc`).
+    pub fn abilities_week(&self, slot: u8) -> &[WeekAbility] {
+        Self::week_slot(slot).and_then(|i| self.abilities_week.get(i)).map_or(&[], Vec::as_slice)
+    }
+
+    /// The index of a slot's book, if the slot holds a human club (the
+    /// gates `FUN_00643633` and `FUN_00643673` demand the club's slot
+    /// byte at +0x11de).
+    fn week_slot(slot: u8) -> Option<usize> {
+        usize::from(slot).checked_sub(1).filter(|&i| i < MANAGERS)
+    }
+
+    /// Book that a man gained or lost an ability this week: the bit of
+    /// the ability drawn onto his entry, opening an entry if he has none
+    /// (`FUN_006432bc` and `FUN_0064337d`, which end at the book's
+    /// fifty entries).
+    fn note_ability(&mut self, slot: u8, id: u16, gained: bool, ability: u16) {
+        let Some(i) = Self::week_slot(slot) else { return };
+        Self::book(&mut self.abilities_week[i], id, gained, ability);
+    }
+
+    fn book(book: &mut Vec<WeekAbility>, id: u16, gained: bool, ability: u16) {
+        let bit = (1u32 << (ability & 0x1f)) as u16;
+        match book.iter().position(|e| e.id == id) {
+            Some(at) if gained => book[at].gained |= bit,
+            Some(at) => book[at].lost |= bit,
+            None if book.len() < WEEK_ABILITIES => book.push(WeekAbility {
+                id,
+                gained: if gained { bit } else { 0 },
+                lost: if gained { 0 } else { bit },
+            }),
+            None => {}
+        }
+    }
+
+    /// Book that a man gained an ability this week (`FUN_006432bc`'s
+    /// writer behind the gate `FUN_00643633`).
+    pub fn ability_gained(&mut self, slot: u8, id: u16, ability: u16) {
+        self.note_ability(slot, id, true, ability);
+    }
+
+    /// Book that a man lost an ability this week (`FUN_0064337d`'s
+    /// writer behind the gate `FUN_00643673`).
+    pub fn ability_lost(&mut self, slot: u8, id: u16, ability: u16) {
+        self.note_ability(slot, id, false, ability);
+    }
+
+    /// End a club's book of the week (`FUN_006436b3`'s clear).
+    pub fn clear_abilities_week(&mut self, slot: u8) {
+        if let Some(i) = Self::week_slot(slot) {
+            self.abilities_week[i].clear();
+        }
     }
 }
 
@@ -2101,6 +2528,15 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn a_new_games_records_start_blank() {
+        let records = Records::blank();
+        assert_eq!((records.players.len(), records.teams.len(), records.managers.len()), (PLAYERS, TEAMS, MANAGERS));
+        assert!(records.players.iter().all(|player| player.bytes().iter().all(|&b| b == 0)));
+        assert!(records.teams.iter().all(|team| team.name().is_empty()));
+        assert!(a3_files::an3::compare(&records.to_save(), &Save::blank()).blocks.is_empty());
+    }
 
     #[test]
     fn fields_read_and_write_little_endian() {
@@ -2175,6 +2611,38 @@ mod tests {
         assert_eq!(extra.transfers().first().unwrap().0, 2001);
         let sponsors = extra.sponsors();
         assert_eq!((sponsors[0].0, sponsors.last().copied().unwrap()), (2022, (2071, 500)));
+    }
+
+    /// The book of the week draws one entry per man: gained and lost bits
+    /// merge onto his entry, the same ability booked twice stays one bit,
+    /// and past fifty men the book takes nothing (`FUN_006432bc` and
+    /// `FUN_0064337d` loop their entries over `0..0x32`).
+    #[test]
+    fn the_weeks_book_draws_one_entry_per_man() {
+        let mut book = Vec::new();
+        Records::book(&mut book, 100, false, 4);
+        Records::book(&mut book, 100, true, 1);
+        Records::book(&mut book, 100, false, 4);
+        Records::book(&mut book, 7, true, 15);
+        assert_eq!(
+            book,
+            [
+                WeekAbility { id: 100, gained: 1 << 1, lost: 1 << 4 },
+                WeekAbility { id: 7, gained: 1 << 15, lost: 0 },
+            ][..]
+        );
+        for id in 1..=WEEK_ABILITIES as u16 {
+            Records::book(&mut book, id, false, 0);
+        }
+        assert_eq!(book.len(), WEEK_ABILITIES, "the whole book holds fifty men");
+        assert!(!book.iter().any(|e| e.id == 50), "the fifty-first man goes unread");
+        Records::book(&mut book, 999, true, 0);
+        assert_eq!(book.len(), WEEK_ABILITIES, "past fifty the book is full");
+        // A slot outside the humans' four books holds nothing and books
+        // nothing (`FUN_00643633`'s gate reads the club's slot byte).
+        assert_eq!(Records::week_slot(0), None);
+        assert_eq!(Records::week_slot(1), Some(0));
+        assert_eq!(Records::week_slot(MANAGERS as u8 + 1), None);
     }
 
     #[test]

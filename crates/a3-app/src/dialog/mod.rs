@@ -59,7 +59,12 @@ const POPUP_SHADOW: u32 = 28;
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, (load_sounds, start_game))
-        .add_systems(Update, receive.run_if(not(in_state(Screen::Intro))))
+        .add_systems(
+            Update,
+            receive
+                .run_if(not(in_state(Screen::Intro)))
+                .run_if(not(in_state(Screen::Extro))),
+        )
         .add_systems(Last, write_settings)
         .init_resource::<Pending>()
         .init_resource::<Caret>()
@@ -552,6 +557,12 @@ fn press(
             Target::Button(button) if is_stepping(&game, view.id, button) => {
                 Some(Grip::Control(button))
             }
+            // A drawn picture is told where on it the pointer pressed.
+            Target::Point { control, .. } => {
+                let hit = press.hit.position.map_or(Vec2::splat(0.5), |p| Vec2::new(p.x, p.y) + 0.5);
+                let at = hit * classic.size();
+                Some(Grip::Point { control, x: at.x as i16, y: at.y as i16 })
+            }
             _ => None,
         });
         if let Some(grip) = grip {
@@ -883,7 +894,6 @@ struct Shows<'w, 's> {
     commands: Commands<'w, 's>,
     fps: Query<'w, 's, &'static mut Visibility, With<crate::fps::FpsText>>,
     next: ResMut<'w, NextState<Screen>>,
-    exit: MessageWriter<'w, AppExit>,
 }
 
 impl Shows<'_, '_> {
@@ -892,7 +902,10 @@ impl Shows<'_, '_> {
     fn change(&mut self, game: &Game, change: Change, from: u16, to: u16) -> bool {
         match change {
             Change::Same => return false,
-            Change::Quit => _ = self.exit.write(AppExit::Success),
+            // "Spiel beenden" ended the cycle: before the program leaves,
+            // its extro plays, as the original's main loop has it
+            // (`FLOW.md` step 4); that screen ends the game.
+            Change::Quit => self.next.set(Screen::Extro),
             Change::Screen => {
                 // A popup in the remastered look over a screen shown in it.
                 let popup = game.dialogs.get(&to).is_some_and(|d| d.frame.is_some());

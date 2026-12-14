@@ -16,6 +16,7 @@ pub mod performance;
 pub mod rooms;
 pub mod settings;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use bevy_math::Rect;
@@ -106,6 +107,7 @@ pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>, rules: &Rules) {
         dialog.controls.retain(|c| c.id != Some(OK));
         dialog.controls.insert(0, super::caption(dialog.frame, CAPTION_ID, String::new()));
         hub::add_bar(dialog, rules);
+        hub::add_national_bar(dialog, rules);
     }
     // The popup's units, as it makes them as it opens (`FUN_005a1ffa`):
     // centred statics of 100×13 down each list.
@@ -164,18 +166,20 @@ impl Screen for ShortTraining {
     fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
         let (game, dialog) = (cx.game, cx.dialog);
         hub::open_bar(cx, view, SHORT_TRAINING_SYMBOL);
+        hub::open_turn_bar(cx, view, SHORT_TRAINING_SYMBOL);
         let Some(season) = cx.state.season.as_ref() else { return };
         set(view, dialog, CAPTION_ID, hub::manager_title(game, season, CAPTION));
         let Some(club) = own(cx) else { return };
         let records = cx.state.records.as_ref();
         let own_team = records.and_then(|r| team(cx, r, own_key(cx)?));
+        let own_team = own_team.as_deref();
 
         self.opponents = opponents(cx);
         self.shown = 0;
         self.level = match self.opponents.first() {
             None => 0,
             Some(&opponent) => {
-                let secret = records.and_then(|r| team(cx, r, opponent)).is_some_and(secret);
+                let secret = records.and_then(|r| team(cx, r, opponent)).is_some_and(|t| secret(&t));
                 let cost = own_team.map_or(0, |t| t.observation_cost());
                 let national = own_team.is_some_and(|t| t.number() == NATIONAL);
                 training::level(cost, national, secret)
@@ -203,15 +207,14 @@ impl Screen for ShortTraining {
         }
         show_template_names(cx, view);
 
-        let works = |target: Target| hub::on_bar(dialog, target).is_none_or(hub::bar_works);
+        let works = |target: Target| hub::bars_work(cx, target);
         mark_inert(view, dialog, works);
     }
 
     fn input(&mut self, cx: &mut Cx, view: &mut View, target: Target, _: bool) -> Outcome {
         let dialog = cx.dialog;
         let id = |c: usize| dialog.controls[c].id.unwrap_or(0);
-        if let Some(item) = hub::on_bar(dialog, target) {
-            let outcome = hub::bar_click(cx, view, item, SHORT_TRAINING_SYMBOL);
+        if let Some(outcome) = hub::bars_click(cx, view, target, SHORT_TRAINING_SYMBOL) {
             if matches!(outcome, Outcome::Close(_)) {
                 keep_boxes(cx, view);
             }
@@ -407,14 +410,12 @@ impl ShortTraining {
         };
         let records = cx.state.records.as_ref();
         let their_team = records.and_then(|r| team(cx, r, key));
-        let name = their_team.map(Team::name).or_else(|| {
-            game.world.country(key.0).and_then(|c| c.clubs.get(key.1)).map(|c| c.name.clone())
-        });
-        set(view, dialog, OPPONENT, name.unwrap_or_default());
+        let their_team = their_team.as_deref();
+        set(view, dialog, OPPONENT, super::squad::name_of(cx, their_team, key));
         let theirs = match cx.state.season.as_ref().and_then(|s| s.clubs.get(&key)) {
             Some(club) => figures(club),
             None => records
-                .and_then(|r| a3_core::load::club(r, &game.data, key))
+                .and_then(|r| super::squad::club_of(cx, r, key))
                 .map_or([0; 3], |club| figures(&club)),
         };
         for (&id, value) in THEIR_FIGURES.iter().zip(theirs) {
@@ -561,9 +562,7 @@ fn opponents(cx: &Cx) -> Vec<(usize, usize)> {
             .collect();
     };
     let Some(own) = team(cx, records, key) else { return Vec::new() };
-    if own.next_country() == 0 {
-        return Vec::new();
-    }
+    let Some(next) = super::squad::opponent_key(cx, &own) else { return Vec::new() };
     let calendar = usize::from(own.human()).checked_sub(1).and_then(|s| records.calendars.get(s));
     let start = today(cx) - today(cx) % DAYS;
     let own_id = (u16::from(own.country()), i16::from(own.number()));
@@ -577,9 +576,7 @@ fn opponents(cx: &Cx) -> Vec<(usize, usize)> {
         })
         .collect();
     if found.is_empty() {
-        let next = game.world.slot_of(own.next_country().into());
-        let number = usize::try_from(own.next_number()).ok();
-        found.extend(next.zip(number));
+        found.push(next);
     }
     found
 }
@@ -590,14 +587,15 @@ fn secret(team: &Team) -> bool {
     team.passing() & SECRET != 0
 }
 
-/// The manager's club, as the season follows it, and its key.
+/// The manager's club, as the season follows it, and its key; in a
+/// national turn his national team (the request's +4, `FUN_00596ed4`).
 fn own<'a>(cx: &'a Cx) -> Option<&'a ClubState> {
     let season = cx.state.season.as_ref()?;
-    season.clubs.get(&season.manager()?.club?)
+    season.clubs.get(&season.lined_up()?)
 }
 
 fn own_key(cx: &Cx) -> Option<(usize, usize)> {
-    cx.state.season.as_ref()?.manager()?.club
+    cx.state.season.as_ref()?.lined_up()
 }
 
 /// The players a week may single out: "keiner" first, then the club's own
@@ -633,10 +631,9 @@ fn figures(club: &ClubState) -> [i32; 3] {
     ]
 }
 
-/// A club's team record by its key.
-fn team<'a>(cx: &Cx, records: &'a Records, (slot, club): (usize, usize)) -> Option<&'a Team> {
-    let nation = cx.game.world.country(slot)?.nation;
-    records.team(nation, u16::try_from(club).ok()?)
+/// A team's record by its key.
+fn team<'a>(cx: &Cx, records: &'a Records, key: (usize, usize)) -> Option<Cow<'a, Team>> {
+    super::squad::team_of(cx, records, key)
 }
 
 /// The check boxes into the club's flags, as the screen is left
@@ -663,7 +660,7 @@ pub(super) fn change(cx: &mut Cx, change: impl FnOnce(&mut Training)) {
     let game = cx.game;
     let state = &mut *cx.state;
     let Some(season) = state.season.as_mut() else { return };
-    let Some(key) = season.manager().and_then(|m| m.club) else { return };
+    let Some(key) = season.lined_up() else { return };
     let Some(club) = season.clubs.get_mut(&key) else { return };
     change(&mut club.training);
     let training = club.training;

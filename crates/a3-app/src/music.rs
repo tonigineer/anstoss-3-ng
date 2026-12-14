@@ -46,7 +46,12 @@ pub fn plugin(app: &mut App) {
     app.add_systems(Startup, setup)
         .add_systems(
             Update,
-            (follow_stereo, poll, start).chain().run_if(not(in_state(Screen::Intro))),
+            // The extro carries its own soundtrack; over it the jukebox
+            // stays silent, as it does through the intro.
+            (follow_stereo, poll, start)
+                .chain()
+                .run_if(not(in_state(Screen::Intro)))
+                .run_if(not(in_state(Screen::Extro))),
         );
 }
 

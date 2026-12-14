@@ -29,9 +29,10 @@ const NOTICE_CAPTION: u16 = 2502;
 /// The ball of the question, playing its frames forth and back.
 const QUESTION_BALL: u16 = 4740;
 const QUESTION_BALL_FRAMES: std::ops::RangeInclusive<u16> = 1745..=1753;
-/// The ball of the other small popups, looping.
-const BALLS: [u16; 3] = [1336, 2116, 4732];
-const BALL_FRAMES: std::ops::RangeInclusive<u16> = 1762..=1773;
+/// The ball of the other small popups, looping (2128 the agency's
+/// signing, 108).
+const BALLS: [u16; 4] = [1336, 2116, 4732, 2128];
+pub(crate) const BALL_FRAMES: std::ops::RangeInclusive<u16> = 1762..=1773;
 /// The balls of the alert's styles 3 and 4 (`0x89fd10`, `0x89fd20`).
 const STYLE_FRAMES: [&[u16]; 2] = [&[1611, 1612, 1613], &[1614, 1615, 1616, 1617]];
 /// The words of the strip's second "Sind Sie sicher?" (dialog 242).
@@ -115,6 +116,206 @@ impl Screen for Question {
     }
 }
 
+/// "Angebot zu niedrig" (dialog 316, `CVerhandlungAngebotZuNiedrig`): its
+/// ball (4120) plays the frames at `0x89f2f4` every 200 ms
+/// (`FUN_005b9905`), its OK (4119) closes it.
+pub const OFFER_TOO_LOW: u16 = 316;
+const TOO_LOW_OK: u16 = 4119;
+const TOO_LOW_BALL: u16 = 4120;
+
+pub struct OfferTooLow;
+
+impl Screen for OfferTooLow {
+    fn ids(&self) -> &[u16] {
+        &[OFFER_TOO_LOW]
+    }
+
+    fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
+        if let Some(ball) = control(cx.dialog, TOO_LOW_BALL).and_then(|b| view.anim_mut(b)) {
+            ball.frames = BALL_FRAMES.collect();
+            ball.playing = true;
+        }
+    }
+
+    fn input(&mut self, cx: &mut Cx, _: &mut View, target: Target, _: bool) -> Outcome {
+        match target {
+            Target::Button(c) if cx.dialog.controls[c].id == Some(TOO_LOW_OK) => Outcome::Close(Reply::Ok),
+            _ => Outcome::Stay,
+        }
+    }
+}
+
+/// "Keine Lust" (dialog 263, `CSummeKeineLust`): a man whose strength is
+/// wanted no further up than the club asking for him says so himself — the
+/// no of [`a3_core::bids::suits`] in the checks before a negotiation
+/// (`FUN_00758468`). Its init `FUN_00584af4` puts his name into the file's
+/// line (3706), names him in the caption after the title, and starts the
+/// ball (3708) through the frames at `0x89f2f4` every 200 ms; its OK
+/// (3707) closes it.
+pub const NO_INTEREST: u16 = 263;
+const LUST_TEXT: u16 = 3706;
+const LUST_OK: u16 = 3707;
+const LUST_BALL: u16 = 3708;
+
+pub struct NoInterest;
+
+impl Screen for NoInterest {
+    fn ids(&self) -> &[u16] {
+        &[NO_INTEREST]
+    }
+
+    fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
+        let Args::Record(player) = args else { return };
+        let name = cx.state.records.as_ref().and_then(|r| r.known_as(player)).unwrap_or_default();
+        if let Some(at) = control(cx.dialog, LUST_TEXT) {
+            let line = cx.dialog.controls[at].text.replace("%s", &name);
+            set(view, cx.dialog, LUST_TEXT, line);
+        }
+        let caption = format!("{} - {name}", cx.dialog.title);
+        set(view, cx.dialog, super::discipline::CAPTION_ID, caption);
+        if let Some(ball) = control(cx.dialog, LUST_BALL).and_then(|b| view.anim_mut(b)) {
+            ball.frames = BALL_FRAMES.collect();
+            ball.playing = true;
+        }
+    }
+
+    fn input(&mut self, cx: &mut Cx, _: &mut View, target: Target, _: bool) -> Outcome {
+        match target {
+            Target::Button(c) if cx.dialog.controls[c].id == Some(LUST_OK) => Outcome::Close(Reply::Ok),
+            _ => Outcome::Stay,
+        }
+    }
+}
+
+/// "Spieler will nicht" (dialog 267, `CSummeVerhandlungWarNix`): a man the
+/// selling club has shut off from talks says he won't negotiate after the
+/// last round of them — the selling club's Team record byte at +0x30c
+/// carries the buying manager's bit (`FUN_007583e1`, set from the man's
+/// day ratio by `FUN_0076e9c1`). Its init `FUN_005860e2` does the same as
+/// "Keine Lust": name in the line (3718), caption and ball (3720); its OK
+/// (3719) closes it.
+pub const WILL_NOT_TALK: u16 = 267;
+const NIX_TEXT: u16 = 3718;
+const NIX_OK: u16 = 3719;
+const NIX_BALL: u16 = 3720;
+
+pub struct WillNotTalk;
+
+impl Screen for WillNotTalk {
+    fn ids(&self) -> &[u16] {
+        &[WILL_NOT_TALK]
+    }
+
+    fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
+        let Args::Record(player) = args else { return };
+        let name = cx.state.records.as_ref().and_then(|r| r.known_as(player)).unwrap_or_default();
+        if let Some(at) = control(cx.dialog, NIX_TEXT) {
+            let line = cx.dialog.controls[at].text.replace("%s", &name);
+            set(view, cx.dialog, NIX_TEXT, line);
+        }
+        let caption = format!("{} - {name}", cx.dialog.title);
+        set(view, cx.dialog, super::discipline::CAPTION_ID, caption);
+        if let Some(ball) = control(cx.dialog, NIX_BALL).and_then(|b| view.anim_mut(b)) {
+            ball.frames = BALL_FRAMES.collect();
+            ball.playing = true;
+        }
+    }
+
+    fn input(&mut self, cx: &mut Cx, _: &mut View, target: Target, _: bool) -> Outcome {
+        match target {
+            Target::Button(c) if cx.dialog.controls[c].id == Some(NIX_OK) => Outcome::Close(Reply::Ok),
+            _ => Outcome::Stay,
+        }
+    }
+}
+
+/// The line a small popup speaks, as its dialog template hands it over:
+/// the original reads it back from the control with `FUN_007b4e51` before
+/// the sprintf and writes it in with `FUN_007b4db3`. Those control ids
+/// collide with entries of the text table (4121 there reads
+/// "A-Jugendtabellen"), which stand for something else entirely.
+fn template_line(cx: &Cx, id: u16) -> String {
+    control(cx.dialog, id).map_or_else(String::new, |i| cx.dialog.controls[i].text.clone())
+}
+
+/// "Vertragsverlängerung gescheitert" (dialog 318,
+/// `CVertragsverlaengerungFlop`): an extension talk whose man ran out of
+/// patience tells the club of it. Its init `FUN_005c2f57` names him in the
+/// line of its control 4123 (the sprintf's second argument stands in no
+/// `%s` there) and runs the ball through the frames at `0x89f2f4` every
+/// 200 ms; its OK (4124) closes it, and the talk behind cancels itself.
+pub const EXTENSION_FLOP: u16 = 318;
+const FLOP_TEXT: u16 = 4123;
+const FLOP_OK: u16 = 4124;
+
+pub struct ExtensionFlop;
+
+impl Screen for ExtensionFlop {
+    fn ids(&self) -> &[u16] {
+        &[EXTENSION_FLOP]
+    }
+
+    fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
+        let Args::Record(player) = args else { return };
+        let name = cx.state.records.as_ref().and_then(|r| r.known_as(player)).unwrap_or_default();
+        set(view, cx.dialog, FLOP_TEXT, template_line(cx, FLOP_TEXT).replacen("%s", &name, 1));
+        for ball in indices(cx.dialog, |k| matches!(k, Kind::Anim)) {
+            if let Some(ball) = view.anim_mut(ball) {
+                ball.frames = BALL_FRAMES.collect();
+                ball.playing = true;
+            }
+        }
+    }
+
+    fn input(&mut self, cx: &mut Cx, _: &mut View, target: Target, _: bool) -> Outcome {
+        match target {
+            Target::Button(c) if cx.dialog.controls[c].id == Some(FLOP_OK) => Outcome::Close(Reply::Ok),
+            _ => Outcome::Stay,
+        }
+    }
+}
+
+/// "Vertragsverlängerung gelungen" (dialog 317,
+/// `CVertragsverlaengerungErfolg`): an extension talk the club agreed with
+/// one of its own tells the manager of it. Its init `FUN_005c2d27` names
+/// him and the years he signed on for in the line of its control 4121, the
+/// years as the talk writes them (`FUN_00730bdc`,
+/// [`super::poaching::years_text`]), and runs the ball through the frames
+/// at `0x89f2f4` every 200 ms; its OK (4122) closes it with OK, which ends
+/// the talk behind it.
+pub const EXTENSION_EFOLG: u16 = 317;
+const ERFOLG_TEXT: u16 = 4121;
+const ERFOLG_OK: u16 = 4122;
+
+pub struct ExtensionErfolg;
+
+impl Screen for ExtensionErfolg {
+    fn ids(&self) -> &[u16] {
+        &[EXTENSION_EFOLG]
+    }
+
+    fn open(&mut self, cx: &mut Cx, view: &mut View, args: Args) {
+        let Args::ExtensionAgreed { player, years } = args else { return };
+        let name = cx.state.records.as_ref().and_then(|r| r.known_as(player)).unwrap_or_default();
+        let for_years = super::poaching::years_text(cx, years);
+        let line = super::finances::printf(&template_line(cx, ERFOLG_TEXT), &[&name, &for_years]);
+        set(view, cx.dialog, ERFOLG_TEXT, line);
+        for ball in indices(cx.dialog, |k| matches!(k, Kind::Anim)) {
+            if let Some(ball) = view.anim_mut(ball) {
+                ball.frames = BALL_FRAMES.collect();
+                ball.playing = true;
+            }
+        }
+    }
+
+    fn input(&mut self, cx: &mut Cx, _: &mut View, target: Target, _: bool) -> Outcome {
+        match target {
+            Target::Button(c) if cx.dialog.controls[c].id == Some(ERFOLG_OK) => Outcome::Close(Reply::Ok),
+            _ => Outcome::Stay,
+        }
+    }
+}
+
 /// A notice with a button to take it in.
 pub struct Notice;
 
@@ -129,6 +330,18 @@ impl Screen for Notice {
         set(view, cx.dialog, super::discipline::CAPTION_ID, caption);
         let text = match args {
             Args::Text(text) => cx.game.text(text).to_owned(),
+            Args::TextAtClub(text, country, number) => {
+                let name = cx.game.club_name(cx.state.records.as_ref(), country, number);
+                let caption = format!("{} - {name}", cx.game.text(NOTICE_CAPTION));
+                set(view, cx.dialog, super::discipline::CAPTION_ID, caption);
+                cx.game.text(text).to_owned()
+            }
+            Args::ClubAlert { title, text, country, number } => {
+                let name = cx.game.club_name(cx.state.records.as_ref(), country, number);
+                let caption = cx.game.text(title).replacen("%s", &name, 1);
+                set(view, cx.dialog, super::discipline::CAPTION_ID, caption);
+                cx.game.text(text).to_owned()
+            }
             Args::Message(at) => cx.game.rules.messages.get(&at).cloned().unwrap_or_default(),
             Args::Texts(first, second) => match first {
                 0 => cx.game.text(second).to_owned(),
@@ -150,6 +363,17 @@ impl Screen for Notice {
                 let name = cx.state.records.as_ref().and_then(|r| r.known_as(player));
                 cx.game.text(text).replacen("%s", &name.unwrap_or_default(), 1)
             }
+            Args::PlayerMove { title, text, player } => {
+                set(view, cx.dialog, super::discipline::CAPTION_ID, cx.game.text(title).to_owned());
+                let records = cx.state.records.as_ref();
+                let name = records.and_then(|r| r.known_as(player)).unwrap_or_default();
+                let text = cx.game.text(text).replacen("%s", &name, 1);
+                let club = records.and_then(|r| r.player(player)).map(|r| r.club());
+                match club.and_then(|[country, number]| Some((cx.game.world.slot_of(country.into())?, number))) {
+                    Some((slot, number)) => cx.game.with_club(&text, (slot, usize::from(number))),
+                    None => text,
+                }
+            }
             Args::TextForDate(text, day) => {
                 let year = cx.state.season.as_ref().map_or(0, |s| s.year);
                 let date = super::hub::date_text(cx.game, a3_core::calendar::date(year, day));
@@ -166,6 +390,13 @@ impl Screen for Notice {
             }
             Args::Printf(text, fills) => printed(cx, text, fills),
             Args::Cooperation { partner, year } => super::contacts::running_text(cx, partner, year),
+            // The president's crisis call (`FUN_006d36bd`): the alert's
+            // one line names the club's president between the greeting
+            // and the closing word, both from the text tables.
+            Args::PresidentWords { intro, club } => {
+                let name = cx.state.records.as_ref().map_or_else(String::new, |r| a3_core::event_text::president(r, club));
+                format!("{} {} {}", cx.game.text(intro), name, cx.game.text(a3_core::board_election::TALK_CLOSE))
+            }
             _ => return,
         };
         set(view, cx.dialog, NOTICE_TEXT, text);
@@ -448,7 +679,7 @@ fn printed(cx: &Cx, text: u16, fills: [Fill; 2]) -> String {
 }
 
 /// The frames of a question's ball, played forth and back.
-fn question_frames() -> Vec<u16> {
+pub(crate) fn question_frames() -> Vec<u16> {
     let mut frames: Vec<u16> =
         QUESTION_BALL_FRAMES.chain(QUESTION_BALL_FRAMES.rev().skip(1)).collect();
     frames.pop();

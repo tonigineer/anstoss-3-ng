@@ -16,7 +16,7 @@
 //! OK button, or its only button, if it has one, and the log marks it — to
 //! find out which dialogs the original shows on the way.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::thread::sleep;
@@ -39,7 +39,10 @@ const PAUSE: Duration = Duration::from_millis(300);
 const POLL: Duration = Duration::from_millis(100);
 /// How long a dialog may take to move on before the run gives up.
 const MOST: Duration = Duration::from_secs(300);
-/// How often the same dialog may be acted on without moving on.
+/// How often the same dialog may be acted on without moving on. Past that,
+/// its clicks are taken to fall on a window the game is not showing any
+/// more — a stale listing the probe keeps — and the run stops seeing it,
+/// its handle bitten, so that it cannot keep the run from the next dialog.
 const MOST_TURNS: usize = 20;
 /// How long the probe may take to answer before the game counts as gone —
 /// a game that crashed stops in Wine's debugger, probe and all.
@@ -47,6 +50,8 @@ const ANSWER: Duration = Duration::from_secs(60);
 /// Frames the original shows a page of its own in, which the replica shows
 /// as the page: the player info (`CSpielerinfo`) around its four pages.
 const FRAMES: [u16; 1] = [214];
+/// The menu a right click opens (`CPopupMenue`, IDD_POPUP_MENUE).
+const POPUP_MENU: u16 = 415;
 /// The game's day, counted from the start of the first season (16 bits).
 const DAY: u32 = 0xb5cbd4;
 /// The game's random numbers' state, two halves (`DAT_0089dcc0`).
@@ -110,6 +115,9 @@ pub struct Original<'a> {
     /// Every screen that came up and every action, in order.
     pub log: Vec<String>,
     logged: Option<Up>,
+    /// Dialogs bitten off the listing: which one (its handle and id), after
+    /// acting on it as many times as [`MOST_TURNS`] without it moving on.
+    bitten: HashSet<(u64, u16)>,
     explore: bool,
     /// Where the last right click fell: the menu it opened is there.
     menu_at: Option<Vec2>,
@@ -132,6 +140,7 @@ impl<'a> Original<'a> {
             once: HashMap::new(),
             log: Vec::new(),
             logged: None,
+            bitten: HashSet::new(),
             explore,
             menu_at: None,
         };
@@ -167,6 +176,7 @@ impl<'a> Original<'a> {
     fn until(&mut self, until: Until) -> Result<(), Error> {
         let mut turns = 0;
         let mut last = None;
+        let from = if until == Until::Season { Some(self.day()?) } else { None };
         loop {
             let up = match self.settle() {
                 Err(Error::Probe(_)) if until == Until::End => return Ok(()),
@@ -175,13 +185,14 @@ impl<'a> Original<'a> {
             let met = match until {
                 Until::Dialog(dialog) => up.id == dialog,
                 Until::Day(day) => self.day()? >= day,
+                Until::Season => Some(self.day()?) < from,
                 Until::End => false,
             };
             if met {
                 return Ok(());
             }
             turns = if last == Some(up) { turns + 1 } else { 0 };
-            if turns > MOST_TURNS {
+            if turns > MOST_TURNS && !self.bitten.insert((up.at, up.id)) {
                 return Err(Error::Stuck(up.id));
             }
             last = Some(up);
@@ -257,7 +268,11 @@ impl<'a> Original<'a> {
             })
             .collect();
         let belongs = |parent: u64| up.iter().any(|(other, _, _)| other.at == parent);
-        let top = up.iter().rev().find(|&&(_, parent, modal)| modal || !belongs(parent));
+        // A bitten handle still owns the panels that belong to it, but it
+        // is never taken for the dialog on top.
+        let top = up.iter().rev().find(|&&(u, parent, modal)| {
+            (modal || !belongs(parent)) && !self.bitten.contains(&(u.at, u.id))
+        });
         // A frame shows as its page.
         let page = |frame: &Up| up.iter().rev().find(|&&(_, parent, _)| parent == frame.at);
         Ok(top.map(|&(top, _, _)| match page(&top) {
@@ -322,6 +337,10 @@ impl<'a> Original<'a> {
         if let Action::Wait = action {
             return self.wait(up);
         }
+        if let Action::WaitFor(ms) = *action {
+            sleep(std::time::Duration::from_millis(u64::from(ms)));
+            return Ok(());
+        }
         if let Action::Random(s1, s2) = *action {
             for (at, half) in [(RANDOM, s1), (RANDOM + 4, s2)] {
                 let bytes = (half as i32).to_le_bytes();
@@ -332,6 +351,11 @@ impl<'a> Original<'a> {
         }
         if let Action::ClickAt((x, y)) = *action {
             self.click(Vec2::new(f32::from(x), f32::from(y)))?;
+            rest();
+            return Ok(());
+        }
+        if let Action::RightClickAt((x, y)) = *action {
+            self.probe.ask(format!("rclick {x} {y}").as_bytes())?;
             rest();
             return Ok(());
         }
@@ -378,12 +402,15 @@ impl<'a> Original<'a> {
             rest();
             return Ok(());
         }
-        // An entry of the menu a right click opened (dialog 415).
+        // An entry of the menu a right click opened (dialog 415), where the
+        // menu put itself.
         if let Target::Option { control, item } = target
             && matches!(dialog.controls[control].kind, Kind::Menu)
         {
-            let at =
-                self.menu_at.ok_or_else(|| Error::Unsupported(up.id, format!("{action:?}")))?;
+            let at = match self.menu_origin()? {
+                Some(at) => at,
+                None => self.menu_at.ok_or_else(|| Error::Unsupported(up.id, format!("{action:?}")))?,
+            };
             self.click(menu::entry(at, item).center())?;
             rest();
             return Ok(());
@@ -423,6 +450,22 @@ impl<'a> Original<'a> {
         }
         rest();
         Ok(())
+    }
+
+    /// The top left of the menu a right click opened (dialog 415), as it
+    /// placed itself: from the click point and the height it keeps
+    /// (`CPopupMenue` +0x524 and +0x530), moved onto the screen as
+    /// `FUN_006d20c5` does; `None` while none is up.
+    fn menu_origin(&mut self) -> Result<Option<Vec2>, Error> {
+        let Some(popup) = self.top()?.filter(|up| up.id == POPUP_MENU) else { return Ok(None) };
+        let hex = self.probe.ask(format!("peek {:#x} 16", popup.at + 0x524).as_bytes())?;
+        let bytes: Vec<u8> = (0..hex.len() / 2)
+            .filter_map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok())
+            .collect();
+        let word = |i: usize| Some(i32::from_le_bytes(bytes.get(4 * i..4 * i + 4)?.try_into().ok()?));
+        let (Some(x), Some(y), Some(height)) = (word(0), word(1), word(3)) else { return Ok(None) };
+        let count = usize::try_from(height / 16).unwrap_or(0);
+        Ok(Some(menu::origin(Vec2::new(x as f32, y as f32), count)))
     }
 
     fn click(&mut self, at: Vec2) -> Result<(), Error> {

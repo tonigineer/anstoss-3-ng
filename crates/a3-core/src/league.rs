@@ -64,7 +64,7 @@ pub(crate) fn teams(records: &Records, country: u8, level: u8) -> i32 {
 }
 
 /// How much the country's league counts (`FUN_00424050`).
-fn ranking(records: &Records, country: u8) -> i32 {
+pub fn ranking(records: &Records, country: u8) -> i32 {
     let key = i16::from(country);
     let row = (0..RANK_ROWS)
         .find(|&i| records.globals.get::<i16>(RANK_AT + i * 0x24) == key)
@@ -147,7 +147,11 @@ fn goal_row(teams: i32) -> i32 {
 /// (`FUN_00775e0a`): nought when its place's class is not short of the
 /// goal, else the places the club could still gain and stay under it.
 pub fn goal_reached(records: &Records, tables: &LeagueTables, team: &Team) -> i32 {
-    let (place, goal) = (place(team), goal(team));
+    reached(records, tables, team, goal(team))
+}
+
+fn reached(records: &Records, tables: &LeagueTables, team: &Team, goal: i32) -> i32 {
+    let place = place(team);
     let teams = teams(records, team.country(), team.get::<u8>(LEVEL_AT));
     if place < 1 || teams < place {
         return 0;
@@ -167,7 +171,32 @@ pub fn goal_reached(records: &Records, tables: &LeagueTables, team: &Team) -> i3
 /// (`FUN_00775d3c`): nought when its place's class is not past the goal,
 /// else the places it would have to fall to reach it.
 pub fn goal_missing(records: &Records, tables: &LeagueTables, team: &Team) -> i32 {
-    let (place, goal) = (place(team), goal(team));
+    missing(records, tables, team, goal(team))
+}
+
+/// How many places the club lacks for the goal it set itself (club
+/// +0x10c, the team's +0x135) at its +0x109 place: the pre-match walk's
+/// `FUN_00775f0a`, which is `FUN_00775d3c` here — its −65536 word for a
+/// goal at or below nought the walk's caller keeps only as a short, so
+/// nought ([`crate::team_meeting::take_effect`] reads it that way).
+pub fn places_short(records: &Records, tables: &LeagueTables, team: &Team) -> i32 {
+    missing(records, tables, team, i32::from(team.get::<i8>(NO_PLACE_AT)))
+}
+
+/// The places a club stands above its season's target (`FUN_00775fa0`,
+/// by the club's +0x109 and +0x10c, the team's +0x132 and +0x135): those
+/// it could still gain and stay under it (`FUN_00775ed8`), or where it
+/// gains none, those it lacks, negated (`FUN_00775f0a`).
+pub fn above_target(records: &Records, tables: &LeagueTables, team: &Team) -> i32 {
+    let target = i32::from(team.get::<i8>(NO_PLACE_AT));
+    match reached(records, tables, team, target) {
+        ahead if ahead as i16 >= 1 => ahead,
+        _ => -missing(records, tables, team, target),
+    }
+}
+
+fn missing(records: &Records, tables: &LeagueTables, team: &Team, goal: i32) -> i32 {
+    let place = place(team);
     let teams = teams(records, team.country(), team.get::<u8>(LEVEL_AT));
     if place < 1 || teams < place {
         return 0;

@@ -32,6 +32,9 @@ const MOST: i32 = 200;
 const NO_HISTORY: i32 = 181;
 
 pub fn of(tables: &Tables, club: &ClubState, today: NaiveDate) -> i32 {
+    if let Some(seasons) = club.national_seasons {
+        return national(tables, club, seasons);
+    }
     let status = |p: usize| club.status.get(p).copied().unwrap_or_default();
     let form = |p: usize| lineup::form(lineup::fitness_of(&club.fitness, p));
     let strength = |p: usize| i32::from(club.players[p].strength);
@@ -108,6 +111,48 @@ pub fn of(tables: &Tables, club: &ClubState, today: NaiveDate) -> i32 {
     }
     (cohesion + club.cohesion_bonus - injured).clamp(0, MOST)
 }
+
+/// A national team's cohesion (`FUN_0069774b` for club +0x103 = 200): the
+/// eleven's mean caps three times — in the game's first six seasons sixty
+/// more, less ten a season —, each of them on his own position or a
+/// foreign one and those who understand each other or do not as a club's,
+/// and nothing for time, matches, training or injuries.
+fn national(tables: &Tables, club: &ClubState, seasons: i32) -> i32 {
+    let status = |p: usize| club.status.get(p).copied().unwrap_or_default();
+    let lineup = &club.lineup;
+    let eleven: Vec<(usize, usize)> = (0..FIELD).filter_map(|i| Some((i, lineup.field[i]?))).collect();
+    if eleven.is_empty() {
+        return 0;
+    }
+    let caps = eleven.iter().map(|&(_, p)| i32::from(status(p).caps)).sum::<i32>() / eleven.len() as i32;
+    let mut cohesion = caps * 3 + if seasons < EARLY_SEASONS { EARLY_BONUS - seasons * 10 } else { 0 };
+    for &(i, p) in &eleven {
+        let kind = tables.kind_under(lineup.spots[i]);
+        let [main, second, third] = club.players[p].positions;
+        if main == kind {
+            cohesion += OWN_POSITION;
+        } else if second != kind && third != kind {
+            cohesion -= OWN_POSITION;
+        }
+        let s = status(p);
+        for other in lineup.field[i + 1..].iter().flatten() {
+            let id = status(*other).id;
+            if id == 0 {
+                continue;
+            }
+            if s.understands.contains(&id) {
+                cohesion += FRIENDS;
+            } else if s.clashes.contains(&id) {
+                cohesion -= FRIENDS;
+            }
+        }
+    }
+    cohesion.clamp(0, MOST)
+}
+
+/// The national cohesion's early seasons and what they add at first.
+const EARLY_SEASONS: i32 = 6;
+const EARLY_BONUS: i32 = 60;
 
 /// Calendar months at the club, counting the first and the last
 /// (`FUN_006ff5d5`).

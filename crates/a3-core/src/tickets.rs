@@ -341,6 +341,87 @@ pub fn matchday_mark(team: &Team, matchday: i32) -> usize {
     usize::from((team.get::<u8>(MARKS + CLUB_TO_TEAM + m / 4) >> ((m % 4) * 2)) & 3)
 }
 
+/// Sets a matchday's mark (`FUN_00671ab4`), two bits each at club +0x4d8.
+pub fn set_matchday_mark(team: &mut Team, matchday: i32, mark: usize) {
+    if !(1..=MARKED_MATCHDAYS).contains(&matchday) {
+        return;
+    }
+    let m = (matchday - 1) as usize;
+    let at = MARKS + CLUB_TO_TEAM + m / 4;
+    let shift = (m % 4) * 2;
+    let byte = team.get::<u8>(at) & !(3 << shift) | ((mark as u8) << shift);
+    team.put::<u8>(at, byte);
+}
+
+/// The plan's league gate of the whole season: every home match from the
+/// first matchday on at the plan's attendance and the matchdays' marks
+/// (`FUN_00719301(0, 0, club)`, 133's "Einnahmen aus Ligaspielen").
+pub fn planned_league_gate(records: &Records, team: &Team, tables: &TicketTables) -> i32 {
+    let club = Club { records, team, country: team.country(), number: team.number() };
+    gates(&club, tables, 0, club.i32_(PLAN_ATTENDANCE), 0)
+}
+
+/// The club's money trouble's cap on its crowd: its flag (club +0x101
+/// bit 2) and its byte of thousands (club +0x5d9).
+const CROWD_CAP_FLAG: usize = 0x101;
+const CROWD_CAPPED: u8 = 4;
+const CROWD_CAP: usize = 0x5d9;
+/// The stadium copy's places (`FUN_00638335`'s +0x38), which the plan's
+/// crowd and season tickets go by.
+const PLACES: usize = 0x38;
+
+/// What the stadium holds by the copy the plan reads (`FUN_00638335`'s
+/// +0x38).
+pub fn stadium_places(records: &Records, team: &Team) -> i32 {
+    let club = Club { records, team, country: team.country(), number: team.number() };
+    club.stadium().map_or(0, |s| long(s, PLACES))
+}
+
+/// The most the plan's crowd may be (`FUN_00719120`): the cap's
+/// thousands while the money trouble's flag stands, else the stadium's
+/// places.
+pub fn plan_crowd_most(records: &Records, team: &Team) -> i32 {
+    if team.get::<u8>(CROWD_CAP_FLAG + CLUB_TO_TEAM) & CROWD_CAPPED != 0 {
+        i32::from(team.get::<u8>(CROWD_CAP + CLUB_TO_TEAM)) * 1000
+    } else {
+        stadium_places(records, team)
+    }
+}
+
+/// The places of the stadium's four classes as 133 labels them:
+/// standing, the seats behind the goals, those along the sides, the boxes.
+pub fn class_places(records: &Records, team: &Team) -> [i32; 4] {
+    let club = Club { records, team, country: team.country(), number: team.number() };
+    let Some(s) = club.stadium() else { return [0; 4] };
+    let sum = |at: &[usize]| at.iter().map(|&o| i32::from(word(s, o) as u16)).sum();
+    [sum(CLASS_PLACES[3]), sum(CLASS_PLACES[2]), sum(CLASS_PLACES[1]), sum(CLASS_PLACES[0])]
+}
+
+/// A club's place in its league's tip list (`FUN_0063ec95`): the index of
+/// its number in the bytes at the league record's +0x522; nought where it
+/// is not there or plays in no league.
+const TIPS: usize = 0x502;
+const NO_LEAGUE: u8 = 10;
+
+pub fn tip(records: &Records, country: u8, number: i16) -> i32 {
+    let Some(team) = u16::try_from(number).ok().and_then(|n| records.team(country.into(), n)) else { return 0 };
+    if team.level() >= NO_LEAGUE {
+        return 0;
+    }
+    let li = records.countries.first_league(usize::from(country)) + i16::from(team.level());
+    let Some(league) = records.block(&format!("{LEAGUE_AT:#x}[{li}]")) else { return 0 };
+    (0..word(league, LEAGUE_TEAMS).max(0) as usize)
+        .find(|&i| league.get(TIPS + i).is_some_and(|&b| i16::from(b) == number))
+        .map_or(0, |i| i as i32)
+}
+
+/// Two clubs nearer than this play a derby (`FUN_0067792f`, 133's "D").
+const DERBY_DISTANCE: i32 = 30;
+
+pub fn derby(records: &Records, a: (u8, i16), b: (u8, i16)) -> bool {
+    crate::europe_day::distance(records, a, b) < DERBY_DISTANCE
+}
+
 /// The opponent of the club in a round of its country's cup, if it plays
 /// in it, and whether at home (`FUN_006d1104`); a code with the top bit
 /// has the sides the other way round (`FUN_00676b58`).
@@ -440,6 +521,15 @@ fn europe_ahead(club: &Club, calendar: &Calendar, from: usize) -> bool {
         })
     });
     taking_part && (from..DAYS).any(|day| calendar.entry(0, day) & KIND == EUROPEAN)
+}
+
+/// Whether a cup or European tie lies ahead of the club's match on the
+/// calendar day `from` — the two lookups the pre-match walk's team
+/// meeting asks together before its last-day speeches
+/// ([`crate::team_meeting::take_effect`]'s cases 35 and 36).
+pub(crate) fn tie_ahead(records: &Records, team: &Team, tables: &TicketTables, calendar: &Calendar, from: usize) -> bool {
+    let club = Club { records, team, country: team.country(), number: team.number() };
+    cup_ahead(&club, tables, calendar, from) != 0 || europe_ahead(&club, calendar, from)
 }
 
 /// The cup, European and other gates: the plan's where a tie lies ahead
@@ -699,6 +789,106 @@ pub fn price_step(table: &[i16], price: i16) -> usize {
     (0..last.saturating_sub(2)).find(|&i| price <= table[i]).unwrap_or(last.saturating_sub(2))
 }
 
+/// The season tickets sold and the running target of their daily sales
+/// (club +0x498, +0x22c), and where they book their money: the league's
+/// takings (+0x230).
+const SEASON_TICKETS_SOLD: usize = 0x498;
+const SALES_TARGET: usize = 0x22c;
+const BOOKED_LEAGUE: usize = 0x230;
+/// A season ticket's price in each class, boxes first: the boxes' own
+/// price, the others' group of prices at its +8 (club +0x4ba, +0x4b8,
+/// +0x4ae, +0x4a4).
+const SEASON_PRICES: [usize; 4] = [0x4ba, 0x4b8, 0x4ae, 0x4a4];
+/// A stadium's roofs (+0x60, a bit per stand) and the places under them
+/// that pay a third more on a season ticket: the standing of the four
+/// stands (bits 0 to 3), the seats behind the goals (+0x54, +0x56 by
+/// bits 2 and 3) and at the sides (+0x50, +0x52 by bits 0 and 1).
+const ROOFS: usize = 0x60;
+const STANDING_ROOFED: [(usize, u16); 4] = [(0x48, 0), (0x4a, 1), (0x4c, 2), (0x4e, 3)];
+const BEHIND_ROOFED: [(usize, u16); 2] = [(0x54, 2), (0x56, 3)];
+const SIDE_ROOFED: [(usize, u16); 2] = [(0x50, 0), (0x52, 1)];
+/// The season tickets sell in fives.
+const SEASON_TICKET_STEP: i32 = 5;
+
+/// The day's season ticket sales (`FUN_0071ba15`, run by the human
+/// clubs' day `FUN_0064f981` over the first six weeks of the season, for
+/// the main country and then the others played): every club short of its
+/// running target sells one to five hundredths of it, drawn, in whole
+/// fives; the target rises to what was sold where that passes it, and
+/// the money is booked ([`book_season_tickets`]).
+pub fn season_ticket_day(records: &mut Records, calendar: &Calendar, random: &mut crate::random::Random) {
+    let g = &records.globals;
+    let more = usize::try_from(g.more_count()).unwrap_or(0).min(g.more_countries().len());
+    let countries: Vec<i16> = std::iter::once(g.main_country()).chain(g.more_countries()[..more].iter().copied()).collect();
+    for country in countries {
+        let Ok(country) = u16::try_from(country) else { continue };
+        for number in 0..records.countries.team_count(usize::from(country)).max(0) as u16 {
+            let Some(team) = records.team_mut(country, number) else { continue };
+            let sold = team.get::<i32>(SEASON_TICKETS_SOLD + CLUB_TO_TEAM);
+            let target = team.get::<i32>(SALES_TARGET + CLUB_TO_TEAM);
+            if sold >= target {
+                continue;
+            }
+            let share = (random.below(5) as i32 + 1).wrapping_mul(target) as u32 / 100;
+            let now = (share as i32 / SEASON_TICKET_STEP * SEASON_TICKET_STEP).wrapping_add(sold);
+            team.put::<i32>(SEASON_TICKETS_SOLD + CLUB_TO_TEAM, now);
+            if target < now {
+                team.put::<i32>(SALES_TARGET + CLUB_TO_TEAM, now);
+            }
+            book_season_tickets(records, calendar, country, number, now.wrapping_sub(sold));
+        }
+    }
+}
+
+/// What a day's season tickets bring (`FUN_0071bb26`), for a club whose
+/// stadium holds places: the tickets split over the four classes as the
+/// gates are, each class at its season price, the roofed places of the
+/// three cheaper ones a third dearer, the season tickets' discount off,
+/// times the marks of the club's home league matches of the season; the
+/// manager of a human's club keeps his share of the gate back for the
+/// black cash box (`FUN_0069c90c`, `FUN_0069c869`) and the league's
+/// takings get the gate's share of the rest.
+fn book_season_tickets(records: &mut Records, calendar: &Calendar, country: u16, number: u16, sold: i32) {
+    let Some(team) = records.team(country, number) else { return };
+    let club = Club { records, team, country: team.country(), number: team.number() };
+    let Some(stadium) = club.stadium() else { return };
+    if long(stadium, CAPACITY) <= 0 {
+        return;
+    }
+    let marks = crate::opponent::fixture_days(records, calendar, team)
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.home)
+        .fold(0f32, |w, (i, _)| w + MARK_MULTIPLIERS[matchday_mark(team, i as i32 + 1)]);
+    let b = split(&club, sold, sold);
+    let roofs = word(stadium, ROOFS) as u16;
+    let dearer = |places: &[(usize, u16)]| {
+        let (mut open, mut roofed) = (0i32, 0i32);
+        for &(at, bit) in places {
+            let n = i32::from(word(stadium, at) as u16);
+            if roofs & (1 << bit) != 0 { roofed += n } else { open += n }
+        }
+        if open + roofed < 1 { 1.0 } else { f64::from(open + roofed * 4 / 3) / f64::from(open + roofed) }
+    };
+    let paid = |k: usize| f64::from(b[k][0].wrapping_mul(i32::from(club.i16_(SEASON_PRICES[k]))));
+    let v = paid(3) * dearer(&STANDING_ROOFED) + paid(2) * dearer(&BEHIND_ROOFED) + paid(1) * dearer(&SIDE_ROOFED) + paid(0);
+    let v = ftol(v * f64::from(100 - i32::from(club.i16_(DISCOUNT))) / PERCENT);
+    let gross = ftol(f64::from(v) * f64::from(marks));
+    let human = usize::from(team.humans()[0]);
+    let kept = human
+        .checked_sub(1)
+        .and_then(|m| records.managers.get(m))
+        .map_or(0, |m| ftol(f64::from(gross as f32) * f64::from(m.gate_kept())))
+        .max(0);
+    if let Some(m) = human.checked_sub(1).and_then(|m| records.managers.get_mut(m)) {
+        m.set_black_cash(m.black_cash().wrapping_add(kept));
+    }
+    if let Some(t) = records.team_mut(country, number) {
+        let old = t.get::<i32>(BOOKED_LEAGUE + CLUB_TO_TEAM);
+        t.put::<i32>(BOOKED_LEAGUE + CLUB_TO_TEAM, old.wrapping_add(gross.wrapping_sub(kept).wrapping_mul(86) / 100));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -713,5 +903,111 @@ mod tests {
         assert_eq!(price_step(&standing, 40), 33);
         assert_eq!(price_step(&price_table(3), 150), 50);
         assert_eq!(price_step(&price_table(2), 43), 33);
+    }
+
+    /// Every club's season tickets of a day book what the original's
+    /// did: over the oracle's week from Probe1 (`tools/oracle/check.sh`,
+    /// a dump after each day's close), each club the day sold to — the
+    /// tickets it sold read off the next dump — takes on its league's
+    /// takings what that dump has, and its human's manager the black
+    /// money.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's dumps from $ANSTOSS3_ORACLE"]
+    fn the_season_tickets_book_as_the_originals() {
+        let Some(oracle) = std::env::var_os("ANSTOSS3_ORACLE") else {
+            eprintln!("no oracle dumps of Probe1's week among the saves: ANSTOSS3_ORACLE is not set");
+            return;
+        };
+        let dumps = std::path::PathBuf::from(oracle).join("runs/check/save-a");
+        if !dumps.join("day-042.an3").exists() {
+            eprintln!("no oracle dumps of Probe1's week among the saves; tools/oracle/check.sh writes them");
+            return;
+        }
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let data = crate::data::Data::load(&dir).unwrap();
+        let dump = |day: u16| {
+            Records::from_save(a3_files::an3::Save::read(&dumps.join(format!("day-{day:03}.an3"))).unwrap()).unwrap()
+        };
+        let sold_at = SEASON_TICKETS_SOLD + CLUB_TO_TEAM;
+        let mut booked = 0;
+        for day in 36..=42u16 {
+            let (before, after) = (dump(day - 1), dump(day));
+            let mut ours = dump(day - 1);
+            for (i, (b, a)) in before.teams.iter().zip(&after.teams).enumerate() {
+                let sold = a.get::<i32>(sold_at).wrapping_sub(b.get::<i32>(sold_at));
+                // What a club short of its target can sell: one to five
+                // hundredths of it, in fives.
+                let target = b.get::<i32>(SALES_TARGET + CLUB_TO_TEAM);
+                let can: Vec<i32> = (1..=5)
+                    .map(|k| (k * target) as u32 / 100)
+                    .map(|v| v as i32 / SEASON_TICKET_STEP * SEASON_TICKET_STEP)
+                    .collect();
+                if b.get::<i32>(sold_at) < target {
+                    assert!(can.contains(&sold), "day {day}, team {i}: {sold} sold of {target}, not one of {can:?}");
+                } else {
+                    assert_eq!(sold, 0, "day {day}, team {i} at its target sold");
+                }
+                if sold == 0 {
+                    continue;
+                }
+                book_season_tickets(&mut ours, &data.calendar, u16::from(b.country()), u16::from(b.number()), sold);
+                let takings = |t: &Team| t.get::<i32>(BOOKED_LEAGUE + CLUB_TO_TEAM);
+                assert_eq!(takings(&ours.teams[i]), takings(a), "day {day}, team {i}: {sold} sold");
+                booked += 1;
+            }
+            for (m, (o, a)) in ours.managers.iter().zip(&after.managers).enumerate() {
+                assert_eq!(o.black_cash(), a.black_cash(), "day {day}, manager {m}");
+            }
+        }
+        eprintln!("{booked} sales of season tickets booked over the week");
+        assert!(booked > 7, "{booked} clubs sold season tickets over the week");
+    }
+
+    /// 133 on A.an3 as the original showed it (KALKULATION.md §3.2.5,
+    /// r3/q00–q02): the plan's league gate 6.08 Mio €, 5.83 Mio € at a
+    /// crowd of 21 000, 5.92 Mio € with Dortmund's match at a quarter
+    /// more; the places of the classes, the most crowd, Dortmund second
+    /// in the tips and no derby.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_plans_league_gate_comes_to_the_originals() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let Ok(save) = Save::read(&dir.parent().unwrap().join("saves-kept/A.an3")) else {
+            eprintln!("no A among the saves-kept");
+            return;
+        };
+        let mut records = Records::from_save(save).unwrap();
+        let exe = Exe::open(&dir.join("anstoss3.exe")).unwrap();
+        let tables = TicketTables::load(&exe).unwrap();
+        let manager = records.humans().next().unwrap();
+        let (country, number) = (manager.country(), manager.team());
+        let team = records.team(country, number).unwrap();
+        assert_eq!(planned_league_gate(&records, team, &tables), 6_085_677);
+        assert_eq!(class_places(&records, team), [18_395, 0, 3590, 27]);
+        assert_eq!(plan_crowd_most(&records, team), 22_012);
+        let own = (team.country(), i16::from(team.number()));
+        let (dortmund, place) = (3, usize::from(team.league_place()));
+        assert_eq!(tip(&records, own.0, dortmund), 1);
+        let league = crate::opponent::League::of(&records, country, team.level()).unwrap();
+        let matchday = (0..34)
+            .find(|&row| league.pairs(row).iter().any(|&(h, a)| h == place && league.team(a) == dortmund))
+            .unwrap() as i32
+            + 1;
+        let homes: Vec<i16> = (0..34)
+            .flat_map(|row| league.pairs(row).into_iter().filter(|&(h, _)| h == place).map(|(_, a)| league.team(a)))
+            .collect();
+        assert_eq!(homes.len(), 17);
+        assert!(homes.iter().all(|&o| !derby(&records, own, (own.0, o))));
+        let team = records.team_mut(country, number).unwrap();
+        team.put::<i32>(PLAN_ATTENDANCE + CLUB_TO_TEAM, 21_000);
+        let team = records.team(country, number).unwrap();
+        assert_eq!(planned_league_gate(&records, team, &tables), 5_836_916);
+        let team = records.team_mut(country, number).unwrap();
+        set_matchday_mark(team, matchday, 1);
+        assert_eq!(team.get::<u8>(MARKS + CLUB_TO_TEAM + (matchday as usize - 1) / 4) >> ((matchday as usize - 1) % 4 * 2) & 3, 1);
+        let team = records.team(country, number).unwrap();
+        assert_eq!(matchday_mark(team, matchday), 1);
+        assert_eq!(planned_league_gate(&records, team, &tables), 5_922_753);
     }
 }

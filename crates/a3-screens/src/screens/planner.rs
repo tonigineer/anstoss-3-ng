@@ -86,6 +86,7 @@ pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>, rules: &Rules) {
     let caption = super::caption(dialog.frame, CAPTION_ID, dialog.title.clone());
     dialog.controls.insert(0, caption);
     hub::add_bar(dialog, rules);
+    hub::add_national_bar(dialog, rules);
 }
 
 /// The week planner of the menu bar: the week's days with what is booked
@@ -104,6 +105,7 @@ impl Screen for WeekPlanner {
     fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
         let dialog = cx.dialog;
         hub::open_bar(cx, view, WEEK_PLANNER_SYMBOL);
+        hub::open_turn_bar(cx, view, WEEK_PLANNER_SYMBOL);
         // On the week's last day the short-term training closes too; the
         // planner's own symbol without a next opponent (`FUN_0058de0f`).
         if hub::last_day(cx) {
@@ -122,13 +124,13 @@ impl Screen for WeekPlanner {
             }
             view.set_chosen(rows, super::super::controls::options::NONE);
         }
-        let announces = super::announcement::button_works(cx);
+        let announces = announces(cx);
         let works = |target: Target| match target {
             // The notepad works; the next match's announcement unless its
             // kind is one the replica cannot announce.
             Target::Button(b) if dialog.controls[b].id == Some(ANNOUNCEMENT) => announces,
             Target::Button(_) => is_notepad(dialog, target),
-            _ => hub::on_bar(dialog, target).is_none_or(hub::bar_works),
+            _ => hub::bars_work(cx, target),
         };
         super::mark_inert(view, dialog, works);
     }
@@ -140,15 +142,14 @@ impl Screen for WeekPlanner {
         // The next match's announcement, when it is within a week; else
         // nothing (`FUN_0058e33c`).
         if matches!(target, Target::Button(b) if cx.dialog.controls[b].id == Some(ANNOUNCEMENT)) {
-            if super::announcement::button_works(cx)
+            if announces(cx)
                 && let Some(id) = super::announcement::dialog_for(cx)
             {
                 return Outcome::Popup(Request::new(id));
             }
             return Outcome::Stay;
         }
-        if let Some(item) = hub::on_bar(cx.dialog, target) {
-            let outcome = hub::bar_click(cx, view, item, WEEK_PLANNER_SYMBOL);
+        if let Some(outcome) = hub::bars_click(cx, view, target, WEEK_PLANNER_SYMBOL) {
             self.whistle = matches!(outcome, Outcome::Popup(_));
             return outcome;
         }
@@ -162,6 +163,14 @@ impl Screen for WeekPlanner {
         }
         Outcome::Stay
     }
+}
+
+/// Whether the announcement button does what the original's does; in a
+/// national turn it would announce the national team's match (the
+/// request's +4 and +8, `FUN_0058e33c`), which the replica cannot yet.
+fn announces(cx: &Cx) -> bool {
+    let national = cx.state.season.as_ref().is_some_and(|s| s.national_turn.is_some());
+    !national && super::announcement::button_works(cx)
 }
 
 /// Whether the manager's club has a next match to play.

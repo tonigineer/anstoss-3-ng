@@ -7,21 +7,15 @@
 //! a frame costs three small uploads.
 
 use bevy::prelude::*;
-use image::imageops::{self, FilterType};
 use image::{ImageFormat, RgbaImage};
 
 use a3_files::sks::Sks;
 
 use crate::look::{
-    CANVAS, CLASSIC, SharpMaterial, canvas_rect, classic_rect, feather_sides, show_frame as show,
-    smooth_image, spawn_classic_layer, spawn_stage,
+    AMBIENT_TINT, CANVAS, CLASSIC, SharpMaterial, VideoFrame, canvas_rect, classic_rect,
+    show_frame as show, smooth_image, spawn_classic_layer, spawn_stage,
 };
 use crate::{GameDir, Screen};
-
-/// Soft edges of the remastered picture, in video pixels.
-const FEATHER: u32 = 8;
-const AMBIENT_SIZE: (u32, u32) = (16, 9);
-const AMBIENT_TINT: Color = Color::srgb(0.55, 0.55, 0.55);
 
 pub fn plugin(app: &mut App) {
     app.add_systems(OnEnter(Screen::Intro), start)
@@ -46,25 +40,6 @@ struct Intro {
 #[derive(Component)]
 struct Soundtrack;
 
-/// The three pictures a frame is shown as, all scaled up on the GPU: as it
-/// is for the classic look, with soft edges for the remastered one, and
-/// shrunk to a few pixels for the ambient light around it.
-struct Frame {
-    classic: RgbaImage,
-    remastered: RgbaImage,
-    ambient: RgbaImage,
-}
-
-impl Frame {
-    fn new(pixels: RgbaImage) -> Self {
-        let mut remastered = pixels.clone();
-        feather_sides(&mut remastered, FEATHER);
-        let (w, h) = AMBIENT_SIZE;
-        let ambient = imageops::resize(&pixels, w, h, FilterType::Triangle);
-        Self { classic: pixels, remastered, ambient }
-    }
-}
-
 fn start(
     mut commands: Commands,
     dir: Res<GameDir>,
@@ -87,7 +62,7 @@ fn start(
         }
     };
 
-    let frame = Frame::new(first);
+    let frame = VideoFrame::new(first);
     let (classic, remastered, ambient) = (
         images.add(smooth_image(frame.classic)),
         images.add(smooth_image(frame.remastered)),
@@ -150,7 +125,7 @@ fn show_frame(
         Ok(pixels) => pixels,
         Err(err) => return warn!("intro frame {frame}: {err}"),
     };
-    let Frame { classic, remastered, ambient } = Frame::new(pixels);
+    let VideoFrame { classic, remastered, ambient } = VideoFrame::new(pixels);
     show(&mut images, &mut materials, &intro.classic, &intro.material, classic);
     for (handle, frame) in [(&intro.remastered, remastered), (&intro.ambient, ambient)] {
         if let Some(mut image) = images.get_mut(handle) {

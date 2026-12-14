@@ -1,0 +1,126 @@
+# A new game in Germany for two human managers, both with a club: the
+# two of them (Anna Alpha and Bert Beta) each take the first of their
+# offers, and the game is walked season after season to the third
+# season's first week. tools/oracle/campaign.sh plays it on the original
+# (its trace and dumps in runs/campaign/), and the gate test replays it
+# on the replica.
+#
+# Both walks ask and answer the same windows: the setup's, the season
+# start's news and notices, the week's turns and waits, the season end's
+# statement and contracts and exams, and the new season's openings past
+# the day counter's turn. An `on` line answers every showing of its
+# window; the two `until season` lines are the season's turns, the
+# `until day 7` after each stands the new season's first week on its
+# feet again.
+seed 1
+# The setup: Germany, two players, the two managers' names and birthdays.
+on 9 choose 4771 0; ok
+on 140 ok
+on 209 choose 4772 1; ok
+once 212 type 3121 Anna; type 3122 Alpha; ok
+once 212 type 3121 Bert; type 3122 Beta; ok
+on 374 ok
+on 491 ok
+on 256 ok
+# Both managers take the first of their offers: the talks with it, the
+# accepting offer, the signed popup. A later 99 — after a dismissal —
+# signs again the same way, so both men keep a club.
+on 99 choose 2063 0
+on 103 choose 2107 1
+on 104 press 2115
+# The season start and its news of the week: negotiations, settings,
+# draws, effects, the transfer list and who left it, the appointments,
+# cup bonuses, events (short, long, with a value or a picture), the cup
+# matches and an alert, the marketing man's article and the talks.
+on 422 ok
+on 419 ok
+on 420 ok
+on 421 ok
+on 287 ok
+on 321 ok
+on 25 ok
+on 341 ok
+on 120 ok
+on 51 ok
+on 392 ok
+on 435 ok
+on 360 ok
+on 338 ok
+on 50 click at 300 303; ok
+on 371 ok
+on 96 ok
+on 390 ok
+on 98 ok
+on 161 ok
+on 477 ok
+on 364 ok
+on 380 press 4731
+on 89 press 1875
+on 22 ok
+on 37 press 1369
+on 39 press 1374
+on 301 press 4032
+on 152 press 2594
+# The questions the walk asks, answered no; the week and its wait walk on.
+# The coach interview after a league match (444): two humans playing
+# against each other get it, one question a click on the first answer,
+# two questions each, then it closes.
+on 384 press 4741
+on 444 click 4735
+on 381 wait
+on 147 click bar 18
+on 302 click bar 18
+on 2 wait
+# The season end's statement, one for each human, the contracts and the
+# leaving men, the talks and the training exams, the board's dealings
+# and the pictures of the finals, and the new season's national offers.
+on 417 press 1
+on 93 press 1943
+on 499 ok
+on 41 ok
+on 332 ok
+on 269 ok
+on 308 choose 4095 0
+on 383 click at 460 210
+on 307 click at 320 240
+on 310 click at 320 240
+on 319 press 4153
+on 4 press 1176
+on 359 press 4575
+on 331 press 4303
+on 65 click at 165 330; press 1650
+on 423 ok
+on 49 press 1443
+on 77 ok
+on 508 ok
+on 1 click at 320 357
+on 375 click at 617 182; press 4715
+on 461 ok
+on 270 ok
+on 356 press 4542
+on 379 ok
+on 314 ok
+# The second human's windows: his statement's pages, the cup matches'
+# pages that wait themselves out, and his own news.
+on 218 click bar 0
+on 309 wait
+on 141 press 2493
+on 142 press 2496
+on 145 press 2503
+on 146 press 2507
+on 21 ok
+on 373 ok
+on 408 ok
+on 201 ok
+on 358 ok
+on 279 wait
+on 368 wait
+on 369 wait
+on 136 wait
+# Season one to its turn, and its turn's windows answered as they come
+# until the new season's first week stands on its feet.
+until season
+until day 7
+# Season two, the same walk, to its turn and the third season's start.
+until season
+until day 7

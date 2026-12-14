@@ -17,6 +17,7 @@ use super::discipline::CAPTION_ID;
 use super::honours::market::cents;
 use super::{Args, Cx, Outcome, Reply, Screen, control, mark_inert, set};
 use a3_core::cycle::Request;
+use crate::controls::bitmap::Picture;
 use crate::pointer::Target;
 use crate::view::View;
 
@@ -28,6 +29,10 @@ const GIVE_UP_QUESTION: u16 = 3836;
 /// The range's figures (`CFanartikelInfo`), behind 56's "Details".
 const INFO: u16 = 372;
 const INFO_BUTTON: u16 = 1506;
+/// The marketing man's offer of a new kind (`CFanartikelMarketing`),
+/// which the turn opens while the week's proposal stands; its own OK
+/// takes the kind into the range.
+pub(crate) const MERCH_OFFER: u16 = 371;
 
 const LIST: u16 = 1495;
 const BUYER: u16 = 1496;
@@ -522,9 +527,243 @@ impl Screen for Info {
     }
 }
 
+/// The marketing man's offer of a new kind (dialog 371,
+/// `CFanartikelMarketing`), which a turn opens while the range's offer
+/// of the week stands: it names the kind, shows its picture, and says
+/// the club thought it up without the man when the offer carries his
+/// absence (+0x100). Its OK takes the kind into the range — which the
+/// game cycle carries out (`FUN_00610ed0`); its other button leaves it.
+#[derive(Default)]
+pub struct Offer;
+
+/// The marketing man's text, replaced by the self-found one (0xf0b)
+/// when the proposal came without him (`FUN_0049c10d`).
+const FOUND_TEXT: u16 = 0xf0b;
+const OFFER_LINE: u16 = 4669;
+const OFFER_NAME: u16 = 4672;
+const OFFER_CANCEL: u16 = 4673;
+const OFFER_PICTURE: u16 = 4671;
+
+impl Screen for Offer {
+    fn ids(&self) -> &[u16] {
+        &[MERCH_OFFER]
+    }
+
+    /// `FUN_0049c10d`: the text, the kind's name in the article's name
+    /// with the club's names filled in (`FUN_0061069a`), and the kind's
+    /// picture (`FUN_0061067c`).
+    fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
+        let (game, dialog) = (cx.game, cx.dialog);
+        set(view, dialog, CAPTION_ID, dialog.title.clone());
+        let offer = cx
+            .state
+            .records
+            .as_ref()
+            .zip(super::squad::own_team(cx))
+            .and_then(|(records, team)| Range::of(records, team))
+            .map_or(-1, |range| range.offer());
+        if offer & merchandise::FOUND_ALONE != 0 {
+            set(view, dialog, OFFER_LINE, game.text(FOUND_TEXT).to_owned());
+        }
+        let kind = usize::from(offer as u16 & 0xff);
+        let kind = game.rules.merchandise.kinds.get(kind).copied().unwrap_or_default();
+        if let (Some(records), Some(team)) = (cx.state.records.as_ref(), super::squad::own_team(cx))
+            && let Some(range) = Range::of(records, team)
+        {
+            set(view, dialog, OFFER_NAME, article_name(cx, &range, kind));
+        }
+        if let Some(c) = control(dialog, OFFER_PICTURE) {
+            view.set_picture(c, Some(Picture::graphic(kind.picture)));
+        }
+        mark_inert(view, dialog, |_| true);
+    }
+
+    fn input(&mut self, cx: &mut Cx, _: &mut View, target: Target, _: bool) -> Outcome {
+        let id = |c: usize| cx.dialog.controls[c].id;
+        match target {
+            // `OnClicked_IDOK_0049c388` and `…_IDC_FANA_MARKETING_CANCEL`.
+            Target::Button(c) if id(c) == Some(OK) => Outcome::Close(Reply::Ok),
+            Target::Button(c) if id(c) == Some(OFFER_CANCEL) => Outcome::Close(Reply::Cancel),
+            _ => Outcome::Stay,
+        }
+    }
+}
+
+/// The scarves the club may have produced (dialog 373,
+/// `CFanartikelSchalsKaufen`), which the day's news puts before the
+/// manager on the season's 84th half week: four sliders, one per
+/// seasonal scarf, each with its piece count beside it; OK orders what
+/// the sliders want, the break throws the orders away.
+#[derive(Default)]
+pub struct Scarves {
+    /// The range's copy the window orders into (its `+0x161c`); OK
+    /// writes it back to the records.
+    range: Option<Range>,
+}
+
+const SCARVES: u16 = 373;
+/// The champion's line, the four sliders with their piece counts, the
+/// running scarf picture and the question.
+const KIND_LINE: u16 = 4680;
+const SLIDER_MEISTER: u16 = 4681;
+const COUNT_MEISTER: u16 = 4682;
+const SLIDER_UEFA: u16 = 4683;
+const COUNT_UEFA: u16 = 4684;
+const SLIDER_POKAL: u16 = 4685;
+const COUNT_POKAL: u16 = 4686;
+const SLIDER_EURO: u16 = 4687;
+const COUNT_EURO: u16 = 4688;
+const SCARF_ANI: u16 = 4689;
+const SCARF_QUESTION: u16 = 4690;
+/// What stands in the champion's line for a club whose level is not
+/// nought (text 0x448).
+const PROMOTION_TEXT: u16 = 0x448;
+/// The sliders run to two thousand notches, fifty pieces to the notch
+/// (`FUN_007ad9f3`; `OnHScroll`'s times 0x32).
+const SLIDER_TOP: i32 = 2000;
+const PIECES_PER_NOTCH: i32 = 50;
+/// The scarves ordered: the champion's (0x20; a club whose level is not
+/// nought orders the promoted one, 0x3e), the European qualifier's
+/// (0x21), the cup winner's (0x22) and the continental winner's (0x23).
+const CHAMPION: usize = 0x20;
+const PROMOTED: usize = 0x3e;
+const CONTENDER: usize = 0x21;
+const CUP: usize = 0x22;
+const EUROPE: usize = 0x23;
+
+impl Screen for Scarves {
+    fn ids(&self) -> &[u16] {
+        &[SCARVES]
+    }
+
+    /// `FUN_0049c856`: the club's name follows the window's own, the
+    /// question takes the manager's name, a club that does not play top
+    /// class reads "Aufstieg" in its champion's line, and the sliders
+    /// begin at nought with "0" beside them; the scarf picture turns
+    /// like the question's.
+    fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
+        let (game, dialog) = (cx.game, cx.dialog);
+        let team = super::squad::own_team(cx);
+        self.range = cx
+            .state
+            .records
+            .as_ref()
+            .zip(team)
+            .and_then(|(records, team)| Range::of(records, team));
+        let caption = team.map_or_else(
+            || dialog.title.clone(),
+            |t| format!("{} {}", dialog.title, t.name()),
+        );
+        set(view, dialog, CAPTION_ID, caption);
+        let (first, last) = cx
+            .state
+            .season
+            .as_ref()
+            .and_then(|s| s.manager())
+            .map_or_else(Default::default, |m| (m.first_name.clone(), m.last_name.clone()));
+        let template = control(dialog, SCARF_QUESTION)
+            .map(|c| dialog.controls[c].text.clone())
+            .unwrap_or_default();
+        set(view, dialog, SCARF_QUESTION, template.replacen("%s", &format!("{first} {last}"), 1));
+        if team.is_some_and(|t| t.level() != 0) {
+            set(view, dialog, KIND_LINE, game.text(PROMOTION_TEXT).to_owned());
+        }
+        for id in [SLIDER_MEISTER, SLIDER_UEFA, SLIDER_POKAL, SLIDER_EURO] {
+            if let Some(slider) = control(dialog, id).and_then(|c| view.value_mut(c)) {
+                slider.range = (0, SLIDER_TOP);
+                slider.set(0);
+            }
+        }
+        for id in [COUNT_MEISTER, COUNT_UEFA, COUNT_POKAL, COUNT_EURO] {
+            set(view, dialog, id, "0".to_owned());
+        }
+        if let Some(ani) = control(dialog, SCARF_ANI).and_then(|c| view.anim_mut(c)) {
+            ani.frames = super::popups::question_frames();
+            ani.playing = true;
+        }
+        mark_inert(view, dialog, |t| match t {
+            Target::Button(c) => dialog.controls[c].id == Some(OK),
+            Target::SliderStep { control: c, .. }
+            | Target::SliderAt { control: c, .. }
+            | Target::SliderTrack(c) => matches!(
+                dialog.controls[c].id,
+                Some(SLIDER_MEISTER | SLIDER_UEFA | SLIDER_POKAL | SLIDER_EURO)
+            ),
+            _ => false,
+        });
+    }
+
+    fn input(&mut self, cx: &mut Cx, view: &mut View, target: Target, _: bool) -> Outcome {
+        let id = |c: usize| cx.dialog.controls[c].id;
+        match target {
+            // A slider's notches are tens of scarves, plain-told beside
+            // them (`OnHScroll_0049cc52`).
+            Target::SliderStep { control: c, .. }
+            | Target::SliderAt { control: c, .. }
+            | Target::SliderTrack(c) => {
+                let Some(label) = (match id(c) {
+                    Some(SLIDER_MEISTER) => Some(COUNT_MEISTER),
+                    Some(SLIDER_UEFA) => Some(COUNT_UEFA),
+                    Some(SLIDER_POKAL) => Some(COUNT_POKAL),
+                    Some(SLIDER_EURO) => Some(COUNT_EURO),
+                    _ => None,
+                }) else {
+                    return Outcome::Stay;
+                };
+                let pieces = view.value(c).map_or(0, |v| v.value) * PIECES_PER_NOTCH;
+                set(view, cx.dialog, label, pieces.to_string());
+                Outcome::Stay
+            }
+            Target::Button(c) if id(c) == Some(OK) => {
+                self.order(cx, view);
+                Outcome::Close(Reply::Ok)
+            }
+            _ => Outcome::Stay,
+        }
+    }
+}
+
+impl Scarves {
+    /// OK (`OnClicked_IDOK_0049ce7e`): each slider's pieces go to their
+    /// kind, a kind not in the range yet taken with empty stock first
+    /// (`FUN_006114ac`); what they cost is booked as merchandise bought
+    /// (club +0x308) and the copy written back (`FUN_0061412d`). The
+    /// break leaves the records alone.
+    fn order(&mut self, cx: &mut Cx, view: &mut View) {
+        let Some(team) = super::squad::own_team(cx) else { return };
+        let level = team.level();
+        let (country, number) = (team.country(), u16::from(team.number()));
+        let Some(slot) = usize::from(team.human()).checked_sub(1) else { return };
+        let Some(range) = self.range.as_mut() else { return };
+        let kinds = [if level == 0 { CHAMPION } else { PROMOTED }, CONTENDER, CUP, EUROPE];
+        let sliders = [SLIDER_MEISTER, SLIDER_UEFA, SLIDER_POKAL, SLIDER_EURO];
+        let mut cost = 0i32;
+        if let Some(records) = cx.state.records.as_ref() {
+            let weeks = merchandise::delivery_weeks(records);
+            let tables = &cx.game.rules.merchandise;
+            for (&kind, slider) in kinds.iter().zip(sliders) {
+                let pieces = control(cx.dialog, slider)
+                    .and_then(|c| view.value(c))
+                    .map_or(0, |v| v.value)
+                    * PIECES_PER_NOTCH;
+                if pieces != 0 {
+                    cost += range.order_kind(records, tables, &weeks, kind, pieces).unwrap_or(0);
+                }
+            }
+        }
+        if let Some(records) = cx.state.records.as_mut() {
+            range.write(records, slot);
+            if let Some(team) = records.team_mut(country.into(), number) {
+                let at = BOUGHT + a3_core::finances::CLUB_TO_TEAM;
+                team.put(at, team.get::<i32>(at).wrapping_add(cost));
+            }
+        }
+    }
+}
+
 /// Puts the dialogs' captions in their frames.
 pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>) {
-    for id in [MERCHANDISE_RANGE, ARTICLE, INFO] {
+    for id in [MERCHANDISE_RANGE, ARTICLE, INFO, MERCH_OFFER, SCARVES] {
         let Some(dialog) = dialogs.get_mut(&id) else { continue };
         let caption = super::caption(dialog.frame, CAPTION_ID, dialog.title.clone());
         dialog.controls.insert(0, caption);

@@ -5,6 +5,7 @@
 //! original opens the very same `CHighscoreListe` from here.
 
 pub mod network;
+pub mod quickstart;
 pub mod setup;
 
 use chrono::{DateTime, Local};

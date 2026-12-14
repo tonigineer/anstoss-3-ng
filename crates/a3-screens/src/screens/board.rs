@@ -5,14 +5,14 @@
 //! with the board and the trophy hall. All five actions work: seeking a
 //! contract extension, a talk with the board, flattering the
 //! opposition, asking for a release and resigning, whose end of the
-//! manager's turn the bar's own exit already carries. The trophy hall is
-//! not built yet.
+//! manager's turn the bar's own exit already carries. The cup opens the
+//! trophy hall (370), whose closing changes nothing here.
 
 use std::collections::HashMap;
 
 use a3_core::contract;
 use a3_core::cycle::Request;
-use a3_core::cycle::dialogs::{BOARD, NOTICE, QUESTION};
+use a3_core::cycle::dialogs::{BOARD, NOTICE, QUESTION, TROPHY_HALL};
 use a3_core::records::Manager;
 use a3_core::season::Rules;
 use a3_core::stock;
@@ -183,6 +183,9 @@ pub struct Board {
     /// Whether the alert now up is the board's yes to a resignation;
     /// after it the manager's turn ends.
     retired: bool,
+    /// Whether the trophy hall is up: its result is dropped and nothing
+    /// filled anew (`OnClicked_IDC_TROPH_005b6406`).
+    trophies: bool,
 }
 
 impl Screen for Board {
@@ -243,7 +246,6 @@ impl Screen for Board {
                     || item == RESIGN
                     || (item == FLATTER && opposition != 0)
             }
-            Target::Button(c) if dialog.controls[c].id == Some(TROPHIES) => false,
             _ => hub::on_bar(dialog, t).is_none_or(hub::bar_works),
         };
         mark_inert(view, dialog, works);
@@ -256,6 +258,12 @@ impl Screen for Board {
             return outcome;
         }
         self.whistle = false;
+        if let Target::Button(c) = target
+            && cx.dialog.controls[c].id == Some(TROPHIES)
+        {
+            self.trophies = true;
+            return Outcome::Popup(Request::new(TROPHY_HALL));
+        }
         let Target::Option { control: c, item } = target else { return Outcome::Stay };
         if cx.dialog.controls[c].id != Some(ACTIONS) {
             return Outcome::Stay;
@@ -284,6 +292,9 @@ impl Screen for Board {
     fn answer(&mut self, cx: &mut Cx, view: &mut View, reply: Reply) -> Outcome {
         if std::mem::take(&mut self.whistle) && reply == Reply::Ok {
             return Outcome::Close(Reply::Ok);
+        }
+        if std::mem::take(&mut self.trophies) {
+            return Outcome::Stay;
         }
         let (flattered, sought, booking, retiring, retired) = (
             std::mem::take(&mut self.flattered),

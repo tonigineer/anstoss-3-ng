@@ -88,6 +88,51 @@ static void walk(void *hook, uint32_t *frames)
 	}
 }
 
+/* Snapshots of a match record: with $A3PROBE_SNAP set to "CALLER COUNTRY
+ * NUMBER SIZE PATH", every draw of the main generator returning to CALLER
+ * whose drawing routine's first argument points at a match record of that
+ * first side (its byte +0 and short +2) appends to PATH the trace's record
+ * count so far (4 bytes, the draw itself among them) and SIZE bytes of the
+ * record (0x498 for the walk's rows). The drawing routine must keep a frame
+ * pointer, as the walk's do. */
+static int snap_state; /* 0 not read yet, 1 off, 2 on */
+static uint32_t snap_caller, snap_size;
+static uint8_t snap_country;
+static uint16_t snap_number;
+static FILE *snap_file;
+
+static void snapshot(void *caller, void *hook, long written)
+{
+	if (snap_state == 0) {
+		char value[MAX_PATH + 64], path[MAX_PATH];
+		unsigned country = 0, number = 0;
+		snap_state = 1;
+		if (GetEnvironmentVariableA("A3PROBE_SNAP", value, sizeof value) &&
+		    sscanf(value, "%x %u %u %x %259s", &snap_caller, &country, &number, &snap_size, path) == 5 &&
+		    (snap_file = fopen(path, "ab"))) {
+			snap_country = (uint8_t)country;
+			snap_number = (uint16_t)number;
+			snap_state = 2;
+		}
+	}
+	if (snap_state != 2 || (uint32_t)(uintptr_t)caller != snap_caller)
+		return;
+	NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+	uintptr_t low = (uintptr_t)tib->StackLimit, high = (uintptr_t)tib->StackBase;
+	uintptr_t frame = *(uintptr_t *)hook;
+	if (frame < low || frame + 12 > high)
+		return;
+	const uint8_t *match = *(const uint8_t **)(frame + 8);
+	if (IsBadReadPtr(match, snap_size) || match[0] != snap_country || *(const uint16_t *)(match + 2) != snap_number)
+		return;
+	uint32_t at = (uint32_t)written;
+	fwrite(&at, sizeof at, 1, snap_file);
+	fwrite(match, 1, snap_size, snap_file);
+	fflush(snap_file);
+}
+
+static long trace_written;
+
 static void record(enum source source, void *caller, unsigned argument, int result, void *hook)
 {
 	InterlockedIncrement(&counts[source]);
@@ -105,6 +150,9 @@ static void record(enum source source, void *caller, unsigned argument, int resu
 				    (uint8_t)thread, 0, {0}};
 		walk(hook, draw.frames);
 		fwrite(&draw, sizeof draw, 1, trace);
+		trace_written++;
+		if (source == MAIN)
+			snapshot(caller, hook, trace_written);
 	}
 	LeaveCriticalSection(&trace_lock);
 }
@@ -116,6 +164,7 @@ int trace_draws(const char *path)
 		fclose(trace);
 	trace = NULL;
 	thread_count = 0;
+	trace_written = 0;
 	if (path) {
 		trace = fopen(path, "wb");
 		if (trace)

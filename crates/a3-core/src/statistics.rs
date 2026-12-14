@@ -234,7 +234,7 @@ const LAST: u16 = 0x80;
 /// The rule that gives a point more for three goals.
 const THREE_GOALS: u32 = 0x80;
 const BONUS_GOALS: i32 = 3;
-const TEAM_FLAGS: usize = 0x12a;
+pub(crate) const TEAM_FLAGS: usize = 0x12a;
 /// The tie-break by goals scored first.
 const GOALS_FIRST: i16 = 1;
 
@@ -1442,10 +1442,38 @@ impl Report {
         [(self.byte(0), self.word(2)), (self.byte(4), self.word(6))]
     }
 
+    /// The eleven and the seven reserves of one side, by record id; 0 a
+    /// slot nobody filled. The away side's stand at +0x2a4 and +0x2ba,
+    /// where `CSpielberichtAufstellung` reads its two lists.
+    pub fn line_up(&self, away: bool) -> (Vec<i16>, Vec<i16>) {
+        let at = if away { AWAY_SIDE } else { 0 };
+        let ids = |start: usize, count: usize| {
+            (0..count).map(|k| self.word(start + at + 2 * k)).collect()
+        };
+        (ids(0xb0, 11), ids(0xc6, 7))
+    }
+
     /// The first leg's score, home side's first, where the match was a
     /// second leg.
     pub fn first_leg(&self) -> Option<[u8; 2]> {
         (self.byte(0xc) & 0x10 != 0).then(|| [self.byte(9), self.byte(8)])
+    }
+
+    /// The half's score, home side's first (+0x12, +0x13).
+    pub fn half(&self) -> [u8; 2] {
+        [self.byte(0x12), self.byte(0x13)]
+    }
+
+    /// The record's flag byte (+0x1d): bit 0 a match not played, 0x80
+    /// extra time, 0x40 penalties.
+    pub fn state(&self) -> u8 {
+        self.byte(0x1d)
+    }
+
+    /// The TV station that showed it (+0x60f, see
+    /// [`crate::report::station_name`]).
+    pub fn station(&self) -> u8 {
+        self.byte(0x60f)
     }
 
     /// Whether it went to extra time, to penalties.
@@ -1550,8 +1578,8 @@ impl Report {
 /// The league's Elf des Tages (`FUN_00451e0d`, `DAT_00b1300c` in the
 /// lists block, 0x2c a league): its eleven players' ids, 0 an empty
 /// place, each with the number of the club he played for that day.
-const DAY_ELEVEN: usize = 0x7954;
-const DAY_ELEVEN_LEAGUE: usize = 0x2c;
+pub(crate) const DAY_ELEVEN: usize = 0x7954;
+pub(crate) const DAY_ELEVEN_LEAGUE: usize = 0x2c;
 
 pub fn day_eleven(records: &Records, country: u16, level: u8) -> [(u16, u8); 11] {
     let mut eleven = [(0, 0); 11];
@@ -1603,8 +1631,8 @@ const RANKING_SEASONS: usize = 8;
 /// (`FUN_00423cad`): every country's seasons shift down by one, the oldest
 /// dropping out and the new one at naught, its total the last five summed
 /// anew (an empty row's at naught); then the rows by their totals, the
-/// highest first, by an exchange sort (`FUN_00423bd5`). (The human's notice,
-/// event 0xcf, is not built.)
+/// highest first, by an exchange sort (`FUN_00423bd5`). Its notice, event
+/// 0xcf, is dialog 301 ([`crate::cycle::dialogs::EUROPEAN_RANKING`]).
 pub fn roll_ranking(records: &mut Records) {
     let g = &mut records.globals;
     let float = |g: &crate::records::Globals, at: usize| f32::from_bits(g.get::<u32>(at));
@@ -1717,6 +1745,106 @@ fn crowd_list(block: Option<&[u8]>) -> Vec<Crowd> {
             }
         })
         .collect()
+}
+
+/// The row `FUN_00725d61` builds from a match record for both lists: the
+/// attendance at its +0x34, the ground's nation byte and owning id (the
+/// record's +0x28 and +0x2a), then the record's own first thirteen bytes —
+/// both sides' country, level byte and team, the goals at its +8 and the
+/// second result at its +0xa — and the low word of its +0xc, the family
+/// stamp's slot, whose stamp sits in the upper bytes and so reads nought;
+/// the last two bytes the builder never writes at all, as the insert
+/// copies the full 24-byte row while the frame holds only 22 — the kept
+/// saves carry whatever stood on the stack there (a league row 0x4fc, a
+/// national game 0xa6); the replica leaves them nought.
+fn crowd_row(level: u8, ground: (u8, u16), crowd: &Crowd) -> [u8; 0x18] {
+    let mut row = [0u8; 0x18];
+    row[0..4].copy_from_slice(&crowd.attendance.to_le_bytes());
+    row[4] = ground.0;
+    row[6..8].copy_from_slice(&ground.1.to_le_bytes());
+    row[8] = crowd.home.0;
+    row[9] = level;
+    row[0xa..0xc].copy_from_slice(&crowd.home.1.to_le_bytes());
+    row[0xc] = crowd.away.0;
+    row[0xd] = level;
+    row[0xe..0x10].copy_from_slice(&crowd.away.1.to_le_bytes());
+    row[0x10] = crowd.goals[0];
+    row[0x11] = crowd.goals[1];
+    row[0x12] = crowd.second[0];
+    row[0x13] = crowd.second[1];
+    row[0x14] = crowd.flags;
+    row
+}
+
+/// The list's insert (`FUN_006c5bac` on the vftable `0x831cb0`): a crowd
+/// no better than the twentieth's drops out; the new row takes the first
+/// place whose attendance it beats, the rows before that place shifting
+/// down over the weakest. A row of the very same attendance already stands
+/// in the list, the new one replaces it there, and only when that twin
+/// stands behind the place does the shift free the place as well. The
+/// saved list keeps twenty rows and no count of its own, so the shift
+/// simply loses the last row.
+fn insert_crowd(rows: &mut [u8], row: [u8; 0x18]) {
+    let att = |e: &[u8]| i32::from_le_bytes([e[0], e[1], e[2], e[3]]);
+    let at = |k: usize| k * 0x18;
+    let n = (rows.len() / 0x18).min(20);
+    let new = att(&row);
+    if n == 0 || new <= att(&rows[at(n - 1)..]) {
+        return;
+    }
+    let i = (0..n).find(|&k| new > att(&rows[at(k)..])).unwrap_or(n - 1);
+    match (0..n).find(|&k| att(&rows[at(k)..]) == new) {
+        // The twin stands at or before the place: it is simply replaced.
+        Some(j) if j <= i => rows[at(j)..at(j) + 0x18].copy_from_slice(&row),
+        // The twin stands behind it: it goes, and the rows before the
+        // place shift down over its old ground.
+        Some(j) => {
+            for k in (i + 1..=j).rev() {
+                rows.copy_within(at(k) - 0x18..at(k), at(k));
+            }
+            rows[at(i)..at(i) + 0x18].copy_from_slice(&row);
+        }
+        None => {
+            for k in (i + 1..n).rev() {
+                rows.copy_within(at(k) - 0x18..at(k), at(k));
+            }
+            rows[at(i)..at(i) + 0x18].copy_from_slice(&row);
+        }
+    }
+}
+
+/// A played match's crowd goes into the lists, as the day's settlement
+/// (`FUN_007108d3`) hands every open record of the day both to
+/// `FUN_0072540e` — which finds the league's list at `DAT_00af5d74` by the
+/// record's country and level bytes — and, always, to `FUN_0072544d` for
+/// the international list at `DAT_00af723c`. The record's family at +0x20
+/// decides the first of these: masked with `0x7f000000` it is compared
+/// against `0x3f` (0x712962), so only the league's family nought reaches
+/// the league's list — cup, league cup, supercup and Europe's games go to
+/// the international one alone. `into_league` carries that. A record settled a second time
+/// (its +0x24 no nought) never enters at all; the replica settles every
+/// match once.
+pub fn book_crowd(
+    records: &mut Records,
+    into_league: bool,
+    country: u16,
+    level: u8,
+    ground: (u8, u16),
+    crowd: Crowd,
+) {
+    if crowd.attendance == 0 {
+        return;
+    }
+    let row = crowd_row(level, ground, &crowd);
+    if into_league
+        && let Some(index) = league_of(records, country, level)
+        && let Some(list) = records.block_mut(&format!("0xaf5d74[{index}]"))
+    {
+        insert_crowd(list, row);
+    }
+    if let Some(list) = records.block_mut("0xaf723c") {
+        insert_crowd(list, row);
+    }
 }
 
 /// A country's all-time first-league figures (`FUN_0072b25b` mode 0):
@@ -2160,8 +2288,8 @@ pub fn cup_winners(records: &Records, country: u16) -> Vec<(i16, CupPairing)> {
 /// and `DAT_00b1e650` in the lists block; written by `FUN_0067d229`): a
 /// count, then twenty of 0x18 bytes — the year, the host, the final's
 /// pairing and the top scorer's names, nation and goals.
-const EUROS: usize = 0x1317a;
-const WORLD_CUPS: usize = 0x12f98;
+pub(crate) const EUROS: usize = 0x1317a;
+pub(crate) const WORLD_CUPS: usize = 0x12f98;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tournament {
@@ -2604,7 +2732,7 @@ pub fn league_stars(records: &Records, country: u16, level: u8) -> [Star; STAR_P
 /// A country's Elf des Jahres so far (`FUN_004523ce` by `FUN_0064214b`:
 /// 0x2c bytes at `DAT_00a2e0f8` by the country's slot): as the day's,
 /// and how often each made the day's eleven.
-const YEAR_ELEVEN: u32 = 0xa2e0d8;
+pub(crate) const YEAR_ELEVEN: u32 = 0xa2e0d8;
 
 pub fn year_eleven(records: &Records, country: u16) -> [(u16, u8, u8); 11] {
     let mut eleven = [(0, 0, 0); 11];
@@ -2728,7 +2856,7 @@ const SEASON_CLEARS: [(usize, usize); 11] = [
     (0xb1300c, 0x1b8),
     (0xb1e290, 0x3c0),
 ];
-const LISTS_AT: usize = 0xb0b6b8;
+pub(crate) const LISTS_AT: usize = 0xb0b6b8;
 
 /// The new season's lists (`FUN_0065e659`): every table of the season
 /// cleared, then the fair-play and the referees' tables seeded with each
@@ -2773,6 +2901,12 @@ pub fn open_lists(records: &mut Records, random: &mut Random) {
             }
         }
     }
+    draw_luck(records, random);
+}
+
+/// The season's thirty luck numbers (`FUN_0065e659`'s loop at 0x65e835,
+/// just before the lists are cleared): each drawn below 30.
+pub(crate) fn draw_luck(records: &mut Records, random: &mut Random) {
     let values = std::array::from_fn(|_| random.below(LUCK_BELOW) as i16);
     records.luck.set_values(values);
 }
@@ -2783,7 +2917,7 @@ const LUCK_BELOW: u32 = 30;
 /// Which league's list a page reads (`FUN_00677b07`): the main country's
 /// by its level, and the more countries' first leagues, behind the main
 /// country's six.
-fn league_of(records: &Records, country: u16, level: u8) -> Option<usize> {
+pub(crate) fn league_of(records: &Records, country: u16, level: u8) -> Option<usize> {
     let country = i16::try_from(country).ok()?;
     let globals = &records.globals;
     if globals.main_country() == country {
@@ -3740,6 +3874,21 @@ pub fn player_substitutions(
 const REFEREE_LIST: usize = 0x12bd8;
 const REFEREE_LEAGUE: usize = 0x60;
 
+/// A league match's mark on the referees' favourites (`FUN_007466b2`
+/// for each club): the club's count, found among as many pairs as its
+/// league has clubs (`FUN_00692a88`), moves by `by` — the other side's
+/// straight reds of the other table less its own.
+pub(crate) fn favour_by_referees(records: &mut Records, country: u16, level: u8, team: u16, by: i16) {
+    let Some(slot) = league_of(records, country, level) else { return };
+    let teams = League::of(records, country, level).map_or(0, |l| l.teams()).min(24);
+    let from = REFEREE_LIST + slot * REFEREE_LEAGUE;
+    let Some(b) = records.block_mut(LISTS).and_then(|b| b.get_mut(from..from + REFEREE_LEAGUE)) else { return };
+    if let Some(e) = (0..teams).map(|k| k * 4).find(|&e| u16::from_le_bytes([b[e], b[e + 1]]) == team) {
+        let count = i16::from_le_bytes([b[e + 2], b[e + 3]]).wrapping_add(by);
+        b[e + 2..e + 4].copy_from_slice(&count.to_le_bytes());
+    }
+}
+
 /// The Schirilieblinge (`FUN_0044c57e`): as many of the pairs as the
 /// league has clubs, by the page's exchange sort — the most favoured
 /// first, every place swapping with the first of the rest that beats it.
@@ -3967,6 +4116,82 @@ pub fn scorers(records: &Records, country: u16, level: u8) -> Vec<LigaRow> {
 /// The table: with `rules` the penalty points and the point for three
 /// goals count.
 fn reckon(records: &Records, league: &League, kind: u8, rules: bool) -> Vec<Row> {
+    let mut rows = reckon_with(records, league, kind, rules, rules);
+    if league.played() != 0 {
+        sort(&mut rows, league.tie_break() == GOALS_FIRST);
+    }
+    rows
+}
+
+/// A league's table of `kind` without the penalty points, and without
+/// the sunk clubs sent to its bottom: `FUN_007293ea` with its third
+/// argument 0, as the table after the matchday asks for the home and the
+/// away table (`FUN_00729f35`) — `FUN_0072b9b9` then sorts by the
+/// figures alone.
+pub fn unpenalised_table(records: &Records, league: &League, kind: u8) -> Vec<Row> {
+    // The point for three goals stands on the league's rule alone
+    // (`FUN_00691b5f`), whatever the third argument.
+    let mut rows = reckon_with(records, league, kind, false, true);
+    if league.played() != 0 {
+        rows.sort_by(|a, b| {
+            let key = |r: &Row| {
+                let diff = r.goals_for - r.goals_against;
+                if league.tie_break() == GOALS_FIRST {
+                    [r.points, r.goals_for, diff, r.games]
+                } else {
+                    [r.points, diff, r.goals_for, r.games]
+                }
+            };
+            key(b).cmp(&key(a))
+        });
+    }
+    rows
+}
+
+/// A league's table while its matchday is played (`FUN_006f9908`): the
+/// table before the day ([`unpenalised_table`] of all games, kept from
+/// then), each of the day's games added by its score so far — the side
+/// ahead the league's points for a win at home or away, one each while
+/// level, the point for three goals where the league gives it, the goals
+/// both ways, no game counted —, then the penalty points taken off, none
+/// below nought, and sorted as `FUN_0072b21e` does: the sunk clubs last,
+/// then points, difference, goals and games (`FUN_0072bc49`, whatever the
+/// league's tie-break). A game is its home and away club and its score.
+pub fn live_table(league: &League, before: &[Row], games: &[(i16, i16, [u8; 2])]) -> Vec<Row> {
+    let mut rows = before.to_vec();
+    let (home_win, away_win) = league.win_points();
+    let three_goals = league.flags() & THREE_GOALS != 0;
+    for &(home, away, [gh, ga]) in games {
+        let (gh, ga) = (i32::from(gh), i32::from(ga));
+        let (mut ph, mut pa) = match gh.cmp(&ga) {
+            std::cmp::Ordering::Greater => (home_win, 0),
+            std::cmp::Ordering::Less => (0, away_win),
+            std::cmp::Ordering::Equal => (1, 1),
+        };
+        if three_goals {
+            ph += i32::from(gh >= BONUS_GOALS);
+            pa += i32::from(ga >= BONUS_GOALS);
+        }
+        for row in &mut rows {
+            if row.team == home {
+                (row.points, row.goals_for, row.goals_against) = (row.points + ph, row.goals_for + gh, row.goals_against + ga);
+            } else if row.team == away {
+                (row.points, row.goals_for, row.goals_against) = (row.points + pa, row.goals_for + ga, row.goals_against + gh);
+            }
+        }
+    }
+    for row in &mut rows {
+        if row.flags & PENALTY != 0 {
+            row.points = (row.points - PENALTY_POINTS * i32::from(row.flags & PENALTY)).max(0);
+        }
+    }
+    sort(&mut rows, false);
+    rows
+}
+
+/// The rows counted, not sorted: with `penalties` the penalty points
+/// taken off, with `bonus` the point for three goals given.
+fn reckon_with(records: &Records, league: &League, kind: u8, penalties: bool, bonus: bool) -> Vec<Row> {
     let n = league.teams();
     let country = league.country();
     let mut rows: Vec<Row> = (0..n)
@@ -3976,12 +4201,12 @@ fn reckon(records: &Records, league: &League, kind: u8, rules: bool) -> Vec<Row>
                 .ok()
                 .and_then(|t| records.team(country, t))
                 .map_or(0, |t| t.get::<u16>(TEAM_FLAGS));
-            let points = if rules { -PENALTY_POINTS * i32::from(flags & PENALTY) } else { 0 };
+            let points = if penalties { -PENALTY_POINTS * i32::from(flags & PENALTY) } else { 0 };
             Row { place, team, flags, points, ..Row::default() }
         })
         .collect();
     let (home_win, away_win) = league.win_points();
-    let three_goals = rules && league.flags() & THREE_GOALS != 0;
+    let three_goals = bonus && league.flags() & THREE_GOALS != 0;
     // One side's game: its goals and the other's, the points of a win.
     let count = |row: &mut Row, own: i32, other: i32, win: i32, bonus: bool| {
         if own > other {
@@ -4043,8 +4268,68 @@ fn reckon(records: &Records, league: &League, kind: u8, rules: bool) -> Vec<Row>
     for row in &mut rows {
         row.points = row.points.max(0);
     }
-    if league.played() != 0 {
-        sort(&mut rows, league.tie_break() == GOALS_FIRST);
+    rows
+}
+
+/// A play-off group's table (`FUN_006d75a9` of kind 0) from its record
+/// (`0x1baa1e0`'s 0x1d0 bytes): its clubs (+4 their count, +0xc on), each
+/// starting from its points at +0x1e on less three for each penalty of
+/// its flags (`flags_of`: team +0x12a, `FUN_0063e470`), then its fourteen matchdays'
+/// pairs of places (+0x60, 8 bytes a matchday) with the scores at +0xd0
+/// (0x20 a home side, 4 an away one; 0xff unplayed); no points below
+/// nought, and sorted only once a matchday is played (+0x1c).
+pub(crate) fn group_table(rec: &[u8], flags_of: impl Fn(i16) -> u16) -> Vec<Row> {
+    const COUNT: usize = 4;
+    const TEAMS: usize = 0xc;
+    const PLAYED: usize = 0x1c;
+    const POINTS: usize = 0x1e;
+    const SCHEDULE: usize = 0x60;
+    const MATCHDAYS: usize = 14;
+    const SCORES: usize = 0xd0;
+    let word = |at: usize| rec.get(at..at + 2).map_or(0, |w| i16::from_le_bytes([w[0], w[1]]));
+    let byte = |at: usize| rec.get(at).copied().unwrap_or(0xff);
+    let n = usize::try_from(word(COUNT)).unwrap_or(0).min(8);
+    let mut rows: Vec<Row> = (0..n)
+        .map(|i| {
+            let team = word(TEAMS + 2 * i);
+            let flags = flags_of(team);
+            let points = i32::from(word(POINTS + 2 * i)) - PENALTY_POINTS * i32::from(flags & PENALTY);
+            Row { place: i, team, points, flags, ..Row::default() }
+        })
+        .collect();
+    for md in 0..MATCHDAYS {
+        for a in (0..n).step_by(2) {
+            let (home, away) = (usize::from(byte(SCHEDULE + md * 8 + a)), usize::from(byte(SCHEDULE + md * 8 + a + 1)));
+            let at = SCORES + home * 0x20 + away * 4;
+            let (h, g) = (byte(at), byte(at + 1));
+            if h == 0xff || home >= n || away >= n {
+                continue;
+            }
+            let (h, g) = (i32::from(h), i32::from(g));
+            for (side, own, other) in [(home, h, g), (away, g, h)] {
+                let r = &mut rows[side];
+                r.games += 1;
+                r.goals_for += own;
+                r.goals_against += other;
+                match own.cmp(&other) {
+                    std::cmp::Ordering::Greater => {
+                        r.points += 3;
+                        r.won += 1;
+                    }
+                    std::cmp::Ordering::Equal => {
+                        r.points += 1;
+                        r.drawn += 1;
+                    }
+                    std::cmp::Ordering::Less => r.lost += 1,
+                }
+            }
+        }
+    }
+    for row in &mut rows {
+        row.points = row.points.max(0);
+    }
+    if word(PLAYED) != 0 {
+        sort(&mut rows, false);
     }
     rows
 }
@@ -4298,7 +4583,7 @@ fn pairings(cup: Option<&[u8]>, round: i16) -> Vec<CupPairing> {
 
 /// One pairing's 0xe bytes: the two clubs by country and number, the
 /// legs' goals where they were played, and how it was decided.
-fn pairing(p: &[u8]) -> CupPairing {
+pub(crate) fn pairing(p: &[u8]) -> CupPairing {
     CupPairing {
         home_country: p[0],
         home: i16::from_le_bytes([p[2], p[3]]),
@@ -4721,6 +5006,23 @@ pub fn league_attendance(records: &Records, slot: usize) -> Option<[Attendance; 
     }))
 }
 
+/// A club's gates as the league day writes them anew at its place in the
+/// slot (`FUN_00724739`).
+pub(crate) fn set_attendance(records: &mut Records, slot: usize, place: usize, a: Attendance) {
+    let Some(base) = slot.checked_mul(ATTENDANCE_SLOT) else { return };
+    let Some(block) = records.block_mut(ATTENDANCE_BLOCK) else { return };
+    let fields: [(usize, &[u8]); 3] = [
+        (4 * place, &a.total.to_le_bytes()),
+        (ATTENDANCE_GAMES + 2 * place, &a.games.to_le_bytes()),
+        (ATTENDANCE_PERCENT + 2 * place, &a.percent.to_le_bytes()),
+    ];
+    for (at, bytes) in fields {
+        if let Some(b) = block.get_mut(base + at..base + at + bytes.len()) {
+            b.copy_from_slice(bytes);
+        }
+    }
+}
+
 /// Book one played home match of a league's club into its slot: the gate
 /// added to the club's total, its home games raised, and the utilisation
 /// re-reckoned — the total against the stadium's places over the games
@@ -4801,6 +5103,42 @@ pub fn biggest_stadiums(records: &Records, slot: Option<usize>) -> Vec<BigStadiu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_crowd_insert_ranks_replaces_and_drops() {
+        let row = |att: i32, team: u8| {
+            let mut r = [0u8; 0x18];
+            r[0..4].copy_from_slice(&att.to_le_bytes());
+            r[8] = team;
+            r
+        };
+        let mut rows = vec![0u8; 20 * 0x18];
+        let held = |rows: &[u8], k: usize| i32::from_le_bytes(rows[k * 0x18..][0..4].try_into().unwrap());
+        let side = |rows: &[u8], k: usize| rows[k * 0x18 + 8];
+        // Better crowds shift in before the weaker ones; the twentieth
+        // place never fills past the list's twenty rows.
+        for att in [300, 800, 500] {
+            insert_crowd(&mut rows, row(att, att as u8));
+        }
+        assert_eq!((held(&rows, 0), held(&rows, 1), held(&rows, 2), held(&rows, 3)), (800, 500, 300, 0));
+        // The very same attendance replaces its twin where it stands: the
+        // twin at 500 sits before the place a new 500 would take.
+        insert_crowd(&mut rows, row(500, 7));
+        assert_eq!((held(&rows, 0), held(&rows, 1), held(&rows, 2), held(&rows, 3)), (800, 500, 300, 0));
+        assert_eq!(side(&rows, 1), 7);
+        // Without a twin the rows below the place shift down and the
+        // weakest loses its place.
+        insert_crowd(&mut rows, row(700, 9));
+        assert_eq!((held(&rows, 0), held(&rows, 1), held(&rows, 2), held(&rows, 3), held(&rows, 4)), (800, 700, 500, 300, 0));
+        // A full list keeps its twenty: a crowd no better than the
+        // weakest never enters at all.
+        for att in (1..=16).rev() {
+            insert_crowd(&mut rows, row(att, 0));
+        }
+        assert_eq!((held(&rows, 0), held(&rows, 19)), (800, 1));
+        insert_crowd(&mut rows, row(1, 5));
+        assert_eq!(side(&rows, 19), 0);
+    }
 
     #[test]
     fn goal_graph_orders_and_scales() {
@@ -5015,8 +5353,11 @@ mod tests {
     /// The season's end over the original's pair: the played clubs'
     /// strengths and places archived by the replica stand in SeasonEnd364
     /// byte for byte as NewSeason000 keeps them, so does the season's
-    /// strongest squad, and every player's goals by season but one's (whom
-    /// a step before, `FUN_0074d52b`, not built, takes from his club).
+    /// strongest squad, and every player's goals by season. A man who
+    /// ended his career went into the pool and came back as a new youth
+    /// under the same id and names (born anew, his history empty), so the
+    /// same man is the same names and birthday; none of the human's men
+    /// was on trial for `FUN_0074d52b` to send back first.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn the_season_end_keeps_the_clubs_strengths_and_places_as_the_original() {
@@ -5037,16 +5378,22 @@ mod tests {
             }
         }
         assert_eq!(ours.block(STRONGEST_AT), theirs.block(STRONGEST_AT), "the strongest squads");
-        let (mut same, mut differ) = (0, 0);
+        let (mut same, mut differ, mut reborn) = (0, 0, 0);
         for id in 1..crate::records::PLAYERS as u16 {
             let (Some(o), Some(x), Some(y)) = (before.player(id), ours.player(id), theirs.player(id)) else { continue };
-            if o.first_name() != y.first_name() {
+            if o.first_name() != y.first_name() || o.last_name() != y.last_name() {
                 continue;
             }
             let goals = |p: &Player| (0..SEASON_GOALS_LEN).map(|k| p.get::<u8>(SEASON_GOALS + k)).collect::<Vec<_>>();
+            if o.birthday() != y.birthday() {
+                assert!(goals(y).iter().all(|&g| g == 0), "{id} born anew with goals");
+                reborn += 1;
+                continue;
+            }
             if goals(x) == goals(y) { same += 1 } else { differ += 1 }
         }
-        assert!(same > 16000 && differ <= 1, "{same} players' goals as the original's, {differ} not");
+        assert!(same > 16000 && differ == 0, "{same} players' goals as the original's, {differ} not");
+        assert!(reborn >= 1, "the retired man of Germany's 66th born anew");
     }
 
     /// The season's end over the original's pair: archived by the replica,

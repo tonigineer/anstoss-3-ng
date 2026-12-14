@@ -12,13 +12,14 @@
 //! drag. A list names who goes forward at set pieces, two boxes whether
 //! the strikers and the playmakers are marked.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use bevy_math::{Rect, Vec2};
 use a3_core::lineup::{self, FIELD, PARTS};
 use a3_core::marking;
 use a3_core::records::{Records, Team};
-use a3_core::season::{ClubState, Rules};
+use a3_core::season::{ClubState, NATIONAL_SLOT, Rules};
 use a3_core::tactics::{MARK_PLAYMAKERS, MARK_STRIKERS};
 use a3_files::rch::{Dialog, Kind};
 
@@ -163,12 +164,15 @@ pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>, rules: &Rules) {
     dialog.controls.extend(area);
     dialog.controls.insert(0, super::caption(dialog.frame, CAPTION_ID, String::new()));
     hub::add_bar(dialog, rules);
+    hub::add_national_bar(dialog, rules);
 }
 
-/// The opponent's squad's caption, like every window's.
+/// The opponent's squad's caption, like every window's, and the row menu
+/// its list box answers with one item.
 pub(crate) fn compose_opponent(dialogs: &mut HashMap<u16, Dialog>) {
     if let Some(dialog) = dialogs.get_mut(&OPPONENT_SQUAD) {
         dialog.controls.insert(0, super::caption(dialog.frame, THEIR_CAPTION, String::new()));
+        dialog.controls.push(hub::menu_control());
     }
 }
 
@@ -214,6 +218,7 @@ impl Screen for Comparison {
     fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
         let (game, dialog) = (cx.game, cx.dialog);
         hub::open_bar(cx, view, COMPARISON_SYMBOL);
+        hub::open_turn_bar(cx, view, COMPARISON_SYMBOL);
         (self.mode, self.chosen) = (MAN_MARKING, 1);
         self.their_club = opponent(cx);
         self.theirs = self.their_club.as_ref().map(|club| Side::of(&game.rules.pitch, club));
@@ -224,6 +229,7 @@ impl Screen for Comparison {
         let own_team = records.and_then(|r| team(cx, r, own_key(cx)?));
         let their_team = records.and_then(|r| team(cx, r, next_opponent(cx)?));
 
+        let (own_team, their_team) = (own_team.as_deref(), their_team.as_deref());
         set(view, dialog, CAPTION_ID, caption(cx, own_team, their_team));
         let today = cx.state.season.as_ref().map(|s| s.date());
         let list_view =
@@ -233,7 +239,7 @@ impl Screen for Comparison {
             _ => game.rules.pitch.parts(&own.lineup, &own.players, &own.fitness),
         };
         let own_cohesion = today.map_or(0, |d| a3_core::cohesion::of(&game.rules.pitch, own, d));
-        let own_figures = figures(own, own_team, own_cohesion);
+        let own_figures = figures(own, own_team, own_cohesion, own_key(cx));
         let mut bars: Vec<PaintState> = vec![PaintState::default(); FIGURES];
         show_figures(view, dialog, &OWN_FIGURES, &own_figures, &mut bars, 0, OWN_INK);
         for (&id, part) in OWN_PARTS.iter().zip(own_parts) {
@@ -241,7 +247,7 @@ impl Screen for Comparison {
         }
         if let Some(club) = &self.their_club {
             let cohesion = their_team.map_or(0, |t| i32::from(t.cohesion()));
-            let their_figures = figures(club, their_team, cohesion);
+            let their_figures = figures(club, their_team, cohesion, next_opponent(cx));
             show_figures(
                 view,
                 dialog,
@@ -283,7 +289,7 @@ impl Screen for Comparison {
         let squad = self.their_club.is_some();
         let works = move |target: Target| match target {
             Target::Button(c) => dialog.controls[c].id != Some(SQUAD) || squad,
-            _ => hub::on_bar(dialog, target).is_none_or(hub::bar_works),
+            _ => hub::bars_work(cx, target),
         };
         mark_inert(view, dialog, works);
     }
@@ -291,8 +297,7 @@ impl Screen for Comparison {
     fn input(&mut self, cx: &mut Cx, view: &mut View, target: Target, _: bool) -> Outcome {
         let dialog = cx.dialog;
         let id = |c: usize| dialog.controls[c].id.unwrap_or(0);
-        if let Some(item) = hub::on_bar(dialog, target) {
-            let outcome = hub::bar_click(cx, view, item, COMPARISON_SYMBOL);
+        if let Some(outcome) = hub::bars_click(cx, view, target, COMPARISON_SYMBOL) {
             if matches!(outcome, Outcome::Close(_)) {
                 keep_marks(cx, view);
             }
@@ -633,12 +638,7 @@ fn covered(theirs: &Side, (x, y): (i32, i32)) -> Option<usize> {
 /// dialog's title and the own club.
 fn caption(cx: &Cx, own: Option<&Team>, theirs: Option<&Team>) -> String {
     let game = cx.game;
-    let name = |team: Option<&Team>, key: Option<(usize, usize)>| {
-        team.map(Team::name).or_else(|| {
-            let (slot, c) = key?;
-            Some(game.world.country(slot)?.clubs.get(c)?.name.clone())
-        })
-    };
+    let name = |team: Option<&Team>, key: Option<(usize, usize)>| key.map(|k| super::squad::name_of(cx, team, k));
     let own_name = name(own, own_key(cx)).unwrap_or_default();
     match next_opponent(cx) {
         Some(key) => {
@@ -650,9 +650,18 @@ fn caption(cx: &Cx, own: Option<&Team>, theirs: Option<&Team>) -> String {
 }
 
 /// Will to win, mood, condition, freshness, cohesion (in tenths) and
-/// respect, as the screen shows them, each with its bar's height.
-fn figures(club: &ClubState, team: Option<&Team>, cohesion: i32) -> [(String, i32); FIGURES] {
-    let will = team.map_or(0, |t| i32::from(t.will()));
+/// respect, as the screen shows them, each with its bar's height; a
+/// national team's will to win is always the same (`FUN_0069ee6d`).
+fn figures(
+    club: &ClubState,
+    team: Option<&Team>,
+    cohesion: i32,
+    key: Option<(usize, usize)>,
+) -> [(String, i32); FIGURES] {
+    let will = match key {
+        Some((NATIONAL_SLOT, _)) => i32::from(a3_core::national::WILL),
+        _ => team.map_or(0, |t| i32::from(t.will())),
+    };
     let mood = team.map_or(0, |t| i32::from(t.mood()));
     let respect = team.map_or(0, |t| i32::from(t.respect()));
     let condition = lineup::average(club, lineup::condition);
@@ -697,20 +706,20 @@ fn keep_marks(cx: &mut Cx, view: &View) {
     });
 }
 
-/// The manager's club, as the season follows it, and its key.
+/// The manager's club, as the season follows it, and its key; in a
+/// national turn his national team (the request's +4, `FUN_004ab439`).
 fn own<'a>(cx: &'a Cx) -> Option<&'a ClubState> {
     let season = cx.state.season.as_ref()?;
-    season.clubs.get(&season.manager()?.club?)
+    season.clubs.get(&season.lined_up()?)
 }
 
 fn own_key(cx: &Cx) -> Option<(usize, usize)> {
-    cx.state.season.as_ref()?.manager()?.club
+    cx.state.season.as_ref()?.lined_up()
 }
 
-/// A club's team record by its key.
-fn team<'a>(cx: &Cx, records: &'a Records, (slot, club): (usize, usize)) -> Option<&'a Team> {
-    let nation = cx.game.world.country(slot)?.nation;
-    records.team(nation, u16::try_from(club).ok()?)
+/// A team's record by its key.
+fn team<'a>(cx: &Cx, records: &'a Records, key: (usize, usize)) -> Option<Cow<'a, Team>> {
+    super::squad::team_of(cx, records, key)
 }
 
 /// The club the own plays next, within the weeks the week screen looks
@@ -718,12 +727,7 @@ fn team<'a>(cx: &Cx, records: &'a Records, (slot, club): (usize, usize)) -> Opti
 fn next_opponent(cx: &Cx) -> Option<(usize, usize)> {
     let key = own_key(cx)?;
     if let Some(records) = cx.state.records.as_ref() {
-        let own = team(cx, records, key)?;
-        let number = usize::try_from(own.next_number()).ok()?;
-        if own.next_country() == 0 {
-            return None;
-        }
-        return Some((cx.game.world.slot_of(own.next_country().into())?, number));
+        return super::squad::opponent_key(cx, &*team(cx, records, key)?);
     }
     let (game, season) = (cx.game, cx.state.season.as_ref()?);
     let m = season
@@ -737,7 +741,7 @@ fn next_opponent(cx: &Cx) -> Option<(usize, usize)> {
 fn opponent(cx: &Cx) -> Option<ClubState> {
     let key = next_opponent(cx)?;
     let (game, records) = (cx.game, cx.state.records.as_ref());
-    if let Some(club) = records.and_then(|r| a3_core::load::club(r, &game.data, key)) {
+    if let Some(club) = records.and_then(|r| super::squad::club_of(cx, r, key)) {
         return Some(club);
     }
     let players = game.world.country(key.0)?.clubs.get(key.1)?.players.clone();
@@ -751,7 +755,7 @@ fn change(cx: &mut Cx, change: impl FnOnce(&mut ClubState)) {
     let game = cx.game;
     let state = &mut *cx.state;
     let Some(season) = state.season.as_mut() else { return };
-    let Some(key) = season.manager().and_then(|m| m.club) else { return };
+    let Some(key) = season.lined_up() else { return };
     let Some(club) = season.clubs.get_mut(&key) else { return };
     change(club);
     let Some(records) = state.records.as_mut() else { return };
@@ -772,9 +776,16 @@ fn tenths(value: i32) -> String {
 
 /// The opponent's squad, "Gegner" (dialog 476, `CSpielerkaderGegen`): the
 /// opponent in his squad's own order, the eleven in black, the bench blue,
-/// the rest in the stands green; his info is not built yet.
+/// the rest in the stands green; a right click on a row puts his info up.
 #[derive(Default)]
-pub struct OpponentSquad;
+pub struct OpponentSquad {
+    /// The row whose menu stands up, by the man's record id.
+    menu_player: Option<u16>,
+}
+
+/// The list box's menu holds one item here (`OnRButtonUp_00693231`): the
+/// other actions of the shared `CListBoxSpielerInfo` belong to own squads.
+const INFO_ONLY: [hub::Command; 1] = [hub::Command::Info];
 
 impl Screen for OpponentSquad {
     fn ids(&self) -> &[u16] {
@@ -783,20 +794,13 @@ impl Screen for OpponentSquad {
 
     /// The rows in the club's own order, sorted by nothing (`FUN_005652cb`).
     fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
-        let (game, dialog) = (cx.game, cx.dialog);
+        let dialog = cx.dialog;
+        self.menu_player = None;
         let Some(club) = opponent(cx) else { return };
         let key = next_opponent(cx);
-        let name = cx
-            .state
-            .records
-            .as_ref()
-            .and_then(|r| key.and_then(|k| team(cx, r, k)))
-            .map(Team::name)
-            .or_else(|| {
-                let (slot, c) = key?;
-                Some(game.world.country(slot)?.clubs.get(c)?.name.clone())
-            })
-            .unwrap_or_default();
+        let records = cx.state.records.as_ref();
+        let their_team = records.and_then(|r| key.and_then(|k| team(cx, r, k)));
+        let name = key.map(|k| super::squad::name_of(cx, their_team.as_deref(), k)).unwrap_or_default();
         set(view, dialog, THEIR_CAPTION, format!("{} {}", dialog.title, name));
         let Some(today) = cx.state.season.as_ref().map(|s| s.date()) else { return };
         let mut rows = Vec::new();
@@ -827,14 +831,39 @@ impl Screen for OpponentSquad {
         }
         let works = |target: Target| match target {
             Target::Button(c) => crate::controls::button::is_ok(&dialog.controls[c]),
-            // A row would ask for the player's info: not built yet.
-            Target::Row { .. } | Target::Cell { .. } | Target::Menu(_) => false,
             _ => true,
         };
         mark_inert(view, dialog, works);
     }
 
-    fn input(&mut self, cx: &mut Cx, _: &mut View, target: Target, _: bool) -> Outcome {
+    fn input(&mut self, cx: &mut Cx, view: &mut View, target: Target, _: bool) -> Outcome {
+        let dialog = cx.dialog;
+        if let Some(record) = self.menu_player.take() {
+            if hub::close_menu(cx, view, target).and_then(|i| INFO_ONLY.get(i)).is_some() {
+                // The info pages through the rows backwards, by record id
+                // (`AddHead`).
+                cx.state.paging_ids = opponent(cx).map(|club| {
+                    club.status.iter().map(|s| s.id).filter(|&id| id != 0).rev().collect()
+                });
+                return Outcome::Popup(Request::with(playerinfo::CURRENT, Args::Record(record)));
+            }
+            return Outcome::Stay;
+        }
+        if let Target::Menu(grip @ Grip::Row { control: c, row }) = target
+            && dialog.controls[c].id == Some(THEIR_LIST)
+        {
+            let record = view
+                .list(c)
+                .and_then(|l| l.keys.get(l.scroll + row).copied())
+                .and_then(|p| opponent(cx).and_then(|club| club.status.get(p).map(|s| s.id)))
+                .filter(|&id| id != 0);
+            if let Some(record) = record
+                && hub::show_menu(cx, view, grip, &INFO_ONLY).is_some()
+            {
+                self.menu_player = Some(record);
+            }
+            return Outcome::Stay;
+        }
         if let Target::Button(c) = target
             && crate::controls::button::is_ok(&cx.dialog.controls[c])
         {

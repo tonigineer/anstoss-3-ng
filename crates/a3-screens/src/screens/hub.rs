@@ -75,7 +75,7 @@ pub(crate) const NATIONAL_SYMBOL: usize = 15;
 pub(crate) const DRESSING_SYMBOL: usize = 17;
 pub const WHISTLE: usize = 18;
 /// The screens the bar's symbols lead to, as far as they are built.
-const BAR_SCREENS: [(usize, u16); 17] = [
+const BAR_SCREENS: [(usize, u16); 18] = [
     (LINEUP_SYMBOL, LINEUP),
     (COMPARISON_SYMBOL, COMPARISON),
     (TACTICS_SYMBOL, TACTICS),
@@ -91,6 +91,7 @@ const BAR_SCREENS: [(usize, u16); 17] = [
     (CONTACTS_SYMBOL, CONTACTS),
     (BOARD_SYMBOL, BOARD),
     (STATISTICS_SYMBOL, a3_core::cycle::dialogs::STATISTICS),
+    (NATIONAL_SYMBOL, a3_core::cycle::dialogs::NATIONAL_MENU),
     (HONOURS_SYMBOL, HONOURS),
     (DRESSING_SYMBOL, DRESSING_ROOM),
 ];
@@ -134,6 +135,30 @@ pub(crate) enum Command {
     Watch,
 }
 const BAR_ID: u16 = 9930;
+/// The national team's bar beside it, shown in its coach's turns.
+pub(crate) const NATIONAL_BAR_ID: u16 = 9931;
+const NATIONAL_SYMBOL_WIDTH: f32 = 34.0;
+const NATIONAL_SYMBOL_TOP: f32 = 2.0;
+const NATIONAL_SYMBOL_BOTTOM: f32 = 31.0;
+/// The national bar's whistle, and the codes of its symbols whose screens
+/// the turns open (`FUN_00653bab`, `FUN_0065427a`): the line-up, the
+/// comparison, the tactics (`FUN_0058a915` with the national bar), the
+/// short training, the planner, the statistics and the dressing room,
+/// which the turn before a match sends to the line-up.
+const NATIONAL_WHISTLE: u32 = 1900;
+const NATIONAL_SCREENS: [(u32, u16); 7] = [
+    (100, LINEUP),
+    (200, COMPARISON),
+    (300, TACTICS),
+    (500, SHORT_TRAINING),
+    (800, WEEK_PLANNER),
+    (1500, a3_core::cycle::dialogs::STATISTICS),
+    (1800, DRESSING_ROOM),
+];
+const NATIONAL_DRESSING: u32 = 1800;
+/// The line-up's segments the national team greys out: the youth, the
+/// amateurs, the opponent's info.
+const NATIONAL_DIMMED: [usize; 3] = [YOUTH_ITEM, AMATEURS_ITEM, OPPONENT_ITEM];
 /// What the bar takes the place of: the OK button.
 const OK_BUTTON: u16 = 1;
 /// The line-up's second row of column titles, the season's, which the game
@@ -305,6 +330,12 @@ const NEW_GAME_QUESTION: u16 = u16::MAX - 2;
 const CAREER_ITEM: usize = 5;
 const CAREER_REALLY: u16 = 2691;
 const CAREER_QUESTION: u16 = u16::MAX - 3;
+/// "Neueinstieg" (`FUN_005b1156`): with fewer than four humans the room
+/// closes on 3000 and his name and birthday are asked
+/// (`CMyStartDialog::FUN_006b7255`); with four, 3260 says no one more.
+const JOIN_ITEM: usize = 0;
+const JOIN_FULL: u16 = 3260;
+use a3_core::cycle::dialogs::{BIRTHDAY, NAMES};
 /// "3D - Optionen": the 3D settings (`FUN_005b15ec`).
 const KONFIG_3D_ITEM: usize = 7;
 /// "Musik & Soundeffekte" (`FUN_005b1653`).
@@ -317,6 +348,21 @@ const NUTZUNG_ITEM: usize = 8;
 /// (`FUN_00407550`) is told its save waits for the other players (4594).
 const SAVE_ITEM: usize = 2;
 const SAVE_LATER: u16 = 4594;
+
+/// The picture the dressing room shows one time in a hundred instead of
+/// its own (`FUN_007a12fc(0xd3e)`).
+const DRESSING_RARE_PICTURE: u16 = 0xd3e;
+
+/// The dressing room draws as it opens, every time it is built
+/// (`CUmkleide::FUN_005b0c12`, its `OnInitDialog`): `FUN_0078a810(100)`,
+/// and on 0 another picture. That picture is not shown yet: the remastered
+/// look's masks take a bitmap over the whole screen for repainting.
+fn dressing_room_draw(cx: &mut Cx) {
+    let Some(season) = cx.state.season.as_mut() else { return };
+    if season.random.below(100) == 0 {
+        info!("the dressing room's picture {DRESSING_RARE_PICTURE:#x}: not shown yet");
+    }
+}
 
 /// Lights a game option under its question, as the original's pressed
 /// button stays lit until the question is answered; `None` puts it out.
@@ -355,20 +401,7 @@ pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>, rules: &Rules) {
         }
         dialog.controls.insert(0, super::caption(dialog.frame, CAPTION_ID, String::new()));
         if id == LINEUP {
-            let spots = rules.pitch.formations.first().map_or([(0, 0); FIELD], |f| f.1);
-            for control in &mut dialog.controls {
-                let Some(id) = control.id else { continue };
-                let at = if (FIELD_BOXES..FIELD_BOXES + FIELD as u16).contains(&id) {
-                    let (x, y) = spots[usize::from(id - FIELD_BOXES)];
-                    PITCH_ORIGIN + Vec2::new(f32::from(x), f32::from(y))
-                } else if (BENCH_BOXES..BENCH_BOXES + BENCH as u16).contains(&id) {
-                    BENCH_ORIGIN + Vec2::new(0.0, BENCH_STEP * f32::from(id - BENCH_BOXES))
-                } else {
-                    continue;
-                };
-                control.kind = Kind::Player;
-                control.rect = Rect::from_corners(at, at + BOX_SIZE);
-            }
+            place_boxes(dialog, rules, FIELD_BOXES, BENCH_BOXES);
         }
         if id == LINEUP_LIST {
             // The small pitch's markers, which the screen moves and labels.
@@ -383,6 +416,26 @@ pub(crate) fn compose(dialogs: &mut HashMap<u16, Dialog>, rules: &Rules) {
             dialog.controls.push(menu_control());
         }
         add_bar(dialog, rules);
+        add_national_bar(dialog, rules);
+    }
+}
+
+/// The line-up's boxes as players' boxes, where the first formation and
+/// the bench put them: eleven from `field` on, seven from `bench` on.
+pub(crate) fn place_boxes(dialog: &mut Dialog, rules: &Rules, field: u16, bench: u16) {
+    let spots = rules.pitch.formations.first().map_or([(0, 0); FIELD], |f| f.1);
+    for control in &mut dialog.controls {
+        let Some(id) = control.id else { continue };
+        let at = if (field..field + FIELD as u16).contains(&id) {
+            let (x, y) = spots[usize::from(id - field)];
+            PITCH_ORIGIN + Vec2::new(f32::from(x), f32::from(y))
+        } else if (bench..bench + BENCH as u16).contains(&id) {
+            BENCH_ORIGIN + Vec2::new(0.0, BENCH_STEP * f32::from(id - bench))
+        } else {
+            continue;
+        };
+        control.kind = Kind::Player;
+        control.rect = Rect::from_corners(at, at + BOX_SIZE);
     }
 }
 
@@ -408,6 +461,126 @@ pub(crate) fn add_bar(dialog: &mut Dialog, rules: &Rules) {
     });
 }
 
+/// The national team's bar (`CLeisteNat`), which the line-up shows in its
+/// coach's turns instead of the club's (request +0x28): nine symbols from
+/// where the table at 0x8a3760 starts them, 0x22 wide and from 2 down to
+/// 0x1f (`FUN_0068458b`). The comparison, the short training, the
+/// planner, the statistics and the dressing room call it too.
+pub(crate) fn add_national_bar(dialog: &mut Dialog, rules: &Rules) {
+    let items = rules
+        .national_bar_symbols
+        .iter()
+        .map(|&x| Item {
+            rect: Rect::new(f32::from(x), NATIONAL_SYMBOL_TOP, f32::from(x) + NATIONAL_SYMBOL_WIDTH, NATIONAL_SYMBOL_BOTTOM),
+            text_at: Vec2::ZERO,
+            text: String::new(),
+        })
+        .collect();
+    dialog.controls.push(Control {
+        kind: Kind::Bar { items },
+        rect: BAR,
+        align: Align::Left,
+        text: String::new(),
+        id: Some(NATIONAL_BAR_ID),
+        font: a3_files::rch::PLAIN_FONT,
+        ink: [0; 3],
+    });
+}
+
+/// One of the two bars of a screen as it opens: the club's, or in a
+/// national turn the national team's — the screen's symbol pressed (the
+/// one whose code over a hundred, less one, is the club bar's `symbol`,
+/// as `FUN_0068458b` takes it), none off in the week, the options' before
+/// a match (the table at 0x8a373c), its tips.
+pub(crate) fn open_turn_bar(cx: &Cx, view: &mut View, symbol: usize) {
+    let national = cx.state.season.as_ref().is_some_and(|s| s.national_turn.is_some());
+    let (Some(club), Some(own)) = (control(cx.dialog, BAR_ID), control(cx.dialog, NATIONAL_BAR_ID)) else { return };
+    view.controls[club].hidden = national;
+    view.controls[own].hidden = !national;
+    if !national {
+        return;
+    }
+    let rules = &cx.game.rules;
+    let Some(state) = view.bar_mut(own) else { return };
+    state.national = true;
+    state.chosen = rules
+        .national_bar_codes
+        .iter()
+        .position(|&code| code / 100 == symbol as u32 + 1)
+        .unwrap_or(0);
+    let before_match = cx.state.season.as_ref().is_some_and(|s| s.before_match);
+    state.off = match before_match {
+        true => rules.national_bar_off.clone(),
+        false => vec![false; rules.national_bar_codes.len()],
+    };
+    state.tips = rules.national_bar_tips.iter().map(|&t| cx.game.text(t as u16).to_owned()).collect();
+}
+
+/// The screen a code of the national bar leads to in the turn: the
+/// dressing room only in the week's (`FUN_005b09f5`), the turn before a
+/// match sending its code to the line-up.
+fn national_screen(cx: &Cx, code: u32) -> Option<u16> {
+    let before_match = cx.state.season.as_ref().is_some_and(|s| s.before_match);
+    if code == NATIONAL_DRESSING && before_match {
+        return Some(LINEUP);
+    }
+    NATIONAL_SCREENS.iter().find(|&&(c, _)| c == code).map(|&(_, screen)| screen)
+}
+
+/// Whether a symbol of the national bar does something yet.
+fn national_works(cx: &Cx, item: usize) -> bool {
+    let code = cx.game.rules.national_bar_codes.get(item).copied().unwrap_or(0);
+    code == NATIONAL_WHISTLE || national_screen(cx, code).is_some()
+}
+
+/// A symbol of the national bar clicked on the screen of the club bar's
+/// `symbol`: the whistle (code 1900, past every case of `FUN_00653bab`)
+/// ends the turn as the club's does — the turn before a match
+/// (`FUN_0065427a`) asks nothing of the training —; the screen's own
+/// stays; the others close it on their screens.
+fn national_bar_click(cx: &Cx, item: usize, symbol: usize) -> Outcome {
+    let before_match = cx.state.season.as_ref().is_some_and(|s| s.before_match);
+    match cx.game.rules.national_bar_codes.get(item) {
+        Some(&NATIONAL_WHISTLE) if before_match => Outcome::Close(Reply::Ok),
+        Some(&NATIONAL_WHISTLE) => whistle(cx),
+        Some(&code) if code / 100 == symbol as u32 + 1 => Outcome::Stay,
+        Some(&code) => match national_screen(cx, code) {
+            Some(screen) => Outcome::Close(Reply::Goto(screen)),
+            None => {
+                info!("national bar code {code}: not built yet");
+                Outcome::Stay
+            }
+        },
+        None => Outcome::Stay,
+    }
+}
+
+/// A click on whichever bar a screen shows, the club's or the national
+/// team's, on the screen of the club bar's `symbol`.
+pub(crate) fn bars_click(cx: &Cx, view: &View, target: Target, symbol: usize) -> Option<Outcome> {
+    match target {
+        Target::Option { control: c, item } if cx.dialog.controls[c].id == Some(NATIONAL_BAR_ID) => {
+            Some(national_bar_click(cx, item, symbol))
+        }
+        Target::Option { control: c, item } if cx.dialog.controls[c].id == Some(BAR_ID) => {
+            Some(bar_click(cx, view, item, symbol))
+        }
+        _ => None,
+    }
+}
+
+/// Whether a target does something yet, if it is a symbol of either bar.
+pub(crate) fn bars_work(cx: &Cx, target: Target) -> bool {
+    match target {
+        Target::Option { control: c, item } => match cx.dialog.controls[c].id {
+            Some(BAR_ID) => bar_works(item),
+            Some(NATIONAL_BAR_ID) => national_works(cx, item),
+            _ => true,
+        },
+        _ => true,
+    }
+}
+
 /// The bar as a screen opens: its own symbol chosen, the symbols the
 /// manager cannot use off — all but a few without a club, training on
 /// Saturdays, the national team without one —, the tips.
@@ -417,6 +590,26 @@ pub(crate) fn open_bar(cx: &Cx, view: &mut View, own: usize) {
     state.chosen = own;
     state.off = (0..BAR_SYMBOLS).map(|symbol| bar_closed(cx, symbol)).collect();
     state.tips = game.rules.bar_tips.iter().map(|&t| game.text(t as u16).to_owned()).collect();
+}
+
+/// The bar of the national menu (`FUN_0051dd53`), which switches its own
+/// way: its symbol never off; without a club all but the table's few; on a
+/// Saturday only the short training, where every other screen shuts the
+/// other two trainings instead.
+pub(crate) fn open_national_bar(cx: &Cx, view: &mut View) {
+    open_bar(cx, view, NATIONAL_SYMBOL);
+    let clubless = cx.state.season.as_ref().and_then(|s| s.manager()).is_none_or(|m| m.club.is_none());
+    let saturday = last_day(cx);
+    let Some(state) = control(cx.dialog, BAR_ID).and_then(|b| view.bar_mut(b)) else { return };
+    state.off = (0..BAR_SYMBOLS)
+        .map(|symbol| {
+            if clubless {
+                cx.game.rules.bar_without_club[symbol]
+            } else {
+                saturday && symbol == SHORT_TRAINING_SYMBOL
+            }
+        })
+        .collect();
 }
 
 /// Whether a symbol of the bar is switched off today: all but a few
@@ -495,7 +688,7 @@ pub(crate) fn bar_click(cx: &Cx, view: &View, item: usize, own: usize) -> Outcom
 /// first, and only a yes ends it (`FUN_0074d706`).
 pub(crate) fn whistle(cx: &Cx) -> Outcome {
     let season = cx.state.season.as_ref();
-    let club = season.and_then(|s| s.clubs.get(&s.manager()?.club?));
+    let club = season.and_then(|s| s.clubs.get(&s.lined_up()?));
     if club.is_some_and(|c| c.training.planned()) {
         return Outcome::Close(Reply::Ok);
     }
@@ -524,21 +717,36 @@ impl Screen for MenuBar {
     }
 
     fn open(&mut self, cx: &mut Cx, view: &mut View, _: Args) {
+        if view.id == DRESSING_ROOM {
+            dressing_room_draw(cx);
+        }
         let (game, dialog) = (cx.game, cx.dialog);
         let Some(season) = &cx.state.season else { return };
-        let Some(manager) = season.manager() else { return };
+        if season.manager().is_none() {
+            return;
+        }
         let caption = if line_up(view.id) { LINEUP_CAPTION } else { DRESSING_CAPTION };
+        let national = season.national_turn;
         set(view, dialog, CAPTION_ID, manager_title(game, season, caption));
 
         open_bar(cx, view, own_symbol(view.id));
+        open_turn_bar(cx, view, own_symbol(view.id));
         for id in [SPECIAL, DUTIES, DRESSING_OPTIONS] {
             if let Some(options) = control(dialog, id).and_then(|i| view.options_mut(i)) {
                 options.actions = true;
             }
         }
+        // The national team's line-up greys the youth, the amateurs and
+        // the opponent's info out (LINEUP-LIST.md §1, request +0x28).
+        if national.is_some()
+            && let Some(options) = control(dialog, DUTIES).and_then(|i| view.options_mut(i))
+        {
+            options.dimmed = (0..=OPPONENT_ITEM).map(|i| NATIONAL_DIMMED.contains(&i)).collect();
+        }
         // The list drops who may not play from the eleven and the bench
         // as it opens (`FUN_00502195`, `FUN_00696631`).
-        let own = manager.club;
+        let Some(season) = &cx.state.season else { return };
+        let own = season.lined_up();
         if view.id == LINEUP_LIST
             && let Some(club) = own
             && let Some(state) = cx.state.season.as_mut().and_then(|s| s.clubs.get_mut(&club))
@@ -550,9 +758,8 @@ impl Screen for MenuBar {
             }
         }
         let Some(season) = &cx.state.season else { return };
-        let Some(manager) = season.manager() else { return };
         if line_up(view.id)
-            && let Some(club) = manager.club
+            && let Some(club) = season.lined_up()
             && let Some(state) = season.clubs.get(&club)
         {
             // Sorted as it opens, "Name" lit (`CMannschaftsaufstellung`'s
@@ -581,6 +788,13 @@ impl Screen for MenuBar {
             let Target::Option { control: c, item } = target else { return false };
             match dialog.controls[c].id {
                 Some(BAR_ID) => bar_works(item),
+                Some(NATIONAL_BAR_ID) => national_works(cx, item),
+                // The national team's special settings and its takers
+                // live in the coach's block, its doctor nowhere yet.
+                Some(SPECIAL) if national.is_some() => item != SPECIAL_ITEM,
+                Some(DUTIES) if national.is_some() => {
+                    matches!(item, SWITCH_ITEM | FORMATION_ITEM | KEEP_ITEM)
+                }
                 Some(SPECIAL) => true,
                 Some(TITLES) => item < squadlist::COLUMNS,
                 Some(SECOND_TITLES) => item < squadlist::STATS_COLUMNS,
@@ -684,7 +898,9 @@ impl Screen for MenuBar {
         }
         // The list box's own menu has no talk (`CListBoxSpielerInfo`).
         if let Target::Menu(grip) = target {
-            if line_up(view.id) {
+            // The national team's players have no menu built yet.
+            let national = cx.state.season.as_ref().is_some_and(|s| s.national_turn.is_some());
+            if line_up(view.id) && !national {
                 let day = cx.state.season.as_ref().map_or(0, |s| s.day);
                 let talk = view.id == LINEUP && day % WEEK != WEEK - 1;
                 self.menu = MENU
@@ -802,6 +1018,32 @@ impl Screen for MenuBar {
             light_option(cx.dialog, view, Some(item));
             return Outcome::Popup(Request::with(QUESTION, Args::Text(CAREER_REALLY)));
         }
+        if view.id == DRESSING_ROOM
+            && cx.dialog.controls[c].id == Some(DRESSING_OPTIONS)
+            && item == JOIN_ITEM
+        {
+            light_option(cx.dialog, view, Some(item));
+            let humans = cx.state.season.as_ref().map_or(0, |s| s.managers.len());
+            if humans >= a3_core::joining::MOST {
+                self.popup = Some(NOTICE);
+                return Outcome::Popup(Request::with(NOTICE, Args::Text(JOIN_FULL)));
+            }
+            // A game over the net takes its newcomers its own way
+            // (`FUN_006c1b7c`), not built.
+            if matches!(cx.state.mode, Mode::ServerNew | Mode::ServerLoad | Mode::Client) {
+                info!("Neueinstieg over the net: not built yet");
+                light_option(cx.dialog, view, None);
+                return Outcome::Stay;
+            }
+            // The name dialog counts him as the next human
+            // (`DAT_008a56d8 = DAT_00b5cbce + 1`).
+            let setup = &mut cx.state.setup;
+            *setup = a3_core::newgame::Setup::default();
+            setup.trainers = vec![Default::default(); humans + 1];
+            setup.current = humans;
+            self.popup = Some(NAMES);
+            return Outcome::Popup(Request::new(NAMES));
+        }
         // "Spielstand speichern". The original asks first whether the
         // game is on at all (`FUN_007cb965`); here it always is. A game
         // played over the net saves when every player has ended the
@@ -833,6 +1075,9 @@ impl Screen for MenuBar {
             self.popup = Some(settings);
             light_option(cx.dialog, view, Some(item));
             return Outcome::Popup(Request::new(settings));
+        }
+        if cx.dialog.controls[c].id == Some(NATIONAL_BAR_ID) {
+            return national_bar_click(cx, item, own_symbol(view.id));
         }
         if cx.dialog.controls[c].id != Some(BAR_ID) {
             if let Kind::Options { items, .. } = &cx.dialog.controls[c].kind {
@@ -867,14 +1112,6 @@ impl Screen for MenuBar {
                 }
                 Outcome::Stay
             }
-            // The player info goes on to another of its pages.
-            (Some(page), Reply::Goto(next))
-                if playerinfo::PAGES_IN_ORDER.contains(&page)
-                    && playerinfo::PAGES_IN_ORDER.contains(&next) =>
-            {
-                self.popup = Some(next);
-                Outcome::Popup(Request::new(next))
-            }
             // The list box's menu fills nothing again; nor do the
             // amateurs from the list view (LINEUP-LIST.md §7).
             (Some(discipline::BONUS | discipline::FINE | AMATEUR_PLAYERS), _)
@@ -901,6 +1138,23 @@ impl Screen for MenuBar {
                     end_career(cx);
                 }
                 Outcome::Close(Reply::Quit)
+            }
+            (Some(NAMES), Reply::Ok) => {
+                self.popup = Some(BIRTHDAY);
+                Outcome::Popup(Request::new(BIRTHDAY))
+            }
+            // Queued for the week's start (`FUN_006c4f81`).
+            (Some(BIRTHDAY), Reply::Ok) => {
+                let setup = &cx.state.setup;
+                if let Some(trainer) = setup.trainers.get(setup.current).cloned() {
+                    cx.state.joining.push(trainer);
+                }
+                light_option(cx.dialog, view, None);
+                Outcome::Stay
+            }
+            (Some(NAMES | BIRTHDAY), _) => {
+                light_option(cx.dialog, view, None);
+                Outcome::Stay
             }
             (Some(NEW_GAME_QUESTION), Reply::Ok) => Outcome::Close(Reply::NewGame),
             // The career ends with the week, and the turn at once
@@ -962,15 +1216,18 @@ pub(crate) fn manager_title(game: &Game, season: &Season, caption: u16) -> Strin
     manager_title_of(game, season, game.text(caption))
 }
 
-/// The same with a caption of its own.
+/// The same with a caption of its own. In a national turn the national
+/// team stands in the brackets, where the screen's club does
+/// (`FUN_00730fed`'s club + 2).
 pub(crate) fn manager_title_of(game: &Game, season: &Season, caption: &str) -> String {
     let Some(manager) = season.manager() else { return String::new() };
     let club = manager.club.and_then(|(slot, c)| game.world.country(slot)?.clubs.get(c));
     let date = date_text(game, season.date());
     let who = format!("{caption} {} {}", manager.first_name, manager.last_name);
-    match club {
-        Some(club) => format!("{who} ({}), {date}", club.name),
-        None => format!("{who}, {date}"),
+    match (season.national_turn, club) {
+        (Some(nation), _) => format!("{who} ({}), {date}", game.world.nation(nation)),
+        (None, Some(club)) => format!("{who} ({}), {date}", club.name),
+        (None, None) => format!("{who}, {date}"),
     }
 }
 
@@ -1017,7 +1274,7 @@ fn next_opponent(cx: &Cx) -> Option<(u16, (usize, usize))> {
 /// The current manager's club as the season follows it.
 fn club_state<'a>(cx: &'a Cx) -> Option<&'a ClubState> {
     let season = cx.state.season.as_ref()?;
-    season.clubs.get(&season.manager()?.club?)
+    season.clubs.get(&season.lined_up()?)
 }
 
 /// The bar's symbol of a screen with the bar.
@@ -1041,7 +1298,7 @@ fn switch_view(cx: &mut Cx, list: bool) {
     let Some(manager) = season.managers.get_mut(current) else { return };
     manager.list_view = list;
     if list
-        && let Some(club) = manager.club
+        && let Some(club) = season.lined_up()
         && let Some(club) = season.clubs.get_mut(&club)
     {
         club.strengths = Some(pitch.parts(&club.lineup, &club.players, &club.fitness));
@@ -1066,7 +1323,7 @@ fn change_lineup(
     let state = &mut *cx.state;
     let Some(season) = state.season.as_mut() else { return };
     let today = season.date();
-    let Some(club) = season.manager().and_then(|m| m.club) else { return };
+    let Some(club) = season.lined_up() else { return };
     let Some(club_state) = season.clubs.get_mut(&club) else { return };
     change(&game.rules.pitch, club_state, today);
     let (season, records) = (state.season.as_ref().expect("the season"), state.records.as_ref());
@@ -1081,8 +1338,8 @@ fn stand_in(cx: &mut Cx, view: &mut View, formation: usize, sort: Sort) {
     let (game, dialog) = (cx.game, cx.dialog);
     let state = &mut *cx.state;
     let Some(season) = state.season.as_mut() else { return };
+    let Some(club) = season.lined_up() else { return };
     let Some(manager) = season.manager() else { return };
-    let Some(club) = manager.club else { return };
     let Some(spots) = manager.formations.get(formation).map(|f| f.1) else { return };
     let Some(club_state) = season.clubs.get_mut(&club) else { return };
     club_state.formation = formation;
@@ -1099,7 +1356,7 @@ fn keep_formation(cx: &mut Cx) {
     let state = &mut *cx.state;
     let Some(season) = state.season.as_mut() else { return };
     let current = season.current;
-    let Some(key) = season.manager().and_then(|m| m.club) else { return };
+    let Some(key) = season.lined_up() else { return };
     let Some(club) = season.clubs.get(&key) else { return };
     let (formation, spots) = (club.formation, club.lineup.spots);
     let Some(manager) = season.managers.get_mut(current) else { return };
@@ -1134,10 +1391,10 @@ pub(crate) fn show_menu(cx: &Cx, view: &mut View, grip: Grip, commands: &[Comman
         .find(|(t, _)| *t == target)?;
     let text = |c: &Command| MENU.iter().find(|(m, _)| m == c).map_or(0, |&(_, t)| t);
     let entries = commands.iter().map(|c| cx.game.text(text(c)).to_owned()).collect();
+    let click = crate::controls::menu::clicked(view.pointer, rect);
     let menu = control(cx.dialog, MENU_ID)?;
     if let ControlState::Menu(m) = &mut view.controls[menu].state {
-        m.at = Some(rect.center());
-        m.entries = entries;
+        m.open(click, entries);
     }
     Some(())
 }
@@ -1187,7 +1444,7 @@ fn place_of(dialog: &Dialog, view: &View, grip: Grip) -> Option<Place> {
             let list = view.list(control)?;
             list.keys.get(list.scroll + row).map(|&p| Place::Player(p))
         }
-        Grip::Tile { .. } | Grip::Option { .. } => None,
+        Grip::Tile { .. } | Grip::Option { .. } | Grip::Point { .. } => None,
     }
 }
 
@@ -1197,7 +1454,7 @@ fn drop_player(cx: &mut Cx, view: &mut View, from: Grip, to: Option<Grip>, sort:
     let (game, dialog) = (cx.game, cx.dialog);
     let state = &mut *cx.state;
     let Some(season) = state.season.as_mut() else { return };
-    let Some(club) = season.manager().and_then(|m| m.club) else { return };
+    let Some(club) = season.lined_up() else { return };
     let Some(club_state) = season.clubs.get_mut(&club) else { return };
     let place = |grip: Grip| place_of(dialog, view, grip);
     let Some(from) = place(from) else { return };
@@ -1309,6 +1566,38 @@ fn show_lineup(
     boxes: Boxes,
     sort: Sort,
 ) {
+    show_lineup_in(view, dialog, game, season, state, records, boxes, sort, (FIELD_BOXES, BENCH_BOXES));
+}
+
+/// The line-up as half time shows it (`CHalbzeitpause`, `FUN_004bace2`):
+/// the same boxes, squad and comparison, its boxes under ids of its own.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn show_break_lineup(
+    view: &mut View,
+    dialog: &Dialog,
+    game: &Game,
+    season: &Season,
+    state: &ClubState,
+    records: Option<&Records>,
+    field: u16,
+    bench: u16,
+) {
+    show_lineup_in(view, dialog, game, season, state, records, Boxes::Refill, Sort::default(), (field, bench));
+}
+
+/// The line-up into the boxes from `field` and `bench` on.
+#[allow(clippy::too_many_arguments)]
+fn show_lineup_in(
+    view: &mut View,
+    dialog: &Dialog,
+    game: &Game,
+    season: &Season,
+    state: &ClubState,
+    records: Option<&Records>,
+    boxes: Boxes,
+    sort: Sort,
+    (field_boxes, bench_boxes): (u16, u16),
+) {
     let pitch = &game.rules.pitch;
     let players = &state.players;
     let lineup = &state.lineup;
@@ -1322,7 +1611,7 @@ fn show_lineup(
     let duties = a3_core::duties::on_pitch(players, &state.duties, &lineup.field);
     let spots = if list_view { &[][..] } else { &lineup.spots[..] };
     for (i, (&spot, &player)) in spots.iter().zip(&lineup.field).enumerate() {
-        let Some(c) = control(dialog, FIELD_BOXES + i as u16) else { continue };
+        let Some(c) = control(dialog, field_boxes + i as u16) else { continue };
         let position = pitch.position(spot);
         let shown = match player {
             Some(p) => PlayerBox {
@@ -1345,7 +1634,7 @@ fn show_lineup(
     // The bench shows no duties.
     let bench = if boxes == Boxes::Refill && !list_view { &lineup.bench[..] } else { &[] };
     for (i, &player) in bench.iter().enumerate() {
-        let Some(c) = control(dialog, BENCH_BOXES + i as u16) else { continue };
+        let Some(c) = control(dialog, bench_boxes + i as u16) else { continue };
         let shown = player.map_or_else(PlayerBox::default, |p| filled(p, players[p].positions[0]));
         view.set_player(c, shown);
     }
@@ -1647,9 +1936,12 @@ fn show_comparison(
 ) {
     let pitch = &game.rules.pitch;
     let players = &state.players;
-    let Some(own) = season.manager().and_then(|m| m.club) else { return };
+    let Some(own) = season.lined_up() else { return };
     let club = |(slot, c): (usize, usize)| game.world.country(slot).and_then(|k| k.clubs.get(c));
-    let own_name = club(own).map_or("", |c| c.name.as_str());
+    let own_name = match season.national_turn {
+        Some(nation) => game.world.nation(nation),
+        None => club(own).map_or("", |c| c.name.as_str()),
+    };
     let cohesion = a3_core::cohesion::of(pitch, state, season.date());
     set(view, dialog, COHESION, tenths(cohesion));
     // The own side as its line-up stands; the opponent's as the game last
@@ -1677,6 +1969,46 @@ fn show_comparison(
     };
     let ids = (OWN_PARTS, OWN_TOTAL, OWN_FORM);
     side(view, &state.lineup, players, &state.fitness, own_parts, ids);
+    let mark =
+        |home: bool, name: &str| game.text(if home { HOME } else { AWAY }).replacen("%s", name, 1);
+
+    // A national team faces the opponent its block names, a national team
+    // (200) or a club, whatever the day (`FUN_00653bab` loads it while the
+    // team's +0xb46 is set).
+    if let Some(nation) = season.national_turn {
+        let next = records.and_then(|r| a3_core::national::next_opponent(r, nation as i16).map(|n| (r, n)));
+        let Some((records, (country, number, home))) = next else {
+            set(view, dialog, OWN_NAME, own_name.to_owned());
+            for id in OPPONENT_PARTS.into_iter().chain([OPPONENT_NAME, OPPONENT_TOTAL, OPPONENT_FORM]) {
+                set(view, dialog, id, String::new());
+            }
+            return;
+        };
+        let at = game.world.slot_of(u16::from(country)).zip(usize::try_from(number).ok());
+        let (name, theirs) = if number == a3_core::national::TEAM {
+            (
+                game.world.nation(u16::from(country)).to_owned(),
+                a3_core::national::club_state(records, &game.data, i16::from(country)),
+            )
+        } else {
+            (
+                at.and_then(club).map_or_else(String::new, |c| c.name.clone()),
+                at.and_then(|at| load::club(records, &game.data, at)),
+            )
+        };
+        set(view, dialog, OWN_NAME, mark(home, own_name));
+        set(view, dialog, OPPONENT_NAME, mark(!home, &name));
+        let ids = (OPPONENT_PARTS, OPPONENT_TOTAL, OPPONENT_FORM);
+        match theirs {
+            Some(t) => side(view, &t.lineup, &t.players, &t.fitness, t.strengths, ids),
+            None => {
+                for id in OPPONENT_PARTS.into_iter().chain([OPPONENT_TOTAL, OPPONENT_FORM]) {
+                    set(view, dialog, id, String::new());
+                }
+            }
+        }
+        return;
+    }
 
     let next = season
         .next_match(&game.world, &game.calendar, own)
@@ -1690,8 +2022,6 @@ fn show_comparison(
     };
     let home = m.home == own;
     let opponent = if home { m.away } else { m.home };
-    let mark =
-        |home: bool, name: &str| game.text(if home { HOME } else { AWAY }).replacen("%s", name, 1);
     set(view, dialog, OWN_NAME, mark(home, own_name));
     set(view, dialog, OPPONENT_NAME, mark(!home, club(opponent).map_or("", |c| c.name.as_str())));
     let theirs = match records.and_then(|records| load::club(records, &game.data, opponent)) {
@@ -1752,8 +2082,6 @@ pub(crate) fn tenths(value: i32) -> String {
 mod tests {
     use std::path::PathBuf;
 
-    use a3_core::random::Random;
-    use a3_core::season::NewManager;
     use a3_core::state::GameState;
 
     use super::*;
@@ -1770,17 +2098,29 @@ mod tests {
         compose(&mut game);
         let germany = game.world.country(0).unwrap();
         let bayern = germany.clubs.iter().position(|c| c.name == "FC Bayern München").unwrap();
-        let manager = NewManager {
-            first_name: "Anna".into(),
-            last_name: "Test".into(),
-            club: Some((0, bayern)),
-            national_team: None,
-            level: 9,
-            difficulty: 2,
-            negotiating: 3,
+        // A new game as the cycle makes it, and Anna signed to Bayern as
+        // the cycle's signing writes it into the records; the season then
+        // stands as a loaded game reads it.
+        let setup = a3_core::newgame::Setup {
+            trainers: vec![a3_core::newgame::Trainer {
+                first_name: "Anna".into(),
+                last_name: "Test".into(),
+                ..a3_core::newgame::Trainer::default()
+            }],
+            ..a3_core::newgame::Setup::default()
         };
-        let season =
-            Season::first(&game.world, &game.rules, vec![0], 0, vec![manager], Random::new(7));
+        let (mut records, random) = a3_core::newgame::start(&game.data, &setup, 7).unwrap();
+        let nation = germany.nation;
+        let slot = records.human_slot(0).unwrap();
+        let manager = &mut records.managers[slot];
+        manager.set_status(3); // under contract, `load::HIRED`
+        manager.set_country(nation);
+        manager.set_team(bayern as u16);
+        if let Some(team) = records.team_mut(nation, bayern as u16) {
+            let [_, second] = team.humans();
+            team.set_humans([slot as u8 + 1, second]);
+        }
+        let season = a3_core::load::season(&records, &game.data, random);
         let mut state = GameState { season: Some(season), ..GameState::default() };
         let dialog = &game.dialogs[&LINEUP];
         let mut view = View::new(LINEUP, dialog);

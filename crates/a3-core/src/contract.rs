@@ -30,6 +30,14 @@ const YEARS_AT: u32 = 0x8a7934;
 const YEAR_CLASSES: usize = 3;
 const MONTHS_AT: u32 = 0x89e220;
 const MONTHS: usize = 13;
+/// The countries `FUN_0076e55c` marks (0x89dfc8, one byte for each of
+/// 0x75; meaning not traced): a seller there gets less.
+const MARKED_AT: u32 = 0x89dfc8;
+const COUNTRIES: usize = 0x75;
+/// `FUN_0076efbb`'s odds of a bid's league bits, three levels a row
+/// for the strengths 0 to 14.
+const LEAGUE_ODDS_AT: u32 = 0x8a78d8;
+const LEAGUE_ODDS: usize = 15;
 /// What contentment adds to the will to stay, by its level (the table at
 /// 0x8819b4).
 const CONTENT: [i32; 4] = [15, 0, -15, -35];
@@ -62,6 +70,8 @@ pub struct ContractTables {
     weights: Vec<[f64; 4]>,
     years: Vec<[f32; 4]>,
     months: Vec<u8>,
+    marked: Vec<u8>,
+    league_odds: Vec<[i16; 3]>,
 }
 
 impl ContractTables {
@@ -93,7 +103,25 @@ impl ContractTables {
             weights: weights.chunks(4).map(|c| [c[0], c[1], c[2], c[3]]).collect(),
             years: years.chunks(4).map(|c| [c[0], c[1], c[2], c[3]]).collect(),
             months: exe.bytes(MONTHS_AT, MONTHS)?.to_vec(),
+            marked: exe.bytes(MARKED_AT, COUNTRIES)?.to_vec(),
+            league_odds: exe
+                .u16s(LEAGUE_ODDS_AT, 3 * LEAGUE_ODDS)?
+                .chunks(3)
+                .map(|c| [c[0] as i16, c[1] as i16, c[2] as i16])
+                .collect(),
         })
+    }
+
+    /// The luck below which a bid's terms take the bidder's league
+    /// (`FUN_0076efbb`, the table at 0x8a78d8): by the man's strength and
+    /// the league's level up to 2.
+    pub fn league_odds(&self, strength: u16, level: u16) -> i16 {
+        self.league_odds.get(usize::from(strength)).map_or(0, |r| r[usize::from(level.min(2))])
+    }
+
+    /// Whether a country is marked at 0x89dfc8.
+    pub fn marked_country(&self, country: u8) -> bool {
+        self.marked.get(usize::from(country)).is_some_and(|&m| m != 0)
     }
 }
 
@@ -414,7 +442,7 @@ impl ContractTables {
     }
 
     /// How well new terms would suit him (`FUN_00709299`).
-    fn terms(&self, p: &Signee, club: &Club, t: &Terms, a: i32) -> i32 {
+    pub(crate) fn terms(&self, p: &Signee, club: &Club, t: &Terms, a: i32) -> i32 {
         let w = self.weights[p.age_class()];
         let d = self.demand(p) / THOUSAND;
         let mut s = if d != 0 { f64::from(t.salary) * w[0] / f64::from(d) } else { 1.0 };
@@ -445,7 +473,13 @@ impl ContractTables {
     /// The same over the new contract's years, the later counting by his
     /// age (`FUN_00709b5f`).
     pub fn satisfaction(&self, p: &Signee, club: &Club, t: &Terms) -> i32 {
-        let v = self.terms(p, club, t, 0) as f32;
+        self.offer_value(p, club, t, 0)
+    }
+
+    /// The same for terms with a signing fee in thousands (`FUN_00709c52`
+    /// → `FUN_00709b5f`, the fee its fourth argument).
+    pub fn offer_value(&self, p: &Signee, club: &Club, t: &Terms, signing: i32) -> i32 {
+        let v = self.terms(p, club, t, signing) as f32;
         let n = i32::from(t.years);
         if n < 1 {
             return v as i32;
@@ -462,35 +496,7 @@ impl ContractTables {
     /// Whether he takes one year more on his terms (`FUN_004b784c`): sure,
     /// never, or by luck below `chance` in a hundred.
     pub fn extension(&self, p: &Signee, club: &Club) -> Extension {
-        let count = if p.position == GOALKEEPER { KEEPER_BITS } else { BITS };
-        let bits = |w: u16| (0..count).filter(|&b| w & (1 << b) != 0).count() as i32;
-        let mut need = i32::from(p.strength) + 100 + bits(p.good) + bits(p.bad);
-        if p.form > 12 {
-            need += 8;
-        }
-        if p.form > 15 {
-            need += 2;
-        }
-        if club.played > 10 {
-            let g = if p.season_weeks == 0 {
-                100
-            } else {
-                i32::from(p.season_form) * 10 / i32::from(p.season_weeks)
-            };
-            let g = (f64::from(g) / 10.0) as f32;
-            if g > 12.0 {
-                need += ftol((f64::from(g) - 12.0) * 5.0);
-            }
-        }
-        if p.age < 25 {
-            need += (25 - p.age) * 3;
-        }
-        if p.retiring {
-            need += 20;
-        }
-        if p.traits[1] & DIFFICULT != 0 {
-            need += 20;
-        }
+        let need = will(p, club, i32::from(p.strength), STAY);
         let m = CONTENT.get(p.content_level).copied().unwrap_or(0);
         let t = Terms { years: p.terms.years + 1, ..p.terms };
         let w = self.satisfaction(p, club, &t);
@@ -502,6 +508,119 @@ impl ContractTables {
         }
         Extension::No
     }
+}
+
+/// How much a man's standing lifts what new terms must bring him over his
+/// strength: the base, what form adds, what youth adds, and what retiring
+/// or being difficult adds. Weighing whether to stay at all (`FUN_004b784c`
+/// and the poaching talk's `FUN_005b7add`) asks higher numbers than the
+/// extension talk's own demand (`FUN_005c4049`).
+struct Ask {
+    base: i32,
+    form: i32,
+    young: i32,
+    hard: i32,
+}
+
+const STAY: Ask = Ask { base: 100, form: 8, young: 3, hard: 20 };
+const EXTEND: Ask = Ask { base: 90, form: 4, young: 2, hard: 15 };
+
+/// What a player's will to stay asks of new terms (`FUN_004b784c`, the
+/// end of `FUN_005b7add`): his strength, as the caller weighs it, `ask`'s
+/// base, his good and bad abilities, his form, his season's form once ten
+/// matchdays are played, his youth, retiring and being difficult.
+fn will(p: &Signee, club: &Club, strength: i32, ask: Ask) -> i32 {
+    let count = if p.position == GOALKEEPER { KEEPER_BITS } else { BITS };
+    let bits = |w: u16| (0..count).filter(|&b| w & (1 << b) != 0).count() as i32;
+    let mut need = strength + ask.base + bits(p.good) + bits(p.bad);
+    if p.form > 12 {
+        need += ask.form;
+    }
+    if p.form > 15 {
+        need += 2;
+    }
+    if club.played > 10 {
+        let g = if p.season_weeks == 0 {
+            100
+        } else {
+            i32::from(p.season_form) * 10 / i32::from(p.season_weeks)
+        };
+        let g = (f64::from(g) / 10.0) as f32;
+        if g > 12.0 {
+            need += ftol((f64::from(g) - 12.0) * 5.0);
+        }
+    }
+    if p.age < 25 {
+        need += (25 - p.age) * ask.young;
+    }
+    if p.retiring {
+        need += ask.hard;
+    }
+    if p.traits[1] & DIFFICULT != 0 {
+        need += ask.hard;
+    }
+    need
+}
+
+/// What a poaching talk's player asks (`FUN_005b7add`, +0x1da8 and
+/// +0x1daa): the will to leave his club, his strength counting half again,
+/// and how content he is there (`DAT_008819b4` by `FUN_00770877`).
+pub fn poaching_will(p: &Signee, club: &Club) -> (i32, i32) {
+    let need = will(p, club, i32::from(p.strength) * 3 / 2, STAY);
+    (need, CONTENT.get(p.content_level).copied().unwrap_or(0))
+}
+
+/// What the extension talk's man asks of the fresh terms (`FUN_005c4049`,
+/// +0x23ae and +0x23b0): his will at the lower numbers, and the
+/// contentment that eases his demand while the talk stands.
+pub fn extension_will(p: &Signee, club: &Club) -> (i32, i32) {
+    let need = will(p, club, i32::from(p.strength), EXTEND);
+    (need, CONTENT.get(p.content_level).copied().unwrap_or(0))
+}
+
+/// The patience a poaching talk starts with (+0x1dac).
+pub const POACHING_PATIENCE: i16 = 7;
+
+/// One "Verhandeln" in a poaching talk (`OnClicked_IDC_VVERL_STD_
+/// VERHANDELN_005b8ae8`): the offer's value less his contentment must
+/// reach his will, and the value four fifths of his floor (+0x99);
+/// otherwise his patience shrinks by 4, 3, 2 or 1 as the value falls
+/// short below 71, 81, 91 per cent of the will. `None` is agreed.
+pub fn haggle(value: i32, (need, content): (i32, i32), floor: u8, patience: i16) -> Option<i16> {
+    if value - content >= need && value >= i32::from(floor) * 8 / 10 {
+        return None;
+    }
+    Some(refused(value, need, patience))
+}
+
+/// One "Verhandeln" in an extension talk (`FUN_005c54f4`): his own club
+/// must reach the demand with the offer's value together with his
+/// contentment, and the value four fifths of his floor (+0x99); the
+/// patience lost runs on the same per-cent steps as in a poaching talk.
+/// `None` is agreed.
+pub fn extension_haggle(
+    value: i32,
+    (need, slack): (i32, i32),
+    floor: u8,
+    patience: i16,
+) -> Option<i16> {
+    if need <= value + slack && i32::from(floor) * 8 / 10 <= value {
+        return None;
+    }
+    Some(refused(value, need, patience))
+}
+
+/// The patience left after an offer that reached only this per cent of the
+/// demand is refused (`FUN_005b8ae8`, `FUN_005c54f4`).
+fn refused(value: i32, need: i32, patience: i16) -> i16 {
+    let share = if need < 1 { 1 } else { value * 100 / need };
+    let less = match share {
+        ..71 => 4,
+        71..81 => 3,
+        81..91 => 2,
+        _ => 1,
+    };
+    patience - less
 }
 
 /// A player's answer to a year more.
@@ -567,6 +686,12 @@ fn put16(b: &mut [u8], at: usize, v: i16) {
 /// The manager's slot in the list: his place among the humans, from one.
 fn talk_slot(index: usize) -> i16 {
     i16::try_from(index + 1).unwrap_or(0)
+}
+
+/// Whether any manager has a talk booked with the club (`FUN_006a8ad6`
+/// on the list itself).
+pub fn club_in_talks(records: &Records, club: (u8, i16)) -> bool {
+    talks(records).iter().any(|t| t.club == club)
 }
 
 /// Whether the club's talk is booked with this manager, whenever it is
@@ -689,4 +814,151 @@ pub fn book_extension(
         );
     }
     true
+}
+
+/// The terms the extension talk opens with (`FUN_0076b2ba`): new terms
+/// at his club's league (`FUN_00709fb6`), his salary and appearance
+/// bonus kept at what the contract holds when the fresh ones fall short,
+/// the goal bonus and release clause as they come, the years by his age
+/// — one under 24, three under 31, four older (`FUN_00708acd`) — and no
+/// signing fee. The field after the fee is zeroed after the fresh terms
+/// are reckoned (`local_1378 = 0`), taken as offer flags of nought; no
+/// "ab sofort" and no league either, which this dialog does not bind.
+pub fn extension_offer(
+    records: &Records,
+    id: u16,
+    level: u8,
+    tables: (&ContractTables, &ValueTables),
+    random: &mut crate::random::Random,
+) -> Option<[u8; crate::transfers::TERMS]> {
+    let fresh = crate::free_agents::fresh_contract(records, id, level, tables, random)?;
+    let p = records.player(id)?;
+    let word = |b: &[u8; 0x14], at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
+    let mut t = [0; crate::transfers::TERMS];
+    t[0..2].copy_from_slice(&word(&fresh, 0).max(p.salary()).to_le_bytes());
+    t[2..4].copy_from_slice(&word(&fresh, 2).max(p.appearance_bonus()).to_le_bytes());
+    t[4..6].copy_from_slice(&fresh[4..6]);
+    t[6..8].copy_from_slice(&fresh[6..8]);
+    let age = crate::free_agents::age(records, p);
+    t[12] = if age < 24 { 1 } else if age < 31 { 3 } else { 4 };
+    Some(t)
+}
+
+/// The man's pay floor (+0x99 in the player, at `0x160` in the record as
+/// `Signee::of` reads it) and the club's wage book (its +0x284, where
+/// wages, signing fees and what it owes players are booked).
+const FLOOR_AT: usize = 0x160;
+const WAGES_AT: usize = 0x284 + crate::finances::CLUB_TO_TEAM;
+/// The terms' bits a merge keeps from the old: his move during the season
+/// and his bar from the European cups.
+const MOVED: u16 = 0x800;
+const NO_EUROPE: u16 = 0x10;
+
+/// An agreed extension talk's terms become his contract (`FUN_005c54f4`
+/// → `FUN_006fe7c8`, `FUN_007062ad`): salary, bonuses and release fee as
+/// the offer's, the offer's years added to the contract's, and the bits
+/// the offer's with his moved and no-Europe kept; the offer's value
+/// clamped to a byte becomes his new pay floor, and the club books the
+/// signing fee, in thousands, on its wage account while he earns it.
+///
+/// The original also clears a player flag and takes him off the list of
+/// men seeking a fresh contract (`FUN_0075a71f`) and marks him through
+/// `FUN_00770942`; the replica keeps neither flags nor that list, as at
+/// a poaching talk's end.
+pub fn apply_extension(
+    records: &mut Records,
+    id: u16,
+    club: (u8, i16),
+    offer: &[u8; crate::transfers::TERMS],
+    value: i32,
+) {
+    let word = |at: usize| u16::from_le_bytes([offer[at], offer[at + 1]]);
+    let fee = i32::from_le_bytes(offer[8..12].try_into().unwrap()).wrapping_mul(THOUSAND);
+    let Some(p) = records.player_mut(id) else { return };
+    p.set_salary(word(0));
+    p.set_appearance_bonus(word(2));
+    p.set_goal_bonus(word(4));
+    p.set_fixed_fee(word(6));
+    let contract = p.contract();
+    p.set_contract((contract & 0xff00) | u16::from((contract as u8).wrapping_add(offer[12])));
+    p.set_terms(word(14) | (p.terms() & (MOVED | NO_EUROPE)));
+    p.put::<u8>(FLOOR_AT, value.clamp(0, 200) as u8);
+    p.set_earned(p.earned().wrapping_add(fee));
+    if let Some(team) = u16::try_from(club.1).ok().and_then(|n| records.team_mut(u16::from(club.0), n)) {
+        let v = team.get::<i32>(WAGES_AT).wrapping_add(fee);
+        team.put::<i32>(WAGES_AT, v);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{apply_extension, extension_haggle, haggle, FLOOR_AT, WAGES_AT};
+
+    #[test]
+    fn a_poaching_offer_agrees_or_costs_patience_by_how_short_it_falls() {
+        // Will 150, contentment 15: 165 agrees, but not under the floor.
+        assert_eq!(haggle(165, (150, 15), 0, 7), None);
+        assert_eq!(haggle(165, (150, 15), 210, 7), Some(6));
+        // 164 is 109 %: one off; 120 is 80 %: three; 100 is 66 %: four.
+        assert_eq!(haggle(164, (150, 15), 0, 7), Some(6));
+        assert_eq!(haggle(135, (150, 15), 0, 7), Some(5));
+        assert_eq!(haggle(120, (150, 15), 0, 7), Some(4));
+        assert_eq!(haggle(100, (150, 15), 0, 2), Some(-2));
+    }
+
+    #[test]
+    fn an_extension_offer_needs_his_whole_demand_less_his_contentment() {
+        // Demand 150 reaches the value exactly; 135 plus 15 slack does
+        // too, and the floor counts as it does in a poaching talk.
+        assert_eq!(extension_haggle(150, (150, 0), 0, 7), None);
+        assert_eq!(extension_haggle(135, (150, 15), 0, 7), None);
+        assert_eq!(extension_haggle(150, (150, 0), 210, 7), Some(6));
+        // 145 is short and 96 %: one off; 130 is 86 %: two; 100 is 66 %: four.
+        assert_eq!(extension_haggle(145, (150, 0), 0, 7), Some(6));
+        assert_eq!(extension_haggle(130, (150, 15), 0, 7), Some(5));
+        assert_eq!(extension_haggle(100, (150, 15), 0, 7), Some(3));
+    }
+
+    /// An extension talk agreed with A's Union (14/84) for Nsoki (3262):
+    /// the offer's money and three years are his, its flags carry over
+    /// with his moved bit, the offer's value of 175 is his new pay floor,
+    /// and the fee of 40 thousand is booked to the club and earned by him
+    /// — while a value over 200 clamps into the floor.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn an_agreed_extension_gives_him_the_offer_and_the_club_pays() {
+        use a3_files::an3::Save;
+        use crate::records::Records;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let Ok(save) = Save::read(&keeps.join("A.an3")) else {
+            eprintln!("no A among the saves in saves-kept");
+            return;
+        };
+        let mut records = Records::from_save(save).unwrap();
+        const NSOKI: u16 = 3262;
+        const UNION: (u8, i16) = (14, 84);
+        let paid = |r: &Records| r.team(14, 84).unwrap().get::<i32>(WAGES_AT);
+        records.player_mut(NSOKI).unwrap().put::<u8>(FLOOR_AT, 90);
+        let (before, earned, contract, terms) = {
+            let p = records.player(NSOKI).unwrap();
+            (paid(&records), p.earned(), p.contract(), p.terms())
+        };
+        let mut offer = [0u8; crate::transfers::TERMS];
+        offer[0..8].copy_from_slice(&[0xc8, 0, 20, 0, 40, 0, 0x90, 1]);
+        offer[8..12].copy_from_slice(&40i32.to_le_bytes());
+        offer[12] = 3;
+        offer[14..16].copy_from_slice(&0x4001u16.to_le_bytes());
+        apply_extension(&mut records, NSOKI, UNION, &offer, 175);
+        let p = records.player(NSOKI).unwrap();
+        assert_eq!(
+            (p.salary(), p.appearance_bonus(), p.goal_bonus(), p.fixed_fee()),
+            (200, 20, 40, 400)
+        );
+        assert_eq!((p.contract(), p.terms()), (contract + 3, 0x4001 | (terms & 0x810)));
+        assert_eq!(p.get::<u8>(FLOOR_AT), 175);
+        assert_eq!((p.earned(), paid(&records)), (earned + 40_000, before + 40_000));
+        apply_extension(&mut records, NSOKI, UNION, &offer, 300);
+        assert_eq!(records.player(NSOKI).unwrap().get::<u8>(FLOOR_AT), 200);
+    }
 }

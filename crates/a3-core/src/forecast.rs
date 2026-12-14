@@ -26,6 +26,8 @@ const YEAR: i64 = 12;
 const JULY: usize = 7;
 /// Figures are rounded down to this.
 const ROUND: i64 = 10_000;
+/// What a fitness coach costs a season (`DAT_00a3b380`).
+const PREPARATION_HAND: i32 = 80_000;
 /// A staff member's yearly pay at their record's +0x30; the second table
 /// of persons, by id up to 100.
 const PERSON_PAY: usize = 0x30;
@@ -110,6 +112,33 @@ pub fn merchandise_value(records: &Records, team: &Team, tables: &ForecastTables
             let value = f64::from(long(a, IN_STOCK)) * f64::from(price) / 100.0;
             sum.wrapping_add(value as i32)
         })
+}
+
+/// What perimeter advertising brings the club at `index` a month, by its
+/// stadium's level and the gates so far, or the attendance plan (club
+/// +0x120) before the first home game (`FUN_0061ffe4`).
+pub fn perimeter(records: &Records, index: usize, tables: &ForecastTables) -> i32 {
+    perimeter_by(records, index, &tables.perimeter)
+}
+
+/// [`perimeter`] by the thousands a season each stadium level brings
+/// (`0x89e230`).
+pub fn perimeter_by(records: &Records, index: usize, per_level: &[i16]) -> i32 {
+    let Some(team) = records.teams.get(index) else { return 0 };
+    let level = records
+        .block(&format!("{STADIUM_AT:#x}[{index}]"))
+        .and_then(|b| b.get(PERIMETER_LEVEL).copied())
+        .unwrap_or(0);
+    let per = i32::from(per_level.get(usize::from(level)).copied().unwrap_or(0));
+    let season = (per * PERIMETER_UNIT) as f32;
+    let games = team.home_games();
+    let average = if games != 0 {
+        let gates: i32 = team.gates().iter().take(usize::from(games)).fold(0, |s, &g| s.wrapping_add(g));
+        (f64::from(gates) / f64::from(games)) as f32
+    } else {
+        team.get::<i32>(0x120 + finances::CLUB_TO_TEAM) as f32
+    };
+    (f64::from(season) * f64::from(average) / 25000.0 / 12.0) as i32
 }
 
 /// A club's forecast: its records, the month and the day, and what its
@@ -203,29 +232,9 @@ impl<'a> Forecast<'a> {
         r / ROUND * ROUND
     }
 
-    /// What perimeter advertising brings a month, by the stadium's level
-    /// and the gates so far (`FUN_0061ffe4`).
+    /// What perimeter advertising brings a month ([`perimeter`]).
     fn perimeter(&self, tables: &ForecastTables) -> i32 {
-        let level = self
-            .records
-            .block(&format!("{STADIUM_AT:#x}[{}]", self.index))
-            .and_then(|b| b.get(PERIMETER_LEVEL).copied())
-            .unwrap_or(0);
-        let per = i32::from(tables.perimeter.get(usize::from(level)).copied().unwrap_or(0));
-        let season = (per * PERIMETER_UNIT) as f32;
-        let games = self.team.home_games();
-        let average = if games != 0 {
-            let gates: i32 = self
-                .team
-                .gates()
-                .iter()
-                .take(usize::from(games))
-                .fold(0, |s, &g| s.wrapping_add(g));
-            (f64::from(gates) / f64::from(games)) as f32
-        } else {
-            self.i32_(0x120) as f32
-        };
-        (f64::from(season) * f64::from(average) / 25000.0 / 12.0) as i32
+        perimeter(self.records, self.index, tables)
     }
 
     fn sponsors(&self) -> i32 {
@@ -401,6 +410,124 @@ impl<'a> Forecast<'a> {
         let o = self.operations();
         let least = self.i32_(0x194).wrapping_add(self.i32_(0x19c)).wrapping_add(self.i32_(0x1a0));
         i64::from(if least < o { o } else { least }.wrapping_add(self.i32_(0x2ac)))
+    }
+
+    /// The plan's sponsors (`FUN_0061f483`): the main sponsor's money
+    /// where he signed, +0x1fc times the rate, a year of perimeter
+    /// advertising.
+    fn planned_sponsors(&self) -> i32 {
+        let main = if self.team.get::<u8>(0x509 + finances::CLUB_TO_TEAM) != 0 { self.i32_(0x510) } else { 0 };
+        let rate = i32::from(self.team.get::<i16>(0x1fc + finances::CLUB_TO_TEAM)).wrapping_mul(self.i32_(0x504));
+        main.wrapping_add(rate).wrapping_add(self.perimeter.wrapping_mul(12))
+    }
+
+    /// The boards (`FUN_0061f4e6`): the fourteen of them let, each its
+    /// sum times its count, or the agency's sum.
+    fn planned_boards(&self) -> i32 {
+        if self.team.get::<u8>(0x5a1 + finances::CLUB_TO_TEAM) != 0 {
+            return self.i32_(0x5a4);
+        }
+        (0..14).fold(0i32, |s, k| {
+            let at = 0x531 + k * 8 + finances::CLUB_TO_TEAM;
+            if self.team.get::<u8>(at) == 0 {
+                s
+            } else {
+                s.wrapping_add(self.team.get::<i32>(at + 3).wrapping_mul(i32::from(self.team.get::<u8>(at + 1))))
+            }
+        })
+    }
+
+    /// The outfitter's sum (`FUN_0061f572`).
+    fn planned_outfitter(&self) -> i32 {
+        if self.team.get::<u8>(0x5b1 + finances::CLUB_TO_TEAM) == 0 { 0 } else { self.i32_(0x5b4) }
+    }
+
+    /// The shirt's sum, the agency's where one has it (`FUN_0061f593`).
+    fn planned_shirt(&self) -> i32 {
+        if self.team.get::<u8>(0x5a9 + finances::CLUB_TO_TEAM) == 0 { self.i32_(0x204) } else { self.i32_(0x5ac) }
+    }
+
+    /// The staff (`FUN_0061f5dd`): +0x154 to +0x174 and the fitness
+    /// coaches at `DAT_00a3b380` each.
+    fn planned_staff(&self) -> i32 {
+        let club = |at: usize| self.i32_(at);
+        let hands = PREPARATION_HAND.wrapping_mul(i32::from(self.team.get::<u8>(0x1f8 + finances::CLUB_TO_TEAM)));
+        [0x154, 0x158, 0x15c, 0x160].iter().fold(0i32, |s, &at| s.wrapping_add(club(at))).wrapping_add(hands).wrapping_add(
+            [0x164, 0x168, 0x16c, 0x170, 0x174].iter().fold(0i32, |s, &at| s.wrapping_add(club(at))),
+        )
+    }
+
+    /// The match and training sums, +0x194 to +0x1a4 (`FUN_0061f97d`).
+    fn planned_operations(&self) -> i32 {
+        [0x194, 0x198, 0x19c, 0x1a0, 0x1a4].iter().fold(0i32, |s, &at| s.wrapping_add(self.i32_(at)))
+    }
+
+    /// The season's profit as the plan and the contracts reckon it, the
+    /// preparation's "Kalkulierter Gewinn/Saison" (`FUN_00622065`): the
+    /// plan's tickets, television and prizes; the sponsors
+    /// ([`Self::planned_sponsors`]), the boards, the outfitter's and the
+    /// shirt's sums, the transfer surplus at +0x150; less the
+    /// merchandise bought (+0x308, taken as unsigned), the plan's stadium
+    /// in 64 bits, the staff, the plan's players, the match and training
+    /// sums and the plan's other costs with the departments
+    /// (`FUN_006743db`); and the plan's other income (`FUN_006744b1`).
+    /// Each part an int of its own, summed in 64 bits.
+    pub fn preparation_profit(&self) -> i64 {
+        let plan = |slot: usize| i64::from(self.sum(&self.plan, slot));
+        let s = i64::from;
+        self.planned_tickets()
+            + plan(finances::TV_SLOT)
+            + plan(finances::PRIZES_SLOT)
+            + s(self.planned_sponsors())
+            + s(self.planned_boards())
+            + s(self.planned_outfitter())
+            - i64::from(self.u32_(0x308))
+            + s(self.planned_shirt())
+            + s(self.i32_(0x150))
+            - self.plan.stadium()
+            - s(self.planned_staff())
+            - plan(finances::PLAYERS_SLOT)
+            - s(self.planned_operations())
+            - plan(finances::OTHER_COSTS_SLOT)
+            + plan(finances::OTHER_INCOME_SLOT)
+    }
+
+    /// The season's plan row by row, as the preparation's calculation
+    /// shows it in its right column (`CKalkulationGuV`'s fill
+    /// `FUN_004d9eb3`, KALKULATION.md §1.2): the plan's tickets,
+    /// television and prizes; the sponsors, the boards and the
+    /// outfitter in one int; the merchandise bought as booked (+0x308,
+    /// unsigned) beside the shirt's sum; the planned transfer balance
+    /// (+0x150) on the side it falls; the plan's stadium and no income
+    /// from it; the staff, the players, the match and training sums, no
+    /// first part of the other income, the other costs with the
+    /// departments, the other income, the shares and the dividends.
+    pub fn season_plan(&self) -> [i64; SLOTS] {
+        let plan = |slot: usize| i64::from(self.sum(&self.plan, slot));
+        let transfers = self.i32_(0x150);
+        let (purchases, sales) =
+            if transfers < 0 { (i64::from(transfers.wrapping_neg()), 0) } else { (0, i64::from(transfers)) };
+        let sponsors = self.planned_sponsors().wrapping_add(self.planned_boards()).wrapping_add(self.planned_outfitter());
+        [
+            self.planned_tickets(),
+            plan(finances::TV_SLOT),
+            plan(finances::PRIZES_SLOT),
+            i64::from(sponsors),
+            i64::from(self.u32_(0x308)),
+            i64::from(self.planned_shirt()),
+            purchases,
+            sales,
+            self.plan.stadium(),
+            0,
+            i64::from(self.planned_staff()),
+            plan(finances::PLAYERS_SLOT),
+            i64::from(self.planned_operations()),
+            0,
+            plan(finances::OTHER_COSTS_SLOT),
+            plan(finances::OTHER_INCOME_SLOT),
+            i64::from(self.plan.i32_(0xa8)),
+            i64::from(self.plan.i32_(0xac)),
+        ]
     }
 
     /// The plan's tickets: its league gates, cup, European and other

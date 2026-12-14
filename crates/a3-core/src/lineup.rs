@@ -73,14 +73,26 @@ const FORWARD_FIT_AT: u32 = 0x8a50ac;
 /// Who plays with both feet.
 const BOTH_FEET: u8 = 3;
 /// The "Allrounder" bit of a player's first traits (text 1154): on any
-/// other position he still brings 80 %.
-pub const ALLROUNDER: i64 = 0x100;
+/// other position he still brings 80 % (`FUN_006a123c`'s `param_6 &
+/// 0x100`, the handle's +0x10 — the record's +0x1c8 word, which keeps the
+/// data file's value halved, so the bit is 0x200 of the player's traits).
+pub const ALLROUNDER: i64 = 0x200;
 const ALLROUNDER_FIT: i32 = 8;
 /// How much a player counts for the goalkeeper, the defence, the midfield
 /// and the attack, in percent, by the line down the pitch he stands on.
 const PARTS_AT: u32 = 0x8a5258;
 const PART_ROW: usize = 6;
 pub const PARTS: usize = 4;
+/// How a side's defensive and attacking midfield spread over the wings by
+/// the band across its man stands in (`FUN_006a187e`, 0x8a52ec: three
+/// shorts a band, five bands).
+const WINGS_AT: u32 = 0x8a52ec;
+const WING_BANDS: usize = 5;
+/// What a side of fewer than eleven counts for before its match
+/// (`FUN_006a1bcf`'s defaults at 0x8a52a8): eleven shorts a row — the
+/// five strengths and the six wings — three rows.
+const SHORT_SIDES_AT: u32 = 0x8a52a8;
+const SHORT_SIDE: usize = 11;
 /// On a side position a player still brings 90 %, on a position of the
 /// other side of the goal line 10 %.
 const SIDE_FIT: i32 = 9;
@@ -103,6 +115,14 @@ const HANGING_AT: u32 = 0x8a50ac;
 const HANGING: i16 = 10;
 const KEEP_QUESTION_AT: u32 = 0x884990;
 const KEEP_QUESTION_LENGTH: usize = 0x80;
+/// The formation the Elf des Tages stands in, by the country's slot
+/// (`DAT_0089e470`, read by `FUN_005dc8ef` only), and the kinds of
+/// position a wide man or a midfielder may take in it, best first: three
+/// rows of six (`DAT_0088d60c`, `FUN_005dd53e`).
+const ELEVEN_FORMATIONS_AT: u32 = 0x89e470;
+const ELEVEN_SLOTS: usize = 10;
+const ELEVEN_ROWS_AT: u32 = 0x88d60c;
+pub const ELEVEN_ROW: usize = 6;
 const EUROPEAN_AT: u32 = 0x89e0b8;
 const NATIONS: usize = 0x80;
 
@@ -124,6 +144,11 @@ pub struct Tables {
     both_feet_fit: Vec<i16>,
     forward_fit: Vec<i16>,
     parts: Vec<[u8; PARTS]>,
+    /// The parts' whole rows: goal, defence, midfield, attack, and the
+    /// midfield's defensive and attacking shares.
+    side_rows: Vec<[u8; PART_ROW]>,
+    wings: Vec<[i16; 3]>,
+    short_sides: Vec<[i16; SHORT_SIDE]>,
     ability_icons: Vec<u16>,
     /// The co-trainer's free system: how many of each kind he puts up at
     /// most, and the spots for so many defenders, midfielders and strikers.
@@ -132,6 +157,8 @@ pub struct Tables {
     pub european: Vec<bool>,
     hanging: Vec<bool>,
     pub keep_question: String,
+    eleven_formations: Vec<u16>,
+    pub eleven_rows: [[i16; ELEVEN_ROW]; 3],
 }
 
 impl Tables {
@@ -175,6 +202,13 @@ impl Tables {
                 .collect(),
             forward_fit: exe.u16s(FORWARD_FIT_AT, KINDS)?.into_iter().map(|v| v as i16).collect(),
             parts: parts.chunks(PART_ROW).map(|r| [r[0], r[1], r[2], r[3]]).collect(),
+            side_rows: parts.chunks(PART_ROW).map(|r| [r[0], r[1], r[2], r[3], r[4], r[5]]).collect(),
+            wings: exe.u16s(WINGS_AT, 3 * WING_BANDS)?.chunks(3).map(|w| [w[0] as i16, w[1] as i16, w[2] as i16]).collect(),
+            short_sides: exe
+                .u16s(SHORT_SIDES_AT, 3 * SHORT_SIDE)?
+                .chunks(SHORT_SIDE)
+                .map(|r| std::array::from_fn(|k| r[k] as i16))
+                .collect(),
             ability_icons: exe
                 .u32s(ABILITY_ICONS_AT, NOTHING_ICON + 1)?
                 .into_iter()
@@ -191,7 +225,21 @@ impl Tables {
                 let text = exe.bytes(KEEP_QUESTION_AT, KEEP_QUESTION_LENGTH)?;
                 a3_files::sav::cp1252(text.split(|&b| b == 0).next().unwrap_or_default())
             },
+            eleven_formations: exe.u16s(ELEVEN_FORMATIONS_AT, ELEVEN_SLOTS)?,
+            eleven_rows: {
+                let rows = exe.u16s(ELEVEN_ROWS_AT, 3 * ELEVEN_ROW)?;
+                std::array::from_fn(|r| std::array::from_fn(|k| rows[r * ELEVEN_ROW + k] as i16))
+            },
         })
+    }
+
+    /// The kind of position under each place of the Elf des Tages of a
+    /// country's slot (`FUN_005dc8ef`: `FUN_00696cc5` over the spots of
+    /// the slot's formation).
+    pub fn eleven_kinds(&self, slot: usize) -> [u8; FIELD] {
+        let formation = self.eleven_formations.get(slot).map_or(0, |&f| usize::from(f));
+        let spots = self.formations.get(formation).map(|f| f.1).unwrap_or_default();
+        spots.map(|spot| self.kind_at(spot))
     }
 
     /// The graphics of a player's abilities, the good ones first, three at
@@ -320,18 +368,7 @@ impl Tables {
     /// (`FUN_006a115b`): his strength and form as far as his morale lets
     /// him, a doping's lift, no knock and no position.
     pub fn strength(&self, player: &Player, fitness: Fitness, doping: u8) -> i32 {
-        let base = (i32::from(player.strength) - 1) * 10 + form(fitness);
-        let morale = fitness.morale;
-        let mut value = if morale <= MORALE_TOP {
-            base * morale / 100
-        } else {
-            base * (2 * MORALE_TOP - morale) / 100
-        };
-        // A doping of the third stage.
-        if doping & 3 != 0 && (doping >> 2) & 3 == 3 {
-            value += if doping & 2 != 0 { 4 } else { 2 };
-        }
-        value.clamp(0, MOST_STRENGTH)
+        strength(player, fitness, doping)
     }
 
     /// The strongest eleven of a squad on the spots of a formation, the
@@ -392,6 +429,36 @@ impl Tables {
         self.strength_at(player, fitness, position) + self.bonus(player, 0)
     }
 
+    /// The band down the pitch a spot's height lies in (`DAT_01b993b0`).
+    pub fn down_band(&self, y: i16) -> usize {
+        self.down.iter().skip(1).position(|&line| y < line).unwrap_or(DOWN - 1)
+    }
+
+    /// The parts' whole row of a band down the pitch (0x8a5258).
+    pub fn side_row(&self, band: usize) -> [u8; PART_ROW] {
+        self.side_rows.get(band).copied().unwrap_or_default()
+    }
+
+    /// The wings' row of a spot's place across (`FUN_006a187e` over the
+    /// spot's first coordinate — the original's pixel, not the grid's
+    /// column, so every man standing past the sixteenth pixel falls in
+    /// the last band — then 0x8a52ec).
+    pub fn wing(&self, x: i16) -> [i16; 3] {
+        let band = match x {
+            ..4 => 0,
+            4..8 => 1,
+            8..12 => 2,
+            12..16 => 3,
+            _ => 4,
+        };
+        self.wings.get(band).copied().unwrap_or_default()
+    }
+
+    /// A short side's row of `FUN_006a1bcf`'s defaults.
+    pub fn short_side(&self, row: usize) -> [i16; SHORT_SIDE] {
+        self.short_sides.get(row).copied().unwrap_or_default()
+    }
+
     /// The kind of position the area under a spot makes (`FUN_00696cc5`).
     pub fn kind_under(&self, spot: (i16, i16)) -> u8 {
         self.kind_at(spot)
@@ -407,7 +474,7 @@ impl Tables {
             // The band of the grid the spot's height lies in: before the
             // first line below it, the last band past the last line (the
             // lookup `FUN_00696b76` builds, `FUN_006a18c2` reads).
-            let row = self.down.iter().skip(1).position(|&y| spot.1 < y).unwrap_or(DOWN - 1);
+            let row = self.down_band(spot.1);
             let weights = self.parts.get(row).copied().unwrap_or_default();
             for (part, &weight) in parts.iter_mut().zip(&weights) {
                 *part += value * i32::from(weight);
@@ -574,6 +641,23 @@ pub fn average(club: &ClubState, of: fn(Fitness) -> i32) -> i32 {
 
 pub fn fitness_of(fitness: &[Fitness], player: usize) -> Fitness {
     fitness.get(player).copied().unwrap_or(Fitness::new(5000, 5000))
+}
+
+/// What a player counts for wherever he plays, in tenths of strength
+/// (`FUN_006a115b`), as [`Tables::strength`] gives it.
+pub(crate) fn strength(player: &Player, fitness: Fitness, doping: u8) -> i32 {
+    let base = (i32::from(player.strength) - 1) * 10 + form(fitness);
+    let morale = fitness.morale;
+    let mut value = if morale <= MORALE_TOP {
+        base * morale / 100
+    } else {
+        base * (2 * MORALE_TOP - morale) / 100
+    };
+    // A doping of the third stage.
+    if doping & 3 != 0 && (doping >> 2) & 3 == 3 {
+        value += if doping & 2 != 0 { 4 } else { 2 };
+    }
+    value.clamp(0, MOST_STRENGTH)
 }
 
 #[cfg(test)]

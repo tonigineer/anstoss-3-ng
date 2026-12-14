@@ -448,9 +448,16 @@ pub(crate) fn columns<'a>(
             }
             // Short of the next column by the gap: four pixels in a list,
             // none in a combo box's (410's champions run up to the odds).
+            // The original wraps a cell into its column and shows the
+            // first line (`FUN_0079cd4b`), so a first word wider than the
+            // room still stands whole (the colon of 97's tips), past the
+            // rows' end too (the away side's goals at the edge of the
+            // match screen's games, 485's 6067).
             _ => {
-                let clip = tabs.get(i + 1).map_or(right, |&next| x + next as i32 - gap);
-                font.draw_clipped(frame, left, y, cell, color, false, clip.min(right));
+                let clip = tabs.get(i + 1).map_or(right, |&next| x + next as i32 - gap).min(right);
+                let first = cell.split(' ').next().unwrap_or_default();
+                let clip = clip.max(left + font.width(first, false) as i32);
+                font.draw_clipped(frame, left, y, cell, color, false, clip);
             }
         }
     }

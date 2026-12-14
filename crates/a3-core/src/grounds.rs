@@ -7,6 +7,7 @@ use crate::records::Records;
 
 mod actions;
 mod report;
+pub mod generate;
 
 pub use actions::*;
 pub use report::*;
@@ -27,6 +28,7 @@ const GRID: usize = 0x13884;
 const OWNED: usize = 0x186a4;
 const CLASS: usize = 0x1adb4;
 const LOOKS: usize = 0x1d5e0;
+const FAN_SHOPS: usize = 0x1d59c;
 const SCROLL: usize = 0x1d608;
 const TILE: usize = 0x1fd44;
 /// The scroll's speed left, right, up and down (f32 `0x1cb8700` …).
@@ -191,6 +193,13 @@ impl Grounds {
 
     pub fn count(&self) -> i32 {
         long(&self.data, COUNT)
+    }
+
+    /// The fan shops on the grounds (+0x1d59c, the counter the open
+    /// grounds keep at `0x1cb5f2c`), as `FUN_0069fa3b` reads it through
+    /// `FUN_007be5d0`.
+    pub fn fan_shops(&self) -> i16 {
+        word(&self.data, FAN_SHOPS)
     }
 
     /// What the buildings on the club's land are worth, at the prices

@@ -29,7 +29,7 @@ use crate::value::ValueTables;
 /// The regeneration table (`DAT_00b68ea8`): 9000 entries of the id, the
 /// class and the main position; each class's range (`DAT_00b5cc08`,
 /// `DAT_00b5cc44`).
-const REGENERATION: &str = "0xb68ea8";
+pub(crate) const REGENERATION: &str = "0xb68ea8";
 const ENTRIES: usize = 9000;
 const CLASS_FROM: usize = 0xb5cc08;
 const CLASS_TO: usize = 0xb5cc44;
@@ -41,7 +41,7 @@ const BEGAN_COUNTRY: usize = 0x164;
 const BEGAN_TEAM: usize = 0x166;
 
 /// Each country's class (`DAT_0089de50`).
-const COUNTRY_CLASS: [u8; 117] = [
+pub(crate) const COUNTRY_CLASS: [u8; 117] = [
     0, 11, 25, 11, 3, 1, 14, 4, 5, 15, 4, 13, 4, 16, 0, 4, 1, 23, 16, 17, 2, 23, 11, 18, 6, 1, 17, 19, 3, 1,
     13, 11, 1, 4, 25, 23, 11, 23, 2, 3, 11, 4, 22, 1, 11, 1, 20, 7, 4, 4, 21, 5, 4, 22, 23, 3, 12, 8, 24, 9,
     11, 26, 26, 4, 13, 26, 11, 10, 23, 27, 4, 1, 5, 1, 11, 18, 25, 25, 11, 25, 25, 11, 4, 11, 11, 11, 2, 4,
@@ -89,6 +89,13 @@ const CLUB_CLASS: usize = 0x875;
 /// The seasons count the rollover keeps (R+0x161), the retiring byte and
 /// the picks.
 const SEASONS: usize = 0x161;
+
+/// A class's range of the regeneration table (`DAT_00b5cc08`,
+/// `DAT_00b5cc44`).
+pub(crate) fn class_range(records: &Records, class: usize) -> (i16, i16) {
+    let g = &records.globals;
+    (g.get::<i16>(CLASS_FROM + 2 * class), g.get::<i16>(CLASS_TO + 2 * class))
+}
 
 fn entry(table: &[u8], k: usize) -> (i16, u8) {
     let at = 4 * k;
@@ -306,7 +313,7 @@ fn abilities(p: &mut Player, plain: bool, random: &mut Random) {
 
 /// A language more (`FUN_00705d4c`): the country's bit in R+0x216, his
 /// language problems gone.
-fn speaks(p: &mut Player, country: u8) {
+pub(crate) fn speaks(p: &mut Player, country: u8) {
     let bit = LANGUAGE.get(usize::from(country)).copied().unwrap_or(0);
     p.put::<u16>(0x216, p.get::<u16>(0x216) | (1 << (bit & 0x1f)));
     p.set_problems(p.problems() & 0xf3);
@@ -327,6 +334,129 @@ fn foot(p: &mut Player, random: &mut Random) {
     }
     if matches!(main, 4 | 7) && f == 1 {
         set(p, 3);
+    }
+}
+
+/// The youth training focus of the club's human trainer `human`, when it
+/// has one (`FUN_006354aa` behind the club's `+0x8a` in `FUN_0066c0c2`);
+/// nought for a trainer out of the four humans.
+fn focus_of(records: &Records, human: u8) -> Option<u8> {
+    (human != 0).then(|| records.managers.get(usize::from(human) - 1).map_or(0, |m| m.youth_focus()))
+}
+
+/// The human clubs (`DAT_00b5cbe2`, eight bytes each: the country's byte,
+/// the number at +2) and their count (`FUN_006355f4`); a national side
+/// runs under number 200 and stands in the table of the human coaches
+/// (`DAT_00b5d17a`, four entries, `FUN_006b990d`).
+const HUMAN_CLUBS: usize = 0xb5cbe2;
+const HUMAN_CLUBS_COUNT: usize = 0xb5cc02;
+const HUMAN_NATIONS: usize = 0xb5d17a;
+const HUMAN_NATION_ENTRY: usize = 4;
+const NATIONAL_SIDE: u16 = 200;
+
+/// Whether the club is run by a human (`FUN_00677428`): in the table of
+/// the human clubs with its country and number, a national side in the
+/// table of the human coaches; such a club's new youth enters the youth
+/// list without a roll.
+fn listed(records: &Records, (country, number): (u8, u16)) -> bool {
+    let find = |list: [u8; 32], count: usize| -> bool {
+        list.chunks(8).take(count).any(|entry| {
+            entry[0] == country && u16::from_le_bytes([entry[2], entry[3]]) == number
+        })
+    };
+    if number == NATIONAL_SIDE {
+        find(records.globals.get(HUMAN_NATIONS), HUMAN_NATION_ENTRY)
+    } else {
+        let count = records.globals.get::<i16>(HUMAN_CLUBS_COUNT).max(0) as usize;
+        find(records.globals.get(HUMAN_CLUBS), count)
+    }
+}
+
+/// The good and bad ability bits counted against the three a new youth may
+/// hold, of the eleven abilities his position plays, nine for a keeper
+/// (`FUN_0074b34c`).
+const HELD_ALL: u16 = 0xffff;
+const HELD_KEEPER: u16 = 0x1ff;
+/// A new youth may hold three good or bad abilities at most.
+const HELD_MOST: u32 = 3;
+/// The plain characters the trainer works on (`R+0x1c8`, `R+0x1ca`,
+/// `FUN_0066c0c2`'s switch).
+const FOCUS_PLAIN: u16 = 1;
+const FOCUS_BOLD: u16 = 0x40;
+const FOCUS_BUSY: u16 = 8;
+
+/// The new youth of a human club takes what his trainer's focus `focus`
+/// works on (`FUN_0066c0c2`'s switch), while he holds under three good or
+/// bad abilities of his position: nought a mix of three kinds, the last of
+/// these only for a forward of the nine; one and three one good ability,
+/// two another, four a third with a plain character on top; five a bold and
+/// a busy character; a focus out of the six a plain character. A keeper, the
+/// first position, takes nothing of the first five.
+fn focus_bits(p: &mut Player, focus: u8, random: &mut Random) {
+    let held = |p: &Player| -> u32 {
+        let mask = if p.positions()[0] == 1 { HELD_KEEPER } else { HELD_ALL };
+        u32::from((p.good() & mask).count_ones() + (p.bad() & mask).count_ones())
+    };
+    let add_good = |p: &mut Player, bit: u16| p.set_good(p.good() | bit);
+    let set_plain = |p: &mut Player, which: usize, bit: u16| {
+        let mut traits = p.traits();
+        traits[which] = bit;
+        p.set_traits(traits);
+    };
+    let plain_free = |p: &Player| p.traits()[0] == 0;
+    let keeper = p.positions()[0] == 1;
+    let good_drawn = |p: &Player, random: &mut Random| held(p) < HELD_MOST && random.below(100) < 30;
+    match focus {
+        0 => {
+            if keeper {
+                return;
+            }
+            // One kind in three, a second in ten, and a third, only for the
+            // forward of the nine, in ten again; only the first two count.
+            let mut held = held(p);
+            if held < HELD_MOST && random.below(100) < 30 {
+                add_good(p, 0x200);
+                held += 1;
+            }
+            if held < HELD_MOST && random.below(100) < 10 {
+                add_good(p, 0x20);
+                held += 1;
+            }
+            if p.positions()[0] == 9 && held < HELD_MOST && random.below(100) < 10 {
+                add_good(p, 0x800);
+            }
+        }
+        1 | 3 => {
+            if !keeper && good_drawn(p, random) {
+                add_good(p, 0x4);
+            }
+        }
+        2 => {
+            if !keeper && good_drawn(p, random) {
+                add_good(p, 0x1);
+            }
+        }
+        4 => {
+            if !keeper && good_drawn(p, random) {
+                add_good(p, 0x2);
+            }
+            if plain_free(p) && random.below(100) < 10 {
+                set_plain(p, 0, FOCUS_PLAIN);
+            }
+        }
+        5 => {
+            if plain_free(p) && random.below(100) < 20 {
+                set_plain(p, 0, FOCUS_BOLD);
+            }
+            if random.below(100) < 20 {
+                set_plain(p, 1, FOCUS_BUSY);
+            }
+        }
+        _ => {
+            if plain_free(p) && random.below(100) < 30 {
+                set_plain(p, 1, FOCUS_PLAIN);
+            }
+        }
     }
 }
 
@@ -378,6 +508,14 @@ pub(crate) fn make(
 
 /// His birthday for an age of `age` on the game's day (`FUN_00675923`).
 fn born(records: &Records, p: &mut Player, age: i32, random: &mut Random) {
+    let (d, m, y) = birth_date(records, age, random);
+    p.set_birth_day(d);
+    p.set_birth_month(m);
+    p.set_birth_year(y);
+}
+
+/// The day, month and year of such a birthday.
+pub(crate) fn birth_date(records: &Records, age: i32, random: &mut Random) -> (u8, u8, u16) {
     let [day, month, year] = records.globals.date();
     let m = random.below(12) + 1;
     let d = random.below(MONTH_DAYS[m as usize]) + 1;
@@ -389,9 +527,281 @@ fn born(records: &Records, p: &mut Player, age: i32, random: &mut Random) {
     } else {
         base
     };
-    p.set_birth_day(d as u8);
-    p.set_birth_month(m as u8);
-    p.set_birth_year(y as u16);
+    (d as u8, m as u8, y as u16)
+}
+
+/// A new youth's age: 13 and four more drawn; one under this is of
+/// strength 1 to 3, an older one of 3 to 5.
+const YOUTH_FROM: u32 = 13;
+const YOUTH_AGES: u32 = 5;
+const YOUNG_YOUTH: u32 = 15;
+/// One in five is born abroad, in any of the 116 countries.
+const ABROAD_ODDS: u32 = 5;
+const NATIONS: u32 = 0x74;
+/// Born abroad (R+0x282's bit, `FUN_00705861`).
+const BORN_ABROAD: u8 = 0x10;
+/// The planned youth support (club +0x2b0) a youth's talent is drawn by.
+pub(crate) const YOUTH_SUPPORT: usize = 0x2b0 + crate::finances::CLUB_TO_TEAM;
+/// The youth support kept of last season (club +0x1a8, team +0x420), what
+/// the new game's new youths are drawn by.
+const SUPPORT_KEPT: usize = 0x420;
+/// R+0x1b4's bits a new youth may come with (`FUN_0070018a`,
+/// `FUN_006ffffb`, `FUN_006fff76`), and R+0x161.
+const RARE_BIT: u32 = 0x4000;
+const SMOKES: u32 = 0x800;
+const OVERWEIGHT: u32 = 0x20;
+/// The youth stations' kinds by class (C, B, A).
+const YOUTH_STATION: u8 = 9;
+
+/// A new youth for a club's youth team (`FUN_0066c0c2`), while it holds
+/// under fifteen with those moved up (`FUN_004d7940`): 13 to 17 years, one
+/// in five of a nation drawn, of a position drawn, made by the club's youth
+/// support (`FUN_0066b6c6`) and fresh, with no contract, salary or seasons;
+/// of strength 1 to 3 under fifteen, else 3 to 5; R+0x26f at 8, one in 150
+/// with R+0x1b4's 0x4000; of a human club his trainer's focus ([`focus_of`]
+/// and [`focus_bits`]); his nation's language; his station as a youth of
+/// his class, into the youth team; his foot; over fifteen a smoker one in
+/// five and overweight one in twelve and a half; of a human club straight
+/// onto the youth list ([`listed`]), else one in twenty.
+pub(crate) fn youth_for(records: &mut Records, (country, number): (u8, u16), random: &mut Random) -> Option<u16> {
+    let (youths, moved_up) = crate::youth::youths(records, country, number);
+    if youths.len() + moved_up >= crate::youth::FULL {
+        return None;
+    }
+    let age = random.below(YOUTH_AGES) + YOUTH_FROM;
+    let (day, month, year) = birth_date(records, age as i32, random);
+    let nation = if random.below(ABROAD_ODDS) == 0 { random.below(NATIONS) as u8 + 1 } else { country };
+    let position = DRAWN_POSITIONS[random.below(12) as usize];
+    let team = records.team(u16::from(country), number)?;
+    let worth = team.get::<i32>(YOUTH_SUPPORT);
+    let focus = focus_of(records, team.humans()[0]);
+    let id = make(records, (country, number as i16), position, worth, true, random)?;
+    let start = records.globals.start_year();
+    {
+        let p = records.player_mut(id)?;
+        freshen(p, random);
+        p.set_nation(nation);
+        if nation != country {
+            p.set_manner(p.manner() | BORN_ABROAD);
+        }
+        p.set_birth_day(day);
+        p.set_birth_month(month);
+        p.set_birth_year(year);
+        p.set_contract(start);
+        p.set_salary(0);
+        p.put::<u8>(SEASONS, 0);
+        let strength = random.below(3) as u8 + if age < YOUNG_YOUTH { 1 } else { 3 };
+        p.set_strength(strength);
+        p.set_retiring(8);
+        if random.below(150) == 0 {
+            p.set_shown(p.shown() | RARE_BIT);
+        }
+        if let Some(focus) = focus {
+            focus_bits(p, focus, random);
+        }
+        speaks(p, nation);
+    }
+    let class = crate::youth::class(records, id) as u8;
+    crate::deals::open_youth_station(records, id, (country, number as i16), YOUTH_STATION + class);
+    crate::youth::join_youth(records, (country, number), id);
+    let p = records.player_mut(id)?;
+    p.set_picks(0);
+    foot(p, random);
+    if age > YOUNG_YOUTH {
+        if random.below(100) < 20 {
+            p.set_shown(p.shown() | SMOKES);
+        }
+        if random.below(100) < 8 {
+            p.set_shown(p.shown() | OVERWEIGHT);
+        }
+    }
+    if listed(records, (country, number)) || random.below(20) == 0 {
+        crate::youth::add_prospect(records, id, (country, number));
+    }
+    Some(id)
+}
+
+/// A new amateur is 20 and nine more drawn.
+const AMATEUR_FROM: u32 = 20;
+const AMATEUR_AGES: u32 = 10;
+/// R+0x271: his status known (bits 6 and 7 at 1), the status in bits 4
+/// and 5 (0 "Stammspieler" to 2 "Starspieler").
+pub(crate) const STATUS_KNOWN: u8 = 0x40;
+pub(crate) const STATUS_MASK: u8 = 0x30;
+pub(crate) const STATUS_SHIFT: u8 = 4;
+pub(crate) const STATUS_MOST: u8 = 2;
+/// The strengths an amateur of a status is drawn to, by a draw of a
+/// hundred (`FUN_0040767a`, `DAT_008769b4`): the first band strength 1.
+const STATUS_STRENGTH: [[u32; 8]; 3] = [
+    [20, 25, 25, 15, 10, 5, 0, 0],
+    [10, 15, 25, 25, 15, 7, 3, 0],
+    [0, 7, 13, 31, 31, 12, 6, 2],
+];
+
+/// An amateur's status (`FUN_00706ccf`).
+pub(crate) fn status(p: &Player) -> u8 {
+    (p.picks() & STATUS_MASK) >> STATUS_SHIFT
+}
+
+/// His status set, within 0 and 2 (`FUN_00706ced`).
+pub(crate) fn set_status(p: &mut Player, status: i32) {
+    let status = status.clamp(0, i32::from(STATUS_MOST)) as u8;
+    p.set_picks((p.picks() & !STATUS_MASK) | (status << STATUS_SHIFT));
+}
+
+/// A strength for a status (`FUN_0040767a`).
+fn status_strength(status: u8, random: &mut Random) -> u8 {
+    let row = STATUS_STRENGTH[usize::from(status.min(STATUS_MOST))];
+    let mut r = random.below(100);
+    let mut k = 0;
+    while k < row.len() && row[k] <= r {
+        r -= row[k];
+        k += 1;
+    }
+    k as u8 + 1
+}
+
+/// A new amateur for a club's pool (`FUN_006c41b1`'s tail; the new game's
+/// `FUN_0066bb26` makes his like): one in five of a nation drawn, of a
+/// position drawn, his record wiped (`FUN_0066ce4d`) and fresh
+/// (`FUN_0070745a`), 20 to 29, with no side positions, contract or
+/// salary, R+0x26f at 8, his status known at the lowest and his strength
+/// drawn by it (`FUN_00706b1e`), his nation's language; among the pool's
+/// amateurs (`FUN_00407c58`) with an amateur's station at the club
+/// (`FUN_00707c3f`).
+pub(crate) fn amateur_for(records: &mut Records, (country, number): (u8, u16), random: &mut Random) -> Option<u16> {
+    let nation = if random.below(ABROAD_ODDS) == 0 { random.below(NATIONS) as u8 + 1 } else { country };
+    let position = DRAWN_POSITIONS[random.below(12) as usize];
+    let id = pick_id(records, nation, number as i16, Some(position), random)?;
+    {
+        let p = records.player_mut(id)?;
+        freshen(p, random);
+        p.set_nation(nation);
+        if nation != country {
+            p.set_manner(p.manner() | BORN_ABROAD);
+        }
+    }
+    let age = random.below(AMATEUR_AGES) + AMATEUR_FROM;
+    let (day, month, year) = birth_date(records, age as i32, random);
+    let start = records.globals.start_year();
+    {
+        let p = records.player_mut(id)?;
+        p.set_birth_day(day);
+        p.set_birth_month(month);
+        p.set_birth_year(year);
+        p.set_positions([position, 0, 0]);
+        p.set_contract(start);
+        p.set_salary(0);
+        p.set_retiring(8);
+        p.set_picks(STATUS_KNOWN);
+        p.set_strength(status_strength(0, random));
+        speaks(p, nation);
+    }
+    let [mut up, mut amateurs] = crate::youth::pool(records, country, number);
+    up.retain(|&q| q != id);
+    if !amateurs.contains(&id) && amateurs.len() < crate::youth::POOL {
+        amateurs.push(id);
+    }
+    crate::deals::open_amateur_station(records, id, (country, number as i16));
+    crate::youth::store_pool(records, country, number, &[up, amateurs]);
+    Some(id)
+}
+
+/// What the new game's first day gives every club of the countries played
+/// besides opening its men (`FUN_0066bb26`, only when the season is the
+/// first): two new youths, of a position drawn and made by the club's
+/// youth support of last season (`FUN_0066b6c6`), fresh again, the first
+/// 13 to 15 and the second 14 to 17, of a strength one to three, their
+/// talent of half a million, one in 150 rare, onto the club's running
+/// list of players while that holds under twenty (not onto the club's
+/// own list) and onto its youth station of their age at July (under 15,
+/// under 17, else); and if the club keeps no reserve team and
+/// its pool holds under five players, one amateur more: one in five of a
+/// nation drawn, of a position drawn, 20 to 29, with no side positions,
+/// contract or salary, his talent of half a million, R+0x26f at 8, his
+/// status known at the lowest and his strength drawn by it, his nation's
+/// and the club's language, his foot, content; among the pool's amateurs
+/// with an amateur's station at the club.
+pub(crate) fn renew_club(
+    records: &mut Records,
+    (country, number): (u8, u16),
+    random: &mut Random,
+) {
+    let Some(team) = records.team(u16::from(country), number) else { return };
+    let worth = team.get::<i32>(SUPPORT_KEPT);
+    for young in 0..2 {
+        let position = DRAWN_POSITIONS[random.below(12) as usize];
+        let Some(id) = make(records, (country, number as i16), position, worth, true, random) else {
+            continue;
+        };
+        if let Some(p) = records.player_mut(id) {
+            freshen(p, random);
+        }
+        let age = if young == 0 { random.below(3) + YOUTH_FROM } else { random.below(4) + 14 } as i32;
+        let year = i32::from(records.globals.date()[2]);
+        let Some(mut p) = records.player(id).cloned() else { continue };
+        born(records, &mut p, age, random);
+        p.set_strength(random.below(3) as u8 + 1);
+        p.set_talent(talent_for(WORTH_PER_CLASS, random));
+        if random.below(150) == 0 {
+            p.set_shown(p.shown() | RARE_BIT);
+        }
+        let age = year - i32::from(p.birth_year()) + i32::from(p.birth_month() < 7);
+        let class = usize::from(age >= 15) + usize::from(age >= 17);
+        if let Some(slot) = records.player_mut(id) {
+            *slot = p;
+        }
+        crate::deals::open_youth_station(records, id, (country, number as i16), YOUTH_STATION + class as u8);
+        // The youth joins the club's running squad list (`FUN_0066ae46`,
+        // while it holds under twenty, a copy of its record at
+        // `DAT_00b71b48` written back there) — not the club's own list,
+        // which stays as it was; his club's country and number go onto him.
+        if let Some(p) = records.player_mut(id) {
+            p.set_club([country, number as u8]);
+        }
+    }
+    let Some(team) = records.team(u16::from(country), number) else { return };
+    if team.linked() != [-1, -1] {
+        return;
+    }
+    let [moved_up, amateurs] = crate::youth::pool(records, country, number);
+    if moved_up.len() + amateurs.len() >= crate::youth::POOL {
+        return;
+    }
+    let nation = if random.below(ABROAD_ODDS) == 0 { random.below(NATIONS) as u8 + 1 } else { country };
+    let position = DRAWN_POSITIONS[random.below(12) as usize];
+    let Some(id) = pick_id(records, nation, number as i16, Some(position), random) else { return };
+    if let Some(p) = records.player_mut(id) {
+        freshen(p, random);
+        p.set_nation(nation);
+        if nation != country {
+            p.set_manner(p.manner() | BORN_ABROAD);
+        }
+    }
+    let age = (random.below(AMATEUR_AGES) + AMATEUR_FROM) as i32;
+    let (day, month, year) = birth_date(records, age, random);
+    if let Some(p) = records.player_mut(id) {
+        p.set_birth_day(day);
+        p.set_birth_month(month);
+        p.set_birth_year(year);
+        p.set_positions([position, 0, 0]);
+        p.set_talent(talent_for(WORTH_PER_CLASS, random));
+        p.set_retiring(8);
+        p.set_picks(0);
+        p.set_picks(p.picks() | STATUS_KNOWN);
+        p.set_strength(status_strength(0, random));
+        speaks(p, nation);
+        speaks(p, country);
+        foot(p, random);
+        p.put::<u8>(0x353, 10);
+    }
+    let [mut up, mut amateurs] = crate::youth::pool(records, country, number);
+    up.retain(|&q| q != id);
+    if !amateurs.contains(&id) && amateurs.len() < crate::youth::POOL {
+        amateurs.push(id);
+    }
+    crate::deals::open_amateur_station(records, id, (country, number as i16));
+    crate::youth::store_pool(records, country, number, &[up, amateurs]);
 }
 
 /// Fresh terms for a new player at a club (`FUN_00709e88`): his salary as he
@@ -462,6 +872,209 @@ pub fn for_kept_club(
     p.set_picks(0);
     join(records, (country, number), id);
     Some(id)
+}
+
+/// What a club abroad's new player is drawn by (`DAT_00a3b314`).
+const ABROAD_WORTH: i32 = 2_000_000;
+/// The languages he is taught besides his own (`FUN_00705d4c` with 0x3f
+/// and 0x33).
+const ABROAD_LANGUAGES: [u8; 2] = [0x3f, 0x33];
+
+/// A club abroad takes a new player (`FUN_0066cb41`): of a position drawn,
+/// strength one or two, talent 0 to 2, aged 19 to 22, his abilities drawn
+/// once more as a human club's, fresh terms of two years at the club's
+/// league (club +0x105: one where `0x89dfc8` marks the country, the
+/// load's `FUN_0063d5fa`), R+0x161 two, two languages more, his foot;
+/// into its squad by his position (`FUN_0070df0b`).
+pub(crate) fn for_abroad_club(
+    records: &mut Records,
+    (country, number): (u8, u16),
+    tables: (&ContractTables, &ValueTables),
+    random: &mut Random,
+) -> Option<u16> {
+    let position = DRAWN_POSITIONS[random.below(12) as usize];
+    let id = make(records, (country, number as i16), position, ABROAD_WORTH, true, random)?;
+    {
+        let p = records.player_mut(id)?;
+        freshen(p, random);
+        p.set_strength(random.below(2) as u8 + 1);
+        p.set_talent(random.below(3) as i8);
+    }
+    let age = random.below(4) as i32 + 19;
+    let mut p = records.player(id)?.clone();
+    born(records, &mut p, age, random);
+    abilities(&mut p, false, random);
+    *records.player_mut(id)? = p;
+    terms(records, id, u8::from(tables.0.marked_country(country)), tables);
+    let p = records.player_mut(id)?;
+    p.put::<u8>(SEASONS, 2);
+    for language in ABROAD_LANGUAGES {
+        speaks(p, language);
+    }
+    foot(p, random);
+    p.set_retiring(8);
+    p.set_picks(0);
+    let mut squad = records.abroad_squad(country, number)?;
+    let positions: Vec<u8> = squad.iter().map(|&q| records.player(q).map_or(0, |p| p.positions()[0])).collect();
+    let mut at = squad.len();
+    while at > 0 && position < positions[at - 1] {
+        at -= 1;
+    }
+    squad.insert(at, id);
+    records.set_abroad_squad(country, number, &squad);
+    if let Some(p) = records.player_mut(id) {
+        p.set_club([country, number as u8]);
+    }
+    Some(id)
+}
+
+/// Which good qualities a nation's new man may be drawn by his main
+/// position (`0x89d690`, sixteen a position from the keeper's).
+const NATION_GOOD: [u8; 160] = [
+    1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1,
+    1, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1,
+];
+/// The half weeks between which a nation's new man comes the more worn
+/// the later (`FUN_00630e6c`: from 12 and under 0x5d).
+const WORN_FROM: i32 = 12;
+const WORN_TO: i32 = 0x5d;
+/// The least condition and freshness he comes with, in percent.
+const NATION_LEAST_FIT: i32 = 20;
+/// Bit 1 of his picks byte: no nation lists him (`FUN_00630460`'s
+/// handle +0xb6 `|= 2`).
+const NO_NATIONAL: u8 = 2;
+
+/// A new man for a nation's squad short of men before the tournament
+/// (`FUN_00630460`, from `FUN_0042c728`): an id of the nation's class for
+/// `position` (`FUN_0066ce4d` with no club), content and fresh
+/// (`FUN_0070745a`), aged 24 to 32 or one time in ten 18 to 23, his
+/// strength the nation's byte (`DAT_00ae6223`) less one up to one more,
+/// within 1 and 13, his talent by it (2 under 7, 1 under 12, else 0), of
+/// the nation, R+0x353 ten, no flags, his contract ending this season,
+/// one or two seasons, no nation's lists for him; his qualities,
+/// condition and freshness drawn ([`nation_qualities`]), fresh terms as
+/// a national club's (`FUN_0070a155`, its league nought), no club, his
+/// foot. The caller names him to the squad.
+pub(crate) fn for_nation(
+    records: &mut Records,
+    nation: u8,
+    position: u8,
+    tables: (&ContractTables, &ValueTables),
+    random: &mut Random,
+) -> Option<u16> {
+    let id = pick_id(records, nation, -1, Some(position), random)?;
+    freshen(records.player_mut(id)?, random);
+    let mut age = random.below(9) as i32 + 24;
+    if random.below(10) == 0 {
+        age = random.below(6) as i32 + 18;
+    }
+    let mut p = records.player(id)?.clone();
+    born(records, &mut p, age, random);
+    let mut positions = p.positions();
+    positions[0] = position;
+    p.set_positions(positions);
+    let base = i32::from(records.countries.get::<u8>(crate::season_odds::NATION_STRENGTH + usize::from(nation)));
+    let strength = (base - 1 + random.below(3) as i32).clamp(1, 13);
+    p.set_strength(strength as u8);
+    p.set_talent(if strength < 7 { 2 } else if strength < 12 { 1 } else { 0 });
+    p.put::<u8>(0x353, 10);
+    let mut fresh = p.freshness();
+    fresh[0] = random.below(2000) as i16 + 6000;
+    p.set_freshness(fresh);
+    p.set_condition(random.below(4000) as i16 + 5000);
+    p.set_nation(nation);
+    p.set_flags(0);
+    let year = records.globals.start_year();
+    p.set_contract(year);
+    p.put::<u8>(SEASONS, random.below(2) as u8 + 1);
+    p.set_picks(p.picks() | NO_NATIONAL);
+    nation_qualities(&mut p, i32::from(records.globals.half_weeks()), random);
+    // His terms as the handle holds them (+0x88..): the wiped record's,
+    // the years nought.
+    let mut held = [0u8; 0x14];
+    held[0..2].copy_from_slice(&p.salary().to_le_bytes());
+    held[2..4].copy_from_slice(&p.appearance_bonus().to_le_bytes());
+    held[4..6].copy_from_slice(&p.goal_bonus().to_le_bytes());
+    held[6..8].copy_from_slice(&p.fixed_fee().to_le_bytes());
+    held[0xe..0x10].copy_from_slice(&p.terms().to_le_bytes());
+    *records.player_mut(id)? = p;
+    let t = crate::free_agents::terms_over(records, id, 0, tables, held, random)?;
+    let word = |at: usize| u16::from_le_bytes([t[at], t[at + 1]]);
+    let p = records.player_mut(id)?;
+    p.set_salary(word(0));
+    p.set_appearance_bonus(word(2));
+    p.set_goal_bonus(word(4));
+    p.set_fixed_fee(word(6));
+    p.set_contract((i32::from(year) + i32::from(t[0xc] as i8)) as u16);
+    p.set_terms(word(0xe));
+    p.set_club([0, 0]);
+    foot(p, random);
+    Some(id)
+}
+
+/// A nation's new man's qualities, condition and freshness
+/// (`FUN_00630e6c`): his good qualities and both trait words cleared;
+/// one time in two one good quality (two one time in ten) of the first
+/// five for a keeper, the first ten else, as his position allows, ten
+/// tries at most; four times in ten one bit of the first trait word, four
+/// in ten one of the second's low eight; freshness 50 to 89, condition 20
+/// to 59, both less by half the half weeks past 12 in the season's body;
+/// neither under 20.
+fn nation_qualities(p: &mut Player, half_weeks: i32, random: &mut Random) {
+    let position = usize::from(p.positions()[0]);
+    let mut good: u16 = 0;
+    let mut traits = [0u16; 2];
+    let drawn_from = if position == 1 { 5 } else { 10 };
+    let r = random.below(10);
+    if r < 5 {
+        let wanted = if r == 0 { 2 } else { 1 };
+        let mut got = 0;
+        for _ in 0..10 {
+            let k = random.below(drawn_from) as usize;
+            let allowed = NATION_GOOD.get((position.wrapping_sub(1)) * 16 + k).is_some_and(|&b| b != 0);
+            if allowed && good & (1 << k) == 0 {
+                good |= 1 << k;
+                got += 1;
+                if got >= wanted {
+                    break;
+                }
+            }
+        }
+    }
+    if random.below(10) < 4 {
+        traits[0] = 1 << random.below(16);
+    }
+    if random.below(10) < 4 {
+        traits[1] = 1 << random.below(8);
+    }
+    p.set_good(good);
+    p.set_traits(traits);
+    let clamp = |v: i32| v.clamp(0, 10_000) as i16;
+    let mut fresh = p.freshness();
+    fresh[0] = clamp((random.below(40) as i32 + 50) * 100);
+    let mut condition = clamp((random.below(40) as i32 + 20) * 100);
+    if (WORN_FROM..WORN_TO).contains(&half_weeks) {
+        let by = -(half_weeks - WORN_FROM) / 2 * 100;
+        fresh[0] = clamp(i32::from(fresh[0]) + by);
+        condition = clamp(i32::from(condition) + by);
+    }
+    // `FUN_006ff649`: the three freshness figures in percent.
+    let sum = fresh.iter().map(|&f| i32::from(f)).sum::<i32>() as i16;
+    let percent = if sum < 0 { 0 } else { i32::from(sum).min(10_000) / 100 };
+    if percent < NATION_LEAST_FIT {
+        fresh[0] = (NATION_LEAST_FIT * 100) as i16;
+    }
+    p.set_freshness(fresh);
+    // `FUN_00457e00`: a smoker's condition counts five less.
+    let points = i32::from(condition) / 100;
+    let points = if p.shown() & 0x800 == 0 { points } else { (points - 5).max(0) };
+    if points < NATION_LEAST_FIT {
+        condition = (NATION_LEAST_FIT * 100) as i16;
+    }
+    p.set_condition(condition);
 }
 
 /// The least a computer club of the countries played keeps at each

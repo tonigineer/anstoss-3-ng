@@ -14,7 +14,7 @@ use crate::screens::{Args, Cx, Outcome, Reply, Screen, control, indices, ok_or_c
 use crate::view::View;
 
 /// Controls by their ids in the dialog file.
-const BIRTHDAY_FIELDS: [u16; 3] = [6197, 6198, 6199];
+pub(in crate::screens::start) const BIRTHDAY_FIELDS: [u16; 3] = [6197, 6198, 6199];
 pub(in crate::screens::start) const BIRTHDAY_SPINS: [u16; 3] = [6200, 6201, 6202];
 const POSITION: u16 = 6204;
 const BUDGET: u16 = 4692;
@@ -168,11 +168,21 @@ fn show_abilities(view: &mut View, dialog: &Dialog, game: &Game, setup: &Setup) 
 pub(in crate::screens::start) fn show_birthday(
     view: &mut View,
     dialog: &Dialog,
-    [day, month, year]: [i32; 3],
+    date: [i32; 3],
     start_year: i32,
 ) {
-    let ranges =
-        [(1, days_in_month(month, year)), (1, 12), (OLDEST_BIRTH_YEAR, start_year - YOUNGEST_AGE)];
+    show_date(view, dialog, date, (OLDEST_BIRTH_YEAR, start_year - YOUNGEST_AGE));
+}
+
+/// Day, month and year behind the date's three statics, with their spinners'
+/// ranges set to those and the year's between `year_range`'s ends.
+pub(in crate::screens::start) fn show_date(
+    view: &mut View,
+    dialog: &Dialog,
+    [day, month, year]: [i32; 3],
+    year_range: (i32, i32),
+) {
+    let ranges = [(1, days_in_month(month, year)), (1, 12), year_range];
     // A shorter month pulls the day back.
     let date = [day.min(ranges[0].1), month, year];
     for part in 0..3 {
@@ -186,7 +196,7 @@ pub(in crate::screens::start) fn show_birthday(
     }
 }
 
-fn days_in_month(month: i32, year: i32) -> i32 {
+pub(in crate::screens::start) fn days_in_month(month: i32, year: i32) -> i32 {
     match month {
         2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
         2 => 28,

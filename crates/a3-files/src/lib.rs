@@ -4,11 +4,18 @@
 
 pub mod adpcm;
 pub mod an3;
+pub mod avi;
 pub mod bitmap_font;
 pub mod cpr;
 pub mod exe;
+pub mod fort;
 pub mod help;
+pub mod interview;
+pub mod iv32;
 pub mod jpeg;
+pub mod map_template;
 pub mod rch;
+pub mod saq;
 pub mod sav;
 pub mod sks;
+pub mod textmodus;
