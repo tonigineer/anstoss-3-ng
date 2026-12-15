@@ -21,8 +21,8 @@ use crate::records::Records;
 /// finished (`FUN_0071b3d8`'s countdown) or of the club's grounds
 /// (`FUN_007bd91b`'s), each told on the next such day and cleared; his
 /// wife won the president round once.
-const STATE_AT: usize = 0x1f1c;
-const STADIUM_DONE: u32 = 4;
+pub(crate) const STATE_AT: usize = 0x1f1c;
+pub(crate) const STADIUM_DONE: u32 = 4;
 const GROUNDS_DONE: u32 = 0x2000;
 const WIFE_CHATTED: u32 = 0x400;
 const STADIUM_DONE_TEXT: u16 = 0x38a;

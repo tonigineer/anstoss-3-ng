@@ -3073,6 +3073,8 @@ impl Cycle {
                     if let (Some(season), Some(records)) = (state.season.as_mut(), state.records.as_mut()) {
                         let today = season.date();
                         crate::noracsa::age_requests(records, &self.data.rules.value, today, &mut season.random);
+                        // The stadiums' week follows (`FUN_0071b650`).
+                        crate::stadium::week(records);
                     }
                 }
                 self.ask(Request::new(week))?;

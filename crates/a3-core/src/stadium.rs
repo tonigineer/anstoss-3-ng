@@ -827,6 +827,87 @@ pub fn new_turf(team: &mut Team, sub: &mut Sub) {
     team.put(at, team.get::<i64>(at).wrapping_add(i64::from(cost)));
 }
 
+/// A pitch worn past this a computer club lays new turf on at the week's
+/// start, at the cheapest turf's price (`DAT_00a3b3ac`), whatever the wear.
+const WORN_OUT: u8 = 10;
+
+/// The stadiums' week (`FUN_0071b650`, at the week's start behind the
+/// requests' `FUN_006e1d1d`): every club of the main country and of the
+/// further ones played, by number (`FUN_0071b60c`), lives its stadiums'
+/// week ([`club_week`]). The grounds' countdown behind it
+/// (`FUN_0057e951`) waits with the grounds.
+pub fn week(records: &mut Records) {
+    let more = records.globals.more_countries();
+    let count = usize::try_from(records.globals.more_count()).unwrap_or(0).min(more.len());
+    let main = records.globals.main_country();
+    for country in std::iter::once(main).chain(more[..count].iter().copied()) {
+        let Ok(country) = u8::try_from(country) else { continue };
+        let teams = u16::try_from(records.countries.team_count(country.into())).unwrap_or(0);
+        for number in 0..teams {
+            club_week(records, country, number);
+        }
+    }
+}
+
+/// One club's stadiums in their week (`FUN_0071b3d8`): each of the three
+/// that stands counts its stands' building weeks down, a stand reaching
+/// nought finished new (its age nought) and the capacity reckoned anew,
+/// which a human manager hears of on his next day; a computer club lays
+/// new turf on each pitch worn past [`WORN_OUT`] and books it on its
+/// stadium costs alone (+0x2d8, not +0x4f8 as the screen's turf does).
+fn club_week(records: &mut Records, country: u8, number: u16) {
+    let Some(mut subs) = subs(records, country, number) else { return };
+    let Some(team) = records.team(country.into(), number) else { return };
+    let human = team.human();
+    let (mut finished, mut turf) = (false, 0i64);
+    for sub in subs.iter_mut().filter(|s| s.kind() != 0) {
+        let mut done = false;
+        for s in 0..STANDS {
+            if sub.weeks(s) != 0 {
+                sub.set_weeks(s, sub.weeks(s) - 1);
+                if sub.weeks(s) == 0 {
+                    sub.0[AGE + s] = 0;
+                    done = true;
+                }
+            }
+        }
+        if done {
+            recount(sub);
+            finished = true;
+        }
+        if human == 0 && sub.wear() > WORN_OUT {
+            sub.set_wear(0);
+            turf += i64::from(TURF[0].1);
+        }
+    }
+    store(records, country, number, &subs);
+    if let Some(team) = records.team_mut(country.into(), number) {
+        let at = COSTS + CLUB_TO_TEAM;
+        team.put(at, team.get::<i64>(at).wrapping_add(turf));
+    }
+    if finished && let Some(m) = usize::from(human).checked_sub(1).and_then(|slot| records.managers.get_mut(slot)) {
+        let state = m.get::<u32>(crate::private_news::STATE_AT);
+        m.put::<u32>(crate::private_news::STATE_AT, state | crate::private_news::STADIUM_DONE);
+    }
+}
+
+/// The record a foreign league's club keeps of its stadium (0xf0 at
+/// `DAT_01a3af38` + its index from the first foreign team, saved from
+/// +0x20 as one sub-record), which `FUN_0063865c` stores a club's stadium
+/// played in to when its country is neither played nor playable.
+pub(crate) fn foreign_block(records: &Records, country: u8, number: u16) -> Option<String> {
+    let countries = &records.countries;
+    let played = records.globals.played(country.into()) || crate::opponent::PLAYABLE.contains(&u16::from(country));
+    if played || countries.kind(country.into()) != 2 || i32::from(number) >= i32::from(countries.team_count(country.into())) {
+        return None;
+    }
+    let index = i32::from(countries.first_team(country.into())) + i32::from(number) - i32::from(countries.foreign_start());
+    Some(format!("{FOREIGN_STADIUM_AT:#x}[{}]", usize::try_from(index).ok()?))
+}
+
+/// The foreign stadiums' records.
+const FOREIGN_STADIUM_AT: u32 = 0x1a3af38;
+
 fn block(records: &Records, country: u8, number: u16) -> Option<String> {
     let index = records.team_index(country.into(), number)?;
     Some(format!("{STADIUM_AT:#x}[{index}]"))
@@ -914,6 +995,49 @@ mod tests {
         assert_eq!(look(&sub)[..3], [1, 0x16, 1]);
         sub.0[WEEKS] = 1;
         assert_eq!(look(&sub)[..3], [0, 0, 1]);
+    }
+
+    /// On A.an3 a computer club's pitch worn to eleven is new at the week's
+    /// start and its turf booked, one worn to ten stands; the human's stand
+    /// built to its last week opens new and tells him.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_weeks_start_returfs_the_computers_worn_pitches() {
+        let keeps = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"))
+            .parent()
+            .unwrap()
+            .join("saves-kept");
+        let save = a3_files::an3::Save::read(&keeps.join("A.an3")).unwrap();
+        let mut records = Records::from_save(save).unwrap();
+        let (hc, hn) = crate::statistics::human_clubs(&records)[0];
+        let human = (hc, hn as u16);
+        let country = records.globals.main_country() as u8;
+        let others: Vec<u16> = (0..records.countries.team_count(country.into()) as u16)
+            .filter(|&n| (country, n) != human && records.team(country.into(), n).is_some_and(|t| t.human() == 0))
+            .take(2)
+            .collect();
+        let costs = |r: &Records, n: u16| r.team(country.into(), n).unwrap().get::<i64>(COSTS + CLUB_TO_TEAM);
+        let before = costs(&records, others[0]);
+        for (&n, wear) in others.iter().zip([11, 10]) {
+            let mut s = subs(&records, country, n).unwrap();
+            s[0].set_wear(wear);
+            store(&mut records, country, n, &s);
+        }
+        let mut s = subs(&records, human.0, human.1).unwrap();
+        s[0].set_wear(30);
+        s[0].set_weeks(2, 1);
+        s[0].0[AGE + 2] = 7;
+        store(&mut records, human.0, human.1, &s);
+        let slot = usize::from(records.team(human.0.into(), human.1).unwrap().human()) - 1;
+        records.managers[slot].put::<u32>(crate::private_news::STATE_AT, 0);
+
+        week(&mut records);
+        let wear = |r: &Records, (c, n): (u8, u16)| subs(r, c, n).unwrap()[0].wear();
+        assert_eq!((wear(&records, (country, others[0])), costs(&records, others[0]) - before), (0, 20_000));
+        assert_eq!(wear(&records, (country, others[1])), 10);
+        let s = &subs(&records, human.0, human.1).unwrap()[0];
+        assert_eq!((s.wear(), s.weeks(2), s.0[AGE + 2]), (30, 0, 0), "a human lays his own turf");
+        assert_eq!(records.managers[slot].get::<u32>(crate::private_news::STATE_AT), crate::private_news::STADIUM_DONE);
     }
 
     #[test]
