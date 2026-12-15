@@ -4661,7 +4661,9 @@ impl Cycle {
     /// grand one for the grandest clubs — the text menu for one who chose
     /// that, else the line-up, or the dressing room for a manager without
     /// a club.
-    /// The club's turn opens on its next opponent (`FUN_00650b84`): a
+    /// The club's turn opens with its men's listing marks read off the
+    /// transfer list ([`crate::transfers::mark_listed`]), then on its next
+    /// opponent (`FUN_00650b84`): a
     /// computer opponent lined up by his co-trainer (`FUN_0042a76e`,
     /// [`crate::autolineup::line_up_computer`]), and at the end of the
     /// turn's opening the tactics' marking laid against his eleven where
@@ -4677,6 +4679,8 @@ impl Cycle {
         let Some((slot, index)) = season.manager().and_then(|m| m.club) else { return };
         let Some(nation) = self.data.world.country(slot).map(|c| c.nation) else { return };
         let Ok(number) = u16::try_from(index) else { return };
+        let Some(squad) = records.team(nation, number).map(|t| t.players()) else { return };
+        crate::transfers::mark_listed(records, &squad);
         let Some(team) = records.team(nation, number) else { return };
         let (country, opponent) = (u16::from(team.next_country()), team.next_number());
         let Ok(opponent) = u16::try_from(opponent) else { return };

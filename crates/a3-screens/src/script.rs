@@ -20104,8 +20104,9 @@ mod tests {
     /// `a_recorded_season_replays_with_its_events`. Once the week's draws
     /// have matched, both stand at the same day: the original's dump of
     /// that day is held against the replica's records, the pool's persons
-    /// (0xbe3920) must stand equal, and every other block still apart is
-    /// listed for its own feature to close. Its `final.an3` would not do:
+    /// (0xbe3920) and the players must stand equal, and every other block
+    /// still apart is listed for its own feature to close. Its `final.an3`
+    /// would not do:
     /// `run.sh` takes it only after the game walked on, two days in one
     /// run of mid120, whose European games then moved four persons'
     /// moods and fifteen persons' points of the month.
@@ -20357,6 +20358,18 @@ mod tests {
                 .map(|(id, (t, r))| format!("man {id}: {:?}/{:?}", played(t), played(r)))
                 .collect();
             assert!(marked.is_empty(), "{name}: {} men's match bytes stand apart (original/replica):\n{}", marked.len(), marked.join("\n"));
+            // A sale agreed for the season's end takes its man off the
+            // transfer list but leaves the listing's mark on him
+            // (`FUN_0070ca69` calls no `FUN_0075a636`).
+            let marks: Vec<String> = theirs
+                .players
+                .iter()
+                .zip(&records.players)
+                .enumerate()
+                .filter(|(_, (t, r))| t.retiring() != r.retiring())
+                .map(|(id, (t, r))| format!("man {id} of {:?}: {:#04x}/{:#04x}", t.club(), t.retiring(), r.retiring()))
+                .collect();
+            assert!(marks.is_empty(), "{name}: {} men's R+0x26f stand apart (original/replica):\n{}", marks.len(), marks.join("\n"));
             let diffs = a3_files::an3::compare(
                 &a3_files::an3::Save::parse(&last).unwrap(),
                 &records.to_save(),
@@ -20364,10 +20377,13 @@ mod tests {
             if diffs.header {
                 apart.push(format!("{name}: the headers differ"));
             }
-            let (persons, rest): (Vec<_>, Vec<_>) = diffs.blocks.into_iter().partition(|d| d.name.starts_with("0xbe3920["));
+            let (persons, rest): (Vec<_>, Vec<_>) = diffs
+                .blocks
+                .into_iter()
+                .partition(|d| d.name.starts_with("0xbe3920[") || d.name.starts_with("players["));
             assert!(
                 persons.is_empty(),
-                "{name}: the pool's persons stand apart:\n{}",
+                "{name}: the pool's persons or the players stand apart:\n{}",
                 persons.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
             );
             for d in rest {

@@ -816,10 +816,10 @@ fn carry_out(
 /// argument nought): the deal joins the list (`FUN_0070f717`,
 /// `FUN_0070f25a`: the player, the clubs, the fee, the contract, the
 /// buyer's league less the seller's, each the third at most; a page of a
-/// hundred at a time), what the seller owed him is paid, the
-/// buyer is his next club, he leaves the transfer list and plays on
-/// (R+0x26f bit 7 cleared). Left out as at once, and the paper's line
-/// for a free man of strength 11 up (ereignis 0x683) and the share
+/// hundred at a time), what the seller owed him is paid, the buyer is his
+/// next club, he leaves the transfer list, its mark kept on him, and
+/// plays on (R+0x26f bit 7 cleared). Left out as at once, and the paper's
+/// line for a free man of strength 11 up (ereignis 0x683) and the share
 /// market's note of the buyer (`FUN_00405bf3`); the clubs' counts of
 /// deals and sums (+0xc06, +0xc08, +0x9ec) the save does not hold. Then
 /// both clubs plan their search anew, as at once.
@@ -835,8 +835,9 @@ pub(crate) fn agree(
     let booked = enter(records, id, seller, buyer, fee, terms, false);
     settle_owed(records, seller, id);
     // noted struck from the list if he stood on it, as at once
-    // (`FUN_0070ca69`'s second `FUN_0075a0f2`).
-    if crate::transfers::take_off(records, id) {
+    // (`FUN_0070ca69`'s second `FUN_0075a0f2`); with no `FUN_0075a636`
+    // behind it his listing's mark stays until the move.
+    if crate::transfers::leave_list(records, id) {
         crate::transfer_week::strike(records, id, crate::transfer_week::STRUCK_MOVED, seller, buyer);
     }
     if let Some(p) = records.player_mut(id) {
@@ -1574,7 +1575,8 @@ mod tests {
     /// 14/20 joins the agreed list behind the deals it held — open, no
     /// loan, with the clubs, the fee, the contract and the buyer's league
     /// less the seller's; the buyer is his next club, what 14/43 owed him
-    /// is paid, he is off the transfer list and stays in its squad.
+    /// is paid, he is off the transfer list, its mark (R+0x26f bit 0)
+    /// still on him, and stays in its squad.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn a_sale_agreed_for_the_seasons_end_joins_the_list() {
@@ -1586,6 +1588,7 @@ mod tests {
         let mut records = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
         const YOUNG: u16 = 2168;
         assert!(crate::transfers::listings(&records).iter().any(|l| l.id == YOUNG));
+        assert_eq!(records.player(YOUNG).unwrap().retiring() & 1, 1);
         let held = read(&records).len();
         let (owed, earned) = records.player(YOUNG).map(|p| (p.get::<u16>(OWED), p.earned())).unwrap();
         let mut terms = [0u8; 0x14];
@@ -1604,6 +1607,7 @@ mod tests {
         assert_eq!((p.get::<u8>(0x14c), p.get::<i16>(0x14e)), (14, 20));
         assert_eq!((p.get::<u16>(OWED), p.earned()), (0, earned.wrapping_add(i32::from(owed) * 1000)));
         assert_eq!(p.club(), [14, 43]);
+        assert_eq!(p.retiring() & 1, 1);
         assert!(records.team(14, 43).unwrap().players().contains(&YOUNG));
         assert!(!crate::transfers::listings(&records).iter().any(|l| l.id == YOUNG));
     }

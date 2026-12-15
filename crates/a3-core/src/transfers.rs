@@ -106,6 +106,18 @@ pub fn sorted(mut list: Vec<Listing>) -> Vec<Listing> {
 /// (`FUN_00758f42`), and his record's mark goes (`FUN_0075a636`). Whether
 /// he stood on it (`FUN_00759697`).
 pub fn take_off(records: &mut Records, id: u16) -> bool {
+    let stood = leave_list(records, id);
+    if let Some(r) = records.players.get_mut(usize::from(id)) {
+        r.set_retiring(r.retiring() & !LISTED);
+    }
+    stood
+}
+
+/// His entry alone out of the transfer list, the entries after it moved
+/// up; whether he stood on it (`FUN_00759697`). A sale agreed for the
+/// season's end (`FUN_0070ca69`) takes him off only so, and the original
+/// keeps his record's mark of the listing (R+0x26f bit 0) after it.
+pub fn leave_list(records: &mut Records, id: u16) -> bool {
     let mut stood = false;
     if let Some(b) = records.block_mut(&list_name()) {
         let count = usize::try_from(word(b, 0)).unwrap_or(0).min(LIST_SIZE);
@@ -120,14 +132,26 @@ pub fn take_off(records: &mut Records, id: u16) -> bool {
             b[0..2].copy_from_slice(&((count - 1) as i16).to_le_bytes());
         }
     }
-    if let Some(r) = records.players.get_mut(usize::from(id)) {
-        r.set_retiring(r.retiring() & !LISTED);
-    }
     stood
 }
 
 /// A record's mark of a player on the transfer list (R+0x26f bit 0).
 const LISTED: u8 = 1;
+
+/// A club manager's turn opens with his squad's listing marks read off
+/// the transfer list (`CMyStartDialog::FUN_0075addd`, first in
+/// `FUN_00650b84`): set on each man who stands on it, cleared on every
+/// other. Only here does a man sold for the season's end lose the mark
+/// his sale left on him (`FUN_0070ca69`).
+pub fn mark_listed(records: &mut Records, squad: &[u16]) {
+    let listed: Vec<u16> = listings(records).iter().map(|l| l.id).collect();
+    for &id in squad {
+        if let Some(r) = records.player_mut(id) {
+            let mark = if listed.contains(&id) { LISTED } else { 0 };
+            r.set_retiring((r.retiring() & !LISTED) | mark);
+        }
+    }
+}
 
 /// The day of the week's negotiation appointment a player has, if any
 /// club has one with him (`FUN_00762a93`).
@@ -3448,5 +3472,33 @@ mod tests {
         // 0xff doubled wraps to 0xfe; the high byte runs on.
         assert_eq!(p.contract(), 0x05fe);
         assert_eq!(p.terms(), 0x0400 | 0x810);
+    }
+
+    /// A club manager's turn reads his men's listing marks off the list
+    /// (`FUN_0075addd`), on A: a listed man keeps his, a listed man whose
+    /// mark went gets it back, Rönnow marked but not listed — as a sale
+    /// for the season's end leaves him — loses it, and a man outside the
+    /// squad keeps what he had.
+    #[test]
+    #[ignore = "reads the kept saves next to $ANSTOSS3_DIR"]
+    fn a_managers_turn_reads_his_mens_listing_marks_off_the_list() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let save = dir.parent().unwrap().join("saves-kept").join("A.an3");
+        let mut records = Records::from_save(Save::read(&save).unwrap()).unwrap();
+        const RONNOW: u16 = 3257;
+        let listed: Vec<u16> = listings(&records).iter().map(|l| l.id).take(3).collect();
+        assert!(listed.len() == 3 && !listed.contains(&RONNOW));
+        let mut set = |id: u16, mark: u8| {
+            let p = records.player_mut(id).unwrap();
+            p.set_retiring((p.retiring() & !LISTED) | mark);
+        };
+        set(listed[0], LISTED);
+        set(listed[1], 0);
+        set(listed[2], 0);
+        set(RONNOW, LISTED);
+        mark_listed(&mut records, &[listed[0], listed[1], RONNOW]);
+        let mark = |id: u16| records.player(id).unwrap().retiring() & LISTED;
+        assert_eq!([listed[0], listed[1], RONNOW, listed[2]].map(mark), [LISTED, LISTED, 0, 0]);
     }
 }
