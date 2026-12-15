@@ -28,12 +28,8 @@ writes its settings and savegames into it. See
 
 ### From a release
 
-> [!NOTE]
-> No release has been published yet. Until the first one is, build
-> Anstoss 3.1 from source, as the next section describes.
-
 1. Download `anstoss-3.1-<version>-linux-x86_64.tar.gz` from the
-   [releases page](https://github.com/tonigineer/anstoss-3-ng/releases).
+   [latest release](https://github.com/tonigineer/anstoss-3-ng/releases/latest).
 2. Unpack it:
 
    ```sh

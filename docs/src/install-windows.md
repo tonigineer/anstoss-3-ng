@@ -18,12 +18,8 @@ then add Anstoss 3.1 from a release or build it from source.
 
 ### From a release
 
-> [!NOTE]
-> No release has been published yet. Until the first one is, build
-> Anstoss 3.1 from source, as the next section describes.
-
 1. Download `anstoss-3.1-<version>-windows-x86_64.zip` from the
-   [releases page](https://github.com/tonigineer/anstoss-3-ng/releases).
+   [latest release](https://github.com/tonigineer/anstoss-3-ng/releases/latest).
 2. Unpack it. It holds `anstoss-3-1.exe`, `README.md` and `LICENSE`.
 
 ### From source
