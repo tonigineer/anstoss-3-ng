@@ -20213,6 +20213,19 @@ mod tests {
             if let Some(out) = std::env::var_os("A3_RT_OUT") {
                 records.to_save().write(&PathBuf::from(out).join(format!("{name}.an3"))).unwrap();
             }
+            // Every computer club that played kept its kick-off's strength
+            // on the day and cohesion (`FUN_006ef296`'s fifth loop); a
+            // human's cohesion is stored again as his line-up opens.
+            let theirs = a3_core::records::Records::from_save(a3_files::an3::Save::parse(&last).unwrap()).unwrap();
+            let kept: Vec<String> = theirs
+                .teams
+                .iter()
+                .zip(&records.teams)
+                .enumerate()
+                .filter(|(_, (t, r))| t.human() == 0 && (t.day_strength(), t.cohesion()) != (r.day_strength(), r.cohesion()))
+                .map(|(k, (t, r))| format!("team {k}: {}/{} on the day, cohesion {}/{}", t.day_strength(), r.day_strength(), t.cohesion(), r.cohesion()))
+                .collect();
+            assert!(kept.is_empty(), "{name}: the kick-off's values stand apart (original/replica):\n{}", kept.join("\n"));
             let diffs = a3_files::an3::compare(
                 &a3_files::an3::Save::parse(&last).unwrap(),
                 &records.to_save(),

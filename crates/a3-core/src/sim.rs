@@ -1836,7 +1836,8 @@ fn shot_strength(data: &crate::data::Data, records: &Records, team: &crate::reco
 }
 
 /// The pre-match walk's fifth loop (`FUN_006ef296`), match by match: the
-/// kick-off ([`kick_off_strengths`]); each side's press window, the
+/// kick-off ([`kick_off_strengths`]), whose strength on the day and
+/// cohesion each club keeps ([`kick_off_keeps`]); each side's press window, the
 /// first side first ([`press_window`], `FUN_006f9656`); the computer
 /// clubs' tactics against the other side by their strengths on the day
 /// as the kick-off left them (club +0xdf2), the first side at home
@@ -1846,8 +1847,7 @@ fn shot_strength(data: &crate::data::Data, records: &Records, team: &crate::reco
 /// tilt, stance, tier (`FUN_006f7d4d`) — and three talks a side (+0x10e,
 /// +0x302; a match of the kind at +0x24 takes `DAT_00b5d168`, which no
 /// league match is). `FUN_0071511f` (a human club's ledger),
-/// `FUN_006f94e4`, `FUN_00698006` (club +0xb40) and the club-object
-/// halves of `FUN_006f7d4d` — the formation copies the replica reads from
+/// `FUN_006f94e4` and the club-object halves of `FUN_006f7d4d` — the formation copies the replica reads from
 /// the record, the listed men's freshness and condition averaged into
 /// +0xc0/+0xc2 — draw nothing and wait; so do the events 0xc5/0xc6 a
 /// human's turn opens. A human club's tactics go to its trainer's entry
@@ -1862,6 +1862,11 @@ pub fn kick_off_row(row: &mut [Match], records: &mut Records, data: &crate::data
         kick_off_strengths_of(m, teams, records, data, random);
         kick_off_reset(m, records, false);
         store_back_elevens(m, records, data);
+        for which in 0..2 {
+            if abroad[which].is_none() {
+                kick_off_keeps(m, which, records, data);
+            }
+        }
         for which in 0..2 {
             press_window(m, which, records, KICK_OFF_PRESS_FROM, random);
         }
@@ -1890,6 +1895,36 @@ pub fn kick_off_row(row: &mut [Match], records: &mut Records, data: &crate::data
             side.talk_max = TALKS;
             keep_human_tactics(records, m.ids[which * 2], m.ids[which * 2 + 1]);
         }
+    }
+}
+
+/// What the fifth loop's kick-off leaves in a side's club object for its
+/// store at the loop's end (`FUN_0063df96` → `FUN_0063c908`, or an
+/// amateur's line-up bytes by `FUN_0063dc2d`): the strength on the day
+/// (club +0xdf2, team +0x304) and the cohesion `FUN_00698006` reckons
+/// after the elevens are stored back (club +0xb40, team +0x1ee). The
+/// kick-off has just copied the formation to +0xa98 and set +0xa97, so
+/// the twenty a changed formation costs never falls here. A national
+/// side's goes to its block and waits; so does a club abroad's, whose
+/// line-up bytes `FUN_0063d860` writes back.
+fn kick_off_keeps(m: &Match, which: usize, records: &mut Records, data: &crate::data::Data) {
+    let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
+    if is_national(m, which) {
+        return;
+    }
+    let Some(team) = records.team(country, number) else { return };
+    let club = crate::load::club_state_as_it_stands(records, team, data);
+    let day = records.globals.day();
+    let today = records.globals.date_of(day as i16).unwrap_or_default();
+    let pitch = &data.rules.pitch;
+    let cohesion = if team.human() != 0 {
+        crate::cohesion::of(pitch, &club, today)
+    } else {
+        crate::cohesion::computer(pitch, &club, today, i32::from(day))
+    };
+    if let Some(team) = records.team_mut(country, number) {
+        team.set_day_strength(m.sides[which].day[0]);
+        team.set_cohesion(cohesion as u8);
     }
 }
 
