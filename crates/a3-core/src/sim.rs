@@ -933,6 +933,7 @@ fn close_match(
     if !best.is_empty() {
         random.below(best.len() as u32);
     }
+    post_match_droughts(m, records);
     post_match_wear(m, records);
     post_match_moods(m, minute, records, random);
     post_match_books(m, records);
@@ -941,6 +942,49 @@ fn close_match(
     }
     match_bytes(m, records);
     matchday_strips(m, records);
+}
+
+/// The relegation play-off's kind, whose goals keep their minute as a
+/// league game's do.
+const RELEGATION_KIND: u32 = 0x1000_0000;
+/// The most minutes a game adds to a run without a goal.
+const GAME_MINUTES: i16 = 90;
+
+/// The minutes each side's team went without a goal and without one
+/// against (team +0x108, +0x10a; `FUN_006f8f44` after the best man, through
+/// `FUN_0069e008` … `FUN_0069e12d`). The minute of a side's last goal is
+/// only kept by the goal's booking in a league or relegation game outside
+/// the day's own list (`FUN_00740aad` → `FUN_00740959`, match +0x248 and
+/// +0x43c), and the home side's part only runs in a league game; the away
+/// side's runs in every game and so reads the record's nought in a cup or
+/// a European tie. A national side or an amateur club (club object +0
+/// flagged 0xe000) keeps no runs.
+fn post_match_droughts(m: &Match, records: &mut Records) {
+    let kind = m.kind & 0x7f00_0000;
+    let kept = (kind == 0 || kind == RELEGATION_KIND) && !m.exhibition;
+    let after = |which: usize| {
+        let last = m.goal_log.iter().rev().find(|g| usize::from(g.1) == which + 1).filter(|_| kept);
+        GAME_MINUTES - last.map_or(0, |g| i16::from(g.0)).min(GAME_MINUTES)
+    };
+    let mut team = |which: usize, f: &dyn Fn(&mut crate::records::Team)| {
+        let (country, number) = (m.ids[which * 2], m.ids[which * 2 + 1]);
+        if is_national(m, which) || crate::amateur_club::view_at(records, country, number).is_some() {
+            return;
+        }
+        if let Some(at) = records.team_index(country, number) {
+            f(&mut records.teams[at]);
+        }
+    };
+    for which in (if kind == 0 { 0 } else { 1 })..2 {
+        if m.goals[which] == 0 {
+            team(which, &|t| t.set_since_scored(t.since_scored().wrapping_add(GAME_MINUTES)));
+            team(1 - which, &|t| t.set_since_conceded(t.since_conceded().wrapping_add(GAME_MINUTES)));
+        } else {
+            let minutes = after(which);
+            team(which, &|t| t.set_since_scored(minutes));
+            team(1 - which, &|t| t.set_since_conceded(minutes));
+        }
+    }
 }
 
 /// The id a national side stands at in a match's id pairs: club 200,
@@ -8525,6 +8569,31 @@ mod tests {
         let mut plain = Match::default();
         mark_place_off(&mut plain, 0, &eleven, 1);
         assert_eq!((plain.sides[0].hurt_places, plain.sides[0].stand_in), (0, 0));
+    }
+
+    /// A league game sets a scoring side's run to the minutes after its
+    /// last goal and adds the ninety to a goalless side's, on both runs
+    /// (`FUN_006f8f44`); a cup tie runs only the away side's part, without
+    /// the minute its goal fell.
+    #[test]
+    fn a_match_sets_the_runs_without_a_goal() {
+        let mut records = Records::blank();
+        for number in 0..2 {
+            let team = records.team_mut(0, number).unwrap();
+            team.set_since_scored(180);
+            team.set_since_conceded(45);
+        }
+        let mut league = Match { ids: [0, 0, 0, 1], goals: [2, 0], ..Match::default() };
+        league.goal_log[..2].copy_from_slice(&[(30, 1), (76, 1)]);
+        post_match_droughts(&league, &mut records);
+        let runs = |records: &Records, number| {
+            let team = records.team(0, number).unwrap();
+            (team.since_scored(), team.since_conceded())
+        };
+        assert_eq!((runs(&records, 0), runs(&records, 1)), ((14, 135), (270, 14)));
+        let cup = Match { ids: [0, 0, 0, 1], goals: [0, 1], kind: CUP_KIND, goal_log: league.goal_log, ..Match::default() };
+        post_match_droughts(&cup, &mut records);
+        assert_eq!((runs(&records, 0), runs(&records, 1)), ((14, 90), (90, 14)));
     }
 
     /// A marked match wears its men (`FUN_00658b30`): from the minute his

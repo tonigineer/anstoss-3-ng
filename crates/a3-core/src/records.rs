@@ -461,6 +461,10 @@ record! {
     0xd4 => record, set_record: [u8; 3];
     /// League goals scored and conceded this season (club +0xca, +0xcb).
     0xea => goals, set_goals: [u8; 2];
+    /// The minutes since its last goal and since the last one against
+    /// (`FUN_006f8f44`), which the club tables list.
+    0x108 => since_scored, set_since_scored: i16;
+    0x10a => since_conceded, set_since_conceded: i16;
     /// The squad's strength as last stored (club +0x9c, `FUN_006a10a0`).
     0xc0 => squad_strength, set_squad_strength: i16;
     /// What the board is like (`FUN_007309a3`), 0 to 5.
