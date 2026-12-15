@@ -1072,6 +1072,52 @@ pub(crate) fn close_loan(team: &mut Team, slot: usize, bank_day: i16) {
     team.put(loan_at(slot, LOAN_PRINCIPAL), 0i64);
 }
 
+/// The bank's quarter, from 0 the day a loan counts its days from.
+const QUARTER_DAYS: i16 = 90;
+
+/// The quarter's bank books of a club (`FUN_00784f66` with its third
+/// argument set): each loan in use (`FUN_00648040` → `FUN_00647df2`)
+/// taken before the quarter's ninetieth bank day books the interest of
+/// the days left to it into the other costs, which stop at the largest
+/// 32-bit sum, and counts them as paid; every loan then counts from the
+/// quarter's start. Then the bank's weeks' interest ([`Team::bank_interest`])
+/// goes into the other costs where it is owed and the other income where
+/// it is earned, and starts again from nought — but the income's
+/// overflow is checked against the costs, and an overflow sets the costs
+/// to the largest sum, as the original has it.
+pub(crate) fn quarter_books(team: &mut Team) {
+    let cap = |sum: i64| if sum < 0x8000_0000 { sum as i32 } else { i32::MAX };
+    for slot in 0..LOANS {
+        if team.get::<u8>(loan_at(slot, LOAN_FLAGS)) & IN_USE == 0 {
+            continue;
+        }
+        let taken = team.get::<i16>(loan_at(slot, LOAN_TAKEN));
+        if taken < QUARTER_DAYS {
+            let term = usize::from(team.get::<u8>(loan_at(slot, LOAN_TERM)));
+            let rate = i64::from(team.get::<i16>(loan_at(slot, LOAN_RATES + 2 * term)));
+            let days = i64::from(QUARTER_DAYS - taken);
+            let principal = team.get::<i64>(loan_at(slot, LOAN_PRINCIPAL));
+            let interest = ((principal / 100).wrapping_mul(rate) / 100).wrapping_mul(days) / i64::from(BANK_YEAR);
+            let costs = i64::from(team.get::<i32>(at(LOSSES)));
+            team.put(at(LOSSES), cap(interest.wrapping_add(costs)));
+            let paid = team.get::<i16>(loan_at(slot, LOAN_PAID));
+            team.put(loan_at(slot, LOAN_PAID), paid.wrapping_add(QUARTER_DAYS - taken));
+        }
+        team.put(loan_at(slot, LOAN_TAKEN), 0i16);
+    }
+    let interest = team.bank_interest();
+    let costs = team.get::<i32>(at(LOSSES));
+    if interest < 0 {
+        team.put(at(LOSSES), cap(i64::from(costs) - i64::from(interest)));
+    } else if i64::from(costs) + i64::from(interest) < 0x8000_0000 {
+        let gains = team.get::<i32>(at(GAINS));
+        team.put(at(GAINS), gains.wrapping_add(interest));
+    } else {
+        team.put(at(LOSSES), i32::MAX);
+    }
+    team.set_bank_interest(0);
+}
+
 /// A loan the bank grants a computer club on its own (`FUN_006482a6`): a
 /// repayable one at the first three of the bank's rates, in its second
 /// term, taken on the bank day and ending `days` later. What the slot was
@@ -1627,6 +1673,28 @@ mod season_tests {
         assert_eq!(team.get::<i32>(at(GAINS)), 60_000);
         assert_eq!(team.get::<u8>(at(0x3d8 + 0x13)), 0);
         assert_eq!(team.get::<u8>(at(0x3d8 + ENTRY + 0x13)), 1, "no partner, kept");
+    }
+
+    /// A quarter's month books a loan taken on bank day 30 sixty days of
+    /// its term's rate on the other costs and counts them paid, and the
+    /// bank's weeks' interest earned on the other income; both counts
+    /// start again from nought. The season replay's club 14/33 stays in
+    /// the black on day 308 only with its 4833 booked so.
+    #[test]
+    fn a_quarter_books_the_loans_and_the_bank_interest() {
+        let mut team = Team::new(&vec![0u8; Team::SIZE]).unwrap();
+        grant_loan(&mut team, 0, 2_000_000, credit_rates(775), 30, 2000);
+        team.set_bank_interest(4833);
+        quarter_books(&mut team);
+        let loan = loans_of(&team)[0];
+        // 2,000,000 at 7.5 % (the second term's repayable rate) for 60 of
+        // the bank's 360 days.
+        assert_eq!(team.get::<i32>(at(LOSSES)), 25_000);
+        assert_eq!((loan.paid, loan.taken), (60, 0));
+        assert_eq!((team.get::<i32>(at(GAINS)), team.bank_interest()), (4833, 0));
+        team.set_bank_interest(-400);
+        quarter_books(&mut team);
+        assert_eq!(team.get::<i32>(at(LOSSES)), 25_000 + 37_500 + 400, "a full quarter, and the interest owed");
     }
 
     /// Over the original's pair (SeasonEnd364 → NewSeason000): its new

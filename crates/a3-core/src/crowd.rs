@@ -406,13 +406,26 @@ const EUROPEAN_DEDUCTION: f64 = 5.0;
 /// A European tie's gate, the match's +0x38 (`FUN_0078b26c`'s last branch
 /// → `FUN_0078d3e0`): the ground's first stadium takes the home fans and
 /// the visitors at the record's prices, its shares weighed by the home
-/// club's class, five percent off what pays. Nothing is drawn.
+/// club's class, five percent off what pays. A foreign league's club
+/// plays in its one stadium record ([`crate::stadium::foreign_block`]),
+/// which the club object loads as its first (`FUN_00638335`) — before
+/// the three of the played clubs' array, whose last entries a foreign
+/// team's index also reaches (6/5 is team 265 of 268): the cup145 round
+/// trip's five home clubs of countries not played book their gates
+/// from it. Nothing is drawn.
 pub(crate) fn european_gate(records: &Records, home: (u8, i16), ground: (u8, i16), [h, a]: [i32; 2], prices: [i16; 4]) -> i32 {
     let team = |c: (u8, i16)| u16::try_from(c.1).ok().and_then(|n| records.team(c.0.into(), n));
     let class = team(home).map_or(0, |t| i32::from(t.get::<u8>(EUROPEAN_CLASS)));
     let Ok(number) = u16::try_from(ground.1) else { return 0 };
-    let Some(subs) = crate::stadium::subs(records, ground.0, number) else { return 0 };
-    fill_at(&subs[0], h, a, prices, class, EUROPEAN_DEDUCTION).gate
+    let foreign = crate::stadium::foreign_block(records, ground.0, number).and_then(|b| records.block(&b));
+    let first = match foreign {
+        Some(record) => crate::stadium::Sub(record.to_vec()),
+        None => match crate::stadium::subs(records, ground.0, number) {
+            Some(mut subs) => subs.swap_remove(0),
+            None => return 0,
+        },
+    };
+    fill_at(&first, h, a, prices, class, EUROPEAN_DEDUCTION).gate
 }
 
 /// A club's season's cup takings (club +0x234), and where a human

@@ -1512,7 +1512,9 @@ fn human_slot(records: &Records, country: u8, number: u16) -> Option<usize> {
 /// with a competitive match, the human managers' counts and the crowd
 /// lists ([`book_tie_crowd`]), the clubs' runs (`FUN_0069e937` with 0,
 /// the visitor's by its own goals twice, as the original passes them),
-/// the men's cup books ([`book_cup_men`], `FUN_00744a32`) — a cup's
+/// the goal bonuses and the winner's (`FUN_006ce00e`,
+/// [`crate::league_clubs::tie_bonuses`]), the men's cup books
+/// ([`book_cup_men`], `FUN_00744a32`) — a cup's
 /// goals teach nothing, `FUN_00740aad`'s lessons standing in its
 /// league branch —, both clubs' next match noted and their men marked
 /// for it (`FUN_00710893`), the travel to a ground not a club's own
@@ -1548,6 +1550,8 @@ fn settle_walked_tie(
     tie_month_points(records, m);
     crate::europe_day::team_runs(records, sides[0], hg, ag, false);
     crate::europe_day::team_runs(records, sides[1], ag, ag, false);
+    let clubs = sides.map(|(country, number)| (u16::from(country), number));
+    crate::league_clubs::tie_bonuses(records, clubs, m.goals, (m.kind, family == CUP_CODE), &tie);
     let mut scorers: [Vec<u16>; 2] = Default::default();
     for (which, &(country, number)) in sides.iter().enumerate() {
         book_cup_men(records, (country, number), &m.sides[which], family, |k| data.rules.pitch.kind(k));
@@ -2120,6 +2124,10 @@ fn settle(
             crate::year::note_next_match(records, data, nation, club, day, random);
             crate::autolineup::line_up_computer(records, data, nation, club);
         }
+        // The visitor's travel to the match's ground (+0x28, `FUN_00622472`
+        // with 0 at 0x711ae4), as a cup side's.
+        let ground = worn.map_or((nat, home as i16), |m| (m.home_nation, m.home_id as i16));
+        crate::europe_day::cup_travel(records, (nat, away), ground);
         // Both sides' men offered for the league's Elf des Tages, the
         // keepers first (`FUN_005dc8ef`).
         crate::day_eleven::after_match(records, &rules.pitch, (nation, level), (home, away), [result[0], result[1]], chances);

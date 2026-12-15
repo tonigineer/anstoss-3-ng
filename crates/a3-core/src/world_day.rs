@@ -94,10 +94,11 @@ pub fn day(records: &mut Records, weekday: i32, mood: &MoodTables, random: &mut 
 /// first month of a quarter (the month's number by three leaving one)
 /// the bank's rates move ([`quarter_rates`], `FUN_006489c8`). Then the
 /// human managers live their month ([`managers_month`]) and every
-/// referee's +8 halves ([`referees_month`]). Not here yet: the rest of
-/// `FUN_00784f66` (the quarter's `FUN_00648040` and its +0x4f4 into the
-/// losses, the halvings; its men's quarter is [`quarter_men`]). Behind
-/// the bank's rates the quarter's call money earns ([`quarter_interest`]).
+/// referee's +8 halves ([`referees_month`]). A quarter's month books each
+/// club's loans and bank interest ([`crate::finances::quarter_books`])
+/// and turns its men ([`quarter_men`]); not here yet: the rest of
+/// `FUN_00784f66`, the halvings. Behind the bank's rates the quarter's
+/// call money earns ([`quarter_interest`]).
 pub(crate) fn month(records: &mut Records, random: &mut Random) {
     let month = records.globals.date()[1];
     let mut walk = Vec::new();
@@ -216,6 +217,9 @@ fn club_month(records: &mut Records, (country, number): (u16, u16), month: u16, 
         fans_month(records, index);
     }
     if month % 3 == 1 {
+        if let Some(team) = records.team_mut(country, number) {
+            crate::finances::quarter_books(team);
+        }
         quarter_men(records, (country, number));
     }
     // The club's release with every part (`FUN_0063df96`, 0x785399)

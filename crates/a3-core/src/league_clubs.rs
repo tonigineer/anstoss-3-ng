@@ -19,7 +19,7 @@
 //! `FUN_0069dca8`, `FUN_0069dc21`).
 
 use crate::finances::CLUB_TO_TEAM;
-use crate::opponent::League;
+use crate::opponent::{League, PAIRING};
 use crate::random::Random;
 use crate::records::Records;
 use crate::sim;
@@ -68,6 +68,13 @@ const BONUSES_PAID: usize = 0x288 + CLUB_TO_TEAM;
 const BONUS_MODE: usize = 0x5b8 + CLUB_TO_TEAM;
 const BONUS_ROWS: usize = 0x5ba + CLUB_TO_TEAM;
 const AWAY_RAISE: usize = 0x5c4 + CLUB_TO_TEAM;
+/// What a national cup's tie won pays each man of the squad on the day
+/// that decides it (club +0x4c8).
+const CUP_BONUS: usize = 0x4c8 + CLUB_TO_TEAM;
+/// A cup tie's code bits (the match record's +0x20): the day decides the
+/// tie, and the game is its second leg.
+const TIE_DECIDES: u32 = 0x0008_0000;
+const TIE_SECOND_LEG: u32 = 0x8000_0000;
 /// The places that bound the bonus rows, five a league from the
 /// country's first (`DAT_008a7a30`, `FUN_00713e4c`): Germany's own from
 /// its first, every other country's three earlier.
@@ -671,6 +678,14 @@ fn pay(records: &mut Records, club: Club, id: u16, v: i32) {
 /// special bonus on top — whole for each of the kick-off's eleven still
 /// in the squad, three quarters for each man of the squad who played or
 /// came on, half for each man on the bench.
+///
+/// The bench is the club object's as the walk left it, each man who came
+/// on taken off it (`come_on`), while the record the replica reads at the
+/// close holds the bench as the walk found it. And the original pays a
+/// bench man's half, unless he stands for a human manager, into whatever
+/// man its last loop held (the handle in ebp-4 at 0x713e3b): the last of
+/// the squad who played, else the kick-off's eleventh. The club's books
+/// count every half alike.
 fn win_bonus(records: &mut Records, club: Club, walked: Option<(&sim::Match, usize)>, raise: i16, special: i32) {
     let row = bonus_row(records, club);
     let Some(t) = records.team(club.0, club.1) else { return };
@@ -683,45 +698,126 @@ fn win_bonus(records: &mut Records, club: Club, walked: Option<(&sim::Match, usi
     }
     let v = v.wrapping_add(special);
     let squad = t.players();
-    let bench = t.bench();
+    let mut bench = t.bench();
     let eleven = match walked {
-        Some((m, which)) => sim::kick_off_eleven(m, which, records),
+        Some((m, which)) => {
+            for id in bench.iter_mut().filter(|id| m.sides[which].came_on.contains(id)) {
+                *id = 0;
+            }
+            sim::kick_off_eleven(m, which, records)
+        }
         None => t.lineup().to_vec(),
     };
-    for id in eleven.into_iter().filter(|id| *id != 0 && squad.contains(id)) {
-        pay(records, club, id, v);
+    let mut held = None;
+    for id in eleven {
+        held = (id != 0 && squad.contains(&id)).then_some(id);
+        if let Some(id) = held {
+            pay(records, club, id, v);
+        }
     }
     for &id in squad.iter().filter(|_| walked.is_some()) {
         if records.player(id).is_some_and(|p| p.match_bits() & (PLAYED | CAME_ON) != 0) {
+            held = Some(id);
             pay(records, club, id, v.wrapping_mul(3) / 4);
         }
     }
     for id in bench.into_iter().filter(|&id| id != 0) {
-        pay(records, club, id, v / 2);
+        let half = v / 2;
+        if id > MANAGER_PLAYERS {
+            pay(records, club, id, half);
+            continue;
+        }
+        if let Some(t) = records.team_mut(club.0, club.1) {
+            t.put::<i32>(BONUSES_PAID, t.get::<i32>(BONUSES_PAID).wrapping_add(half));
+        }
+        if let Some(p) = held.and_then(|id| records.player_mut(id)) {
+            p.set_earned(p.earned().wrapping_add(half));
+        }
     }
 }
 
-/// Each man of the squad who played (`FUN_00713a45`, `FUN_00713996`): his
-/// appearance bonus a hundred times, a substitute's fifty, and his goal
-/// bonus a hundred times for each of his marks.
+/// Each man of the squad who played (`FUN_00713a45`): his appearance
+/// bonus a hundred times, a substitute's fifty, and then the goal bonuses
+/// ([`goal_bonuses`]).
 fn appearances(records: &mut Records, club: Club) {
     let Some(squad) = records.team(club.0, club.1).map(|t| t.players()) else { return };
-    let played = |records: &Records, id: u16| {
-        records
+    for &id in &squad {
+        let Some((bits, appearance)) = records
             .player(id)
             .filter(|p| p.match_bits() & PLAYED != 0)
-            .map(|p| (p.match_bits(), i32::from(p.appearance_bonus()), i32::from(p.scorer_marks()) * i32::from(p.goal_bonus())))
-    };
-    for &id in &squad {
-        if let Some((bits, appearance, _)) = played(records, id) {
-            let unit = if bits & CAME_ON == 0 { BONUS_UNIT } else { SUBSTITUTE_UNIT };
-            paid_in(records, club, id, appearance.wrapping_mul(unit));
-        }
+            .map(|p| (p.match_bits(), i32::from(p.appearance_bonus())))
+        else {
+            continue;
+        };
+        let unit = if bits & CAME_ON == 0 { BONUS_UNIT } else { SUBSTITUTE_UNIT };
+        paid_in(records, club, id, appearance.wrapping_mul(unit));
     }
-    for &id in &squad {
-        if let Some((_, _, goals)) = played(records, id) {
+    goal_bonuses(records, club);
+}
+
+/// Each man of the squad who played his goal bonus a hundred times for
+/// each of his marks (`FUN_00713996`), after a league match and after
+/// both sides of a cup tie (`FUN_006ce00e`).
+pub(crate) fn goal_bonuses(records: &mut Records, club: Club) {
+    let Some(squad) = records.team(club.0, club.1).map(|t| t.players()) else { return };
+    for id in squad {
+        let goals = records
+            .player(id)
+            .filter(|p| p.match_bits() & PLAYED != 0)
+            .map(|p| i32::from(p.scorer_marks()) * i32::from(p.goal_bonus()));
+        if let Some(goals) = goals {
             paid_in(records, club, id, goals.wrapping_mul(BONUS_UNIT));
         }
+    }
+}
+
+/// A national or league cup tie's bonuses (`FUN_006ce00e` from
+/// `FUN_007108d3`): both sides' goal bonuses. Only the national cup's
+/// call (its fourth argument nought; England's league cup passes one)
+/// then pays the winner's squad (`FUN_00713f1c`, club +0xe2 men into the
+/// books alone) the special bonus — on a day whose code decides the tie
+/// (0x80000) the cup bonus too (club +0x4c8), and the special bonus then
+/// stays set. The decided winner is the first side when the second
+/// scored fewer in a first game, and in a second leg the first (the
+/// pairing's second) only when the two legs give it to that side
+/// (`FUN_00677ed4` 2), any other second leg the visitor's.
+pub(crate) fn tie_bonuses(records: &mut Records, sides: [Club; 2], goals: [i16; 2], (code, national): (u32, bool), tie: &[u8; PAIRING]) {
+    for club in sides {
+        goal_bonuses(records, club);
+    }
+    if !national {
+        return;
+    }
+    if code & TIE_DECIDES == 0 {
+        let winner = match goals[0].cmp(&goals[1]) {
+            std::cmp::Ordering::Greater => Some(sides[0]),
+            std::cmp::Ordering::Less => Some(sides[1]),
+            std::cmp::Ordering::Equal => None,
+        };
+        if let Some(club) = winner {
+            let v = special_bonus(records, club);
+            pay_squad(records, club, v);
+        }
+        for club in sides {
+            if let Some(x) = extra_slot(records, club).and_then(|s| records.extras.get_mut(s)) {
+                x.set_special_bonus(0);
+            }
+        }
+        return;
+    }
+    let first = if code & TIE_SECOND_LEG == 0 { tie[9] < tie[8] } else { crate::europe_day::decided(tie) == 2 };
+    let club = sides[usize::from(!first)];
+    let cup = records.team(club.0, club.1).map_or(0, |t| t.get::<i32>(CUP_BONUS));
+    let v = special_bonus(records, club).wrapping_add(cup);
+    pay_squad(records, club, v);
+}
+
+/// `FUN_00713f1c`: a sum for each man of the squad into the club's
+/// bonuses paid, none into the men.
+fn pay_squad(records: &mut Records, club: Club, per_man: i32) {
+    if let Some(t) = records.team_mut(club.0, club.1) {
+        let paid = i32::from(t.player_count() as i16).wrapping_mul(per_man);
+        t.put::<i32>(BONUSES_PAID, t.get::<i32>(BONUSES_PAID).wrapping_add(paid));
     }
 }
 

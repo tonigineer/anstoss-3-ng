@@ -20293,6 +20293,20 @@ mod tests {
                 .map(|(t, r)| format!("{}/{}: {:?}/{:?}", t.country(), t.number(), counters(t), counters(r)))
                 .collect();
             assert!(counted.is_empty(), "{name}: the matchday's counters stand apart (original/replica):\n{}", counted.join("\n"));
+            // The week's books of its matches: the European gates (+0x4b0,
+            // `FUN_00421d45`, a foreign club's at its one stadium), the
+            // bonuses paid (+0x500: the league's `FUN_00713b8f` with the
+            // walk's bench, the cups' `FUN_006ce00e`) and the travel
+            // (+0x520, `FUN_00622472`, the league visitor's too).
+            let books = |t: &a3_core::records::Team| [t.get::<i32>(0x4b0), t.get::<i32>(0x500), t.get::<i32>(0x520)];
+            let booked: Vec<String> = theirs
+                .teams
+                .iter()
+                .zip(&records.teams)
+                .filter(|(t, r)| books(t) != books(r))
+                .map(|(t, r)| format!("{}/{}: {:?}/{:?}", t.country(), t.number(), books(t), books(r)))
+                .collect();
+            assert!(booked.is_empty(), "{name}: the matches' books stand apart (original/replica):\n{}", booked.join("\n"));
             let diffs = a3_files::an3::compare(
                 &a3_files::an3::Save::parse(&last).unwrap(),
                 &records.to_save(),
