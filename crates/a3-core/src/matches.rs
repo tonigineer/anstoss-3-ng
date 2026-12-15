@@ -2134,6 +2134,11 @@ fn settle(
         if let Some(t) = records.team_mut(nation, home) {
             t.put::<i16>(FREE_TICKETS, 0);
         }
+        // Which way both clubs' fans' class leans, home first, read after
+        // the first match has written the league's count back.
+        for club in [home, away] {
+            crate::fan_trend::after_match(records, &rules.league, (nation, club), md + 1);
+        }
         // The human sides' reports are written once the day's matches
         // are all settled (`FUN_00550f29` after `FUN_007108d3`'s loop).
         if let Some(club) = report::human_side(records, sides) {

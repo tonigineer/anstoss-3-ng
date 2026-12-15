@@ -46,6 +46,7 @@ pub mod evaluation;
 pub mod event_text;
 pub mod exam;
 pub mod exhibition;
+pub mod fan_trend;
 pub mod fee_talk;
 pub mod finances;
 pub mod fine_question;

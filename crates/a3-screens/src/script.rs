@@ -20255,6 +20255,17 @@ mod tests {
                 .collect();
             assert!(alike.len() > theirs.teams.len() / 2, "{name}: only {} clubs' money stands alike", alike.len());
             assert!(booked.is_empty(), "{name}: the bank's week booked apart (original/replica):\n{}", booked.join("\n"));
+            // Every league match leans both clubs' fans' class again
+            // (`FUN_0078f8ff`, team +0x11d); a promoted club well above
+            // its target turns to 5 by the week's matchday.
+            let leaning: Vec<String> = theirs
+                .teams
+                .iter()
+                .zip(&records.teams)
+                .filter(|(t, r)| t.get::<u8>(0x11d) != r.get::<u8>(0x11d))
+                .map(|(t, r)| format!("{}/{}: {}/{}", t.country(), t.number(), t.get::<u8>(0x11d), r.get::<u8>(0x11d)))
+                .collect();
+            assert!(leaning.is_empty(), "{name}: the fans' class leans apart (original/replica):\n{}", leaning.join("\n"));
             let diffs = a3_files::an3::compare(
                 &a3_files::an3::Save::parse(&last).unwrap(),
                 &records.to_save(),
