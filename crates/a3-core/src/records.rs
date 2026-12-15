@@ -1974,6 +1974,12 @@ pub struct Records {
     pub names: Vec<String>,
     /// By id.
     pub persons: Vec<Person>,
+    /// The persons as the save held them. The replica keeps two copies of
+    /// a person, this parsed one and the pool's block, and the screens and
+    /// the staff rules write the block while the week's rules write the
+    /// person; [`Records::to_save`] takes each byte from the copy that
+    /// changed it.
+    persons_read: Vec<Person>,
     /// By team index, and the foreign teams' from the first.
     pub stadiums: Vec<Stadium>,
     pub foreign_stadiums: Vec<Stadium>,
@@ -2027,7 +2033,7 @@ impl Records {
         let luck = Luck::new(block(format!("{LUCK_AT:#x}"))?)?;
         let countries = Countries::new(block(format!("{COUNTRIES_AT:#x}"))?)?;
         let names = block("names".to_owned())?.split(|&b| b == 0).map(cp1252).collect();
-        let persons = (0..PERSONS)
+        let persons: Vec<Person> = (0..PERSONS)
             .map(|n| Person::new(block(format!("{PERSON_AT:#x}[{n}]"))?))
             .collect::<io::Result<_>>()?;
         let stadiums = |at: u32| -> Vec<Stadium> {
@@ -2060,6 +2066,7 @@ impl Records {
             struck: Vec::new(),
             luck,
             names,
+            persons_read: persons.clone(),
             persons,
             stadiums,
             foreign_stadiums,
@@ -2112,9 +2119,21 @@ impl Records {
         put(format!("{GLOBALS_AT:#x}"), 0, self.globals.bytes());
         put(format!("{LUCK_AT:#x}"), 0, self.luck.bytes());
         put(format!("{COUNTRIES_AT:#x}"), 0, self.countries.bytes());
+        let changed: HashMap<String, usize> = (self.persons.iter().zip(&self.persons_read).enumerate())
+            .filter(|(_, (person, read))| person != read)
+            .map(|(n, _)| (format!("{PERSON_AT:#x}[{n}]"), n))
+            .collect();
         for block in &mut save.blocks {
             for (at, bytes) in records.get(&block.name).into_iter().flatten() {
                 block.data[*at..*at + bytes.len()].copy_from_slice(bytes);
+            }
+            if let Some(&n) = changed.get(&block.name) {
+                let (person, read) = (self.persons[n].bytes(), self.persons_read[n].bytes());
+                for (k, byte) in block.data.iter_mut().enumerate().take(person.len()) {
+                    if person[k] != read[k] {
+                        *byte = person[k];
+                    }
+                }
             }
         }
         // The writer stamps the save with the game's own date and with how
@@ -2576,6 +2595,21 @@ mod tests {
             i32::from_le_bytes(save.block(name).unwrap().data[..4].try_into().unwrap())
         };
         assert_eq!([word("0x89dcc0"), word("0x89dcc4")], [123_456_789, 987_654_321]);
+    }
+
+    /// A person the week's rules changed — a club's trainer's streak after
+    /// a result — reaches the save, and a byte of his pool block written
+    /// directly, as the contacts screen writes a hired man's years, stays:
+    /// the round trip's original kept both.
+    #[test]
+    fn the_save_takes_each_persons_byte_from_the_copy_that_changed_it() {
+        let mut records = Records::blank();
+        records.persons[7].put::<i16>(0x36, -2);
+        records.block_mut(&format!("{PERSON_AT:#x}[7]")).unwrap()[0x2c - HEADER] = 3;
+        let saved = Records::from_save(records.to_save()).unwrap();
+        assert_eq!(saved.persons[7].get::<i16>(0x36), -2, "the rules' streak");
+        assert_eq!(saved.persons[7].get::<u8>(0x2c), 3, "the screen's contract years");
+        assert!(saved.persons[8].bytes().iter().all(|&b| b == 0), "nobody else");
     }
 
     #[test]

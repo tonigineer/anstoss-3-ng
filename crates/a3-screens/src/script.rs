@@ -20173,6 +20173,11 @@ mod tests {
             )
             .expect("its own save reads back");
             records.set_random_state(state.season.as_ref().expect("its season").random.state());
+            // The replica's side on disk too, for a scratch example to hold
+            // against `final.an3` field by field.
+            if let Some(out) = std::env::var_os("A3_RT_OUT") {
+                records.to_save().write(&PathBuf::from(out).join(format!("{name}.an3"))).unwrap();
+            }
             let diffs = a3_files::an3::compare(
                 &a3_files::an3::Save::parse(&last).unwrap(),
                 &records.to_save(),
