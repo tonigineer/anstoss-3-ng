@@ -1252,6 +1252,34 @@ impl Cycle {
         Ok(())
     }
 
+    /// A post put to a clubless manager this week (`post_offer`) as an
+    /// offer on his table. The league its dialog names is the club's own
+    /// country's one the game plays.
+    fn week_offer(
+        world: &crate::world::World,
+        main: usize,
+        post: &crate::career::PostOffer,
+    ) -> crate::jobs::Offer {
+        let (country, number) = (usize::from(post.club.0), usize::from(post.club.1));
+        let league = world
+            .leagues_in_play(country, main)
+            .iter()
+            .position(|l| l.clubs.contains(&number))
+            .unwrap_or(0);
+        crate::jobs::Offer {
+            club: (country, number),
+            league,
+            offer: post.offer,
+            demand: post.demand,
+            limit: None,
+            anger: 0,
+            rounds: 0,
+            remembered: [0; crate::jobs::MONEY],
+            remembered_goal: 0,
+            open: true,
+        }
+    }
+
     /// Makes the next manager with offers the current one; whether there is
     /// one.
     fn next_with_offers(&self) -> bool {
@@ -1588,6 +1616,7 @@ impl Cycle {
             let closing = self.season(|s| season_end_due(s)).unwrap_or(false);
             let mut struck_shown = false;
             let mut jobs_shown = false;
+            let mut offers_pending = false;
             // The departure notices due in this week, which the start
             // dialog answers with the dismissal dialog.
             let mut dismissed: Vec<crate::goodbye::Notice> = Vec::new();
@@ -1753,10 +1782,24 @@ impl Cycle {
                             // which its dialog (`FUN_00750528`) would
                             // read; not built.
                             let _ = crate::career::next_season_offers(records, &sought, &mut season.random);
-                            // and the offers are put to the humans at a club
-                            // (`FUN_007553a0`); the dialog that shows them
-                            // is not built.
-                            let _ = crate::career::put_offers(records, &self.data.rules, &offers, &mut season.random);
+                            // and the offers go out to the humans
+                            // (`FUN_007553a0`): a manager standing without a
+                            // club takes the week's posts onto his own table,
+                            // for the job dialog the week shows after the
+                            // ticker to look at.
+                            let put =
+                                crate::career::put_offers(records, &self.data.rules, &offers, &mut season.random);
+                            let main = season.main;
+                            for (slot, posts) in put {
+                                let Some(m) = season.managers.get_mut(slot).filter(|m| m.club.is_none()) else {
+                                    continue;
+                                };
+                                m.offers = posts
+                                    .iter()
+                                    .map(|post| Self::week_offer(&self.data.world, main, post))
+                                    .collect();
+                                offers_pending |= !m.offers.is_empty();
+                            }
                         }
                     }
                     // The men struck from the transfer list since the last
@@ -1786,6 +1829,14 @@ impl Cycle {
             }
             if jobs_shown {
                 self.ask(Request::new(dialogs::JOBS_AT_RISK))?;
+            }
+            if offers_pending {
+                // The jobless manager goes through the week's posts right
+                // behind the ticker: the same offers-and-talks loop as at a
+                // new game's job dialog, so he can take a club mid-season.
+                let current = self.season(|s| s.current).unwrap_or(0);
+                self.job_offers()?;
+                self.season(|s| s.current = current.min(s.managers.len().saturating_sub(1)));
             }
             if struck_shown {
                 self.ask(Request::new(dialogs::STRUCK))?;

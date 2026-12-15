@@ -864,6 +864,52 @@ mod tests {
         assert_eq!(records.globals.week_start(), 63);
     }
 
+    /// A manager standing without a club mid-season gets the week's job
+    /// posts (`career::put_offers`) and looks at them behind the jobs-at-
+    /// risk ticker: the traced original of the dismissed human of the
+    /// season walk (`turn364.sh`, a whole jobless season and its turn)
+    /// shows the offers dialog 99 right behind the ticker 77 in nearly
+    /// every week from day 84 or 91 on, once clubs stand open, and never
+    /// at the turn itself, where only 301 and 420 come up.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_jobless_manager_gets_the_weeks_offers() {
+        use a3_core::cycle::dialogs::{JOBS_AT_RISK, OFFERS};
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        let root = patched(&dir, "Toni", "jobless", |records| {
+            let slot = records.human_slot(0).unwrap();
+            let club = (records.managers[slot].country(), records.managers[slot].team());
+            records.managers[slot].set_country(0);
+            records.managers[slot].set_team(0);
+            records.managers[slot].set_status(0);
+            records.managers[slot].put(0x130, 0u8);
+            if let Some(team) = records.team_mut(club.0, club.1) {
+                team.set_humans([0, 0]);
+            }
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        // The season walk's own script, answering every window the weeks
+        // bring: it already turns down the offers (99) and reads the
+        // ticker (77), as the dismissed manager of the traced season did.
+        let walk: String = include_str!("../../../tools/oracle/scripts/season.txt")
+            .lines()
+            .filter(|line| !line.starts_with("until"))
+            .map(|line| line.to_owned() + "\n")
+            .collect();
+        let script = Script::parse(&format!("{walk}until day 112")).unwrap();
+        let (runner, result) = Runner::play(&game, &script);
+        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        // The jobless weeks of the original's dismissed human carry the
+        // ticker (77) and his offers (99), which he turns down here.
+        assert!(seen(&runner, JOBS_AT_RISK) >= 1, "{}", runner.log.join("\n"));
+        assert!(seen(&runner, OFFERS) >= 1, "{}", runner.log.join("\n"));
+        let state = runner.host.state();
+        let season = state.season.as_ref().unwrap();
+        assert_eq!(season.day, 112, "{}", runner.log.join("\n"));
+        assert!(season.managers[0].club.is_none(), "{}", runner.log.join("\n"));
+    }
+
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn every_save_opens_on_its_line_up() {
