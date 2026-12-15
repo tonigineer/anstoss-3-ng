@@ -311,21 +311,15 @@ pub(crate) fn pick_trainer(records: &Records, country: u16, class: i8, random: &
 }
 
 /// `FUN_0040a70f`: five draws of the country's managers' list for a free
-/// man whose second rating fits the class. A list the season's end did
-/// not make stands as the band does now, as the original's weekly walk
-/// (`FUN_0040a2d4`) would have left it.
+/// man whose second rating fits the class. The lists live only while the
+/// program runs: a game just loaded has none until a week start walks the
+/// bands (`FUN_0040a31f`), and the original's count of nought there draws
+/// nothing — its load of the replica's save at day 126 hired nobody at
+/// that week's end.
 pub(crate) fn pick_manager(records: &Records, country: u16, class: i8, random: &mut Random) -> i16 {
-    let fresh;
-    let list = match records.manager_lists.get(&slot(records, country)) {
-        Some(list) => list,
-        None => {
-            fresh = sort_band(records, country).1;
-            &fresh
-        }
-    };
-    if list.is_empty() {
+    let Some(list) = records.manager_lists.get(&slot(records, country)).filter(|list| !list.is_empty()) else {
         return 0;
-    }
+    };
     for _ in 0..TRIES {
         let id = list[random.below(list.len() as u32) as usize];
         if let Some(b) = records.block(&format!("{CO_POOL}[{id}]"))
