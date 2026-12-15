@@ -20074,9 +20074,17 @@ mod tests {
     /// week to the manifest's day — the replica's recorded draws held
     /// against the trace's day by day, as in
     /// `a_recorded_season_replays_with_its_events`. Once the week's draws
-    /// have matched, both stand at the same day: their dumps, the
-    /// original's `final.an3` against the replica's own, are compared and
-    /// every block still apart is listed for its own feature to close.
+    /// have matched, both stand at the same day: the original's dump of
+    /// that day is held against the replica's records, the pool's persons
+    /// (0xbe3920) must stand equal, and every other block still apart is
+    /// listed for its own feature to close. Its `final.an3` would not do:
+    /// `run.sh` takes it only after the game walked on, two days in one
+    /// run of mid120, whose European games then moved four persons'
+    /// moods and fifteen persons' points of the month.
+    ///
+    /// The run's dumps hold only for the replica saves it played: the
+    /// writer test rewrites those, so a change to the writer wants
+    /// `tools/oracle/roundtrip.sh` again, or the week's draws part.
     #[test]
     #[ignore = "reads the round trip of tools/oracle/roundtrip.sh from $ANSTOSS3_ORACLE and the game from $ANSTOSS3_DIR"]
     fn the_replica_saves_play_on_in_the_original() {
@@ -20100,7 +20108,7 @@ mod tests {
                 std::fs::read(round.join("replica").join(format!("{name}.an3"))),
                 std::fs::read(point.join("draws.bin")),
                 std::fs::read_to_string(point.join("offset")),
-                std::fs::read(point.join("final.an3")),
+                std::fs::read(point.join(format!("day-{target:03}.an3"))),
             ) else {
                 panic!("no round trip run of {name} in {point:?}; tools/oracle/roundtrip.sh writes it");
             };
@@ -20185,7 +20193,13 @@ mod tests {
             if diffs.header {
                 apart.push(format!("{name}: the headers differ"));
             }
-            for d in diffs.blocks {
+            let (persons, rest): (Vec<_>, Vec<_>) = diffs.blocks.into_iter().partition(|d| d.name.starts_with("0xbe3920["));
+            assert!(
+                persons.is_empty(),
+                "{name}: the pool's persons stand apart:\n{}",
+                persons.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
+            );
+            for d in rest {
                 apart.push(format!("{name}: {d}"));
             }
         }
