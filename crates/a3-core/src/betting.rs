@@ -1152,7 +1152,7 @@ const TRAINER_MOST: usize = 0x31;
 
 /// A team's league as the day's row marks it (`FUN_0063e2df`): its level,
 /// ten for a number past the country's teams.
-fn level_of(records: &Records, (country, number): (u16, u16)) -> u8 {
+pub(crate) fn level_of(records: &Records, (country, number): (u16, u16)) -> u8 {
     match records.countries.kind(usize::from(country)) {
         1 | 2 if number < records.countries.team_count(usize::from(country)).max(0) as u16 => {
             records.team(country, number).map_or(10, |t| t.level())

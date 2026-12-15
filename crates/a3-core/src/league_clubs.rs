@@ -242,6 +242,34 @@ pub(crate) fn book_chances(records: &mut Records, nation: u16, (home, away): Clu
     }
 }
 
+/// The goals of a league match by the quarter hour on its clubs, a byte
+/// each (team +0x88c scored, +0x892 let in; the club tables' slices read
+/// them): each goal of the match's log, at the minute the match screen
+/// shows (the clock's +0x1c, held at 45 and 90 through the added time),
+/// on the scoring side's first row and the other's second. The original
+/// books them as the goal falls (`FUN_0069e224`, `FUN_0069e2b9` behind
+/// every goal write of a league match not of the day's own list, the
+/// minute kept within one and ninety).
+pub(crate) fn book_goal_minutes(records: &mut Records, nation: u16, (home, away): Club, log: &[(u8, u8)]) {
+    for &(minute, side) in log.iter().take_while(|g| g.1 != 0) {
+        let slice = quarter_hour(minute);
+        let (scoring, beaten) = if side == 1 { (home, away) } else { (away, home) };
+        for (club, row) in [(scoring, SCORED_SLICES), (beaten, CONCEDED_SLICES)] {
+            if let Some(t) = records.team_mut(nation, club) {
+                t.put::<u8>(row + slice, t.get::<u8>(row + slice).wrapping_add(1));
+            }
+        }
+    }
+}
+const SCORED_SLICES: usize = 0x88c;
+const CONCEDED_SLICES: usize = 0x892;
+const LAST_MINUTE: u8 = 90;
+const QUARTER_HOUR: usize = 15;
+
+fn quarter_hour(minute: u8) -> usize {
+    usize::from(minute.clamp(1, LAST_MINUTE) - 1) / QUARTER_HOUR
+}
+
 fn side_of((nation, number): Club) -> (u8, Option<u16>) {
     (u8::try_from(nation).unwrap_or(0), Some(number))
 }
@@ -719,6 +747,14 @@ mod tests {
         assert_eq!(turned(4, -2), -2);
         assert_eq!(turned(-2, -2), -4);
         assert_eq!(turned(0, -2), -2);
+    }
+
+    /// A goal in a half's added time stands at 45 or 90 on the log, so it
+    /// counts in that half's last quarter hour.
+    #[test]
+    fn goals_fall_into_their_quarter_hour() {
+        let slices: Vec<usize> = [0, 1, 15, 16, 45, 46, 75, 90, 95].map(quarter_hour).to_vec();
+        assert_eq!(slices, [0, 0, 0, 1, 2, 3, 4, 5, 5]);
     }
 
     #[test]

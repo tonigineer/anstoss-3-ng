@@ -20276,6 +20276,23 @@ mod tests {
                 .map(|(t, r)| format!("{}/{}: {}/{}", t.country(), t.number(), t.get::<u8>(0x338), r.get::<u8>(0x338)))
                 .collect();
             assert!(clean.is_empty(), "{name}: the clean sheets stand apart (original/replica):\n{}", clean.join("\n"));
+            // The league matchday's other counters: the table place after
+            // each matchday (+0x2ca, `FUN_0063ece9`), the last match's
+            // leagues (+0x315/+0x319, `FUN_0063e2df`) and the goals by
+            // the quarter hour (+0x88c/+0x892, `FUN_0069e224`,
+            // `FUN_0069e2b9`).
+            let counters = |t: &a3_core::records::Team| {
+                let bytes = |at: usize, n: usize| (at..at + n).map(|k| t.get::<u8>(k)).collect::<Vec<u8>>();
+                (bytes(0x2ca, 0x2e), [t.get::<u8>(0x315), t.get::<u8>(0x319)], bytes(0x88c, 12))
+            };
+            let counted: Vec<String> = theirs
+                .teams
+                .iter()
+                .zip(&records.teams)
+                .filter(|(t, r)| counters(t) != counters(r))
+                .map(|(t, r)| format!("{}/{}: {:?}/{:?}", t.country(), t.number(), counters(t), counters(r)))
+                .collect();
+            assert!(counted.is_empty(), "{name}: the matchday's counters stand apart (original/replica):\n{}", counted.join("\n"));
             let diffs = a3_files::an3::compare(
                 &a3_files::an3::Save::parse(&last).unwrap(),
                 &records.to_save(),

@@ -2065,12 +2065,16 @@ fn settle(
     {
         let worn = walked.and_then(|row| row.get(k));
         // Both clubs' last match into their team records (`FUN_0063fa32`
-        // at 0x710a40): the sides, the goals at +0x08/+0x09, the referee
-        // the walk gave a marked match.
+        // at 0x710a40): the sides, each with its club's league beside its
+        // country byte (+0x01/+0x05, `FUN_0063e2df`, which the listing
+        // writes and the walk's row leaves nought), the goals at
+        // +0x08/+0x09, the referee the walk gave a marked match.
         let mut game = [0u8; 0xe];
         game[0] = nat;
+        game[1] = crate::betting::level_of(records, (nation, home));
         game[2..4].copy_from_slice(&home.to_le_bytes());
         game[4] = nat;
+        game[5] = crate::betting::level_of(records, (nation, away));
         game[6..8].copy_from_slice(&away.to_le_bytes());
         (game[8], game[9]) = (result[0], result[1]);
         let referee = worn.map_or(0, |m| m.referee_id as u8);
@@ -2091,6 +2095,10 @@ fn settle(
         // +0x289 on club +0xd8c and its matchday rows).
         let chances = worn.map_or([0, 0], |m| [m.sides[0].chances, m.sides[1].chances]);
         crate::league_clubs::book_chances(records, nation, (home, away), chances, md);
+        // A match the replica did not walk has no minutes to its goals.
+        if let Some(m) = worn {
+            crate::league_clubs::book_goal_minutes(records, nation, (home, away), &m.goal_log);
+        }
         let scorers = match worn {
             Some(m) => settle_men(records, nation, level, (day, calendar), (home, away), m, individual, random, controls),
             None => mark_match(records, nation, level, md, home, away, result[0], result[1], individual, random),
@@ -2253,10 +2261,16 @@ fn settle(
             team.set_record(record);
             team.set_goals(goals);
             team.set_table_place(rank as u8 + 1);
+            team.put::<u8>(PLACE_HISTORY + md, rank as u8 + 1);
         }
     }
     reported
 }
+
+/// The table place after each matchday of the season, a byte each from
+/// the first (team +0x2ca, `FUN_0063ece9` writing +0x2c9 plus the count
+/// played, from `FUN_00728fd9`'s table); the season's start clears it.
+const PLACE_HISTORY: usize = 0x2ca;
 
 /// The free tickets a club gave away for its next home game (club
 /// +0x9e8, team +0x25c), and the fans its merchandise sells to (club
