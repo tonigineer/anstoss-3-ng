@@ -544,6 +544,10 @@ record! {
     0x11c => credit_class, set_credit_class: u8;
     /// The overdraft the bank allows, in 100.000s (the club object's +0x4f0).
     0x768 => overdraft, set_overdraft: i16;
+    /// The interest the bank's weeks ran up since the quarter booked it,
+    /// in tenths of the true sum (the club object's +0x4f4,
+    /// [`crate::bank_week`]).
+    0x76c => bank_interest, set_bank_interest: i32;
     /// Bit 0: the club went to the stock market, an AG (`FUN_0069d71d`).
     0x924 => legal_form, set_legal_form: u8;
     /// Bit 7: only call money for its deposits (the club object's +0x101).

@@ -51,9 +51,9 @@ use crate::records::{Player, Records, Team};
 
 /// The day of the world: `weekday` 0 sends the clubs of the more
 /// countries through [`club`], 1 those of the main country, 2 the rest of
-/// the world, 4 moves the funds' prices ([`fund_week`]); the other
-/// weekdays' steps are not here, nor the bank's week of the clubs on the
-/// fourth (`FUN_00648231`, `FUN_00648713`: `FUN_006482a6`). The mood's
+/// the world, 4 moves the funds' prices ([`fund_week`]) and then runs the
+/// bank's week of the clubs ([`crate::bank_week::week`]); the other
+/// weekdays' steps are not here. The mood's
 /// tables give a man the reasons a club's week finds him
 /// ([`unvisited`]).
 pub fn day(records: &mut Records, weekday: i32, mood: &MoodTables, random: &mut Random) {
@@ -67,7 +67,10 @@ pub fn day(records: &mut Records, weekday: i32, mood: &MoodTables, random: &mut 
         }
         1 => clubs_of(records, records.globals.main_country(), mood, random),
         2 => rest_of_world(records, random),
-        4 => fund_week(&mut records.globals, random),
+        4 => {
+            fund_week(&mut records.globals, random);
+            crate::bank_week::week(records);
+        }
         _ => {}
     }
     luck_round_of_list(records, random);

@@ -19,7 +19,7 @@ const COMPUTERS: [i64; 4] = [0, 2, 10, 30];
 const STATISTICS_UNIT: i64 = 10_000;
 const COMPUTERS_UNIT: i64 = 100_000;
 /// Loans and deposits: how many, how long each record is.
-const LOANS: usize = 8;
+pub(crate) const LOANS: usize = 8;
 const DEPOSITS: usize = 6;
 const ENTRY: usize = 0x18;
 
@@ -1041,6 +1041,62 @@ pub fn repay(team: &mut Team, loan: &Loan, amount: i32, bank_day: i16) {
         team.put(at(LOSSES), booked);
     }
     team.put(loan_at(loan.slot, LOAN_PRINCIPAL), loan.principal - i64::from(amount));
+}
+
+/// A loan closed whole by the bank (`FUN_0064800a`): taken before the
+/// bank day, the interest of its days at its term's rate goes into the
+/// other costs, which stop at the largest 32-bit sum, and the days onto
+/// those it was paid for (`FUN_00647efa`); then the slot is free. Unlike
+/// [`repay`], the costs are not doubled.
+pub(crate) fn close_loan(team: &mut Team, slot: usize, bank_day: i16) {
+    let taken = team.get::<i16>(loan_at(slot, LOAN_TAKEN));
+    if taken < bank_day {
+        let term = usize::from(team.get::<u8>(loan_at(slot, LOAN_TERM)));
+        let rate = i64::from(team.get::<i16>(loan_at(slot, LOAN_RATES + 2 * term)));
+        let days = i32::from(bank_day) - i32::from(taken);
+        let principal = team.get::<i64>(loan_at(slot, LOAN_PRINCIPAL));
+        let interest =
+            ((principal / 100).wrapping_mul(rate) / 100).wrapping_mul(i64::from(days)) / i64::from(BANK_YEAR);
+        let costs = team.get::<i32>(at(LOSSES));
+        let booked = if i64::from(costs).wrapping_add(interest) <= i64::from(i32::MAX) {
+            costs.wrapping_add(interest as i32)
+        } else {
+            i32::MAX
+        };
+        team.put(at(LOSSES), booked);
+        let paid = team.get::<i16>(loan_at(slot, LOAN_PAID));
+        team.put(loan_at(slot, LOAN_PAID), paid.wrapping_add(days as i16));
+    }
+    team.put(loan_at(slot, LOAN_TAKEN), 0i16);
+    team.put(loan_at(slot, LOAN_FLAGS), 0u8);
+    team.put(loan_at(slot, LOAN_PRINCIPAL), 0i64);
+}
+
+/// A loan the bank grants a computer club on its own (`FUN_006482a6`): a
+/// repayable one at the first three of the bank's rates, in its second
+/// term, taken on the bank day and ending `days` later. What the slot was
+/// paid for before stays.
+pub(crate) fn grant_loan(team: &mut Team, slot: usize, amount: i64, rates: [i16; 6], bank_day: i16, days: i16) {
+    team.put(loan_at(slot, LOAN_PRINCIPAL), amount);
+    team.put(loan_at(slot, LOAN_TERM), 1u8);
+    team.put(loan_at(slot, LOAN_FLAGS), IN_USE | REPAYABLE);
+    for k in 0..3 {
+        team.put(loan_at(slot, LOAN_RATES + 2 * k), rates[k]);
+    }
+    team.put(loan_at(slot, LOAN_TAKEN), bank_day);
+    team.put(loan_at(slot, LOAN_END), bank_day.wrapping_add(days));
+}
+
+/// A loan slot's state for the bank's week: whether it is in use, may be
+/// paid back early, what is still owed and its end.
+pub(crate) fn loan_slot(team: &Team, slot: usize) -> (bool, bool, i64, i16) {
+    let flags = team.get::<u8>(loan_at(slot, LOAN_FLAGS));
+    (
+        flags & IN_USE != 0,
+        flags & (IN_USE | REPAYABLE) == IN_USE | REPAYABLE,
+        team.get::<i64>(loan_at(slot, LOAN_PRINCIPAL)),
+        team.get::<i16>(loan_at(slot, LOAN_END)),
+    )
 }
 
 /// The players whose appearance bonuses count, and what the bonuses

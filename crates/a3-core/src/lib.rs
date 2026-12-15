@@ -8,6 +8,7 @@ pub mod amateur_club;
 pub mod accept;
 pub mod agencies;
 pub mod autolineup;
+pub mod bank_week;
 pub mod betting;
 pub mod bids;
 pub mod board_election;

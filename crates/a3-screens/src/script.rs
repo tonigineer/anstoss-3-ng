@@ -20226,6 +20226,20 @@ mod tests {
                 .map(|(k, (t, r))| format!("team {k}: {}/{} on the day, cohesion {}/{}", t.day_strength(), r.day_strength(), t.cohesion(), r.cohesion()))
                 .collect();
             assert!(kept.is_empty(), "{name}: the kick-off's values stand apart (original/replica):\n{}", kept.join("\n"));
+            // The bank's week (`FUN_006482a6`, the fourth weekday) reckons
+            // its interest from the club's money, so only a club whose
+            // money stands alike can be held to it: two clubs of country
+            // 63 at mid120 book a few thousand apart elsewhere and earn a
+            // unit less.
+            let money = a3_core::finances::cash_and_result;
+            let alike: Vec<_> = theirs.teams.iter().zip(&records.teams).filter(|(t, r)| money(t) == money(r)).collect();
+            let booked: Vec<String> = alike
+                .iter()
+                .filter(|(t, r)| t.bank_interest() != r.bank_interest())
+                .map(|(t, r)| format!("{}/{}: {}/{}", t.country(), t.number(), t.bank_interest(), r.bank_interest()))
+                .collect();
+            assert!(alike.len() > theirs.teams.len() / 2, "{name}: only {} clubs' money stands alike", alike.len());
+            assert!(booked.is_empty(), "{name}: the bank's week booked apart (original/replica):\n{}", booked.join("\n"));
             let diffs = a3_files::an3::compare(
                 &a3_files::an3::Save::parse(&last).unwrap(),
                 &records.to_save(),
