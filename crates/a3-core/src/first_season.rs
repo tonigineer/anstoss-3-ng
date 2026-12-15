@@ -244,6 +244,26 @@ pub(crate) fn kept_prices(team: &mut crate::records::Team) {
     }
 }
 
+/// Every man of the club's squad takes its country and number as his club
+/// (`FUN_00772bee`'s loop over club +0xb50: handle +6 and +7 from club
+/// +0x104 and +0x103, written back to R+0x220 and R+0x221 by
+/// `FUN_00637177`). A new game reads its players with no club
+/// (`FUN_0068c903`), and this is where they first get one: the original's
+/// dump before the first season opens lists 9569 men under a club of
+/// [0, 0], the one at the first turn none. A man left without one counts
+/// as free, a computer club signs him into its squad while the old one
+/// keeps him, and the original's loader stops at such a save
+/// ([`crate::doubled`]).
+fn stamp_squad(records: &mut Records, (country, number): (u16, u16)) {
+    let Some(team) = records.team(country, number) else { return };
+    let club = [team.country(), team.number()];
+    for id in team.players() {
+        if let Some(p) = records.player_mut(id) {
+            p.set_club(club);
+        }
+    }
+}
+
 /// A club's first season opened (`FUN_00772bee`'s draws and their fields).
 fn open_club(
     records: &mut Records,
@@ -254,6 +274,7 @@ fn open_club(
     size: Option<usize>,
     random: &mut Random,
 ) {
+    stamp_squad(records, (country, number));
     let will = random.below(WILL_DRAW) as i16 - WILL_LESS;
     let Some(team) = records.team_mut(country, number) else { return };
     let w = team.get::<i16>(WILL).saturating_add(will).clamp(-WILL_MOST, WILL_MOST);

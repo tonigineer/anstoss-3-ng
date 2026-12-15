@@ -26,7 +26,7 @@ int dump(const char *path, DWORD timeout);
 void dump_daily(const char *dir);
 /* "thread ID eip EIP RET ...": where the logic thread is, and the return
  * addresses of its frames. */
-void report_logic_thread(char *reply, size_t size);
+void report_logic_thread(char *reply, size_t size, DWORD other);
 /* Logs every write to the two bytes at address (with page protection); 1. */
 int watch(DWORD address);
 /* Makes every later srand() use seed, or the game's own again (fixed 0). */

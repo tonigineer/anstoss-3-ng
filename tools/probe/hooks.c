@@ -329,9 +329,9 @@ int dump(const char *path, DWORD timeout)
 	return result;
 }
 
-void report_logic_thread(char *reply, size_t size)
+void report_logic_thread(char *reply, size_t size, DWORD other)
 {
-	DWORD id = logic_thread;
+	DWORD id = other ? other : logic_thread;
 	HANDLE thread = id ? OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, id) : NULL;
 	if (!thread) {
 		snprintf(reply, size, "error no logic thread yet");

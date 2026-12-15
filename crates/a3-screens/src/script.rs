@@ -19821,4 +19821,28 @@ mod tests {
         assert_eq!(runner.dialog(), Some(147), "after the last hit it closes onto the line-up");
         assert_eq!(seen(&runner, 157), 1);
     }
+
+    /// The replica's save of a new game lists every man once, as the
+    /// original's loader counts them (`a3_core::doubled`, `FUN_0066f1ee`),
+    /// and every man of a squad under that squad's club: one the first
+    /// season left without a club was free to sign for another, stood in
+    /// two squads from day 30 on, and the original's load dialog 424 never
+    /// let go of the save.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_new_games_save_lists_every_man_once() {
+        let game = game();
+        let (runner, result) = Runner::play(&game, &Script::parse(NEW_GAME).unwrap());
+        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let state = runner.host.state();
+        let bytes = state.records.as_ref().expect("a running game").to_save().to_bytes_stored().unwrap();
+        let records = a3_core::records::Records::from_save(a3_files::an3::Save::parse(&bytes).unwrap()).unwrap();
+        assert_eq!(a3_core::doubled::doubled(&records), Vec::<u16>::new());
+        for team in &records.teams {
+            for id in team.players() {
+                let club = records.players[usize::from(id)].club();
+                assert_eq!(club, [team.country(), team.number()], "{id} of {}", team.name());
+            }
+        }
+    }
 }
