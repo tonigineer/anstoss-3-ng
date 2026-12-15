@@ -2139,6 +2139,15 @@ fn settle(
         for club in [home, away] {
             crate::fan_trend::after_match(records, &rules.league, (nation, club), md + 1);
         }
+        // A side the other let score nothing keeps a clean sheet, home
+        // first (`FUN_0069e5a5` on the match's +0x10, then its +0xe).
+        for (club, against) in [(home, result[1]), (away, result[0])] {
+            if against == 0
+                && let Some(t) = records.team_mut(nation, club)
+            {
+                t.put::<u8>(CLEAN_SHEETS, t.get::<u8>(CLEAN_SHEETS).wrapping_add(1));
+            }
+        }
         // The human sides' reports are written once the day's matches
         // are all settled (`FUN_00550f29` after `FUN_007108d3`'s loop).
         if let Some(club) = report::human_side(records, sides) {
@@ -2255,6 +2264,10 @@ fn settle(
 /// team record does not keep).
 const FREE_TICKETS: usize = 0x25c;
 const MERCHANDISE_FANS: usize = 0x89c;
+/// The league matches a club kept its goal clean in (team +0x338, a byte
+/// the season's start clears), which the statistics' clean-sheet page
+/// reads.
+const CLEAN_SHEETS: usize = 0x338;
 
 /// What a league match leaves the clubs' fans (`FUN_00717388` with the
 /// match's crowd, +0x34): the home club's become ninety and a draw below

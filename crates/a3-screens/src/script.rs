@@ -20266,6 +20266,16 @@ mod tests {
                 .map(|(t, r)| format!("{}/{}: {}/{}", t.country(), t.number(), t.get::<u8>(0x11d), r.get::<u8>(0x11d)))
                 .collect();
             assert!(leaning.is_empty(), "{name}: the fans' class leans apart (original/replica):\n{}", leaning.join("\n"));
+            // A league match keeps a clean sheet for a side that let
+            // nothing in (`FUN_0069e5a5`, team +0x338).
+            let clean: Vec<String> = theirs
+                .teams
+                .iter()
+                .zip(&records.teams)
+                .filter(|(t, r)| t.get::<u8>(0x338) != r.get::<u8>(0x338))
+                .map(|(t, r)| format!("{}/{}: {}/{}", t.country(), t.number(), t.get::<u8>(0x338), r.get::<u8>(0x338)))
+                .collect();
+            assert!(clean.is_empty(), "{name}: the clean sheets stand apart (original/replica):\n{}", clean.join("\n"));
             let diffs = a3_files::an3::compare(
                 &a3_files::an3::Save::parse(&last).unwrap(),
                 &records.to_save(),
