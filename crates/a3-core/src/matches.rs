@@ -1426,6 +1426,7 @@ fn supercup_round_marks(records: &mut Records, data: &crate::data::Data, nation:
         crate::year::note_next_match(records, data, u16::from(country), number, day, random);
         crate::europe_day::mark_for_next(records, calendar, (country, number), day);
         crate::autolineup::line_up_computer(records, data, u16::from(country), number);
+        crate::training_day::store_squad(records, (u16::from(country), number));
     }
 }
 
@@ -1566,6 +1567,7 @@ fn settle_walked_tie(
         crate::year::note_next_match(records, data, u16::from(country), number, day, random);
         crate::europe_day::mark_for_next(records, &data.calendar, (country, number), day);
         crate::autolineup::line_up_computer(records, data, u16::from(country), number);
+        crate::training_day::store_squad(records, (u16::from(country), number));
     }
     let ground = (m.home_nation, m.home_id as i16);
     for &(country, number) in &sides {
@@ -2120,9 +2122,13 @@ fn settle(
         let referee = report::human_side(records, sides)
             .and_then(|(c, n)| records.team(c.into(), u16::try_from(n).ok()?))
             .map(|t| t.referee());
+        // The club's release behind it (`FUN_006cc3bf`'s `FUN_0063df96`)
+        // stores its whole squad back, so an injury or an absence run out
+        // ends for the men the match left out too.
         for club in [home, away] {
             crate::year::note_next_match(records, data, nation, club, day, random);
             crate::autolineup::line_up_computer(records, data, nation, club);
+            crate::training_day::store_squad(records, (nation, club));
         }
         // The visitor's travel to the match's ground (+0x28, `FUN_00622472`
         // with 0 at 0x711ae4), as a cup side's.

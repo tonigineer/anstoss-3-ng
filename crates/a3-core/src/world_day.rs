@@ -224,9 +224,7 @@ fn club_month(records: &mut Records, (country, number): (u16, u16), month: u16, 
     }
     // The club's release with every part (`FUN_0063df96`, 0x785399)
     // stores each man back: an injury run out by the new month's day heals.
-    for id in records.team(country, number).map(|t| t.players()).unwrap_or_default() {
-        crate::training_day::store_back(records, id);
-    }
+    crate::training_day::store_squad(records, (country, number));
 }
 
 /// The word of marks on a man (R+0x1e2, the handle's +0xba) whose two
@@ -950,9 +948,7 @@ fn club(records: &mut Records, (country, number): (u16, u16), mood: &MoodTables,
     // The club released (`FUN_0063df96`, `FUN_0063d860`'s
     // `FUN_0063633f`) stores every man of its squad back: an injury run
     // out by today heals with it.
-    for id in records.team(country, number).map(|t| t.players()).unwrap_or_default() {
-        crate::training_day::store_back(records, id);
-    }
+    crate::training_day::store_squad(records, (country, number));
 }
 
 /// A man's earlier cases (L+0x31, R+0x22b; [`crate::court`]).
@@ -1236,6 +1232,9 @@ fn rest(records: &mut Records, (country, number): (u16, u16), (condition, freshn
     if let Some(team) = records.team_mut(country, number) {
         calm(team);
     }
+    // `FUN_00786931` releases the club with every part (`FUN_0063df96`):
+    // a lapsed injury or absence of a resting country's man ends here.
+    crate::training_day::store_squad(records, (country, number));
 }
 
 /// One man's rest (`FUN_0078680a`'s player body): two points of

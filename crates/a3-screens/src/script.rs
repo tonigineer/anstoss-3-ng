@@ -20307,6 +20307,23 @@ mod tests {
                 .map(|(t, r)| format!("{}/{}: {:?}/{:?}", t.country(), t.number(), books(t), books(r)))
                 .collect();
             assert!(booked.is_empty(), "{name}: the matches' books stand apart (original/replica):\n{}", booked.join("\n"));
+            // A man's absences and a past red's league ban end only as his
+            // club is stored back (`FUN_00637177`): the week's passes over
+            // the clubs, the resting countries' among them, and each
+            // match's release clear the internationals' call-ups run out
+            // weeks before.
+            let absences = |p: &a3_core::records::Player| {
+                (p.away_to(), p.away_kind(), p.national_to(), p.get::<u8>(0x26c), p.long_to(), p.league_ban(), p.sent_off_on())
+            };
+            let absent: Vec<String> = theirs
+                .players
+                .iter()
+                .zip(&records.players)
+                .enumerate()
+                .filter(|(_, (t, r))| absences(t) != absences(r))
+                .map(|(id, (t, r))| format!("man {id}: {:?}/{:?}", absences(t), absences(r)))
+                .collect();
+            assert!(absent.is_empty(), "{name}: {} men's absences stand apart (original/replica):\n{}", absent.len(), absent.join("\n"));
             let diffs = a3_files::an3::compare(
                 &a3_files::an3::Save::parse(&last).unwrap(),
                 &records.to_save(),

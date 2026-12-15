@@ -2235,11 +2235,22 @@ pub(crate) fn set_days_out(records: &mut Records, id: u16, days: i32) {
 /// clears his injury's end, its day and the doctor's visits, keeping the
 /// kind; the knock goes back as today and the byte the load kept of it
 /// (+0x2f, its day less today's in a byte), so one lasting to today
-/// clears and a lapsed one comes back a byte's turn on.
+/// clears and a lapsed one comes back a byte's turn on. His absences
+/// from the club, with his nation and for long go back the same way
+/// (+0x6a, +0x6c, +0x6e, reckoned by `FUN_00636638` out of their dates):
+/// one run out by today is stored as no date at all, and the away and
+/// national kinds (R+0x26b, R+0x26c) keep only their line-up mark —
+/// how the internationals' call-ups end in the original, which never
+/// clears them on their own day. The league ban and the sending-off's
+/// day go back as the load left them
+/// ([`crate::cards::league_ban_on_load`]).
 pub(crate) fn store_back(records: &mut Records, id: u16) {
     let Some(p) = records.player(id) else { return };
     let days = days_out(records, p);
     let knock = p.get::<u16>(0x1de);
+    let over = |to: [u16; 2]| crate::load::days_to(&records.globals, to) < 1;
+    let (away, national, long) = (over(p.away_to()), over(p.national_to()), over(p.long_to()));
+    let (ban, sent_off_on) = crate::cards::league_ban_on_load(records, p);
     if days < 1 {
         set_days_out(records, id, days);
     }
@@ -2248,8 +2259,37 @@ pub(crate) fn store_back(records: &mut Records, id: u16) {
     let knock = if knock == 0 || left == 0 { 0 } else { today.wrapping_add(u16::from(left)) };
     if let Some(p) = records.player_mut(id) {
         p.put::<u16>(0x1de, knock);
+        p.set_league_ban(ban);
+        p.set_sent_off_on(sent_off_on);
+        if away {
+            p.set_away_to([0, 0]);
+            p.set_away_kind(p.away_kind() & ABSENCE_MARK);
+        }
+        if national {
+            p.set_national_to([0, 0]);
+            p.put::<u8>(NATIONAL_KIND, p.get::<u8>(NATIONAL_KIND) & ABSENCE_MARK);
+        }
+        if long {
+            p.set_long_to([0, 0]);
+        }
     }
 }
+
+/// A club released with every part (`FUN_0063df96`, whose players' part
+/// 0x800 goes through `FUN_00636061` or `FUN_0063633f`): each man of its
+/// squad stored back ([`store_back`]).
+pub(crate) fn store_squad(records: &mut Records, (country, number): (u16, u16)) {
+    for id in records.team(country, number).map(|t| t.players()).unwrap_or_default() {
+        store_back(records, id);
+    }
+}
+
+/// The national absence's kind (R+0x26c, the handle's +0x67), beside the
+/// club's at R+0x26b.
+const NATIONAL_KIND: usize = 0x26c;
+/// The one bit of an absence's kind its end keeps (`FUN_00637177`): the
+/// mark on the line-up list.
+const ABSENCE_MARK: u8 = 0x10;
 
 /// An injury of `kind` from today, `days` long (`FUN_00766b92` for a
 /// kind that is no knock): the kind (+0x228), the day (+0x1d8), the end.
@@ -4623,6 +4663,45 @@ mod tests {
         records.player_mut(still).unwrap().put::<u16>(0x1de, today - 1);
         store_back(&mut records, still);
         assert_eq!(records.player(still).unwrap().get::<u16>(0x1de), today + 255);
+    }
+
+    /// A man stored back with his absences run out (`FUN_00637177`'s
+    /// +0x6a, +0x6c, +0x6e): each date goes to none and the away and
+    /// national kinds keep only their line-up mark; an absence still
+    /// running stands whole, its kind and all. A straight red's league
+    /// ban goes with its day once that is past.
+    #[test]
+    #[ignore = "reads the oracle's kept saves beside $ANSTOSS3_DIR"]
+    fn the_store_back_ends_an_absence_run_out() {
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let save = a3_files::an3::Save::read(&dir.parent().unwrap().join("saves-kept/A.an3")).unwrap();
+        let mut records = Records::from_save(save).unwrap();
+        let (country, number) = statistics::human_clubs(&records)[0];
+        let squad = records.team(u16::from(country), number as u16).unwrap().players();
+        let (out, still) = (squad[0], squad[1]);
+        let today = records.globals.day() as i16;
+        let doy = records.globals.day_of_year();
+        let [_, _, year] = records.globals.date();
+        for (id, to, sent_off) in [(out, [year, doy], today - 2), (still, [year, doy + 3], today)] {
+            let p = records.player_mut(id).unwrap();
+            p.set_away_to(to);
+            p.set_away_kind(0x32);
+            p.set_national_to([year - 1, 200]);
+            p.put::<u8>(NATIONAL_KIND, 0x93);
+            p.set_long_to(to);
+            p.set_sent_off_on(sent_off);
+            p.set_league_ban([2, 0x80]);
+        }
+        store_back(&mut records, out);
+        store_back(&mut records, still);
+        let p = records.player(out).unwrap();
+        assert_eq!((p.away_to(), p.away_kind(), p.long_to()), ([0, 0], 0x10, [0, 0]));
+        assert_eq!((p.national_to(), p.get::<u8>(NATIONAL_KIND)), ([0, 0], 0x10));
+        assert_eq!((p.sent_off_on(), p.league_ban()), (0, [0, 0]));
+        let p = records.player(still).unwrap();
+        assert_eq!((p.away_to(), p.away_kind(), p.long_to()), ([year, doy + 3], 0x32, [year, doy + 3]));
+        assert_eq!((p.national_to(), p.get::<u8>(NATIONAL_KIND)), ([0, 0], 0x10));
+        assert_eq!((p.sent_off_on(), p.league_ban()), (today, [2, 0x80]));
     }
 
     /// The unit rows as the game holds them (`DAT_008aa590`, 0x34 bytes

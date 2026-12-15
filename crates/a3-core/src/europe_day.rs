@@ -1206,6 +1206,7 @@ fn next_marks(records: &mut Records, data: &Data, sides: &[Side], day: usize) {
         let Some((country, number)) = club(side) else { continue };
         mark_for_next(records, &data.calendar, (country, number as u16), day);
         crate::autolineup::line_up_computer(records, data, u16::from(country), number as u16);
+        crate::training_day::store_squad(records, (u16::from(country), number as u16));
     }
 }
 
