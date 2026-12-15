@@ -3914,14 +3914,15 @@ mod tests {
             nibbled <= new_goals && new_goals - nibbled <= moved,
             "the matchday goal nibbles: {nibbled} of {new_goals}, {moved} men moved"
         );
-        // The grade of the last match stands at +0x273 as the row shows it.
+        // The grade of the last match stands at +0x273 as the row shows it,
+        // in the low nibble: a marked match keeps its half in the high one.
         let last = league.played() - 1;
         for &id in &squad {
             if let Some(p) = records.player(id) {
                 let b = p.matchdays()[last];
                 if b & 0xc0 != 0 {
                     assert_eq!(
-                        usize::from(p.grade()),
+                        usize::from(p.grade() & 0xf),
                         usize::from((b >> 2) & 0xf),
                         "p{id}: the grade of matchday {last}"
                     );
@@ -20340,6 +20341,22 @@ mod tests {
                 .map(|(id, (t, r))| format!("man {id}: {:?}/{:?}", injury(t), injury(r)))
                 .collect();
             assert!(injured.is_empty(), "{name}: {} men's injuries stand apart (original/replica):\n{}", injured.len(), injured.join("\n"));
+            // What the week's matches leave on their men: the doping
+            // control's pick among the match bits (`FUN_005dad80`), a
+            // marked match's half-time grade in the grade's high nibble
+            // (`FUN_006f8540`), the career's sendings-off (`FUN_0070492e`,
+            // `FUN_0070497d`) and the goals let in by the keeper standing
+            // at the chance (`FUN_00659945`).
+            let played = |p: &a3_core::records::Player| (p.match_bits(), p.grade(), p.honours(), p.conceded(), p.saves());
+            let marked: Vec<String> = theirs
+                .players
+                .iter()
+                .zip(&records.players)
+                .enumerate()
+                .filter(|(_, (t, r))| played(t) != played(r))
+                .map(|(id, (t, r))| format!("man {id}: {:?}/{:?}", played(t), played(r)))
+                .collect();
+            assert!(marked.is_empty(), "{name}: {} men's match bytes stand apart (original/replica):\n{}", marked.len(), marked.join("\n"));
             let diffs = a3_files::an3::compare(
                 &a3_files::an3::Save::parse(&last).unwrap(),
                 &records.to_save(),

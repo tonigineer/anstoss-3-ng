@@ -596,9 +596,8 @@ pub struct Match {
     /// (`FUN_00690a9e`'s throw of a league's pairs).
     pub doping: bool,
     /// The men the control picked on each side before the match
-    /// (`FUN_005dad80`, which marks the live man's +0x57 bit 0x40; the
-    /// replica keeps no live men, so their ids wait here for the
-    /// settlement's test), none 0.
+    /// (`FUN_005dad80`, which marks the live man's +0x57 bit 0x40, the
+    /// replica the record's), kept for the settlement's test, none 0.
     pub picked: [[u16; 2]; 2],
     /// The crowd the walk's third loop reckons for a league fixture
     /// (`FUN_0078b26c`'s locals, before the stadium takes them): the home
@@ -808,11 +807,15 @@ fn walk_minutes_pumped(
     for m in matches.iter() {
         crate::live::post(m, 45, crate::live::Post::Called(crate::live::HALF_TIME));
     }
-    // Half time also packs the half's events (FUN_006f85b7 for the live
-    // match) and records the scorers so far (FUN_0064987a) — not ported
-    // but for the half's score, copied over the whole row (+0x12/+0x13;
-    // the original skips the copy on a day `FUN_006ef262` shows no
-    // break, whose half nothing reads).
+    if let Some(records) = records.as_deref_mut() {
+        for m in matches.iter() {
+            half_time_grades(m, records);
+        }
+    }
+    // Half time also records the scorers so far (FUN_0064987a) — not
+    // ported but for the half's score, copied over the whole row
+    // (+0x12/+0x13; the original skips the copy on a day `FUN_006ef262`
+    // shows no break, whose half nothing reads).
     for m in matches.iter_mut() {
         m.half = [m.goals[0] as u8, m.goals[1] as u8];
     }
@@ -1787,7 +1790,13 @@ fn kick_off_reset(m: &Match, records: &mut Records, friendly: bool) {
 /// minutes he stood into +0x58, kept with the +0x57 bits and +0x28 kind
 /// by `FUN_006364cf`): his bits as the walk's ledger has them, the
 /// caution's 8 among them ([`Side::booked`]), the minutes and his kind;
-/// a national side's over its club object's squad.
+/// a national side's over its club object's squad. A man sent off counts
+/// it among his honours, a second yellow at [`YELLOW_RED_HONOUR`] and a
+/// straight red at [`RED_HONOUR`]: the original counts at the card,
+/// right behind the bit (`FUN_0070492e` in `FUN_0065a6b0`,
+/// `FUN_0070497d` in `FUN_0065b2bf` and `FUN_0065b894`), whose card
+/// helpers here hold the records only to read them, and nothing reads
+/// the count before the match ends.
 fn match_bytes(m: &Match, records: &mut Records) {
     let full = if m.flags & EXTRA != 0 { 120 } else { 90 };
     for which in 0..2 {
@@ -1803,10 +1812,21 @@ fn match_bytes(m: &Match, records: &mut Records) {
                 p.set_match_bits(bits);
                 p.set_minutes(minutes);
                 p.put::<u8>(PLAYED_KIND, kind);
+                for (bit, at) in [(SECOND_YELLOW, YELLOW_RED_HONOUR), (STRAIGHT_RED, RED_HONOUR)] {
+                    if bits & bit != 0 {
+                        let mut honours = p.honours();
+                        honours[at] = honours[at].wrapping_add(1);
+                        p.set_honours(honours);
+                    }
+                }
             }
         }
     }
 }
+
+/// A man's sendings-off among his honours (R+0x2a4 and R+0x2a5).
+const YELLOW_RED_HONOUR: usize = 11;
+const RED_HONOUR: usize = 12;
 
 /// The side's shooting strength the kick-off ends with (`FUN_006fad6c`
 /// on +0x5c and +0x250, +0xb4): over the club's formation (+0xa9a, each
@@ -4332,7 +4352,8 @@ fn chance_for(
         set_piece(m, which, quality, records.and_then(|r| set_taker(m, which, r)));
     } else {
         load_event_sides(m, which, records.as_deref(), random);
-        big_chance(m, which, records.and_then(|r| big_taker(m, which, r)), random);
+        let keeper = foe_keeper(m, which, records.as_deref());
+        big_chance(m, which, records.and_then(|r| big_taker(m, which, r)), keeper, random);
     }
 }
 
@@ -4977,6 +4998,33 @@ fn shift_grades(m: &mut Match, id: u16, by: i16) {
     }
 }
 
+/// A marked match's grades at the break (`FUN_006f85b7` over the row,
+/// `FUN_006f8540` over each club object's +0xb50, a finished match
+/// passed by): each man who played so far (his +0x57 bit 1) takes his
+/// first half's grade into the high four bits of his grade byte, the
+/// low ones cleared; the close ors the match's grade in below them
+/// ([`post_match_grades`]). The half's grade is the close's own reading
+/// ([`marked_grade`]): `FUN_006f8256` with +0x474 set throws nothing,
+/// and finds the man in the side whose club `FUN_006782aa` names first
+/// or second.
+fn half_time_grades(m: &Match, records: &mut Records) {
+    if m.flags & FINISHED != 0 || m.nat_bits == 0 {
+        return;
+    }
+    for which in 0..2 {
+        let squad = club_object(m, which, records).map(|t| t.players()).unwrap_or_default();
+        for id in squad {
+            let Some(p) = records.player_mut(id) else { continue };
+            if p.match_bits() & STARTED != 0 {
+                p.set_grade(marked_grade(&m.sides[which], id) << HALF_GRADE_SHIFT);
+            }
+        }
+    }
+}
+
+/// Where the grade byte keeps the first half's grade.
+const HALF_GRADE_SHIFT: u8 = 4;
+
 /// A marked match's grade of a man (`FUN_006f7f6f` with +0x474 set, no
 /// throw): his side's grade byte over [`MARKED_STEP`], held to
 /// [`MARKED_HELD`]; a man the side did not enter, or one unmarked, a
@@ -5048,7 +5096,7 @@ fn set_piece(m: &mut Match, which: usize, quality: u8, taker: Option<u16>) {
 /// save copy — as with `FUN_00740f33`. As in the set piece a human side's man comes from his
 /// club's list — for the big chance the penalty list, read by
 /// `FUN_0069b17b`; see `big_taker` below.
-fn big_chance(m: &mut Match, which: usize, taker: Option<u16>, random: &mut Random) {
+fn big_chance(m: &mut Match, which: usize, taker: Option<u16>, keeper: u16, random: &mut Random) {
     let Some(taker) = taker else {
         return;
     };
@@ -5067,14 +5115,14 @@ fn big_chance(m: &mut Match, which: usize, taker: Option<u16>, random: &mut Rand
         score(m, which);
         // right after the goal write, `FUN_00740fb6` gives the foe
         // keeper the conceded byte
-        book_keeper(m, which, false);
+        book_keeper(m, which, keeper, false);
     } else {
         // the original's miss branch lifts the taker's taken counter
         // (`FUN_00740f33`) and the foe keeper's saved one
         // (`FUN_00741038`); the scored one would stand in the scorer's
         // own books (`FUN_00740aad` kind nought) in the goal list
         book_in(&mut m.sides[which].penalty_book, taker);
-        book_keeper(m, which, true);
+        book_keeper(m, which, keeper, true);
     }
     m.sides[which].chances += 1;
 }
@@ -5159,22 +5207,29 @@ fn book_goal(m: &mut Match, which: usize, id: u16, kind: i16) {
 /// him in both of the event's branches — `FUN_00741038` his saved byte
 /// at the miss, `FUN_00740fb6` the conceded one at the goal, both
 /// behind the usual kind gate and asking a club man by the player
-/// object's type byte +0x3. The replica's walk enters the side's
-/// formation in the entry slots before its first minute
-/// (`fill_entries`), the keeper first — the saved eleven's first place,
-/// `matches::eleven` standing when none is saved — so the defending
-/// side's first entered man stands for the line-up's first short, and
-/// its nought matches the line-up's; a national tie's keeper fails the
-/// type byte, and the replica stands national ties off the books
-/// through `nat_bits` besides.
-fn book_keeper(m: &mut Match, which: usize, saved: bool) {
-    let id = m.sides[1 - which].entries[0];
+/// object's type byte +0x3. The line-up's first short is read at the
+/// chance ([`foe_keeper`]); its nought books nobody. A national tie's
+/// keeper fails the type byte, and the replica stands national ties off
+/// the books through `nat_bits` besides.
+fn book_keeper(m: &mut Match, which: usize, id: u16, saved: bool) {
     if id == 0 {
         return;
     }
     if let Some(slot) = m.sides[which].keeper_book.iter_mut().find(|s| s.0 == 0) {
         *slot = (id, saved);
     }
+}
+
+/// The keeper facing side `which`'s big chance (`FUN_00659945`'s
+/// `pCVar4->lineup`): the first place of the defending club's formation
+/// as the walk has left it — a keeper swapped off has handed it to the
+/// man who came on, one sent off has left it empty. With no club record
+/// to hold the formation (a club abroad, or a walk without the save) the
+/// side's first entered man stands for it, the keeper the walk entered
+/// before its first minute (`fill_entries`).
+fn foe_keeper(m: &Match, which: usize, records: Option<&Records>) -> u16 {
+    let entered = m.sides[1 - which].entries[0];
+    records.and_then(|r| pitch_eleven(m, 1 - which, r).first().copied()).unwrap_or(entered)
 }
 
 /// One more shot taker in a side's waiting shot list, first free slot,
@@ -6942,7 +6997,8 @@ pub fn match_grade(kickoff_form: i32, form_now: i32, own: i16, against: i16, ran
 /// `FUN_006f8f44` with the fifth parameter one), in the club's squad
 /// order at +0xb50, each man by the minutes he stood
 /// ([`stood_minutes`], `FUN_006f8dc7`): a man of twenty minutes and
-/// more takes his grade ([`match_grade`], kept at the record's +0x273),
+/// more takes his grade ([`match_grade`], ored into the record's +0x273
+/// below the half's of a marked match, [`half_time_grades`]),
 /// one of fewer a nought, one of none nothing; the side's mean in
 /// tenths goes to the match side's +0x3a, and the best grade among the
 /// men of more than forty-four minutes names the match's best men, all
@@ -6991,7 +7047,7 @@ pub fn post_match_grades(
             let scored = m.sides[which].goal_book.iter().filter(|b| b.0 == id).count();
             if 2 < scored { 2 } else { g }
         };
-        p.set_grade(g);
+        p.set_grade(p.grade() | g);
         sum += i32::from(g);
         count += 1;
         if minutes > 0x2c {
@@ -7017,7 +7073,9 @@ pub fn post_match_grades(
 /// [`Side::stood`] beside, 0x80 as the kick-off's reset `FUN_006f7af1`
 /// lays it for a man whose live +0x30 — loaded from the record's
 /// suspension, +0x229 (`FUN_00636638`) — stands nought; no card books a
-/// suspension before the day's close), his +0x28 kind (the
+/// suspension before the day's close; and the doping control's pick, which
+/// the record keeps from the pre-match walk, [`crate::doping_control::PICKED`]),
+/// his +0x28 kind (the
 /// kick-off place's, else the one he came on for, else nought) and his
 /// +0xc3 goals (`FUN_00740aad`'s lift, one a goal of his side's book).
 fn live_man(m: &Match, which: usize, started: &[u16], id: u16, records: &Records) -> (u8, u8, u8) {
@@ -7034,8 +7092,11 @@ fn live_man(m: &Match, which: usize, started: &[u16], id: u16, records: &Records
             kind = e.3;
         }
     }
-    if records.player(id).is_some_and(|p| p.suspension() == 0) {
-        bits |= UNSUSPENDED;
+    if let Some(p) = records.player(id) {
+        if p.suspension() == 0 {
+            bits |= UNSUSPENDED;
+        }
+        bits |= p.match_bits() & crate::doping_control::PICKED;
     }
     let goals = side.goal_book.iter().filter(|g| g.0 == id && id != 0).count() as u8;
     (bits, kind, goals)
@@ -9036,17 +9097,20 @@ mod tests {
             .unwrap();
         let mut m = fixture();
         let mut r = Random::new(seed);
-        big_chance(&mut m, 0, Some(3), &mut r);
+        let keeper = foe_keeper(&m, 0, None);
+        big_chance(&mut m, 0, Some(3), keeper, &mut r);
         assert_eq!([m.goals[0], m.sides[0].chances.into()], [1, 1]);
         let mut m = fixture();
         let mut r = Random::new(seed);
-        big_chance(&mut m, 1, Some(3), &mut r);
+        let keeper = foe_keeper(&m, 1, None);
+        big_chance(&mut m, 1, Some(3), keeper, &mut r);
         assert_eq!([m.goals[1], m.sides[1].chances.into()], [0, 1]);
         // a chance whose taker is missing comes to nothing — and draws
         // nothing, so the day's stream is untouched
         let mut m = fixture();
         let mut r = Random::new(seed);
-        big_chance(&mut m, 0, None, &mut r);
+        let keeper = foe_keeper(&m, 0, None);
+        big_chance(&mut m, 0, None, keeper, &mut r);
         assert_eq!([m.goals[0], m.sides[0].chances.into()], [0, 0]);
         assert_eq!(r, Random::new(seed));
     }
@@ -9332,6 +9396,8 @@ mod tests {
         let mut m = Match::default();
         m.ids = [0, 0, 0, 500];
         m.goals = [2, 0];
+        // the close ors its grade into the byte the kick-off cleared
+        kick_off_reset(&m, &mut records, false);
         let eleven = saved_eleven(&m, 0, &records);
         let kickoff: Vec<(u16, i32)> =
             eleven.iter().map(|&id| (id, statistics::form_today(records.player(id).unwrap()))).collect();
@@ -9704,7 +9770,8 @@ mod tests {
         // the book runs before the hundred-wide roll, so a miss still
         // leaves the taker's shot in the ledger
         let miss = (1u64..).find(|&s| Random::new(s).below(100) >= 0x50).unwrap();
-        big_chance(&mut m, 0, Some(7), &mut Random::new(miss));
+        let keeper = foe_keeper(&m, 0, None);
+        big_chance(&mut m, 0, Some(7), keeper, &mut Random::new(miss));
         assert_eq!([m.goals[0], m.sides[0].chances.into()], [0, 1]);
         assert_eq!(m.sides[0].ledger[3], LEDGER_SHOT);
         assert_eq!(m.sides[0].chance_book[0], 7, "the taker's chance byte stands booked alike");
@@ -9712,13 +9779,15 @@ mod tests {
         // a taker the record does not name books nothing, and the mark
         // reaches the second side's entered slot as well
         let mut m = fixture();
-        big_chance(&mut m, 0, Some(7), &mut Random::new(miss));
+        let keeper = foe_keeper(&m, 0, None);
+        big_chance(&mut m, 0, Some(7), keeper, &mut Random::new(miss));
         assert_eq!(m.sides[0].ledger, [0; LEDGER_SLOTS]);
         // the chance byte needs no entered slot: the man himself stands
         // booked even where the ledger finds no place for him
         assert_eq!(m.sides[0].chance_book[0], 7);
         m.sides[1].entries[17] = 7;
-        big_chance(&mut m, 1, Some(7), &mut Random::new(miss));
+        let keeper = foe_keeper(&m, 1, None);
+        big_chance(&mut m, 1, Some(7), keeper, &mut Random::new(miss));
         assert_eq!(m.sides[1].ledger[17], LEDGER_SHOT);
         assert_eq!(m.sides[1].chance_book[0], 7);
         assert_eq!(m.sides[1].penalty_book[0], 7);
@@ -9727,7 +9796,8 @@ mod tests {
         // scorer's own books
         let hit = (1u64..).find(|&s| Random::new(s).below(100) < 0x50).unwrap();
         let mut m = fixture();
-        big_chance(&mut m, 0, Some(7), &mut Random::new(hit));
+        let keeper = foe_keeper(&m, 0, None);
+        big_chance(&mut m, 0, Some(7), keeper, &mut Random::new(hit));
         assert_eq!(m.goals[0], 1);
         assert_eq!(m.sides[0].penalty_book, [0; LEDGER_SLOTS]);
     }
@@ -10146,7 +10216,8 @@ mod tests {
         let men = side_men(&m, 0, &records);
         let taker = ai_big_taker(&men).expect("a man rated above nought");
         let slot = men.iter().position(|p| p.id() == taker).unwrap();
-        big_chance(&mut m, 0, Some(taker), &mut Random::new(3));
+        let keeper = foe_keeper(&m, 0, None);
+        big_chance(&mut m, 0, Some(taker), keeper, &mut Random::new(3));
         assert_eq!(m.sides[0].ledger[slot], LEDGER_SHOT);
         assert!(!own_goal_mark(&m, taker), "the mark is the shot's bit alone");
         assert_eq!(m.sides[1].ledger, [0; LEDGER_SLOTS], "side one stands unentered");
@@ -10325,6 +10396,8 @@ mod tests {
         let mut m = fixture();
         m.ids = [nation as u16, crate::national::TEAM as u16, 7, 1];
         m.sides[0].started = team.lineup();
+        // the close ors its grade into the byte the kick-off cleared
+        kick_off_reset(&m, &mut records, false);
         let kickoff: Vec<(u16, i32)> =
             team.players().into_iter().filter_map(|id| records.player(id).map(|p| (id, statistics::form_today(p)))).collect();
         // FUN_006f86e1 over the club object's +0xb50 (the block for club
@@ -10656,12 +10729,14 @@ mod tests {
         // books no name in the goal list
         let goal = (1u64..).find(|&s| Random::new(s).below(100) < 0x50).unwrap();
         let mut m = fixture();
-        big_chance(&mut m, 0, Some(7), &mut Random::new(goal));
+        let keeper = foe_keeper(&m, 0, None);
+        big_chance(&mut m, 0, Some(7), keeper, &mut Random::new(goal));
         assert_eq!(m.sides[0].goal_book[0], (7, 0));
         assert_eq!(m.sides[0].penalty_book, [0; LEDGER_SLOTS]);
         let wide = (1u64..).find(|&s| Random::new(s).below(100) >= 0x50).unwrap();
         let mut m = fixture();
-        big_chance(&mut m, 0, Some(7), &mut Random::new(wide));
+        let keeper = foe_keeper(&m, 0, None);
+        big_chance(&mut m, 0, Some(7), keeper, &mut Random::new(wide));
         assert_eq!(m.sides[0].goal_book, [(0, 0); LEDGER_SLOTS]);
         assert_eq!(m.sides[0].penalty_book[0], 7);
         // the quality-one shot's outcome kind, as FUN_00740899 draws it:
@@ -10704,7 +10779,8 @@ mod tests {
         let wide = (1u64..).find(|&s| Random::new(s).below(100) >= 0x50).unwrap();
         let mut m = fixture();
         m.sides[1].entries[0] = 61;
-        big_chance(&mut m, 0, Some(7), &mut Random::new(goal));
+        let keeper = foe_keeper(&m, 0, None);
+        big_chance(&mut m, 0, Some(7), keeper, &mut Random::new(goal));
         assert_eq!(m.sides[0].keeper_book[0], (61, false));
         assert_eq!(&m.sides[0].keeper_book[1..], &[(0, false); LEDGER_SLOTS - 1]);
         assert_eq!(
@@ -10714,18 +10790,21 @@ mod tests {
         );
         let mut m = fixture();
         m.sides[1].entries[0] = 61;
-        big_chance(&mut m, 0, Some(7), &mut Random::new(wide));
+        let keeper = foe_keeper(&m, 0, None);
+        big_chance(&mut m, 0, Some(7), keeper, &mut Random::new(wide));
         assert_eq!(m.sides[0].keeper_book[0], (61, true));
         // side two's foe keeper stands in the first side's entries; the
         // wide throw misses past its lower mark at 0x46 as well
         let mut m = fixture();
         m.sides[0].entries[0] = 41;
-        big_chance(&mut m, 1, Some(7), &mut Random::new(wide));
+        let keeper = foe_keeper(&m, 1, None);
+        big_chance(&mut m, 1, Some(7), keeper, &mut Random::new(wide));
         assert_eq!(m.sides[1].keeper_book[0], (41, true));
         // the empty line-up — nought at the entries' first slot — lifts
         // nobody's byte
         let mut m = fixture();
-        big_chance(&mut m, 0, Some(7), &mut Random::new(goal));
+        let keeper = foe_keeper(&m, 0, None);
+        big_chance(&mut m, 0, Some(7), keeper, &mut Random::new(goal));
         assert_eq!(m.sides[0].keeper_book, [(0, false); LEDGER_SLOTS]);
     }
 
@@ -10737,10 +10816,12 @@ mod tests {
         let hit = (1u64..).find(|&s| Random::new(s).below(100) < 0x50).unwrap();
         let wide = (1u64..).find(|&s| Random::new(s).below(100) >= 0x50).unwrap();
         let mut m = fixture();
-        big_chance(&mut m, 0, Some(7), &mut Random::new(hit));
+        let keeper = foe_keeper(&m, 0, None);
+        big_chance(&mut m, 0, Some(7), keeper, &mut Random::new(hit));
         assert_eq!(m.sides[0].shot_book[0], (7, true));
         assert_eq!(m.sides[0].penalty_book, [0; LEDGER_SLOTS], "the scored penalty meets no miss list");
-        big_chance(&mut m, 0, Some(7), &mut Random::new(wide));
+        let keeper = foe_keeper(&m, 0, None);
+        big_chance(&mut m, 0, Some(7), keeper, &mut Random::new(wide));
         assert_eq!(m.sides[0].shot_book[1], (7, true), "the attempt stands whichever way the roll goes");
         assert_eq!(m.sides[0].penalty_book[0], 7, "and the wide one meets the miss list besides");
         // the set piece books its taker the same way, free kick by name,
@@ -10753,7 +10834,8 @@ mod tests {
         // no taker, no shot
         let mut m = fixture();
         set_piece(&mut m, 0, 1, None);
-        big_chance(&mut m, 0, None, &mut Random::new(hit));
+        let keeper = foe_keeper(&m, 0, None);
+        big_chance(&mut m, 0, None, keeper, &mut Random::new(hit));
         assert_eq!(m.sides[0].shot_book, [(0, false); LEDGER_SLOTS]);
     }
 
@@ -11798,6 +11880,74 @@ mod tests {
         assert_eq!((p(eleven[0]).match_bits() & !UNSUSPENDED, p(eleven[0]).minutes()), (STARTED, 90));
         assert_eq!(p(eleven[1]).match_bits() & !UNSUSPENDED, STARTED | CAUTIONED);
         assert_eq!((p(on).match_bits() & !UNSUSPENDED, p(on).minutes(), p(on).get::<u8>(PLAYED_KIND)), (3, 30, 7));
+    }
+
+    /// What else a match leaves on its men, as the round trip's week
+    /// showed the original's: a marked match's break lays each player's
+    /// first half in the grade's high nibble and the close ors its own
+    /// below; the doping control's pick stays among the bits; a man sent
+    /// off counts it among his honours; and the big chance's keeper is the
+    /// one the formation holds at the chance.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_match_keeps_its_half_grades_its_pick_its_reds_and_its_keeper() {
+        use a3_files::an3::Save;
+        let game = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let team = records.team(0, 0).unwrap();
+        let (eleven, bench) = (team.lineup(), team.bench());
+        let mut m = fixture();
+        m.ids = [0, 0, 0, 1];
+        kick_off_reset(&m, &mut records, false);
+        for &id in &eleven {
+            let p = records.player_mut(id).unwrap();
+            p.set_match_bits(p.match_bits() | STARTED);
+        }
+        m.sides[0].started = eleven;
+        m.sides[0].entries[..11].copy_from_slice(&eleven);
+        // seven in tenths over five, and a byte the walk never marked
+        m.sides[0].grades[0] = GRADE_STOOD | 0x23;
+        m.sides[0].grades[1] = 0x23;
+        let grade = |records: &Records, id: u16| records.player(id).unwrap().grade();
+        half_time_grades(&m, &mut records);
+        assert!(eleven.iter().all(|&id| grade(&records, id) == 0), "a plain match keeps no half");
+        m.nat_bits = 1;
+        half_time_grades(&m, &mut records);
+        assert_eq!((grade(&records, eleven[0]), grade(&records, eleven[1])), (0x70, 0));
+        let kickoff: Vec<(u16, i32)> = eleven.iter().map(|&id| (id, 10)).collect();
+        post_match_grades(&m, 0, &kickoff, &mut records, &mut Random::new(1));
+        assert_eq!(grade(&records, eleven[0]), 0x77, "the close ors its grade below the half's");
+
+        let picked = eleven[2];
+        records.player_mut(picked).unwrap().set_match_bits(STARTED | crate::doping_control::PICKED);
+        m.sides[0].stood[0] = (eleven[3], STARTED | SECOND_YELLOW, 50, 0);
+        m.sides[0].stood[1] = (eleven[4], STARTED | STRAIGHT_RED, 20, 0);
+        let before: Vec<[u8; 14]> = eleven.iter().map(|&id| records.player(id).unwrap().honours()).collect();
+        match_bytes(&m, &mut records);
+        let p = |id: u16| records.player(id).unwrap();
+        assert_ne!(p(picked).match_bits() & crate::doping_control::PICKED, 0, "the pick stays on him");
+        for (k, &id) in eleven.iter().enumerate() {
+            let mut want = before[k];
+            match k {
+                3 => want[YELLOW_RED_HONOUR] += 1,
+                4 => want[RED_HONOUR] += 1,
+                _ => {}
+            }
+            assert_eq!(p(id).honours(), want, "man {id}");
+        }
+
+        // the first side's big chance faces the second's keeper, and the
+        // second side's the keeper of the first's formation as it stands
+        m.sides[1].entries[0] = 61;
+        assert_eq!(foe_keeper(&m, 0, None), 61);
+        assert_eq!(foe_keeper(&m, 1, Some(&records)), eleven[0]);
+        let on = *bench.iter().find(|&&id| id != 0).unwrap();
+        let mut swapped = eleven;
+        swapped[0] = on;
+        records.team_mut(0, 0).unwrap().set_lineup(swapped);
+        assert_eq!(foe_keeper(&m, 1, Some(&records)), on, "the keeper who came on");
+        m.sides[0].sent_off[0] = on;
+        assert_eq!(foe_keeper(&m, 1, Some(&records)), 0, "a keeper sent off leaves his place empty");
     }
 
     /// A keeper sent off with a keeper on the bench and a substitution

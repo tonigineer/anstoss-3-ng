@@ -14,9 +14,10 @@
 //! B sample then decides: a roll of twenty below three clears him — gone,
 //! lost, no agent found — else he is banned and his club counts the case.
 //!
-//! The replica scores its league matches without the original's live
-//! players, so the pick is not kept on the players' match bits: it is
-//! made and tested at once, once the match has been scored.
+//! The pick stays on each picked man's match bits (the record's +0x25b,
+//! which `FUN_006364cf` stores straight after the mark), and his close
+//! keeps it there for the save; the test itself reads the ids the match
+//! kept of the pick.
 
 use crate::finances::CLUB_TO_TEAM;
 use crate::random::Random;
@@ -65,6 +66,8 @@ const BENCH: u32 = 7;
 const BENCH_TRIES: u32 = 3;
 /// At most two men are tested.
 pub const TESTED_MOST: usize = 2;
+/// The match bit of a man picked for the control (live +0x57, R+0x25b).
+pub const PICKED: u8 = 0x40;
 
 /// What the control of a human's club leaves for dialog 41
 /// (`DAT_00a2e0b8`): the club (+2, +4), how many were tested (+0), their
@@ -90,7 +93,8 @@ impl Control {
 /// The men picked on a side of the controlled match (`FUN_005dad80`): a
 /// club spared this once has its flag taken and nobody picked; else one
 /// of the eleven, and one of the bench — three draws of its seven places
-/// to find one — or, with none found, another of the eleven.
+/// to find one — or, with none found, another of the eleven. Each man
+/// picked takes [`PICKED`] among his match bits.
 pub fn pick(records: &mut Records, nation: u16, number: u16, random: &mut Random) -> Vec<u16> {
     let Some(team) = records.team_mut(nation, number) else { return Vec::new() };
     let flags = team.get::<u8>(FLAGS);
@@ -125,6 +129,11 @@ pub fn pick(records: &mut Records, nation: u16, number: u16, random: &mut Random
     match bench[place] {
         0 => of_eleven(&mut picked, random),
         id => picked.push(id),
+    }
+    for &id in &picked {
+        if let Some(p) = records.player_mut(id) {
+            p.set_match_bits(p.match_bits() | PICKED);
+        }
     }
     picked
 }
