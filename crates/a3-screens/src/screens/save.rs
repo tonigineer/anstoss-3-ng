@@ -52,10 +52,12 @@ fn write(cx: &mut Cx, name: &str) {
     // The writer writes the random generator's state with the records
     // (`FUN_006ed31e` reads `DAT_0089dcc0` and `DAT_0089dcc4`): a save
     // carries the game's draws forward, not whatever the load left there.
-    if let Some(state) = cx.state.season.as_ref().map(|season| season.random.state())
+    if let Some((state, before_match)) =
+        cx.state.season.as_ref().map(|season| (season.random.state(), season.before_match))
         && let Some(records) = cx.state.records.as_mut()
     {
         records.set_random_state(state);
+        a3_core::load::mark_resume(records, before_match);
     }
     let Some(bytes) =
         cx.state.records.as_ref().and_then(|records| records.to_save().to_bytes_stored().ok())

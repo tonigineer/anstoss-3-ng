@@ -4883,6 +4883,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A save written in the week's turns keeps the half weeks as where its
+    /// load goes on (`FUN_0064e40f` sets `DAT_00b5d172` so at the week's
+    /// start), not the word of the save it was loaded from: here the season's
+    /// turn's 0x3e5, which would send the original's load to its state 0xd.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_save_in_the_weeks_turns_resumes_at_its_half_week() {
+        let game = game();
+        let root = patched(&game.dir, "Probe1", "resume-word", |records| {
+            records.globals.set_resume(0x3e5);
+        });
+        let mut copy = Game::load(&root).unwrap();
+        compose(&mut copy);
+        let script = "now click bar 17\nuntil dialog 302\nnow choose 4035 2\nuntil dialog 489\n\
+                      now type 1866 Wochenzug\nnow ok\nuntil dialog 302";
+        let Some(runner) = on_save(&copy, "resume-word", script) else { return };
+        let half_weeks = runner.host.state().records.as_ref().unwrap().globals.half_weeks();
+        let bytes = std::fs::read(root.join("saves/Wochenzug.an3")).unwrap();
+        let records = a3_core::records::Records::from_save(a3_files::an3::Save::parse(&bytes).unwrap())
+            .unwrap();
+        assert_eq!(records.globals.resume(), half_weeks);
+        assert!(half_weeks < 0x62, "{half_weeks}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn a_dragged_player_goes_with_the_pointer() {
@@ -19988,15 +20013,17 @@ mod tests {
     }
 
     /// The running game's save as bytes: the records written back with
-    /// the generator's state beside them, as the save dialog's OK writes
-    /// them (`screens::save::write`, `FUN_006ed31e`).
+    /// the generator's state and the resume word beside them, as the save
+    /// dialog's OK writes them (`screens::save::write`, `FUN_006ed31e`).
     fn replica_save(runner: &Runner) -> Vec<u8> {
         let state = runner.host.state();
         let mut records = a3_core::records::Records::from_save(
             state.records.as_ref().expect("a running game").to_save(),
         )
         .expect("its own save reads back");
-        records.set_random_state(state.season.as_ref().expect("its season").random.state());
+        let season = state.season.as_ref().expect("its season");
+        records.set_random_state(season.random.state());
+        a3_core::load::mark_resume(&mut records, season.before_match);
         records.to_save().to_bytes_stored().expect("the bytes fit")
     }
 
