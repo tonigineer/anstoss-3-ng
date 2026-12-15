@@ -357,13 +357,13 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, sides: &mut Vec<
         // (`FUN_00674e74` → `FUN_00674a06` at the sending-off).
         let reds: Vec<(u16, i16)> = m.sides.iter().flat_map(|s| s.red_kinds).filter(|r| r.0 != 0).collect();
         if run.code == SUPERCUP_GAME {
-            supercup(records, calendar, (&tie, m), day, &reds);
+            supercup(records, data, (&tie, m), day, &reds);
         } else if run.code == WORLD_CUP_GAME {
             world_cup(records, (&tie, m));
         } else if run.block == ENTRANTS {
             intertoto_records(records, sides, goals, &reds);
             let played: Vec<Side> = sides.into_iter().filter(|s| records.globals.played(i16::from(s.0))).collect();
-            next_marks(records, calendar, &played, day);
+            next_marks(records, data, &played, day);
         } else {
             before_money(records, sides, goals);
             book_money(records, mood, run.block == CHAMPIONS, k, run.code, &tie, m.gate);
@@ -380,7 +380,7 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, sides: &mut Vec<
                 _ => club(sides[0]).unwrap_or_default(),
             };
             after_honours(records, ground, sides, goals, &reds);
-            next_marks(records, calendar, &sides, day);
+            next_marks(records, data, &sides, day);
         }
         if let Some(p) = records.block_mut(run.block).and_then(|b| b.get_mut(at..at + PAIRING)) {
             p.copy_from_slice(&tie);
@@ -996,7 +996,7 @@ const SUPERCUP_BONUS: usize = 0x4d0 + CLUB_TO_TEAM;
 /// ground (`FUN_00622472` with 1). Left out: the game's line in the
 /// supercups' list (`FUN_00424329`, `DAT_00b1a708`) and the title's
 /// news (`FUN_006e32f7`, event 0x131).
-fn supercup(records: &mut Records, calendar: &Calendar, (tie, m): (&[u8; PAIRING], &sim::Match), day: usize, reds: &[(u16, i16)]) {
+fn supercup(records: &mut Records, data: &Data, (tie, m): (&[u8; PAIRING], &sim::Match), day: usize, reds: &[(u16, i16)]) {
     let (sides, _) = game(tie, SUPERCUP_GAME);
     for side in sides {
         add(records, side, TELEVISION, CENTRAL_TV_MONEY);
@@ -1021,7 +1021,7 @@ fn supercup(records: &mut Records, calendar: &Calendar, (tie, m): (&[u8; PAIRING
     for side in sides {
         bans_served(records, side, reds);
     }
-    next_marks(records, calendar, &sides, day);
+    next_marks(records, data, &sides, day);
     if let Some(ground) = club(sides[0]) {
         travel(records, sides[1], ground);
     }
@@ -1199,12 +1199,13 @@ const EUROPE_APPEARANCES: usize = 0x264;
 /// (`FUN_00710893` → `FUN_0062f609(club, −1)`): the match the club notes
 /// next (`FUN_0062bfc9`, [`crate::year::next_match`] from the day after
 /// `day`), its kind setting each man's suspension (R+0x229) by
-/// [`crate::cards::next_match_mark`]. The computer side's line-up for it
-/// (`FUN_0042a76e`) is reckoned where it is asked for.
-fn next_marks(records: &mut Records, calendar: &Calendar, sides: &[Side], day: usize) {
+/// [`crate::cards::next_match_mark`]; then a computer side lines up for
+/// it (`FUN_0042a76e`), which the save keeps until the next kick-off.
+fn next_marks(records: &mut Records, data: &Data, sides: &[Side], day: usize) {
     for &side in sides {
         let Some((country, number)) = club(side) else { continue };
-        mark_for_next(records, calendar, (country, number as u16), day);
+        mark_for_next(records, &data.calendar, (country, number as u16), day);
+        crate::autolineup::line_up_computer(records, data, u16::from(country), number as u16);
     }
 }
 

@@ -1561,6 +1561,7 @@ fn settle_walked_tie(
     for &(country, number) in &sides {
         crate::year::note_next_match(records, data, u16::from(country), number, day, random);
         crate::europe_day::mark_for_next(records, &data.calendar, (country, number), day);
+        crate::autolineup::line_up_computer(records, data, u16::from(country), number);
     }
     let ground = (m.home_nation, m.home_id as i16);
     for &(country, number) in &sides {
@@ -2099,13 +2100,17 @@ fn settle(
         // both clubs note their next match at once (`FUN_00710893` →
         // `FUN_0062bfc9`, home first): a human club's referee for that
         // one is drawn and booked here, so the day's end, noting it again
-        // (`FUN_0062c74b`), finds him booked.
+        // (`FUN_0062c74b`), finds him booked. A computer club then lines
+        // up for that match with its men as the match left them
+        // (`FUN_00710893` → `FUN_0042a76e`), and the save keeps that
+        // eleven until the next kick-off lines it up again.
         let sides = [(nat, home as i16), (nat, away as i16)];
         let referee = report::human_side(records, sides)
             .and_then(|(c, n)| records.team(c.into(), u16::try_from(n).ok()?))
             .map(|t| t.referee());
         for club in [home, away] {
             crate::year::note_next_match(records, data, nation, club, day, random);
+            crate::autolineup::line_up_computer(records, data, nation, club);
         }
         // Both sides' men offered for the league's Elf des Tages, the
         // keepers first (`FUN_005dc8ef`).
@@ -2565,8 +2570,8 @@ fn book_scorer(
 /// `FUN_0062f609`, [`crate::europe_day::mark_for_next`]). The human
 /// clubs' runs and the game's records (`FUN_007148f7`) wait with the
 /// clubs' books; the computer's line-up for its next match
-/// (`FUN_0042a76e`) is reckoned where it is asked for. The scorers,
-/// home side first.
+/// (`FUN_0042a76e`) follows its note of that match in the caller. The
+/// scorers, home side first.
 #[allow(clippy::too_many_arguments)]
 fn settle_men(
     records: &mut Records,

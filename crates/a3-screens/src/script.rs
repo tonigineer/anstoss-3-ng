@@ -20226,6 +20226,21 @@ mod tests {
                 .map(|(k, (t, r))| format!("team {k}: {}/{} on the day, cohesion {}/{}", t.day_strength(), r.day_strength(), t.cohesion(), r.cohesion()))
                 .collect();
             assert!(kept.is_empty(), "{name}: the kick-off's values stand apart (original/replica):\n{}", kept.join("\n"));
+            // Every computer club lined up after its last match
+            // (`FUN_00710893` → `FUN_0042a76e`) and one without a match
+            // kept its eleven; a human's strengths are reckoned again as
+            // his line-up opens.
+            let lined: Vec<String> = theirs
+                .teams
+                .iter()
+                .zip(&records.teams)
+                .filter(|(t, r)| {
+                    t.human() == 0
+                        && (t.lineup(), t.bench(), t.strengths(), t.spots()) != (r.lineup(), r.bench(), r.strengths(), r.spots())
+                })
+                .map(|(t, r)| format!("{}/{}: {:?} {:?}, {:?} {:?}", t.country(), t.number(), t.lineup(), t.strengths(), r.lineup(), r.strengths()))
+                .collect();
+            assert!(lined.is_empty(), "{name}: the computer clubs' line-ups stand apart (original/replica):\n{}", lined.join("\n"));
             // The bank's week (`FUN_006482a6`, the fourth weekday) reckons
             // its interest from the club's money, so only a club whose
             // money stands alike can be held to it: two clubs of country

@@ -2079,10 +2079,12 @@ impl Cycle {
                             extra.set_big_sale([0, 0]);
                         }
                     }
-                    // The computer clubs line up for the new week
-                    // (`FUN_0064e40f`'s `FUN_0042a76e`), so the week's
-                    // games are scored by their squads as they stand.
-                    crate::autolineup::computer_lineups(records, &self.data);
+                    // No club lines up here: `FUN_0064e40f`'s own
+                    // `FUN_0042a76e` serves only a national coach's
+                    // opponent. A computer club lines up after each of its
+                    // matches (`FUN_00710893`) and again before the next
+                    // kick-off ([`crate::sim::line_up_row`]), so one without
+                    // a match keeps its eleven all week.
                     // The friendlies' offers are drawn anew for the next
                     // turns, but not after a load (`FUN_0064e40f`).
                     if !held {
