@@ -499,7 +499,12 @@ static BOOL answer(char *line, char *reply, size_t size)
 		else
 			snprintf(reply, size, "ok %d", watch((DWORD)strtoul(address, NULL, 0)));
 	} else if (!strcmp(word, "where")) {
-		report_logic_thread(reply, size);
+		/* A thread id from the log's events names another thread than the
+		 * logic's: the one that shows the dialogs runs their handlers, and
+		 * a message box without an owner stops it there while the logic's
+		 * only waits for the dialog. */
+		char *thread = take(&cursor, FALSE);
+		report_logic_thread(reply, size, thread ? (DWORD)strtoul(thread, NULL, 0) : 0);
 	} else if (!strcmp(word, "dialogs")) {
 		report_dialogs(reply, size);
 	} else if (!strcmp(word, "hooks")) {

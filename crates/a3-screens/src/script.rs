@@ -864,6 +864,52 @@ mod tests {
         assert_eq!(records.globals.week_start(), 63);
     }
 
+    /// A manager standing without a club mid-season gets the week's job
+    /// posts (`career::put_offers`) and looks at them behind the jobs-at-
+    /// risk ticker: the traced original of the dismissed human of the
+    /// season walk (`turn364.sh`, a whole jobless season and its turn)
+    /// shows the offers dialog 99 right behind the ticker 77 in nearly
+    /// every week from day 84 or 91 on, once clubs stand open, and never
+    /// at the turn itself, where only 301 and 420 come up.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_jobless_manager_gets_the_weeks_offers() {
+        use a3_core::cycle::dialogs::{JOBS_AT_RISK, OFFERS};
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        let root = patched(&dir, "Toni", "jobless", |records| {
+            let slot = records.human_slot(0).unwrap();
+            let club = (records.managers[slot].country(), records.managers[slot].team());
+            records.managers[slot].set_country(0);
+            records.managers[slot].set_team(0);
+            records.managers[slot].set_status(0);
+            records.managers[slot].put(0x130, 0u8);
+            if let Some(team) = records.team_mut(club.0, club.1) {
+                team.set_humans([0, 0]);
+            }
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        // The season walk's own script, answering every window the weeks
+        // bring: it already turns down the offers (99) and reads the
+        // ticker (77), as the dismissed manager of the traced season did.
+        let walk: String = include_str!("../../../tools/oracle/scripts/season.txt")
+            .lines()
+            .filter(|line| !line.starts_with("until"))
+            .map(|line| line.to_owned() + "\n")
+            .collect();
+        let script = Script::parse(&format!("{walk}until day 112")).unwrap();
+        let (runner, result) = Runner::play(&game, &script);
+        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        // The jobless weeks of the original's dismissed human carry the
+        // ticker (77) and his offers (99), which he turns down here.
+        assert!(seen(&runner, JOBS_AT_RISK) >= 1, "{}", runner.log.join("\n"));
+        assert!(seen(&runner, OFFERS) >= 1, "{}", runner.log.join("\n"));
+        let state = runner.host.state();
+        let season = state.season.as_ref().unwrap();
+        assert_eq!(season.day, 112, "{}", runner.log.join("\n"));
+        assert!(season.managers[0].club.is_none(), "{}", runner.log.join("\n"));
+    }
+
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn every_save_opens_on_its_line_up() {
@@ -15723,6 +15769,58 @@ mod tests {
         assert!(seen(&runner, 147) > 1, "the campaign closed just one line-up");
     }
 
+    /// The campaign's new game saved before the hiring (`runs/campaign/
+    /// season-1/day-000.an3`, the offers still open) loads as in the
+    /// original: no offers 99, both managers without a club for days on.
+    /// The original saves the dispatcher's resume 0, which a load takes to
+    /// the weekly walk of `FUN_006da3a9`; that walk's week-0 specials need
+    /// the hold `0xb5cc04` at 0, which CDiLoad has set to 1, and the offer
+    /// draws (`FUN_00754c95`, `FUN_007553a0`) run only in its cases 0 and 1.
+    /// Its oracle run walked days 0 to 7 with neither manager hired.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR and the oracle's campaign dumps from $ANSTOSS3_ORACLE"]
+    fn a_save_from_before_the_hiring_loads_without_the_offers() {
+        let Some(oracle) = std::env::var_os("ANSTOSS3_ORACLE") else {
+            eprintln!("no oracle campaign dump among the saves: ANSTOSS3_ORACLE is not set");
+            return;
+        };
+        let save = PathBuf::from(oracle).join("runs/campaign/season-1/day-000.an3");
+        if !save.exists() {
+            eprintln!("no campaign day-000 dump among the saves; tools/oracle/campaign.sh writes it");
+            return;
+        }
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let root = std::env::temp_dir().join("a3-script-pre-hire");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("saves")).unwrap();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name() != "saves" {
+                std::os::unix::fs::symlink(entry.path(), root.join(entry.file_name())).unwrap();
+            }
+        }
+        std::fs::copy(&save, root.join("saves/PreHire.an3")).unwrap();
+        let mut game = Game::load(&root).unwrap();
+        let autosaves = std::env::temp_dir().join("a3-script-pre-hire-autosaves");
+        std::fs::create_dir_all(&autosaves).unwrap();
+        std::sync::Arc::get_mut(&mut game.data).expect("the game's data, just loaded").saves = autosaves;
+        compose(&mut game);
+        // The oracle run's own handlers: load.txt's, with nothing for 99.
+        let script = "once 9 choose 4771 1; ok\non 424 row 5144 0; ok\non 477 ok\non 422 ok\non 419 ok\n\
+                      on 420 ok\non 421 ok\non 287 ok\non 321 ok\non 25 ok\non 341 ok\non 120 ok\non 51 ok\n\
+                      on 392 ok\non 435 ok\non 360 ok\non 338 ok\non 96 ok\non 390 ok\non 161 ok\n\
+                      on 380 press 4731\non 384 press 4741\non 381 wait\non 147 click bar 18\n\
+                      on 302 click bar 18\non 2 wait\nuntil day 5";
+        let (runner, result) = Runner::play(&game, &Script::parse(script).unwrap());
+        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        assert_eq!(seen(&runner, 99), 0, "{}", runner.log.join("\n"));
+        let state = runner.host.state();
+        let season = state.season.as_ref().unwrap();
+        assert!(season.day >= 5);
+        assert_eq!(season.managers.len(), 2);
+        assert!(season.managers.iter().all(|m| m.club.is_none()), "{}", runner.log.join("\n"));
+    }
+
     /// The complete player info (dialog 214) where the original opens it
     /// beyond the line-up: at half time a right click on a man of the
     /// eleven opens his menu, its one entry his info, whose lower arrows
@@ -19820,5 +19918,29 @@ mod tests {
         runner.run(&Script::parse("now choose 2682 1\nuntil dialog 147").unwrap()).unwrap();
         assert_eq!(runner.dialog(), Some(147), "after the last hit it closes onto the line-up");
         assert_eq!(seen(&runner, 157), 1);
+    }
+
+    /// The replica's save of a new game lists every man once, as the
+    /// original's loader counts them (`a3_core::doubled`, `FUN_0066f1ee`),
+    /// and every man of a squad under that squad's club: one the first
+    /// season left without a club was free to sign for another, stood in
+    /// two squads from day 30 on, and the original's load dialog 424 never
+    /// let go of the save.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_new_games_save_lists_every_man_once() {
+        let game = game();
+        let (runner, result) = Runner::play(&game, &Script::parse(NEW_GAME).unwrap());
+        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        let state = runner.host.state();
+        let bytes = state.records.as_ref().expect("a running game").to_save().to_bytes_stored().unwrap();
+        let records = a3_core::records::Records::from_save(a3_files::an3::Save::parse(&bytes).unwrap()).unwrap();
+        assert_eq!(a3_core::doubled::doubled(&records), Vec::<u16>::new());
+        for team in &records.teams {
+            for id in team.players() {
+                let club = records.players[usize::from(id)].club();
+                assert_eq!(club, [team.country(), team.number()], "{id} of {}", team.name());
+            }
+        }
     }
 }

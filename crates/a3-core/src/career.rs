@@ -1214,9 +1214,10 @@ fn pick_open(records: &Records, pool: &mut [OpenPost], level: u8, random: &mut c
 /// (`FUN_00750330` → [`post_offer`]). Not built: a partner club's (team
 /// +0x872) offer to its own club's man, his own club's extension
 /// (`FUN_007564bd` → `FUN_00757631`), the offers for next season
-/// (`FUN_00750528` → `FUN_00750582`), and the dialog the offers are
-/// shown in (step 0x7a, `FUN_006c0102`) with its answer
-/// (`FUN_00751075`); a human whose partner club has its posts open is
+/// (`FUN_00750528` → `FUN_00750582`), and the offers dialog (step 0x7a,
+/// `FUN_006c0102`) for a human at a club; a clubless human's posts go
+/// onto his table, which that dialog copies out (`FUN_00751075`), in
+/// cycle.rs. A human whose partner club has its posts open is
 /// passed by.
 pub fn put_offers(
     records: &Records,

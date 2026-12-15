@@ -28,6 +28,7 @@ pub mod cup_results;
 pub mod cycle;
 pub mod doping;
 pub mod doping_control;
+pub mod doubled;
 pub mod data;
 pub mod day_eleven;
 pub mod day_tables;

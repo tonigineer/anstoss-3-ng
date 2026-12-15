@@ -727,6 +727,31 @@ impl Walk {
 pub(crate) fn walk_minutes(
     matches: &mut [Match],
     live: bool,
+    records: Option<&mut Records>,
+    data: Option<&crate::data::Data>,
+    random: &mut Random,
+) -> Walk {
+    walk_minutes_pumped(matches, live, false, records, data, random)
+}
+
+/// [`walk_minutes`] for the match the display hands over to the 3D
+/// engine: its minutes are pumped, not walked — each minute runs the
+/// engine pump's case-2 body ([`pump_minute`]), so the walk's duels,
+/// grades and formation throws never fall on a watched match and the
+/// pump still asks nothing of the generator but the coach's roll.
+pub(crate) fn walk_engine_minutes(
+    matches: &mut [Match],
+    records: Option<&mut Records>,
+    data: Option<&crate::data::Data>,
+    random: &mut Random,
+) -> Walk {
+    walk_minutes_pumped(matches, true, true, records, data, random)
+}
+
+fn walk_minutes_pumped(
+    matches: &mut [Match],
+    live: bool,
+    pump: bool,
     mut records: Option<&mut Records>,
     data: Option<&crate::data::Data>,
     random: &mut Random,
@@ -775,7 +800,7 @@ pub(crate) fn walk_minutes(
         show_line_up(m, &clock, records.as_deref());
     }
     let mut minute = 1;
-    while minute < 0x31 && tick(matches, live, minute, &mut clock, records.as_deref_mut(), data, random)
+    while minute < 0x31 && tick(matches, live, pump, minute, &mut clock, records.as_deref_mut(), data, random)
     {
         minute += 1;
     }
@@ -808,7 +833,7 @@ pub(crate) fn walk_minutes(
     }
     clock.half2 = 1;
     let mut minute = 46;
-    while minute < 99 && tick(matches, live, minute, &mut clock, records.as_deref_mut(), data, random) {
+    while minute < 99 && tick(matches, live, pump, minute, &mut clock, records.as_deref_mut(), data, random) {
         minute += 1;
     }
     clock.minute = 90;
@@ -819,12 +844,12 @@ pub(crate) fn walk_minutes(
         clock.half2 = 0;
         clock.extra = 1;
         let mut minute = 90;
-        while minute < 0x7e && tick(matches, live, minute, &mut clock, records.as_deref_mut(), data, random) {
+        while minute < 0x7e && tick(matches, live, pump, minute, &mut clock, records.as_deref_mut(), data, random) {
             minute += 1;
         }
         if after_extra_time(matches, live) {
             clock.extra = 2;
-            tick(matches, live, 0x78, &mut clock, records.as_deref_mut(), data, random);
+            tick(matches, live, pump, 0x78, &mut clock, records.as_deref_mut(), data, random);
         }
     }
     Walk { minute: clock.minute, restore }
@@ -2769,10 +2794,13 @@ impl CelebrityTip {
 
 /// One minute of the day's matches, `FUN_006f2d4f` without its
 /// presentation; true while some open match still runs before its end of
-/// half. The display clocks (+0x1c, +0x0c) are left out.
+/// half. The display clocks (+0x1c, +0x0c) are left out. A `pump`ed
+/// match is one the engine pump plays: its minute body is
+/// [`pump_minute`], not [`minute_logged`].
 fn tick(
     matches: &mut [Match],
     live: bool,
+    pump: bool,
     minute: i16,
     clock: &mut Clock,
     mut records: Option<&mut Records>,
@@ -2787,7 +2815,11 @@ fn tick(
                 if minute == 10 {
                     m.score10 = [m.goals[0] as u8, m.goals[1] as u8];
                 }
-                minute_logged(m, clock, records.as_deref_mut(), data, random);
+                if pump {
+                    pump_minute(m, clock, records.as_deref_mut(), data, random);
+                } else {
+                    minute_logged(m, clock, records.as_deref_mut(), data, random);
+                }
                 if minute < m.ends_at.max(45) {
                     run = true;
                 } else {
@@ -2802,7 +2834,11 @@ fn tick(
         for m in matches.iter_mut() {
             if live || m.nat_bits == 0 {
                 if m.flags & FINISHED == 0 {
-                    minute_logged(m, clock, records.as_deref_mut(), data, random);
+                    if pump {
+                        pump_minute(m, clock, records.as_deref_mut(), data, random);
+                    } else {
+                        minute_logged(m, clock, records.as_deref_mut(), data, random);
+                    }
                     if minute < m.ends_at.max(90) {
                         run = true;
                     } else {
@@ -2827,7 +2863,11 @@ fn tick(
         let mut run = false;
         for m in matches.iter_mut() {
             if (live || m.nat_bits == 0) && m.flags & FINISHED == 0 && m.flags & EXTRA != 0 {
-                minute_logged(m, clock, records.as_deref_mut(), data, random);
+                if pump {
+                    pump_minute(m, clock, records.as_deref_mut(), data, random);
+                } else {
+                    minute_logged(m, clock, records.as_deref_mut(), data, random);
+                }
                 if minute < m.ends_at.max(120) {
                     run = true;
                 } else {
@@ -2849,6 +2889,28 @@ fn tick(
         }
         false
     }
+}
+
+/// One pumped minute of a match the display handed the 3D engine
+/// (`FUN_006f1900`'s case-2 tail): the pump's other per-minute calls —
+/// the line-up bits (`FUN_004123d1`) and the booking tail
+/// (`FUN_00413115`) — ask the generator nothing, and the walk's minute
+/// body ([`minute_play`]) is what the original never runs for such a
+/// match: its engine thread settles it on generators the main record
+/// never sees. The pump asks only [`substitutions`], and reads its
+/// minute from the engine's display clock — which the engine thread had
+/// already run past the 49th when the pump ticked (the campaign trace
+/// rolls the coach in the goalless minutes 1 to 12), so every pumped
+/// tick passes [`substitutions`]' first gate. The replica pumps its own
+/// minute; what follows the trace's last recorded roll stands free.
+fn pump_minute(
+    m: &mut Match,
+    clock: &Clock,
+    records: Option<&mut Records>,
+    data: Option<&crate::data::Data>,
+    random: &mut Random,
+) {
+    substitutions(m, clock, true, records, data, random);
 }
 
 /// One match's minute, `FUN_006f4744`: the moods sink on a lost cause,
@@ -2957,7 +3019,7 @@ fn minute_play(
     // match takes its goals from the duel alone ([`national_minute`]).
     if m.nat_bits & 3 == 0 {
         chance_minute(m, clock, records.as_deref_mut(), data, random);
-        substitutions(m, clock, records, data, random);
+        substitutions(m, clock, false, records, data, random);
     } else {
         national_minute(m, clock, records, data, random);
     }
@@ -4214,7 +4276,7 @@ fn national_minute(
         }
     }
     let scored = set_pieces(m, clock, records.as_deref(), data, random);
-    substitutions(m, clock, records.as_deref_mut(), data, random);
+    substitutions(m, clock, false, records.as_deref_mut(), data, random);
     // FUN_0063df96() pair the clubs again — silent.
     if !scored {
         open_play(m, clock, records, data, random);
@@ -5818,12 +5880,16 @@ fn trailing(m: &Match) -> usize {
 fn substitutions(
     m: &mut Match,
     clock: &Clock,
+    pump: bool,
     mut records: Option<&mut Records>,
     data: Option<&crate::data::Data>,
     random: &mut Random,
 ) {
     let l = lead(m);
-    if !(1 < l.abs() || 0x31 < clock.minute) {
+    // A pumped minute stands open: the engine pump reads the display
+    // clock the 3D engine thread had run ahead of it, past the 49th
+    // ([`pump_minute`]).
+    if !(pump || 1 < l.abs() || 0x31 < clock.minute) {
         return;
     }
     if random.below(3) != 0 {
@@ -7950,11 +8016,11 @@ mod tests {
         m.goals = [3, 2];
         let mut clock = Clock::default();
         let mut r = Random::new(1);
-        tick(std::slice::from_mut(&mut m), false, 10, &mut clock, None, None, &mut r);
+        tick(std::slice::from_mut(&mut m), false, false, 10, &mut clock, None, None, &mut r);
         assert_eq!(m.score10, [0, 0]);
         // a half-2 mark is taken whatever the match's own state
         clock = Clock { half2: 1, minute: 90, ..Clock::default() };
-        tick(std::slice::from_mut(&mut m), false, 90, &mut clock, None, None, &mut r);
+        tick(std::slice::from_mut(&mut m), false, false, 90, &mut clock, None, None, &mut r);
         assert_eq!(m.score90, [3, 2]);
     }
 
@@ -8305,7 +8371,7 @@ mod tests {
         let mut m = fixture();
         m.goals = [2, 1];
         let mut r = Random::new(11);
-        substitutions(&mut m, &Clock { minute: 45, ..Clock::default() }, None, None, &mut r);
+        substitutions(&mut m, &Clock { minute: 45, ..Clock::default() }, false, None, None, &mut r);
         assert_eq!(r, Random::new(11), "one goal up before the 50th minute asks nothing");
     }
 
@@ -8325,13 +8391,38 @@ mod tests {
         let mut expect = Random::new(seed);
         expect.below(3);
         let mut r = Random::new(seed);
-        substitutions(&mut m, &Clock::default(), None, None, &mut r);
+        substitutions(&mut m, &Clock::default(), false, None, None, &mut r);
         assert_eq!(r, expect, "one roll in three, the coach unasked without the club");
         assert_eq!(m.sides[0].talks, 0);
         assert_eq!((m.sides[1].tilt, m.sides[1].stance), (3, 3), "the second side leads by four");
         m.goals = [4, 0];
-        substitutions(&mut m, &Clock::default(), None, None, &mut Random::new(seed));
+        substitutions(&mut m, &Clock::default(), false, None, None, &mut Random::new(seed));
         assert_eq!((m.sides[1].tilt, m.sides[1].stance), (2, 0), "four down, all out");
+    }
+
+    /// The engine pump's minutes stand open to the coach's one roll in
+    /// three even at a goalless early score — the pump reads the
+    /// display clock the engine thread ran ahead of ([`pump_minute`])
+    /// — and ask nothing else of the generator: no duel, formation
+    /// throw or grade of the walk's minute body. Without a record no
+    /// coach is reached, so the pumped ninety minutes are ninety-one
+    /// throws of three: forty-five before the half, one for the second
+    /// half's added time, forty-five after it.
+    #[test]
+    fn the_pumped_minutes_ask_the_coach_alone() {
+        let mut row = [Match { nat_bits: 1, ..fixture() }];
+        let mut expect = Random::new(11);
+        for _ in 0..45 {
+            expect.below(3);
+        }
+        expect.below(3);
+        for _ in 0..45 {
+            expect.below(3);
+        }
+        let mut r = Random::new(11);
+        let walk = walk_engine_minutes(&mut row, None, None, &mut r);
+        assert_eq!(r, expect, "one roll in three a pumped minute, the added time's own, no walk throw");
+        assert_eq!(walk.minute, 90, "the pump plays its ninety minutes out");
     }
 
     /// On a kept save, a computer coach three goals up at the half sets
@@ -8534,7 +8625,7 @@ mod tests {
             let Some(swap) = ahead_swap(&m, 0, 0, 1, 0, 60, &records, &data).filter(|_| (2..=15).contains(&kind)) else { continue };
             tried += 1;
             let (eleven, bench) = (t.lineup(), t.bench());
-            substitutions(&mut m, &clock, Some(&mut records), Some(&data), &mut Random::new(seed));
+            substitutions(&mut m, &clock, false, Some(&mut records), Some(&data), &mut Random::new(seed));
             let after = records.team(country, number).unwrap();
             let on = bench[swap.bench];
             assert_eq!(m.sides[0].talks, 1);
@@ -9850,6 +9941,7 @@ mod tests {
         let run = tick(
             std::slice::from_mut(&mut m),
             false,
+            false,
             0x78,
             &mut clock,
             Some(&mut records),
@@ -9967,7 +10059,7 @@ mod tests {
         let mut clock = Clock { extra: 2, minute: 0x78, ..Clock::default() };
         let mut r = Random::new(4);
         let run =
-            tick(std::slice::from_mut(&mut m), false, 0x78, &mut clock, None, None, &mut r);
+            tick(std::slice::from_mut(&mut m), false, false, 0x78, &mut clock, None, None, &mut r);
         assert!(!run);
         assert_eq!(m.goals, [2, 2]);
         assert_eq!(r, Random::new(4), "the empty minute draws no coin");
@@ -10257,7 +10349,7 @@ mod tests {
             // a nation no human coaches asks a kind 2 (its object's staff
             // zeroed, FUN_0063a88f) over the block's squad, eleven and
             // bench, and the block takes the swap back (FUN_0063df96)
-            substitutions(&mut m, &clock, Some(&mut records), Some(&data), &mut Random::new(seed));
+            substitutions(&mut m, &clock, false, Some(&mut records), Some(&data), &mut Random::new(seed));
             let after = crate::national::team(&records, nation).unwrap();
             assert_eq!(m.sides[0].talks, 1, "nation {nation}'s coach swapped");
             assert!(before.bench().iter().any(|&id| id != 0 && after.lineup().contains(&id)), "from the block's bench");
@@ -11371,7 +11463,7 @@ mod tests {
         expect.below(3);
         crate::transfer_week::load_abroad(&mut expect);
         let mut r = Random::new(seed);
-        substitutions(&mut m, &Clock::default(), Some(&mut records), Some(&data), &mut r);
+        substitutions(&mut m, &Clock::default(), false, Some(&mut records), Some(&data), &mut r);
         assert_eq!(r, expect, "the roll in three, then the club abroad's +0x9e");
         assert_eq!(m.sides[1].talks, 0);
     }
