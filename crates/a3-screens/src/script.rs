@@ -20324,6 +20324,22 @@ mod tests {
                 .map(|(id, (t, r))| format!("man {id}: {:?}/{:?}", absences(t), absences(r)))
                 .collect();
             assert!(absent.is_empty(), "{name}: {} men's absences stand apart (original/replica):\n{}", absent.len(), absent.join("\n"));
+            // A lapsed injury heals the same way, and on the day the
+            // original reaches it: the countries not played release every
+            // club on a league day (`FUN_0041108a`), and the week's look
+            // at its start the clubs it judges (`FUN_007511fa`).
+            let injury = |p: &a3_core::records::Player| {
+                (p.injured_on(), p.injured_to(), p.get::<u16>(0x1de), p.injury_kind(), p.visits())
+            };
+            let injured: Vec<String> = theirs
+                .players
+                .iter()
+                .zip(&records.players)
+                .enumerate()
+                .filter(|(_, (t, r))| injury(t) != injury(r))
+                .map(|(id, (t, r))| format!("man {id}: {:?}/{:?}", injury(t), injury(r)))
+                .collect();
+            assert!(injured.is_empty(), "{name}: {} men's injuries stand apart (original/replica):\n{}", injured.len(), injured.join("\n"));
             let diffs = a3_files::an3::compare(
                 &a3_files::an3::Save::parse(&last).unwrap(),
                 &records.to_save(),

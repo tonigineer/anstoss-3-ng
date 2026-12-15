@@ -80,12 +80,17 @@ pub fn mark_played(records: &mut Records, (country, number): (u16, u16), league:
     }
 }
 
-/// The week's look ([`self`]), the clubs in the original's order.
+/// The week's look ([`self`]), the clubs in the original's order. Each
+/// club is loaded with every part and released after its look
+/// (`FUN_007511fa`, `FUN_00751270`: 0xffff, `FUN_0063df96`), whatever
+/// its class, so its squad is stored back: an injury run out since the
+/// weekend's match heals here.
 pub fn week_start(records: &mut Records, data: &Data, jobs: &mut Vec<crate::jobs_at_risk::JobRisk>, random: &mut Random) {
     let countries = crate::opponent::played_nations(records);
     let Some((&main, more)) = countries.split_first() else { return };
     for number in 0..records.countries.team_count(usize::from(main)).max(0) as u16 {
         look(records, data, (main, number), jobs, random);
+        crate::training_day::store_squad(records, (main, number));
     }
     for &country in more {
         let numbers: Vec<i16> = crate::opponent::League::of(records, country, 0)
@@ -93,6 +98,7 @@ pub fn week_start(records: &mut Records, data: &Data, jobs: &mut Vec<crate::jobs
             .unwrap_or_default();
         for number in numbers.into_iter().filter_map(|n| u16::try_from(n).ok()) {
             look(records, data, (country, number), jobs, random);
+            crate::training_day::store_squad(records, (country, number));
         }
     }
 }
@@ -387,5 +393,40 @@ mod tests {
         assert_eq!(records.managers[slot].illegal_closed(), 0x8000_0000);
         mark_played(&mut records, human, true);
         assert_eq!(records.managers[slot].illegal_closed(), 0);
+    }
+
+    /// The week's look releases every German club, even one of a class
+    /// it does not judge: a man's injury run out by today heals with
+    /// his visits, one still running stands.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_week_heals_a_lapsed_injury_at_every_club() {
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        if !keeps.join("A.an3").exists() {
+            eprintln!("no A among the saves");
+            return;
+        }
+        let mut records = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let data = Data::load(&dir).unwrap();
+        let number = (0..records.countries.team_count(usize::from(GERMANY)) as u16)
+            .find(|&n| records.team(u16::from(GERMANY), n).unwrap().level() >= LEVEL_UNDER)
+            .expect("a German club of a class the look skips");
+        let squad = records.team(u16::from(GERMANY), number).unwrap().players();
+        let (healed, still) = (squad[0], squad[1]);
+        let doy = records.globals.day_of_year();
+        let [_, _, year] = records.globals.date();
+        for (id, to) in [(healed, doy), (still, doy + 3)] {
+            let p = records.player_mut(id).unwrap();
+            p.set_injured_on(doy - 10);
+            p.set_injured_to([year, to]);
+            p.set_injury_kind(4);
+            p.set_visits(2);
+        }
+        week_start(&mut records, &data, &mut Vec::new(), &mut Random::from_state(12345, 67890));
+        let p = records.player(healed).unwrap();
+        assert_eq!((p.injured_on(), p.injured_to(), p.visits(), p.injury_kind()), (0, [0, 0], 0, 4));
+        let p = records.player(still).unwrap();
+        assert_eq!((p.injured_on(), p.injured_to(), p.visits()), (doy - 10, [year, doy + 3], 2));
     }
 }
