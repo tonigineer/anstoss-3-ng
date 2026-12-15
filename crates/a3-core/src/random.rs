@@ -36,6 +36,12 @@ impl Random {
         Self { s1, s2 }
     }
 
+    /// The generator's state, both halves: what the game writes into its
+    /// save as blocks `0x89dcc0` and `0x89dcc4` (`FUN_006ed31e`).
+    pub fn state(&self) -> (i64, i64) {
+        (self.s1, self.s2)
+    }
+
     /// Original: FUN_0078a8f4, on the state at `DAT_0089dcc0`/`DAT_0089dcc4`.
     fn next(&mut self) -> i64 {
         self.s1 = 40_014 * self.s1 % M1;

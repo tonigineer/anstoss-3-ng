@@ -321,6 +321,18 @@ fn picks(
 /// Where the cycle goes on after loading, for a game saved during a
 /// matchday's matches (`FUN_006da3a9`).
 const MATCHES_RESUMED: u16 = 0x3e6;
+
+/// The word a save keeps for where its load goes on (`DAT_00b5d172`, which
+/// `FUN_006da3a9` reads): the original sets it to the half weeks at the
+/// week's start (`FUN_0064e40f`) and to 0x3e6 in its state 3, before the
+/// day's matches. Left at the loaded save's value, a save written in the
+/// turn before the matches would load into the week's turns and play the
+/// day twice. A save in the season's turn, which the original marks 0x3e5
+/// in its state 0xd, takes the half weeks.
+pub fn mark_resume(records: &mut Records, before_match: bool) {
+    let word = if before_match { MATCHES_RESUMED } else { records.globals.half_weeks() };
+    records.globals.set_resume(word);
+}
 /// Germany's nation code: below its second league foreigners count no more
 /// (`FUN_0042c802`).
 const GERMANY: usize = 14;

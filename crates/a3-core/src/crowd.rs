@@ -728,9 +728,10 @@ pub(crate) fn nations_fans(records: &Records, ground: (u8, i16), tournament: boo
 /// +0x28 against club +0x104/+0x103) it wears by a throw under its
 /// chance (`DAT_008ad2c8` by club +0x301), on another always; the
 /// stadium as the game found it goes back to the sub-record the ground
-/// club names (`FUN_0063865c`). The throw stands whether or not the save
-/// keeps the ground's stadium, which a club of a country not played (a
-/// European visitor's) lacks.
+/// club names (`FUN_0063865c`), a foreign league's club's to its one
+/// record ([`crate::stadium::foreign_block`]). The throw stands whether or
+/// not the save keeps the ground's stadium, which a club of a country
+/// neither played nor foreign lacks.
 pub(crate) fn wear(records: &mut Records, home: (u8, i16), ground: (u8, i16), random: &mut Random) {
     fn team(records: &Records, c: (u8, i16)) -> Option<&crate::records::Team> {
         u16::try_from(c.1).ok().and_then(|n| records.team(c.0.into(), n))
@@ -743,7 +744,16 @@ pub(crate) fn wear(records: &mut Records, home: (u8, i16), ground: (u8, i16), ra
         true
     };
     let Ok(number) = u16::try_from(ground.1) else { return };
-    let Some(mut subs) = crate::stadium::subs(records, ground.0, number) else { return };
+    let Some(mut subs) = crate::stadium::subs(records, ground.0, number) else {
+        // A foreign league's club keeps its one stadium apart.
+        if let Some(block) = crate::stadium::foreign_block(records, ground.0, number)
+            && let Some(record) = records.block_mut(&block)
+            && worn
+        {
+            record[WEAR] = record[WEAR].wrapping_add(1);
+        }
+        return;
+    };
     let mut sub = subs[0].clone();
     if worn {
         sub.0[WEAR] = sub.0[WEAR].wrapping_add(1);

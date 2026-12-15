@@ -4883,6 +4883,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A save written in the week's turns keeps the half weeks as where its
+    /// load goes on (`FUN_0064e40f` sets `DAT_00b5d172` so at the week's
+    /// start), not the word of the save it was loaded from: here the season's
+    /// turn's 0x3e5, which would send the original's load to its state 0xd.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_save_in_the_weeks_turns_resumes_at_its_half_week() {
+        let game = game();
+        let root = patched(&game.dir, "Probe1", "resume-word", |records| {
+            records.globals.set_resume(0x3e5);
+        });
+        let mut copy = Game::load(&root).unwrap();
+        compose(&mut copy);
+        let script = "now click bar 17\nuntil dialog 302\nnow choose 4035 2\nuntil dialog 489\n\
+                      now type 1866 Wochenzug\nnow ok\nuntil dialog 302";
+        let Some(runner) = on_save(&copy, "resume-word", script) else { return };
+        let half_weeks = runner.host.state().records.as_ref().unwrap().globals.half_weeks();
+        let bytes = std::fs::read(root.join("saves/Wochenzug.an3")).unwrap();
+        let records = a3_core::records::Records::from_save(a3_files::an3::Save::parse(&bytes).unwrap())
+            .unwrap();
+        assert_eq!(records.globals.resume(), half_weeks);
+        assert!(half_weeks < 0x62, "{half_weeks}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn a_dragged_player_goes_with_the_pointer() {
@@ -13928,12 +13953,13 @@ mod tests {
 
     /// The week after Bert Beta's career ended (Probe1, "Karriereende"):
     /// SSV Ulm, his club, is put on the ticker of jobs as his (`FUN_005df799`,
-    /// kind 3) and takes a trainer and a manager in the week's turn
-    /// (`FUN_006c26e5`) — no human's club any more — and the ticker's entry
-    /// names its new manager, to be shown in the jobs overview
-    /// (`FUN_004aacc1`). The original names its trainer Daniel Steuernagel
-    /// there (its manager's five draws finding nobody free that week); the
-    /// draws here run on another generator, so only the rule is checked.
+    /// kind 3) and takes a trainer in the week's turn (`FUN_006c26e5`) — no
+    /// human's club any more — and the ticker's entry names him, to be
+    /// shown in the jobs overview (`FUN_004aacc1`). It takes no manager:
+    /// the managers' lists live only while the program runs, and none
+    /// stands before the first week start after the load. The original
+    /// names its trainer Daniel Steuernagel there; the draws here run on
+    /// another generator, so only the rule is checked.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn a_club_its_human_left_takes_a_successor_the_ticker_names() {
@@ -13958,8 +13984,8 @@ mod tests {
         assert!(team.name().starts_with("SSV Ulm"), "{}", team.name());
         assert_eq!(team.humans(), [0, 0]);
         let staff = team.staff();
-        assert!(staff[0] == 0 && staff[1] != 0 && staff[2] != 0, "{staff:?}");
-        assert_eq!(note.first, staff[2] as i16);
+        assert!(staff[0] == 0 && staff[1] != 0 && staff[2] == 0, "{staff:?}");
+        assert_eq!(note.first, staff[1] as i16);
         drop(state);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -15071,15 +15097,26 @@ mod tests {
         compose(&mut game);
         assert_eq!(game.rules.national_bar_off, [false, false, false, false, false, false, false, true, false]);
         let national_bar = crate::screens::control(&game.dialogs[&147], crate::screens::hub::NATIONAL_BAR_ID).unwrap();
-        let club = on_save(&game, "nationalmatch", "").unwrap();
-        assert!(club.host.view().controls[national_bar].hidden, "the club's turn comes first");
-        assert!(club.host.state().season.as_ref().unwrap().day < match_day as usize);
-        drop(club);
+        // Word 3 leaves the week start nobody to post, neither the club's
+        // turn (100) nor the national week turn (0xc1), so the load opens
+        // the manager's own hub (0x65 for the first manager, `FUN_
+        // 0064e40f`): the dressing room, its whistle walking the week on.
+        let load = LOAD.replace("until dialog 147", &format!("until dialog {}", a3_core::cycle::dialogs::DRESSING_ROOM));
+        let on_load = |then: &str| {
+            let script = format!("{}\n{then}", load.trim_end());
+            let (runner, result) = Runner::play(&game, &Script::parse(&script).unwrap());
+            result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+            runner
+        };
+        let hub = on_load("");
+        assert!(!hub.log.iter().any(|l| l == "screen 147"), "{}", hub.log.join("\n"));
+        assert!(hub.host.state().season.as_ref().unwrap().day < match_day as usize);
+        drop(hub);
         let walk = "now click bar 18\non 2 wait\non 270 ok\non 381 wait\non 477 ok\non 96 ok\non 41 ok\n\
                     on 51 ok\non 93 press 1943\non 383 click at 460 210\non 308 choose 4095 0\non 4 ok\non 380 press 4731\non 384 press 4741\n\
                     on 99 press 2\non 307 click at 320 240\non 310 click at 320 240\non 331 press 4303\n\
                     on 65 click at 165 330; press 1650\non 423 ok\non 422 ok\non 420 ok\non 421 ok\non 419 ok\nuntil dialog 147";
-        let runner = on_save(&game, "nationalmatch", walk).unwrap();
+        let runner = on_load(walk);
         let view = runner.host.view();
         assert!(!view.controls[national_bar].hidden, "{}", runner.log.join("\n"));
         let bar = view.bar(national_bar).unwrap();
@@ -15094,7 +15131,7 @@ mod tests {
         }
         drop(state);
         drop(runner);
-        let mut runner = on_save(&game, "nationalmatch", &format!("{walk}\nnow click bar 18")).unwrap();
+        let mut runner = on_load(&format!("{walk}\nnow click bar 18"));
         runner.settle().unwrap();
         let state = runner.host.state();
         let season = state.season.as_ref().unwrap();
@@ -18951,8 +18988,12 @@ mod tests {
         // die Schnauze voll" is the one the next day's paper prints. A
         // club steps out of a talk (309) and the news offers scarves
         // (373) on the way; the first waits itself out, the latter goes.
+        // Its turn words go too, as in a save written during the club's
+        // turn: with every word set the week start would post nobody's
+        // turn and the load open the dressing room (`FUN_0064e40f`).
         let root = patched(&dir, "S2late", "paper", |records| {
             records.globals.set_resume(0);
+            a3_core::national::clear_turn_words(records);
         });
         let mut game = Game::load(&root).unwrap();
         compose(&mut game);
@@ -19942,5 +19983,289 @@ mod tests {
                 assert_eq!(club, [team.country(), team.number()], "{id} of {}", team.name());
             }
         }
+    }
+
+    /// The walk of `tools/oracle/scripts/season.txt` to a save's first
+    /// line-up: its answers from the start menu, its load of row `row`,
+    /// without its end.
+    fn full_walk(row: usize) -> String {
+        include_str!("../../../tools/oracle/scripts/season.txt")
+            .lines()
+            .filter(|line| !line.starts_with("until"))
+            .map(|line| line.replace("row 5144 0", &format!("row 5144 {row}")) + "\n")
+            .collect()
+    }
+
+    /// A copy of the game's directory of symlinks whose `saves` hold only
+    /// this save's bytes: the root to load such a round trip save from.
+    fn only_save(dir: &std::path::Path, name: &str, bytes: &[u8]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("a3-roundtrip-{name}"));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("saves")).unwrap();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name() != "saves" {
+                std::os::unix::fs::symlink(entry.path(), root.join(entry.file_name())).unwrap();
+            }
+        }
+        std::fs::write(root.join(format!("saves/{name}.an3")), bytes).unwrap();
+        root
+    }
+
+    /// The running game's save as bytes: the records written back with
+    /// the generator's state and the resume word beside them, as the save
+    /// dialog's OK writes them (`screens::save::write`, `FUN_006ed31e`).
+    fn replica_save(runner: &Runner) -> Vec<u8> {
+        let state = runner.host.state();
+        let mut records = a3_core::records::Records::from_save(
+            state.records.as_ref().expect("a running game").to_save(),
+        )
+        .expect("its own save reads back");
+        let season = state.season.as_ref().expect("its season");
+        records.set_random_state(season.random.state());
+        a3_core::load::mark_resume(&mut records, season.before_match);
+        records.to_save().to_bytes_stored().expect("the bytes fit")
+    }
+
+    /// Where the round trip lives in the oracle's runs: the replica's
+    /// saves and manifest under `replica/`, the original's dumps, trace
+    /// and offset of each point beside it. The manifest pairs every save
+    /// with the day its week ends on, eight past the line-up it first
+    /// comes to.
+    const ROUND_TRIP: &str = "runs/roundtrip";
+
+    /// The replica's points of its season of save A: the save it writes
+    /// at the first line-up from each, with the generator of the moment
+    /// and the day of the moment in it, kept under `runs/roundtrip/`
+    /// beside the manifest.
+    /// `tools/oracle/roundtrip.sh` plays every one of them on the
+    /// original. The season's turn and its new season's first week stay
+    /// out of the round trip: save A's walk sees the board dismiss its
+    /// manager around day 288, `turns()` asks only managers with a club,
+    /// and the new season's job offers are not built — so from the
+    /// dismissal on no line-up 147 ever comes again and no anchor both
+    /// programs can stop at exists. Those points wait for the turn's
+    /// offers. A new game's save stays out too: the original loads it
+    /// (`a_new_games_save_lists_every_man_once`) but dies during day 46
+    /// after it, and its week could not be compared.
+    #[test]
+    #[ignore = "plays save A's season; needs $ANSTOSS3_DIR, writes to $ANSTOSS3_ORACLE"]
+    fn the_replica_writes_saves_for_the_round_trip() {
+        let oracle = std::env::var_os("ANSTOSS3_ORACLE").expect("ANSTOSS3_ORACLE");
+        let round = PathBuf::from(oracle).join(ROUND_TRIP);
+        let out = round.join("replica");
+        std::fs::create_dir_all(&out).unwrap();
+        let game = game();
+        let row = game
+            .save_games()
+            .iter()
+            .position(|s| s.name == "A")
+            .expect("A among the saves; the oracle's copy has it");
+        let walk = full_walk(row);
+        let mut points: Vec<(String, usize)> = Vec::new();
+        // A save is written from the week's line-up, as the save dialog is
+        // reached only from a turn: one written in the middle of the
+        // week's days loads in the original with its days walked on a
+        // generator reseeded by the load, and the two programs part
+        // before any line-up could anchor them.
+        let save_point = |points: &mut Vec<(String, usize)>, runner: &mut Runner, name: &str| {
+            runner.run(&Script::parse("until dialog 147").unwrap()).unwrap();
+            // Through a file of its own and a rename: the suite runs the
+            // comparison beside this test, and it must never read a save
+            // half written. The bytes come out the same on every run.
+            let part = out.join(format!("{name}.an3.part"));
+            std::fs::write(&part, replica_save(runner)).unwrap();
+            std::fs::rename(&part, out.join(format!("{name}.an3"))).unwrap();
+            let day = runner.host.state().season.as_ref().unwrap().day;
+            eprintln!("{name}: line-up on day {day}, walking to {}", day + 8);
+            points.push((name.to_owned(), day + 8));
+        };
+        let (mut runner, result) =
+            Runner::play(&game, &Script::parse(&format!("{walk}until day 120")).unwrap());
+        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        save_point(&mut points, &mut runner, "mid120");
+        runner
+            .run(&Script::parse("until day 145").unwrap())
+            .unwrap_or_else(|err| panic!("to the cup week: {err}\n{}", runner.log[runner.log.len() - 30..].join("\n")));
+        save_point(&mut points, &mut runner, "cup145");
+        let part = round.join("manifest.part");
+        std::fs::write(&part, points.iter().map(|(name, day)| format!("{name} {day}\n")).collect::<String>())
+            .unwrap();
+        std::fs::rename(&part, round.join("manifest")).unwrap();
+    }
+
+    /// The round trip's saves played on both sides (`tools/oracle/
+    /// roundtrip.sh` on the original): from the bytes the replica wrote,
+    /// both walk to the save's first line-up, set the generator to the
+    /// state the original's dump there holds in its trace, and walk the
+    /// week to the manifest's day — the replica's recorded draws held
+    /// against the trace's day by day, as in
+    /// `a_recorded_season_replays_with_its_events`. Once the week's draws
+    /// have matched, both stand at the same day: the original's dump of
+    /// that day is held against the replica's records, the pool's persons
+    /// (0xbe3920) must stand equal, and every other block still apart is
+    /// listed for its own feature to close. Its `final.an3` would not do:
+    /// `run.sh` takes it only after the game walked on, two days in one
+    /// run of mid120, whose European games then moved four persons'
+    /// moods and fifteen persons' points of the month.
+    ///
+    /// The run's dumps hold only for the replica saves it played: the
+    /// writer test rewrites those, so a change to the writer wants
+    /// `tools/oracle/roundtrip.sh` again, or the week's draws part.
+    #[test]
+    #[ignore = "reads the round trip of tools/oracle/roundtrip.sh from $ANSTOSS3_ORACLE and the game from $ANSTOSS3_DIR"]
+    fn the_replica_saves_play_on_in_the_original() {
+        let Some(oracle) = std::env::var_os("ANSTOSS3_ORACLE") else {
+            eprintln!("no oracle round trip among the saves: ANSTOSS3_ORACLE is not set");
+            return;
+        };
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let round = PathBuf::from(oracle).join(ROUND_TRIP);
+        let Ok(manifest) = std::fs::read_to_string(round.join("manifest")) else {
+            eprintln!("no round trip manifest in {ROUND_TRIP} among the saves; tools/oracle/roundtrip.sh writes it");
+            return;
+        };
+        let mut apart: Vec<String> = Vec::new();
+        let mut played = 0;
+        for line in manifest.lines() {
+            let Some((name, day)) = line.split_once(' ') else { continue };
+            let Ok(target) = day.trim().parse::<usize>() else { continue };
+            let point = round.join(name);
+            let (Ok(save), Ok(trace), Ok(offset), Ok(last)) = (
+                std::fs::read(round.join("replica").join(format!("{name}.an3"))),
+                std::fs::read(point.join("draws.bin")),
+                std::fs::read_to_string(point.join("offset")),
+                std::fs::read(point.join(format!("day-{target:03}.an3"))),
+            ) else {
+                panic!("no round trip run of {name} in {point:?}; tools/oracle/roundtrip.sh writes it");
+            };
+            let offset: usize = offset.trim().parse().unwrap();
+            let original: Vec<(u32, u32, u32)> = trace
+                .chunks(48)
+                .filter(|d| d[12] == 0 && u32::from_le_bytes(d[4..8].try_into().unwrap()) >= 2)
+                .skip(offset)
+                .map(|d| {
+                    let word = |at: usize| u32::from_le_bytes(d[at..at + 4].try_into().unwrap());
+                    (word(4), word(8), word(0))
+                })
+                .collect();
+            let first = a3_files::an3::Save::read(&point.join("first-turn.an3")).unwrap();
+            let word = |block: &str| {
+                i64::from(i32::from_le_bytes(first.block(block).unwrap().data[..4].try_into().unwrap()))
+            };
+            let (s1, s2) = before(&original, word("0x89dcc0"), word("0x89dcc4"));
+            let root = only_save(&dir, name, &save);
+            let game = {
+                let mut game = Game::load(&root).unwrap();
+                compose(&mut game);
+                game
+            };
+            let script = format!("{}until dialog 147\nnow random {s1} {s2}", full_walk(0));
+            let (mut runner, result) = Runner::play(&game, &Script::parse(&script).unwrap());
+            result.unwrap_or_else(|err| panic!("{name}: {err}\n{}", runner.log.join("\n")));
+            a3_core::random::record(true);
+            let mut checked = 0;
+            let today = runner.host.state().season.as_ref().unwrap().day;
+            for day in today + 1..=target {
+                let walked = runner.run(&Script::parse(&format!("until day {day}")).unwrap());
+                let ours = a3_core::random::recorded();
+                let part = ours[checked..]
+                    .iter()
+                    .zip(original.get(checked..).unwrap_or_default())
+                    .position(|(a, b)| (a.range, a.result) != (b.0, b.1))
+                    .map(|n| checked + n);
+                if let Some(draw) = part {
+                    let sites: Vec<String> = ours[draw.saturating_sub(3)..ours.len().min(draw + 2)]
+                        .iter()
+                        .map(|d| format!("{} below {} at {}:{}", d.result, d.range, d.at.file(), d.at.line()))
+                        .collect();
+                    let theirs: Vec<String> = original[draw.saturating_sub(3)..original.len().min(draw + 2)]
+                        .iter()
+                        .map(|(range, result, caller)| format!("{result} below {range} from {caller:#x}"))
+                        .collect();
+                    a3_core::random::record(false);
+                    panic!("{name}: the week's draws part at draw {draw} before day {day}: ours {sites:?}, not {theirs:?}");
+                }
+                checked = ours.len().min(original.len());
+                walked.unwrap_or_else(|err| panic!("{name}: {err}"));
+            }
+            let ours = a3_core::random::recorded();
+            a3_core::random::record(false);
+            // The original's game walks on past the script's end until
+            // `run.sh` closes it, so its trace holds a few draws behind
+            // the week's last day; only the week itself must match.
+            assert!(
+                ours.len() <= original.len(),
+                "{name}: the week drew {} draws, the original only {}",
+                ours.len(),
+                original.len()
+            );
+            played += 1;
+            eprintln!("{name}: the week played on with the original's {} draws", original.len());
+            let state = runner.host.state();
+            let mut records = a3_core::records::Records::from_save(
+                state.records.as_ref().expect("the loaded game").to_save(),
+            )
+            .expect("its own save reads back");
+            records.set_random_state(state.season.as_ref().expect("its season").random.state());
+            // The replica's side on disk too, for a scratch example to hold
+            // against `final.an3` field by field.
+            if let Some(out) = std::env::var_os("A3_RT_OUT") {
+                records.to_save().write(&PathBuf::from(out).join(format!("{name}.an3"))).unwrap();
+            }
+            let diffs = a3_files::an3::compare(
+                &a3_files::an3::Save::parse(&last).unwrap(),
+                &records.to_save(),
+            );
+            if diffs.header {
+                apart.push(format!("{name}: the headers differ"));
+            }
+            let (persons, rest): (Vec<_>, Vec<_>) = diffs.blocks.into_iter().partition(|d| d.name.starts_with("0xbe3920["));
+            assert!(
+                persons.is_empty(),
+                "{name}: the pool's persons stand apart:\n{}",
+                persons.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
+            );
+            for d in rest {
+                apart.push(format!("{name}: {d}"));
+            }
+        }
+        if apart.is_empty() {
+            eprintln!("the round trip's {played} points played on and their dumps stand equal");
+        } else {
+            eprintln!(
+                "the round trip's {played} points played on alike; their dumps still differ block by block:\n{}",
+                apart.join("\n")
+            );
+        }
+    }
+
+    /// A save whose week has every turn played — the words all set, as in
+    /// one written in the middle of the week's days — loads into the
+    /// manager's own hub, the dressing room, and not into his club's
+    /// line-up: with nobody's turn left the week start posts 0x65 for the
+    /// first manager (`FUN_0064e40f`, `FUN_0065270d`). The original,
+    /// loading the replica's save of A's day 120, showed 302 first.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_save_with_every_turn_played_loads_into_the_dressing_room() {
+        use a3_core::cycle::dialogs::DRESSING_ROOM;
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        if !game().save_games().iter().any(|s| s.name == "A") {
+            eprintln!("no A among the saves; the oracle's copy has it");
+            return;
+        }
+        let root = patched(&dir, "A", "allplayed", |records| {
+            let slot = records.human_slot(0).unwrap();
+            a3_core::national::set_turn_word(records, slot + 1, a3_core::national::CLUB_TURN_DONE);
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let load = LOAD.replace("until dialog 147", &format!("until dialog {DRESSING_ROOM}"));
+        let (runner, result) = Runner::play(&game, &Script::parse(&load).unwrap());
+        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        assert!(!runner.log.iter().any(|l| l == "screen 147"), "{}", runner.log.join("\n"));
+        assert_eq!(runner.host.view().id, DRESSING_ROOM);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
