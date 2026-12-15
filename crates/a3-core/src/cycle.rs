@@ -1336,9 +1336,13 @@ impl Cycle {
     /// manager plays no turn in a game at one computer, but over the net
     /// he does (0x65). A turn whose word says it was played — a game
     /// saved in its week's later turns — is not posted again
-    /// ([`national::turn_word`]). When that leaves nobody, the first has
-    /// the turn. A closing tournament's week (`FUN_0064eba4`, state 0xc)
-    /// posts only the national week turns, and nobody's when none is due.
+    /// ([`national::turn_word`]). When that leaves nobody, the first
+    /// manager is posted 0x65 even with a club of his own: a game saved
+    /// in the middle of its week's days, every word set, loads into the
+    /// dressing room rather than the club's line-up, and its week walks
+    /// on to the next turn. A closing tournament's week (`FUN_0064eba4`,
+    /// state 0xc) posts only the national week turns, and nobody's when
+    /// none is due.
     fn turns(&self) -> Vec<Turn> {
         let network = matches!(self.state().mode, Mode::ServerNew | Mode::ServerLoad | Mode::Client);
         let guard = self.state();
@@ -1358,7 +1362,7 @@ impl Cycle {
         for (m, manager) in s.managers.iter().enumerate() {
             let mut posted = manager.club.is_some();
             if manager.club.is_none() && manager.national_team.is_some() && word(m) == 0 {
-                turns.push(Turn::Club(m));
+                turns.push(Turn::Manager(m));
                 posted = true;
             }
             if let (Some(nation), Some(n), Some(r)) = (manager.national_team, number(m), records)
@@ -1368,10 +1372,17 @@ impl Cycle {
                 posted = true;
             }
             if network && !posted {
-                turns.push(Turn::Club(m));
+                turns.push(Turn::Manager(m));
             }
         }
-        if turns.is_empty() && !s.managers.is_empty() { vec![Turn::Club(0)] } else { turns }
+        if turns.is_empty() && !s.managers.is_empty() {
+            // A game saved in the turn before its matches never meets the
+            // week start: its load goes on in the day's walk (state 3 for
+            // 0x3e6), and the turn it finds there is the club's
+            // (`FUN_00652a86`).
+            return vec![if s.before_match { Turn::Club(0) } else { Turn::Manager(0) }];
+        }
+        turns
     }
 
     /// The week's turns, one after the other; false when one ended the
@@ -1382,7 +1393,17 @@ impl Cycle {
                 Turn::Club(manager) => {
                     self.season(|s| s.current = manager);
                     self.week_abilities()?;
-                    if !self.turn()? {
+                    if !self.turn(true)? {
+                        return Ok(false);
+                    }
+                    self.turn_played(manager, national::CLUB_TURN_DONE);
+                }
+                // The manager's own hub (`FUN_0065270d`) opens none of the
+                // club hub's dialogs before its screen, and its end sets
+                // the word to 1 as the club's does.
+                Turn::Manager(manager) => {
+                    self.season(|s| s.current = manager);
+                    if !self.turn(false)? {
                         return Ok(false);
                     }
                     self.turn_played(manager, national::CLUB_TURN_DONE);
@@ -4425,8 +4446,80 @@ impl Cycle {
 
     /// The current manager's turn, on the main screens with the menu bar or
     /// in the office, until it is ended; false once the game is given up.
-    fn turn(&self) -> Result<bool, Gone> {
-        let Some(mut screen) = self.season(|s| self.turn_screen(s)) else { return Ok(true) };
+    /// `club` is the club's turn (event 100, `FUN_00650b84`) rather than
+    /// the manager's own (0x65, `FUN_0065270d`).
+    fn turn(&self, club: bool) -> Result<bool, Gone> {
+        let Some(mut screen) = self.season(|s| self.turn_screen(s, club)) else { return Ok(true) };
+        if club {
+            self.club_turn_opens()?;
+        }
+        // The office and the text menu open the screens without the bar,
+        // and the screen's OK leads back to them (`FUN_00652a86`'s loop
+        // head, request byte 0 nought); built for the tactics alone.
+        let menu = [OFFICE, GRAND_OFFICE, TEXT_MENU].contains(&screen).then_some(screen);
+        let mut args = Args::None;
+        loop {
+            match self.ask(Request::with(screen, args))? {
+                Reply::Goto(next) => {
+                    let from_menu = menu == Some(screen);
+                    screen = self.season(|s| line_up_view(s, next)).unwrap_or(next);
+                    args = if from_menu && screen == TACTICS { Args::FromMenu } else { Args::None };
+                }
+                Reply::Ok if args == Args::FromMenu => {
+                    screen = menu.unwrap_or(screen);
+                    args = Args::None;
+                }
+                // "Spiel beenden": the career ends as "Karriereende" ends
+                // it, at once, and the cycle with it — and the program,
+                // before the highscores can show it, as the original's
+                // goes straight to its extro.
+                Reply::Quit => {
+                    self.careers_end();
+                    return Err(Gone);
+                }
+                // "Neues Spiel": its flag 8 ends the game cycle, and the
+                // main loop goes back to the start menu (`FUN_00788115`).
+                Reply::NewGame => return Ok(false),
+                _ => {
+                    // The turn does not end for a national coach whose
+                    // squad is too small for his team's match this week:
+                    // the week hub asks an international window on the
+                    // week's Wednesday too, alerts with text 4966, and
+                    // code −1600 opens his menu again (`FUN_00650b84` asm
+                    // 0x6523d3); the manager's own hub gates on the match
+                    // alone and alerts for nothing (`FUN_0065270d` asm
+                    // 0x65292f).
+                    let nation = self.season(|s| s.manager().and_then(|m| m.national_team)).flatten();
+                    let blocked = nation.is_some_and(|nation| {
+                        let guard = self.state();
+                        guard.records.as_ref().is_some_and(|records| {
+                            if club {
+                                national::squad_blocks_turn(
+                                    records,
+                                    &self.data.calendar,
+                                    nation as i16,
+                                )
+                            } else {
+                                national::squad_blocks_clubless_turn(records, nation as i16)
+                            }
+                        })
+                    });
+                    if !blocked {
+                        return Ok(true);
+                    }
+                    if club {
+                        self.ask(Request::with(NOTICE, Args::Text(NOT_ENOUGH_PLAYERS)))?;
+                    }
+                    screen = NATIONAL_MENU;
+                    args = Args::None;
+                }
+            }
+        }
+    }
+
+    /// What the club's hub shows before its screen, in its order
+    /// (`FUN_00650b84`); the manager's own hub opens none of it.
+    fn club_turn_opens(&self) -> Result<(), Gone> {
         self.turn_opens();
         // The next match within the week is announced before all else, when
         // "Spielankündigung vor jedem Spiel" is on (`FUN_00650b84`).
@@ -4463,71 +4556,7 @@ impl Cycle {
         if self.a_note_waits() {
             self.ask(Request::new(NOTEPAD))?;
         }
-        // The office and the text menu open the screens without the bar,
-        // and the screen's OK leads back to them (`FUN_00652a86`'s loop
-        // head, request byte 0 nought); built for the tactics alone.
-        let menu = [OFFICE, GRAND_OFFICE, TEXT_MENU].contains(&screen).then_some(screen);
-        let mut args = Args::None;
-        loop {
-            match self.ask(Request::with(screen, args))? {
-                Reply::Goto(next) => {
-                    let from_menu = menu == Some(screen);
-                    screen = self.season(|s| line_up_view(s, next)).unwrap_or(next);
-                    args = if from_menu && screen == TACTICS { Args::FromMenu } else { Args::None };
-                }
-                Reply::Ok if args == Args::FromMenu => {
-                    screen = menu.unwrap_or(screen);
-                    args = Args::None;
-                }
-                // "Spiel beenden": the career ends as "Karriereende" ends
-                // it, at once, and the cycle with it — and the program,
-                // before the highscores can show it, as the original's
-                // goes straight to its extro.
-                Reply::Quit => {
-                    self.careers_end();
-                    return Err(Gone);
-                }
-                // "Neues Spiel": its flag 8 ends the game cycle, and the
-                // main loop goes back to the start menu (`FUN_00788115`).
-                Reply::NewGame => return Ok(false),
-                _ => {
-                    // The turn does not end for a national coach whose
-                    // squad is too small for his team's match this week:
-                    // the week hub asks an international window on the
-                    // week's Wednesday too, alerts with text 4966, and
-                    // code −1600 opens his menu again (`FUN_00650b84` asm
-                    // 0x6523d3); the hub of a coach without a club gates
-                    // on the match alone and alerts for nothing
-                    // (`FUN_0065270d` asm 0x65292f).
-                    let (nation, club) = self
-                        .season(|s| s.manager().map(|m| (m.national_team, m.club.is_some())))
-                        .flatten()
-                        .unwrap_or((None, true));
-                    let blocked = nation.is_some_and(|nation| {
-                        let guard = self.state();
-                        guard.records.as_ref().is_some_and(|records| {
-                            if club {
-                                national::squad_blocks_turn(
-                                    records,
-                                    &self.data.calendar,
-                                    nation as i16,
-                                )
-                            } else {
-                                national::squad_blocks_clubless_turn(records, nation as i16)
-                            }
-                        })
-                    });
-                    if !blocked {
-                        return Ok(true);
-                    }
-                    if club {
-                        self.ask(Request::with(NOTICE, Args::Text(NOT_ENOUGH_PLAYERS)))?;
-                    }
-                    screen = NATIONAL_MENU;
-                    args = Args::None;
-                }
-            }
-        }
+        Ok(())
     }
 
     /// The current manager's club and its merchandise range's offer of a
@@ -4666,21 +4695,26 @@ impl Cycle {
             .is_some_and(|m| crate::noracsa::Wanted::of(m).found())
     }
 
-    fn turn_screen(&self, season: &Season) -> u16 {
+    /// The screen a turn opens on: the manager's own hub (`club` false,
+    /// `FUN_0065270d`) has only the plain office, the text menu and the
+    /// dressing room, whether he has a club or not.
+    fn turn_screen(&self, season: &Season, club: bool) -> u16 {
         let Some(manager) = season.manager() else { return DRESSING_ROOM };
         if manager.menu == TEXT_MENU_CHOICE {
             return TEXT_MENU;
         }
         if manager.menu == OFFICE_MENU {
-            let club =
-                manager.club.and_then(|(slot, c)| self.data.world.country(slot)?.clubs.get(c));
+            let club = manager
+                .club
+                .filter(|_| club)
+                .and_then(|(slot, c)| self.data.world.country(slot)?.clubs.get(c));
             return if club.is_some_and(|c| c.class >= GRAND_CLASS) {
                 GRAND_OFFICE
             } else {
                 OFFICE
             };
         }
-        if manager.club.is_some() { line_up_view(season, LINEUP) } else { DRESSING_ROOM }
+        if club && manager.club.is_some() { line_up_view(season, LINEUP) } else { DRESSING_ROOM }
     }
 
     /// Works on a manager's club's record, by its index among the teams.
@@ -4865,12 +4899,14 @@ impl Cycle {
     }
 }
 
-/// A turn the week start posts (`FUN_0064e40f`): a manager's own — his
-/// club's (event 100) or, without a club, his national team's menu
-/// (0x65) — or a coach's national week turn (0xc1) for his nation.
+/// A turn the week start posts (`FUN_0064e40f`): his club's (event 100),
+/// the manager's own hub (0x65) — the turn of a man without a club, or
+/// the one posted when nobody else has a turn — or a coach's national
+/// week turn (0xc1) for his nation.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Turn {
     Club(usize),
+    Manager(usize),
     National(usize, u16),
 }
 

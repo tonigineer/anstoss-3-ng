@@ -15072,15 +15072,26 @@ mod tests {
         compose(&mut game);
         assert_eq!(game.rules.national_bar_off, [false, false, false, false, false, false, false, true, false]);
         let national_bar = crate::screens::control(&game.dialogs[&147], crate::screens::hub::NATIONAL_BAR_ID).unwrap();
-        let club = on_save(&game, "nationalmatch", "").unwrap();
-        assert!(club.host.view().controls[national_bar].hidden, "the club's turn comes first");
-        assert!(club.host.state().season.as_ref().unwrap().day < match_day as usize);
-        drop(club);
+        // Word 3 leaves the week start nobody to post, neither the club's
+        // turn (100) nor the national week turn (0xc1), so the load opens
+        // the manager's own hub (0x65 for the first manager, `FUN_
+        // 0064e40f`): the dressing room, its whistle walking the week on.
+        let load = LOAD.replace("until dialog 147", &format!("until dialog {}", a3_core::cycle::dialogs::DRESSING_ROOM));
+        let on_load = |then: &str| {
+            let script = format!("{}\n{then}", load.trim_end());
+            let (runner, result) = Runner::play(&game, &Script::parse(&script).unwrap());
+            result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+            runner
+        };
+        let hub = on_load("");
+        assert!(!hub.log.iter().any(|l| l == "screen 147"), "{}", hub.log.join("\n"));
+        assert!(hub.host.state().season.as_ref().unwrap().day < match_day as usize);
+        drop(hub);
         let walk = "now click bar 18\non 2 wait\non 270 ok\non 381 wait\non 477 ok\non 96 ok\non 41 ok\n\
                     on 51 ok\non 93 press 1943\non 383 click at 460 210\non 308 choose 4095 0\non 4 ok\non 380 press 4731\non 384 press 4741\n\
                     on 99 press 2\non 307 click at 320 240\non 310 click at 320 240\non 331 press 4303\n\
                     on 65 click at 165 330; press 1650\non 423 ok\non 422 ok\non 420 ok\non 421 ok\non 419 ok\nuntil dialog 147";
-        let runner = on_save(&game, "nationalmatch", walk).unwrap();
+        let runner = on_load(walk);
         let view = runner.host.view();
         assert!(!view.controls[national_bar].hidden, "{}", runner.log.join("\n"));
         let bar = view.bar(national_bar).unwrap();
@@ -15095,7 +15106,7 @@ mod tests {
         }
         drop(state);
         drop(runner);
-        let mut runner = on_save(&game, "nationalmatch", &format!("{walk}\nnow click bar 18")).unwrap();
+        let mut runner = on_load(&format!("{walk}\nnow click bar 18"));
         runner.settle().unwrap();
         let state = runner.host.state();
         let season = state.season.as_ref().unwrap();
@@ -18952,8 +18963,12 @@ mod tests {
         // die Schnauze voll" is the one the next day's paper prints. A
         // club steps out of a talk (309) and the news offers scarves
         // (373) on the way; the first waits itself out, the latter goes.
+        // Its turn words go too, as in a save written during the club's
+        // turn: with every word set the week start would post nobody's
+        // turn and the load open the dressing room (`FUN_0064e40f`).
         let root = patched(&dir, "S2late", "paper", |records| {
             records.globals.set_resume(0);
+            a3_core::national::clear_turn_words(records);
         });
         let mut game = Game::load(&root).unwrap();
         compose(&mut game);
@@ -20177,5 +20192,34 @@ mod tests {
                 apart.join("\n")
             );
         }
+    }
+
+    /// A save whose week has every turn played — the words all set, as in
+    /// one written in the middle of the week's days — loads into the
+    /// manager's own hub, the dressing room, and not into his club's
+    /// line-up: with nobody's turn left the week start posts 0x65 for the
+    /// first manager (`FUN_0064e40f`, `FUN_0065270d`). The original,
+    /// loading the replica's save of A's day 120, showed 302 first.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_save_with_every_turn_played_loads_into_the_dressing_room() {
+        use a3_core::cycle::dialogs::DRESSING_ROOM;
+        let dir = PathBuf::from(std::env::var_os("ANSTOSS3_DIR").unwrap());
+        if !game().save_games().iter().any(|s| s.name == "A") {
+            eprintln!("no A among the saves; the oracle's copy has it");
+            return;
+        }
+        let root = patched(&dir, "A", "allplayed", |records| {
+            let slot = records.human_slot(0).unwrap();
+            a3_core::national::set_turn_word(records, slot + 1, a3_core::national::CLUB_TURN_DONE);
+        });
+        let mut game = Game::load(&root).unwrap();
+        compose(&mut game);
+        let load = LOAD.replace("until dialog 147", &format!("until dialog {DRESSING_ROOM}"));
+        let (runner, result) = Runner::play(&game, &Script::parse(&load).unwrap());
+        result.unwrap_or_else(|err| panic!("{err}\n{}", runner.log.join("\n")));
+        assert!(!runner.log.iter().any(|l| l == "screen 147"), "{}", runner.log.join("\n"));
+        assert_eq!(runner.host.view().id, DRESSING_ROOM);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
