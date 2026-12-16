@@ -1253,20 +1253,23 @@ impl Cycle {
     }
 
     /// A post put to a clubless manager this week (`post_offer`) as an
-    /// offer on his table. The league its dialog names is the club's own
-    /// country's one the game plays.
+    /// offer on his table. The post names its club by the record's nation,
+    /// the table by the world's slot, which the signing and every screen
+    /// of his club read; a club of a country not in play makes no offer.
+    /// The league its dialog names is the club's own country's one the
+    /// game plays.
     fn week_offer(
         world: &crate::world::World,
         main: usize,
         post: &crate::career::PostOffer,
-    ) -> crate::jobs::Offer {
-        let (country, number) = (usize::from(post.club.0), usize::from(post.club.1));
+    ) -> Option<crate::jobs::Offer> {
+        let (country, number) = (world.slot_of(u16::from(post.club.0))?, usize::from(post.club.1));
         let league = world
             .leagues_in_play(country, main)
             .iter()
             .position(|l| l.clubs.contains(&number))
             .unwrap_or(0);
-        crate::jobs::Offer {
+        Some(crate::jobs::Offer {
             club: (country, number),
             league,
             offer: post.offer,
@@ -1277,7 +1280,7 @@ impl Cycle {
             remembered: [0; crate::jobs::MONEY],
             remembered_goal: 0,
             open: true,
-        }
+        })
     }
 
     /// Makes the next manager with offers the current one; whether there is
@@ -1817,7 +1820,7 @@ impl Cycle {
                                 };
                                 m.offers = posts
                                     .iter()
-                                    .map(|post| Self::week_offer(&self.data.world, main, post))
+                                    .filter_map(|post| Self::week_offer(&self.data.world, main, post))
                                     .collect();
                                 offers_pending |= !m.offers.is_empty();
                             }

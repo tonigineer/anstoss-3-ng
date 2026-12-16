@@ -77,4 +77,18 @@ on 270 ok
 on 356 press 4542
 on 379 ok
 on 314 ok
+# A club's season end and the new season's first weeks, for the round
+# trip's manager who signs with a club after the dismissal: the road to
+# the cup final, the loans run out or asked for, the board's election
+# and the president's talk.
+on 408 ok
+on 141 press 2493
+on 142 press 2496
+on 145 press 2503
+on 146 press 2507
+on 309 wait
+on 373 ok
+on 21 ok
+on 438 wait
+on 440 click 4735; click 4735; click 4735
 until season

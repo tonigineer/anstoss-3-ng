@@ -20047,20 +20047,28 @@ mod tests {
     /// the betting shop's report.
     const WORLD_OBJECTS: [&str; 4] = ["0x1c2f030[", "0x1baf6f0", "0x1c46f48", "0x1c68450"];
 
+    /// The round trip's points whose week still parts from the original's,
+    /// with the draw it parts at, each held for its own feature. From the
+    /// turn on, the original trains the club the dismissed manager signed
+    /// with right behind the boards (`FUN_0074a1ec` at 0x74a764), where
+    /// the replica's day goes on to its news and the computers' training
+    /// (roundtrip-signed-club-training).
+    const WEEK_APART: [(&str, usize); 2] = [("turn", 155), ("new7", 150)];
+
     /// The replica's points of its season of save A: the save it writes
     /// at the first line-up from each, with the generator of the moment
     /// and the day of the moment in it, kept under `runs/roundtrip/`
     /// beside the manifest.
     /// `tools/oracle/roundtrip.sh` plays every one of them on the
-    /// original. The season's turn and its new season's first week stay
-    /// out of the round trip: save A's walk sees the board dismiss its
-    /// manager around day 288, `turns()` asks only managers with a club,
-    /// and the new season's job offers are not built — so from the
-    /// dismissal on no line-up 147 ever comes again and no anchor both
-    /// programs can stop at exists. Those points wait for the turn's
-    /// offers. A new game's save stays out too: the original loads it
-    /// (`a_new_games_save_lists_every_man_once`) but dies during day 46
-    /// after it, and its week could not be compared.
+    /// original. Save A's walk sees the board dismiss its manager around
+    /// day 288, and a manager without a club gets no line-up: so the walk
+    /// signs him with the first club the week's offers name, and the
+    /// season's turn, whose first line-up comes on the new season's day
+    /// 0, and the new season's second week have their anchors. A new
+    /// game's save stays out: the original loads it
+    /// (`a_new_games_save_lists_every_man_once`) but its run of the day-35
+    /// line-up's save died on that day with a page fault at 0x7d2bab, as
+    /// a day-42 one did on day 46, and its week could not be compared.
     #[test]
     #[ignore = "plays save A's season; needs $ANSTOSS3_DIR, writes to $ANSTOSS3_ORACLE"]
     fn the_replica_writes_saves_for_the_round_trip() {
@@ -20082,7 +20090,9 @@ mod tests {
         // generator reseeded by the load, and the two programs part
         // before any line-up could anchor them.
         let save_point = |points: &mut Vec<(String, usize)>, runner: &mut Runner, name: &str| {
-            runner.run(&Script::parse("until dialog 147").unwrap()).unwrap();
+            runner.run(&Script::parse("until dialog 147").unwrap()).unwrap_or_else(|err| {
+                panic!("to the line-up of {name}: {err}\n{}", runner.log[runner.log.len().saturating_sub(40)..].join("\n"))
+            });
             // Through a file of its own and a rename: the suite runs the
             // comparison beside this test, and it must never read a save
             // half written. The bytes come out the same on every run.
@@ -20101,6 +20111,18 @@ mod tests {
             .run(&Script::parse("until day 145").unwrap())
             .unwrap_or_else(|err| panic!("to the cup week: {err}\n{}", runner.log[runner.log.len() - 30..].join("\n")));
         save_point(&mut points, &mut runner, "cup145");
+        // The board dismisses the manager around day 288. Out of work he
+        // looks at the week's offers (dialog 99) and signs with the first
+        // club, so the season's last weeks and the new season's first
+        // have line-ups again to anchor both programs at.
+        runner
+            .run(&Script::parse("on 99 choose 2063 0\non 103 choose 2107 1\non 104 press 2115\nuntil season").unwrap())
+            .unwrap_or_else(|err| panic!("over the turn: {err}\n{}", runner.log[runner.log.len() - 30..].join("\n")));
+        save_point(&mut points, &mut runner, "turn");
+        runner
+            .run(&Script::parse("until day 7").unwrap())
+            .unwrap_or_else(|err| panic!("into the new season: {err}\n{}", runner.log[runner.log.len() - 30..].join("\n")));
+        save_point(&mut points, &mut runner, "new7");
         let part = round.join("manifest.part");
         std::fs::write(&part, points.iter().map(|(name, day)| format!("{name} {day}\n")).collect::<String>())
             .unwrap();
@@ -20148,7 +20170,7 @@ mod tests {
         };
         let mut apart: Vec<String> = Vec::new();
         let mut played = 0;
-        for line in manifest.lines() {
+        'points: for line in manifest.lines() {
             let Some((name, day)) = line.split_once(' ') else { continue };
             let Ok(target) = day.trim().parse::<usize>() else { continue };
             let point = round.join(name);
@@ -20186,6 +20208,7 @@ mod tests {
             result.unwrap_or_else(|err| panic!("{name}: {err}\n{}", runner.log.join("\n")));
             a3_core::random::record(true);
             let mut checked = 0;
+            let held = WEEK_APART.iter().find(|(apart, _)| *apart == name).map(|&(_, draw)| draw);
             let today = runner.host.state().season.as_ref().unwrap().day;
             for day in today + 1..=target {
                 let walked = runner.run(&Script::parse(&format!("until day {day}")).unwrap());
@@ -20205,11 +20228,16 @@ mod tests {
                         .map(|(range, result, caller)| format!("{result} below {range} from {caller:#x}"))
                         .collect();
                     a3_core::random::record(false);
+                    if held == Some(draw) {
+                        eprintln!("{name}: the week still parts at draw {draw} before day {day}, as WEEK_APART holds");
+                        continue 'points;
+                    }
                     panic!("{name}: the week's draws part at draw {draw} before day {day}: ours {sites:?}, not {theirs:?}");
                 }
                 checked = ours.len().min(original.len());
                 walked.unwrap_or_else(|err| panic!("{name}: {err}"));
             }
+            assert!(held.is_none(), "{name} plays its week with the original's draws now: take it off WEEK_APART");
             let ours = a3_core::random::recorded();
             a3_core::random::record(false);
             // The original's game walks on past the script's end until

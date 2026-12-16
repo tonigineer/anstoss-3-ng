@@ -9,11 +9,10 @@
 # runs/roundtrip/replica, with the manifest naming every point and the
 # day its week ends on), each written at a week's line-up, where a
 # player's save dialog is. A new game's save stays out: the original
-# loads it but dies during day 46 after it.
-# The manifest holds only points whose manager still sees a line-up:
-# save A's manager is dismissed around day 288, and
-# without a club the new season asks him for nothing, so the season's
-# turn has no point to stop at until the turn's job offers are built.
+# loads it but dies within its first week.
+# Save A's manager is dismissed around day 288; the writer signs him with
+# the first club the week's offers name, so the season's turn and the new
+# season have line-ups to stop at.
 # Then the oracle plays each one: its saves hold
 # only that save, the script of scripts/season.txt loads it (row 0),
 # walks to the save's first line-up (dialog 147) — where rand() sits at 1
