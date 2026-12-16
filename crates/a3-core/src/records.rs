@@ -978,6 +978,17 @@ impl TrikotBlock {
             .filter(|&(id, _)| id != 0)
             .collect()
     }
+
+    /// The fifty rows of eight bytes whole, as `FUN_00699351` copies them
+    /// out and `FUN_006993e0` back. The save writes this record over its
+    /// raw block, so a change made through [`Records::block_mut`] is lost.
+    pub fn rows(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub fn rows_mut(&mut self) -> &mut [u8] {
+        &mut self.0
+    }
 }
 
 /// The referees, by id (the save's blocks of their records, 0x20 before

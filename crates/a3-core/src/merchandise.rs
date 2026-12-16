@@ -1297,12 +1297,10 @@ pub fn sales_day_fixed(
     Some(sold)
 }
 
-/// The human clubs' shirt sales by slot (`DAT_00a51ea8`, 0x1b0 each):
-/// after a 0x20-byte header, fifty rows of a player's number, a pad and
-/// the shirts with his name sold (`DAT_00a51ec8`, `FUN_00699351` reads
-/// them in, `FUN_006993e0` back).
-const SHIRT_SALES: &str = "0xa51ea8";
-const SHIRT_ROWS_AT: usize = 0x20;
+/// The human clubs' shirt sales by slot ([`Records::trikots`],
+/// `DAT_00a51ea8`, 0x1b0 each): fifty rows of a player's number, a pad
+/// and the shirts with his name sold, behind the object's 0x20 bytes the
+/// save leaves out.
 const SHIRT_ROWS: usize = 0x32;
 const SHIRT_ROW: usize = 8;
 /// A list's most men (`FUN_00614910`).
@@ -1439,8 +1437,11 @@ pub fn share_shirts(
         };
         if let Some(goals) = goals.filter(|&g| goal_top[2] < g) {
             let mut k = 1i32;
+            // The ids move down, but each count passed takes the new man's
+            // own (0x612b52, 0x612c2a): his goals fill the top from his
+            // place on, so only a better scorer gets in after him.
             while k >= 0 && goal_top[k as usize] < goals {
-                goal_top[k as usize + 1] = goal_top[k as usize];
+                goal_top[k as usize + 1] = goals;
                 goal_ids[k as usize + 1] = goal_ids[k as usize];
                 k -= 1;
             }
@@ -1458,13 +1459,7 @@ pub fn share_shirts(
     let share = |percent: i32| percent * shirts / 100;
     let (leaders_all, darlings_all, form_all, young_all, scorers_all) =
         (share(p_leaders), share(p_darlings), share(p_form), share(p_young), share(p_scorers));
-    // The save keeps 0x190 bytes of a slot from its header on, so the
-    // table's last four rows stand outside it and start empty here.
-    let block = records.block(&format!("{SHIRT_SALES}[{slot}]"))?;
-    let kept = block.get(SHIRT_ROWS_AT..)?;
-    let mut rows = vec![0u8; SHIRT_ROWS * SHIRT_ROW];
-    let n = kept.len().min(rows.len());
-    rows[..n].copy_from_slice(&kept[..n]);
+    let mut rows = records.trikots.get(slot)?.rows().to_vec();
     let mut given = 0;
     if let Some((&(last, _), rest)) = leaders.split_last() {
         let weights = leaders.iter().fold(1i16, |t, &(_, f)| t.wrapping_add(f));
@@ -1534,10 +1529,7 @@ pub fn share_shirts(
         let k = random.below(squad.len() as u32) as usize;
         add_shirts(&mut rows, squad.get(k).copied().unwrap_or(0), 1);
     }
-    let block = records.block_mut(&format!("{SHIRT_SALES}[{slot}]"))?;
-    let kept = block.get_mut(SHIRT_ROWS_AT..)?;
-    let n = kept.len().min(rows.len());
-    kept[..n].copy_from_slice(&rows[..n]);
+    records.trikots.get_mut(slot)?.rows_mut().copy_from_slice(&rows);
     Some(lots.max(0))
 }
 
@@ -1654,13 +1646,11 @@ mod tests {
         let (country, number) = (u16::from(team.country()), u16::from(team.number()));
         let slot = usize::from(team.human()) - 1;
         let squad = team.players().len() as u32;
+        // Read back through the save, which a sales day's shirts must
+        // reach.
         let total = |records: &Records| -> i64 {
-            let b = records.block(&format!("{SHIRT_SALES}[{slot}]")).unwrap();
-            (0..SHIRT_ROWS)
-                .map(|k| SHIRT_ROWS_AT + k * SHIRT_ROW)
-                .filter(|&at| at + SHIRT_ROW <= b.len())
-                .map(|at| i64::from(i32::from_le_bytes(b[at + 4..at + 8].try_into().unwrap())))
-                .sum()
+            let saved = Records::from_save(records.to_save()).unwrap();
+            saved.trikots[slot].shirts().iter().map(|&(_, n)| i64::from(n)).sum()
         };
         let before = total(&records);
         let shirts = 103;

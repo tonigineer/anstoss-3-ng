@@ -20118,8 +20118,9 @@ mod tests {
     /// that day is held against the replica's records, the pool's persons
     /// (0xbe3920), the players, the leagues' objects (0x1a09d48, 0x1a06008),
     /// the clubs abroad (0x1a28dd8), the statistics tables
-    /// ([`STATISTICS_TABLES`]), the globals (0xb5cb68) and the change list
-    /// with the ticker of jobs (0xa2e420) must stand equal,
+    /// ([`STATISTICS_TABLES`]), the globals (0xb5cb68), the change list
+    /// with the ticker of jobs (0xa2e420), the men's own training
+    /// (0xa50028) and the shirt sales (0xa51ea8) must stand equal,
     /// the clock's and the stack's blocks may not, and every other block
     /// still apart is listed for its own feature to close. Its `final.an3`
     /// would not do:
@@ -20500,11 +20501,27 @@ mod tests {
                 .map(|b| b.name.clone())
                 .collect();
             assert!(own_training.is_empty(), "{name}: the men's own training stands apart: {own_training:?}");
+            // The human clubs' shirts sold by name, which each sales day
+            // shares out (`a3_core::merchandise::share_shirts`).
+            let shirts: Vec<String> = theirs
+                .trikots
+                .iter()
+                .zip(&records.trikots)
+                .enumerate()
+                .filter(|(_, (t, r))| t != r)
+                .map(|(slot, (t, r))| format!("slot {slot}: {:?}/{:?}", t.shirts(), r.shirts()))
+                .collect();
+            assert!(shirts.is_empty(), "{name}: the shirt sales stand apart (original/replica):\n{}", shirts.join("\n"));
             // The clock's seconds and the writer's stack leftovers differ
             // between any two runs.
             let by_design = |n: &str| a3_files::an3::REAL_TIME.contains(&n) || a3_files::an3::LEFTOVERS.contains(&n);
-            let asserted =
-                |n: &str| in_tables(n) || n == "0xb5cb68" || n == "0xa2e420" || n.starts_with("0xa50028[");
+            let asserted = |n: &str| {
+                in_tables(n)
+                    || n == "0xb5cb68"
+                    || n == "0xa2e420"
+                    || n.starts_with("0xa50028[")
+                    || n.starts_with("0xa51ea8[")
+            };
             for d in rest.into_iter().filter(|d| !asserted(&d.name) && !by_design(&d.name)) {
                 apart.push(format!("{name}: {d}"));
             }
