@@ -985,6 +985,8 @@ fn cup_day(
                 tv_share: m.tv_share,
                 record: Some(m.record()),
                 best: m.best_man,
+                goal_rows: Some(m.goal_rows[..usize::from(m.goal_rows_len)].to_vec()),
+                events: m.events[..usize::from(m.events_len)].to_vec(),
             };
             cups.push(crate::interview::Fixture {
                 sides: played.sides,
@@ -2242,6 +2244,8 @@ fn settle(
                 tv_share: worn.map_or(0, |m| m.tv_share),
                 record: worn.map(sim::Match::record),
                 best: worn.map_or(0, |m| m.best_man),
+                goal_rows: worn.map(|m| m.goal_rows[..usize::from(m.goal_rows_len)].to_vec()),
+                events: worn.map_or(Vec::new(), |m| m.events[..usize::from(m.events_len)].to_vec()),
                 ..Default::default()
             });
             reported.push(Faced { club, sides, attendance, fans: Some(fans), half: [result[2], result[3]] });

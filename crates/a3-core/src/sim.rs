@@ -486,6 +486,42 @@ pub struct Side {
 /// The goals a match's log keeps, more than any match scores.
 pub const GOAL_LOG: usize = 32;
 
+/// A goal of a human club's report, ten bytes from its +0x49c
+/// (`FUN_006fc478`): the scorer (+0), the man who laid it on (+2), the
+/// side (+4, 1 the first), both sides' goals after it (+5, +6), the
+/// clock's minute (+7) and the kind (+8).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GoalRow {
+    pub scorer: u16,
+    pub assist: u16,
+    pub first: bool,
+    pub score: [u8; 2],
+    pub minute: u8,
+    /// 0 the big chance's penalty, 1 the set piece, 2 headed, 3 struck;
+    /// `FUN_006fc478` writes 5 for every kind below nought, an own goal's
+    /// and a shot whose draw named none.
+    pub kind: u8,
+}
+
+/// The events a human club's report lists, `FUN_006fc51f` and its
+/// siblings stopping at ten.
+pub const EVENTS: usize = 10;
+
+/// An event of a human club's report: its kind (+0), the clock's minute
+/// (+1), the man (+2) and a short of the kind's own (+4). Kind 4 is a man
+/// hurt off (`FUN_006fcd28` → `FUN_006fc67e`), its short his injury's
+/// kind as his live object's +0x2e holds it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Event {
+    pub kind: u8,
+    pub minute: u8,
+    pub man: u16,
+    pub value: i16,
+}
+
+/// The event's kind for a man hurt off.
+const EVENT_HURT: u8 = 4;
+
 /// A match as the original keeps it: the 0x498-byte record, one of the
 /// day's row. Offsets are from the record's start.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -506,6 +542,14 @@ pub struct Match {
     /// The match screen replays them (it reads the engine's record as the
     /// minutes pass, `CSpielBildschirm`); the penalties' kicks log none.
     pub goal_log: [(u8, u8); GOAL_LOG],
+    /// The goals as a human club's report lists them (`FUN_006fc9dc` behind
+    /// each goal write), in the order they fell, and how many stand there.
+    pub goal_rows: [GoalRow; GOAL_LOG],
+    pub goal_rows_len: u8,
+    /// The match's events as a human club's report lists them, six bytes
+    /// each from its +0x5c8, their count at +0x49a.
+    pub events: [Event; EVENTS],
+    pub events_len: u8,
     /// Both sides' way of playing (their +0x30) as each half kicks off,
     /// which the match screen's pages show (`FUN_006fa448` copying the
     /// record's +0x8c and +0x280 to the live block's +0x26 and +0x28).
@@ -3897,7 +3941,7 @@ fn injury(m: &mut Match, which: usize, minute: i16, records: &mut Records, rando
     if let Some(date) = records.globals.date_of(today as i16) {
         training_day::knee_knock(records, id, kind, date, random);
     }
-    hurt_off(m, which, which, id, minute, records);
+    hurt_off(m, which, which, id, kind, minute, records);
     Some((id, kind))
 }
 /// The club's medical spending (club +0x2ac, the team record's +0x524:
@@ -3950,13 +3994,19 @@ fn book_duel_injuries(records: &mut Records, injuries: &[(u16, u8)]) {
 /// while its talks stand at their most; it counts him hurt, a forward's
 /// place apart, and keeps the first of the places 9 (his good word
 /// holding 0x800, a keeper's read as none) and 2; his club marks its
-/// substitution (`FUN_004131b0`, [`Match::cards`]). Seams: a national
-/// side's books (`FUN_004fc361`, `FUN_004fc30b`, `FUN_006fcd28`), the
+/// substitution (`FUN_004131b0`, [`Match::cards`]); the human clubs'
+/// reports list him with his injury's `kind` ([`Match::events`],
+/// `FUN_006fcd28`). Seams: a national side's books (`FUN_004fc361`,
+/// `FUN_004fc30b`), the
 /// live +0x57 bit 4 and +0x58 minutes, and side one's news of a human's
 /// club (`FUN_0073ee09`, display).
-pub(super) fn hurt_off(m: &mut Match, booked: usize, club: usize, id: u16, minute: i16, records: &Records) {
+pub(super) fn hurt_off(m: &mut Match, booked: usize, club: usize, id: u16, kind: u8, minute: i16, records: &Records) {
     let eleven = pitch_eleven(m, club, records);
     let Some(slot) = eleven.iter().take(11).position(|&x| x == id) else { return };
+    if let Some(event) = m.events.get_mut(usize::from(m.events_len)) {
+        *event = Event { kind: EVENT_HURT, minute: u8::try_from(minute).unwrap_or(u8::MAX), man: id, value: i16::from(kind) };
+        m.events_len += 1;
+    }
     // the spot on the club object's +0xae6 (a national side's block)
     let spot = club_object(m, club, records).map_or([0; 2], |t| t.spots()[slot]);
     let zone = duel::zone(spot);
@@ -5279,6 +5329,7 @@ fn set_piece(m: &mut Match, which: usize, quality: u8, taker: Option<u16>) {
         // is the scorer's free kick goal
         book_goal(m, which, taker, 1);
         score(m, which);
+        list_goal(m, which, taker, 0, 1);
     }
     m.sides[which].chances += 1;
 }
@@ -5322,6 +5373,7 @@ fn big_chance(m: &mut Match, which: usize, taker: Option<u16>, keeper: u16, rand
         // as the man's penalty in his own books
         book_goal(m, which, taker, 0);
         score(m, which);
+        list_goal(m, which, taker, 0, 0);
         // right after the goal write, `FUN_00740fb6` gives the foe
         // keeper the conceded byte
         book_keeper(m, which, keeper, false);
@@ -5500,6 +5552,7 @@ fn shot_event(
                 // own goal in his byte, booked under the defending side.
                 book_in(&mut m.sides[1 - which].own_book, own);
                 score(m, which);
+                list_goal(m, which, own, 0, -1);
             }
         } else {
             // the attacking club's tactics flags (+0xac) pick the lanes'
@@ -5512,16 +5565,12 @@ fn shot_event(
             // else no kind — the scorer's books and the goal write stand
             // either way
             let outcome = random.below(100) as i16;
+            let kind = if outcome < 0x1e { 2 } else if outcome < 0x32 { 3 } else { -1 };
             if scorer != 0 {
                 // `FUN_00740a66` first, then `FUN_00740aad`: the scorer
                 // takes his chance count, and his books learn the kind
                 book_in(&mut m.sides[which].chance_book, scorer);
-                book_goal(
-                    m,
-                    which,
-                    scorer,
-                    if outcome < 0x1e { 2 } else if outcome < 0x32 { 3 } else { -1 },
-                );
+                book_goal(m, which, scorer, kind);
                 // `FUN_00740dc4` runs beside the scorer's books whenever
                 // the pick named an assist.
                 if assist != 0 {
@@ -5532,6 +5581,7 @@ fn shot_event(
             // pick named a scorer or not: an amateur club's empty eleven
             // scores too
             score(m, which);
+            list_goal(m, which, scorer, assist, kind);
         }
     }
     m.sides[which].chances += 1;
@@ -5850,6 +5900,26 @@ fn score(m: &mut Match, which: usize) {
     m.goals[which] += 1;
 }
 
+/// The goal just scored, listed for the human clubs' reports
+/// (`FUN_006fc9dc` right behind `FUN_007410ca`'s goal write, so the score
+/// it notes counts the goal). Its minute waits for the minute's end
+/// ([`minute_logged`]); the scorer may stand at nought, as a goal of an
+/// unnamed man is listed all the same.
+pub(crate) fn list_goal(m: &mut Match, which: usize, scorer: u16, assist: u16, kind: i16) {
+    let Some(row) = m.goal_rows.get_mut(usize::from(m.goal_rows_len)) else {
+        return;
+    };
+    *row = GoalRow {
+        scorer,
+        assist,
+        first: which == 0,
+        score: m.goals.map(|g| g as u8),
+        minute: 0,
+        kind: if kind < 0 { 5 } else { kind as u8 },
+    };
+    m.goal_rows_len += 1;
+}
+
 /// The goals a minute of the walk scored, booked with the clock's minute
 /// on the match's log ([`Match::goal_log`]) in the order they fell.
 fn log_goals(m: &mut Match, before: [i16; 2], minute: i16) {
@@ -5872,8 +5942,14 @@ fn minute_logged(
     random: &mut Random,
 ) {
     let before = m.goals;
+    let listed = usize::from(m.goal_rows_len);
     minute_play(m, clock, records, data, random);
     log_goals(m, before, shown_at(clock));
+    // The report's row takes the clock's own minute (+0xe), past 45 or 90
+    // in the added time, where the log above stops at the half's end.
+    for row in &mut m.goal_rows[listed..usize::from(m.goal_rows_len)] {
+        row.minute = u8::try_from(clock.minute).unwrap_or(u8::MAX);
+    }
     // `FUN_006fa448` copies the chances into the live blocks each minute.
     crate::live::chances(m, shown_at(clock));
 }
@@ -10689,7 +10765,7 @@ mod tests {
         m.ids = [nation as u16, crate::national::TEAM as u16, 0, 0];
         (m.sides[0].talk_max, m.sides[0].assistant, m.sides[0].talks, m.sides[0].shot_pwr) = (3, 1, 0, 0);
         let hurt = before.lineup()[6];
-        hurt_off(&mut m, 0, 0, hurt, 30, &records);
+        hurt_off(&mut m, 0, 0, hurt, 5, 30, &records);
         // the mark passes on over the club object (FUN_00412cf2 →
         // FUN_004145c7) and the block takes it back (FUN_0063df96)
         pass_on_marks(&mut m, &Clock { minute: 30, ..Clock::default() }, Some(&mut records), Some(&data), &mut Random::new(1));

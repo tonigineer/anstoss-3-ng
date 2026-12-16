@@ -36,7 +36,7 @@ pub(super) fn tail(d: &mut Duel, a: &mut Attack, random: &mut Random) {
         let kind = duel_injury_kind(cause, random);
         d.injuries.push((id, kind));
         if let Some(records) = a.records {
-            hurt_off(a.m, attacker, club, id, a.clock.minute, records);
+            hurt_off(a.m, attacker, club, id, kind, a.clock.minute, records);
         }
     }
     told::post_goal(d, a);

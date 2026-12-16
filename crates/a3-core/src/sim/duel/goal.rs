@@ -25,7 +25,7 @@ use super::steps::Attack;
 use super::{told, Duel};
 use crate::random::Random;
 use crate::live::Post;
-use crate::sim::{book_event, book_goal, book_in, score, shift_grades, shown_at, Match, LEDGER_OWN};
+use crate::sim::{book_event, book_goal, book_in, list_goal, score, shift_grades, shown_at, Match, LEDGER_OWN};
 
 /// The flags of a goal and an own goal (the block's +0x78).
 const GOAL: u32 = 0x40;
@@ -128,6 +128,7 @@ fn scored(m: &mut Match, scoring: usize, man: u16, assist: u16, kind: i16) {
         book_in(&mut m.sides[scoring].assist_book, assist);
     }
     score(m, scoring);
+    list_goal(m, scoring, man, assist, kind);
 }
 
 /// The own goal off the man `man` for the side `scoring`
@@ -141,6 +142,7 @@ fn own_goal(m: &mut Match, scoring: usize, man: u16) {
     book_event(m, man, LEDGER_OWN);
     book_in(&mut m.sides[1 - scoring].own_book, man);
     score(m, scoring);
+    list_goal(m, scoring, man, 0, -1);
     let side = &mut m.sides[1 - scoring];
     side.own_goals = side.own_goals.wrapping_add(1);
 }
