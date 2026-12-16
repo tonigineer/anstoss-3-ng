@@ -181,7 +181,7 @@ pub(super) fn effects(d: &mut Duel, a: &mut Attack, b: &Block) {
         // FUN_00741038: the defender's keeper, his formation's first
         let keeper = a.foe.map_or(0, |t| t.lineup()[0]);
         if keeper != 0 && in_squad(a.foe, keeper) {
-            book_keeper(a.m, us, true);
+            book_keeper(a.m, us, keeper, true);
         }
     }
     // FUN_00740250, FUN_00740220: +0x2a's high nibble the man who

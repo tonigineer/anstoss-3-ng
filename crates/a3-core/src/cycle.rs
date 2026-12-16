@@ -1253,20 +1253,23 @@ impl Cycle {
     }
 
     /// A post put to a clubless manager this week (`post_offer`) as an
-    /// offer on his table. The league its dialog names is the club's own
-    /// country's one the game plays.
+    /// offer on his table. The post names its club by the record's nation,
+    /// the table by the world's slot, which the signing and every screen
+    /// of his club read; a club of a country not in play makes no offer.
+    /// The league its dialog names is the club's own country's one the
+    /// game plays.
     fn week_offer(
         world: &crate::world::World,
         main: usize,
         post: &crate::career::PostOffer,
-    ) -> crate::jobs::Offer {
-        let (country, number) = (usize::from(post.club.0), usize::from(post.club.1));
+    ) -> Option<crate::jobs::Offer> {
+        let (country, number) = (world.slot_of(u16::from(post.club.0))?, usize::from(post.club.1));
         let league = world
             .leagues_in_play(country, main)
             .iter()
             .position(|l| l.clubs.contains(&number))
             .unwrap_or(0);
-        crate::jobs::Offer {
+        Some(crate::jobs::Offer {
             club: (country, number),
             league,
             offer: post.offer,
@@ -1277,7 +1280,7 @@ impl Cycle {
             remembered: [0; crate::jobs::MONEY],
             remembered_goal: 0,
             open: true,
-        }
+        })
     }
 
     /// Makes the next manager with offers the current one; whether there is
@@ -1817,7 +1820,7 @@ impl Cycle {
                                 };
                                 m.offers = posts
                                     .iter()
-                                    .map(|post| Self::week_offer(&self.data.world, main, post))
+                                    .filter_map(|post| Self::week_offer(&self.data.world, main, post))
                                     .collect();
                                 offers_pending |= !m.offers.is_empty();
                             }
@@ -1937,6 +1940,8 @@ impl Cycle {
                             &mut season.random,
                         );
                         let ahead = crate::matches::listed_row(records, &self.data.calendar, season.day + 6, &listed);
+                        crate::matches::store_list(records, &ahead);
+                        crate::matches::clear_first_scorers(records, &self.data.calendar, season.day + 6);
                         // In the 64th half week the clubs renew their
                         // staff's contracts and a human trainer's runs on
                         // or out (`FUN_00751c5c`), its news before the
@@ -2023,9 +2028,17 @@ impl Cycle {
                     // a game was loaded in keeps none (`FUN_0064e40f` →
                     // `FUN_006ecfeb`).
                     if !held {
+                        // The leagues' best men at every position, before
+                        // the managers' loop (`FUN_0064e40f`'s
+                        // `FUN_0072582e`).
+                        crate::league_best::week_start(records);
                         for manager in records.managers.iter_mut() {
                             manager.put::<u32>(Self::TURN_FLAG, 0);
                         }
+                        // The autosave and every save of the turns load
+                        // into the week's turns again.
+                        crate::load::mark_resume(records, false);
+                        crate::career::write_notes(records, &season.job_notes);
                         self.autosave(records, season.day / WEEK_DAYS);
                     }
                     season.week_hold = false;
@@ -2055,6 +2068,9 @@ impl Cycle {
                     // week ends (`FUN_0064e40f`).
                     crate::season::keep_forms(records, &mut season.clubs, &self.data.world);
                     crate::settlement::keep_club_money(records);
+                    // A closing tournament's week turns in `FUN_0064eba4`,
+                    // which moves no article's sales on.
+                    let tournament = tournament_week(records);
                     for club in crate::statistics::human_clubs(records) {
                         // The week's book of gained and lost abilities
                         // ends with the week (`FUN_0064e40f`'s
@@ -2065,6 +2081,11 @@ impl Cycle {
                             .team(u16::from(club.0), club.1 as u16)
                             .map_or(0, |t| t.human());
                         records.clear_abilities_week(slot);
+                        // Its articles' sales move a week on
+                        // (`FUN_006141c0`), after the turns.
+                        if !tournament {
+                            crate::merchandise::week_end(records, (u16::from(club.0), club.1 as u16));
+                        }
                         crate::presale::week_end(
                             records,
                             &self.data.calendar,
@@ -2079,10 +2100,12 @@ impl Cycle {
                             extra.set_big_sale([0, 0]);
                         }
                     }
-                    // The computer clubs line up for the new week
-                    // (`FUN_0064e40f`'s `FUN_0042a76e`), so the week's
-                    // games are scored by their squads as they stand.
-                    crate::autolineup::computer_lineups(records, &self.data);
+                    // No club lines up here: `FUN_0064e40f`'s own
+                    // `FUN_0042a76e` serves only a national coach's
+                    // opponent. A computer club lines up after each of its
+                    // matches (`FUN_00710893`) and again before the next
+                    // kick-off ([`crate::sim::line_up_row`]), so one without
+                    // a match keeps its eleven all week.
                     // The friendlies' offers are drawn anew for the next
                     // turns, but not after a load (`FUN_0064e40f`).
                     if !held {
@@ -2150,8 +2173,12 @@ impl Cycle {
                         // league playing drawing its doping pair; once the
                         // day's routine is done it is drawn again, and the
                         // matches take that second list.
-                        if let Some(records) = state.records.as_ref() {
-                            crate::matches::list_day(records, &self.data.calendar, season.day, &mut season.random);
+                        if let Some(records) = state.records.as_mut() {
+                            let (listed, mut row) =
+                                crate::matches::list_day_row(records, &self.data.calendar, season.day, &mut season.random);
+                            row.splice(0..0, crate::matches::listed_row(records, &self.data.calendar, season.day, &listed));
+                            crate::matches::store_list(records, &row);
+                            crate::matches::clear_first_scorers(records, &self.data.calendar, season.day);
                         }
                         // The human clubs' day starts it (`FUN_0064f981`):
                         // on the second weekday the computer clubs'
@@ -2320,6 +2347,9 @@ impl Cycle {
                         self.season(|s| s.current = manager);
                         self.ask(Request::with(BET_REPORT, Args::None))?;
                     }
+                    if let Some(records) = self.state().records.as_mut() {
+                        crate::betting::clear_report(records);
+                    }
                     // Then the week's board elections, the state
                     // machine's week case 2 in its own order: the
                     // humans' own clubs first, the run ending with the
@@ -2389,6 +2419,7 @@ impl Cycle {
                 let mut fine_questions = Vec::new();
                 let mut walk = None;
                 let mut day_after = false;
+                let mut ranked = false;
                 let mut listed_sides = Vec::new();
                 {
                     let mut guard = self.state();
@@ -2451,9 +2482,16 @@ impl Cycle {
                         // routine done, the day's list is drawn again and
                         // played (`FUN_0062a325(day)`, `FUN_00710839` when
                         // it holds any): its marks are the doping pairs
-                        // the matches take.
+                        // the matches take. Between the two lists the
+                        // original marks its load to go on in the
+                        // matches, so a dump or a save from here on
+                        // carries 0x3e6.
+                        crate::load::mark_resume(records, true);
                         let (listed, nations) =
                             crate::matches::list_day_row(records, &self.data.calendar, season.day, &mut season.random);
+                        let mut row = crate::matches::listed_row(records, &self.data.calendar, season.day, &listed);
+                        row.extend(nations.iter().cloned());
+                        crate::matches::store_list(records, &row);
                         // The last information before the humans'
                         // matches is taken as they stand before the
                         // first is played (`FUN_006ef296`'s records,
@@ -2606,6 +2644,7 @@ impl Cycle {
                         // its draw window rolls its order before
                         // `FUN_0062ea8b` and `FUN_0062c74b` draw.
                         day_after = true;
+                        ranked = played.ranked;
                         listed_sides = std::mem::take(&mut played.sides);
                         // The interview after a human's match
                         // (`FUN_007108d3`'s tail): its fixtures stand
@@ -2818,8 +2857,14 @@ impl Cycle {
                         // matchday the tournament is drawn.
                         crate::national::tournament_day(records, &self.data, season.day, &mut season.random);
                         crate::abroad_day::lots(records, &self.data.calendar, season.day, &mut season.random);
+                        // The club ranking afresh (`FUN_007255ec`), on
+                        // a day of a league, cup or European game.
+                        if ranked {
+                            crate::club_ranking::rebuild(records);
+                        }
                         crate::year::note_next_matches(records, &self.data, season.day, &mut season.random);
                         crate::year::load_next_opponents(records, &listed_sides, &mut season.random);
+                        crate::year::rebook_fixtures(records, &self.data.calendar);
                     }
                 }
                 // Only behind those windows — the cup draw window they
@@ -3179,10 +3224,10 @@ impl Cycle {
                 crate::settlement::close_managers(records, &mut season.random);
                 crate::statistics::roll_ranking(records);
                 // The transfer list closes the season (`FUN_00428fa2`).
-                crate::transfer_week::close_season(records, &mut season.random);
+                crate::transfer_week::close_season(records, &self.data.rules.pitch, &mut season.random);
                 // The clubs kept without squads let their men go
                 // (`FUN_00630a83`).
-                crate::rollover::release_unkept(records, &mut season.random);
+                crate::rollover::release_unkept(records, &self.data.rules.pitch, &mut season.random);
                 // The staff age, grow and retire behind it (`FUN_006b5a01`).
                 crate::staff_aging::close_season(records, &mut season.random);
                 // And the computer clubs hire their trainers and managers
@@ -4659,7 +4704,9 @@ impl Cycle {
     /// grand one for the grandest clubs — the text menu for one who chose
     /// that, else the line-up, or the dressing room for a manager without
     /// a club.
-    /// The club's turn opens on its next opponent (`FUN_00650b84`): a
+    /// The club's turn opens with its men's listing marks read off the
+    /// transfer list ([`crate::transfers::mark_listed`]), then on its next
+    /// opponent (`FUN_00650b84`): a
     /// computer opponent lined up by his co-trainer (`FUN_0042a76e`,
     /// [`crate::autolineup::line_up_computer`]), and at the end of the
     /// turn's opening the tactics' marking laid against his eleven where
@@ -4675,6 +4722,8 @@ impl Cycle {
         let Some((slot, index)) = season.manager().and_then(|m| m.club) else { return };
         let Some(nation) = self.data.world.country(slot).map(|c| c.nation) else { return };
         let Ok(number) = u16::try_from(index) else { return };
+        let Some(squad) = records.team(nation, number).map(|t| t.players()) else { return };
+        crate::transfers::mark_listed(records, &squad);
         let Some(team) = records.team(nation, number) else { return };
         let (country, opponent) = (u16::from(team.next_country()), team.next_number());
         let Ok(opponent) = u16::try_from(opponent) else { return };

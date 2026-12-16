@@ -574,6 +574,17 @@ pub fn open_season(records: &mut Records, calendar: &crate::calendar::Calendar) 
             planner.set_entry(d, [0; PLANNER_ENTRY]);
         }
     }
+    rebook_fixtures(records, calendar);
+}
+
+/// Every human's year calendar given his club's fixtures anew
+/// (`FUN_0072f6f3`), as each matchday's end does once its clubs have noted
+/// their next matches (`FUN_007108d3` behind `FUN_0062c74b`): a cup round
+/// the club is no longer in loses its day's kind there and keeps the rest
+/// of the entry, so a club knocked out of the cup sees its later rounds
+/// fall from the calendar at the next matchday anywhere among the played
+/// countries.
+pub fn rebook_fixtures(records: &mut Records, calendar: &crate::calendar::Calendar) {
     for n in 0..usize::from(records.globals.humans()) {
         let Some(m) = records.managers.get(n) else { continue };
         let (country, number) = (m.country(), m.team());

@@ -461,6 +461,10 @@ record! {
     0xd4 => record, set_record: [u8; 3];
     /// League goals scored and conceded this season (club +0xca, +0xcb).
     0xea => goals, set_goals: [u8; 2];
+    /// The minutes since its last goal and since the last one against
+    /// (`FUN_006f8f44`), which the club tables list.
+    0x108 => since_scored, set_since_scored: i16;
+    0x10a => since_conceded, set_since_conceded: i16;
     /// The squad's strength as last stored (club +0x9c, `FUN_006a10a0`).
     0xc0 => squad_strength, set_squad_strength: i16;
     /// What the board is like (`FUN_007309a3`), 0 to 5.
@@ -540,6 +544,10 @@ record! {
     0x11c => credit_class, set_credit_class: u8;
     /// The overdraft the bank allows, in 100.000s (the club object's +0x4f0).
     0x768 => overdraft, set_overdraft: i16;
+    /// The interest the bank's weeks ran up since the quarter booked it,
+    /// in tenths of the true sum (the club object's +0x4f4,
+    /// [`crate::bank_week`]).
+    0x76c => bank_interest, set_bank_interest: i32;
     /// Bit 0: the club went to the stock market, an AG (`FUN_0069d71d`).
     0x924 => legal_form, set_legal_form: u8;
     /// Bit 7: only call money for its deposits (the club object's +0x101).
@@ -969,6 +977,17 @@ impl TrikotBlock {
             .map(|k| (self.get::<u16>(0x20 + k * 8), self.get::<i32>(0x24 + k * 8)))
             .filter(|&(id, _)| id != 0)
             .collect()
+    }
+
+    /// The fifty rows of eight bytes whole, as `FUN_00699351` copies them
+    /// out and `FUN_006993e0` back. The save writes this record over its
+    /// raw block, so a change made through [`Records::block_mut`] is lost.
+    pub fn rows(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub fn rows_mut(&mut self) -> &mut [u8] {
+        &mut self.0
     }
 }
 
@@ -1676,6 +1695,11 @@ record! {
     /// The European ranking: 0x25 countries, a row of 0x24 bytes each
     /// starting with the country (`DAT_00b5d1a8`, `memset` 0x534).
     0xb5d1a8 => ranking, set_ranking: [u8; 37 * 0x24];
+    /// The day each of the season's player lists last weighed a man
+    /// ([`crate::player_rankings`], `DAT_00b5df6c`): the top scorers, the
+    /// assisters, the scorers, the own goals, the free kicks, the
+    /// penalties, the penalty killers, the fair play and the Treter.
+    0xb5df6c => lists_moved, set_lists_moved: [i16; 9];
     /// A player for each position whose market value counts a fifth more,
     /// by id.
     0xb5dfd0 => stars, set_stars: [u16; 11];
@@ -1686,6 +1710,10 @@ record! {
     /// Where the game cycle goes on after loading (`FUN_006da3a9`): 998
     /// inside the week, the half weeks at a week's turn.
     0xb5d172 => resume, set_resume: u16;
+    /// The season's weeks, one at its start (`FUN_0077655c`) and one more
+    /// on every main country's club day (`FUN_007848fa`'s weekday 1).
+    /// Nothing the decompile names reads it back.
+    0xb5d1a4 => season_weeks, set_season_weeks: u16;
     /// A lottery drawn for every season after the first, below 1000 (the
     /// first season sets it to 1): only at 0 does Atlantis open for a
     /// training camp (`DAT_00b5d174`).
@@ -1736,6 +1764,9 @@ const AGREED_AT: u32 = 0x1be0b40;
 const ABROAD_SQUAD_COUNT: usize = 0x36 - 0x20;
 const ABROAD_SQUAD: usize = 0x38 - 0x20;
 const ABROAD_LINEUP: usize = 0x92 - 0x20;
+const ABROAD_LINEUP_END: usize = ABROAD_LINEUP + 0xaa;
+/// Where a team record keeps the same bytes (its eleven to its formation).
+const TEAM_LINEUP: usize = 0x148;
 const AGREED_PAGE: usize = a3_files::an3::LIST_PAGE;
 const AGREED_PAGE_ENTRIES: usize = 100;
 const AGREED_PAGE_HEAD: usize = 4;
@@ -1957,6 +1988,10 @@ pub struct Records {
     /// [`crate::transfer_week::Struck`]), shown by dialog 321. Runtime
     /// only: no save keeps them.
     pub struck: Vec<crate::transfer_week::Struck>,
+    /// The league slots whose lists' last match figures the day's
+    /// matches have yet to clear ([`crate::player_rankings::arm`],
+    /// `DAT_01c446ec`). Runtime only, as in the original.
+    pub(crate) lists_armed: [bool; crate::player_rankings::SLOTS],
     /// The two fan article agencies' offers the last human season start
     /// made ([`crate::agencies`], `DAT_01be0e18`, `DAT_01be0e20`).
     /// Runtime only: no save keeps them, so after a load they are nought.
@@ -1991,8 +2026,36 @@ pub struct Records {
     save: Save,
 }
 
+/// The loader reads one object twice in each round of its first loop, the
+/// league's crowds (`0xaf5d74[i]`), the second read over the first, and the
+/// writer writes the object it holds twice. So the game holds a save's
+/// second copy, and both copies it writes are alike: `Last` makes every
+/// copy the last, as a load holds it; `First` makes every copy the first,
+/// which [`Records::block_mut`] changes, as a write leaves them. Copies
+/// left apart would hand the original's loader the list as it was read,
+/// without the matches booked since.
+enum Twins {
+    Last,
+    First,
+}
+
+fn align_twins(blocks: &mut [Block], keep: Twins) {
+    let mut first: HashMap<String, usize> = HashMap::new();
+    for k in 0..blocks.len() {
+        let Some(&at) = first.get(&blocks[k].name) else {
+            first.insert(blocks[k].name.clone(), k);
+            continue;
+        };
+        match keep {
+            Twins::Last => blocks[at].data = blocks[k].data.clone(),
+            Twins::First => blocks[k].data = blocks[at].data.clone(),
+        }
+    }
+}
+
 impl Records {
-    pub fn from_save(save: Save) -> io::Result<Self> {
+    pub fn from_save(mut save: Save) -> io::Result<Self> {
+        align_twins(&mut save.blocks, Twins::Last);
         let blocks: HashMap<&str, &[u8]> =
             save.blocks.iter().map(|block| (block.name.as_str(), block.data.as_slice())).collect();
         let block = |name: String| {
@@ -2064,6 +2127,7 @@ impl Records {
             celebrity_tip: Default::default(),
             manager_lists: HashMap::new(),
             struck: Vec::new(),
+            lists_armed: [false; crate::player_rankings::SLOTS],
             luck,
             names,
             persons_read: persons.clone(),
@@ -2085,6 +2149,7 @@ impl Records {
     /// The save with the records written back into their blocks.
     pub fn to_save(&self) -> Save {
         let mut save = self.save.clone();
+        align_twins(&mut save.blocks, Twins::First);
         let mut records: HashMap<String, Vec<(usize, &[u8])>> = HashMap::new();
         let mut put =
             |name: String, at: usize, bytes| records.entry(name).or_default().push((at, bytes));
@@ -2235,6 +2300,20 @@ impl Records {
             b[ABROAD_SQUAD + 2 * k..ABROAD_SQUAD + 2 * k + 2].copy_from_slice(&id.to_le_bytes());
         }
         b[ABROAD_SQUAD_COUNT] = ids.len() as u8;
+    }
+
+    /// A club abroad's line-up bytes stored back from its club object as
+    /// the walk gives it back (`FUN_0063d860`: club +0xa9a, 0xaa bytes,
+    /// to the record's +0x92), taken from the team's +0x148 its load laid
+    /// them at.
+    pub fn set_abroad_lineup(&mut self, country: u8, number: u16, team: &Team) {
+        let Some(name) = self.abroad_block(country, number) else { return };
+        let Some(b) = self.block_mut(&name) else { return };
+        for (k, at) in (ABROAD_LINEUP..ABROAD_LINEUP_END).enumerate() {
+            if let Some(byte) = b.get_mut(at) {
+                *byte = team.get::<u8>(TEAM_LINEUP + k);
+            }
+        }
     }
 
     /// A sponsor's name, by its number from 1 (`0xbdeea0`, a name every

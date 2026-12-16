@@ -3914,14 +3914,15 @@ mod tests {
             nibbled <= new_goals && new_goals - nibbled <= moved,
             "the matchday goal nibbles: {nibbled} of {new_goals}, {moved} men moved"
         );
-        // The grade of the last match stands at +0x273 as the row shows it.
+        // The grade of the last match stands at +0x273 as the row shows it,
+        // in the low nibble: a marked match keeps its half in the high one.
         let last = league.played() - 1;
         for &id in &squad {
             if let Some(p) = records.player(id) {
                 let b = p.matchdays()[last];
                 if b & 0xc0 != 0 {
                     assert_eq!(
-                        usize::from(p.grade()),
+                        usize::from(p.grade() & 0xf),
                         usize::from((b >> 2) & 0xf),
                         "p{id}: the grade of matchday {last}"
                     );
@@ -4273,6 +4274,9 @@ mod tests {
         // tie a cup one (0x08), and the drawing names the human's next
         // tie on the second round's day (115) — or drops the entry when
         // he lost, as the original zeroes it for a club out of the cup.
+        // The matchday's end books the fixtures anew (`FUN_0072f6f3`),
+        // each tie's ground the home side's dword of the pairing whole,
+        // its second byte with it (`FUN_0041a943`).
         let hum = usize::from(records.team(nation, cup_gate.0).unwrap().human()) - 1;
         let cal = &records.calendars[hum];
         let e = cal.entry(59);
@@ -4289,11 +4293,7 @@ mod tests {
         assert_eq!(&e[14..16], &p[6..8], "the entry's away club");
         assert_eq!(&e[0x10..0x12], &[hg, ag], "the entry's score");
         assert_eq!(e[0x14] & 0x28, 0x28, "the entry's flags {:#02x}", e[0x14]);
-        assert_eq!(
-            &e[0x16..0x1a],
-            &[p[0], 0, p[2], p[3]],
-            "the entry's venue"
-        );
+        assert_eq!(&e[0x16..0x1a], &p[0..4], "the entry's venue");
         let won = p[0xd] == 0;
         let e2 = cal.entry(115);
         match (32..48).find(|&r| {
@@ -4314,11 +4314,7 @@ mod tests {
                 assert_eq!(e2[12], p[4], "the entry's away country");
                 assert_eq!(&e2[14..16], &p[6..8], "the entry's away club");
                 assert_eq!(&e2[0x10..0x14], &[0, 0, 0, 0], "the entry already holds a result");
-                assert_eq!(
-                    &e2[0x16..0x1a],
-                    &[p[0], 0, p[2], p[3]],
-                    "the entry's venue"
-                );
+                assert_eq!(&e2[0x16..0x1a], &p[0..4], "the entry's venue");
             }
             None => {
                 assert!(!won, "club {} won and vanished from round two", cup_gate.0);
@@ -20024,6 +20020,7 @@ mod tests {
         let season = state.season.as_ref().expect("its season");
         records.set_random_state(season.random.state());
         a3_core::load::mark_resume(&mut records, season.before_match);
+        a3_core::career::write_notes(&mut records, &season.job_notes);
         records.to_save().to_bytes_stored().expect("the bytes fit")
     }
 
@@ -20034,20 +20031,44 @@ mod tests {
     /// comes to.
     const ROUND_TRIP: &str = "runs/roundtrip";
 
+    /// The leagues' and the countries' statistics tables the round trip
+    /// holds equal: the minutes without a goal for and against, the fans,
+    /// the goals by the quarter hour, the clean sheets, the most goals in
+    /// a match, the crowds, the referees, the best men by position, the
+    /// trainers sacked most often, the international crowds, the European
+    /// club ranking and the men each club fielded.
+    const STATISTICS_TABLES: [&str; 13] = [
+        "0xae88e0[", "0xae9088[", "0xaeb4c8[", "0xaed340[", "0xaf0798[", "0xaf2fac[", "0xaf5d74[", "0xb08364[", "0xb0affc[",
+        "0xaf85bc[", "0xaf723c", "0xb080d8", "0xa75968",
+    ];
+
+    /// The world's objects the round trip holds equal: the humans' year
+    /// calendars, the day's match list, the clubs looking for staff and
+    /// the betting shop's report.
+    const WORLD_OBJECTS: [&str; 4] = ["0x1c2f030[", "0x1baf6f0", "0x1c46f48", "0x1c68450"];
+
+    /// The round trip's points whose week still parts from the original's,
+    /// with the draw it parts at, each held for its own feature. From the
+    /// turn on, the original trains the club the dismissed manager signed
+    /// with right behind the boards (`FUN_0074a1ec` at 0x74a764), where
+    /// the replica's day goes on to its news and the computers' training
+    /// (roundtrip-signed-club-training).
+    const WEEK_APART: [(&str, usize); 2] = [("turn", 155), ("new7", 150)];
+
     /// The replica's points of its season of save A: the save it writes
     /// at the first line-up from each, with the generator of the moment
     /// and the day of the moment in it, kept under `runs/roundtrip/`
     /// beside the manifest.
     /// `tools/oracle/roundtrip.sh` plays every one of them on the
-    /// original. The season's turn and its new season's first week stay
-    /// out of the round trip: save A's walk sees the board dismiss its
-    /// manager around day 288, `turns()` asks only managers with a club,
-    /// and the new season's job offers are not built — so from the
-    /// dismissal on no line-up 147 ever comes again and no anchor both
-    /// programs can stop at exists. Those points wait for the turn's
-    /// offers. A new game's save stays out too: the original loads it
-    /// (`a_new_games_save_lists_every_man_once`) but dies during day 46
-    /// after it, and its week could not be compared.
+    /// original. Save A's walk sees the board dismiss its manager around
+    /// day 288, and a manager without a club gets no line-up: so the walk
+    /// signs him with the first club the week's offers name, and the
+    /// season's turn, whose first line-up comes on the new season's day
+    /// 0, and the new season's second week have their anchors. A new
+    /// game's save stays out: the original loads it
+    /// (`a_new_games_save_lists_every_man_once`) but its run of the day-35
+    /// line-up's save died on that day with a page fault at 0x7d2bab, as
+    /// a day-42 one did on day 46, and its week could not be compared.
     #[test]
     #[ignore = "plays save A's season; needs $ANSTOSS3_DIR, writes to $ANSTOSS3_ORACLE"]
     fn the_replica_writes_saves_for_the_round_trip() {
@@ -20069,7 +20090,9 @@ mod tests {
         // generator reseeded by the load, and the two programs part
         // before any line-up could anchor them.
         let save_point = |points: &mut Vec<(String, usize)>, runner: &mut Runner, name: &str| {
-            runner.run(&Script::parse("until dialog 147").unwrap()).unwrap();
+            runner.run(&Script::parse("until dialog 147").unwrap()).unwrap_or_else(|err| {
+                panic!("to the line-up of {name}: {err}\n{}", runner.log[runner.log.len().saturating_sub(40)..].join("\n"))
+            });
             // Through a file of its own and a rename: the suite runs the
             // comparison beside this test, and it must never read a save
             // half written. The bytes come out the same on every run.
@@ -20088,6 +20111,18 @@ mod tests {
             .run(&Script::parse("until day 145").unwrap())
             .unwrap_or_else(|err| panic!("to the cup week: {err}\n{}", runner.log[runner.log.len() - 30..].join("\n")));
         save_point(&mut points, &mut runner, "cup145");
+        // The board dismisses the manager around day 288. Out of work he
+        // looks at the week's offers (dialog 99) and signs with the first
+        // club, so the season's last weeks and the new season's first
+        // have line-ups again to anchor both programs at.
+        runner
+            .run(&Script::parse("on 99 choose 2063 0\non 103 choose 2107 1\non 104 press 2115\nuntil season").unwrap())
+            .unwrap_or_else(|err| panic!("over the turn: {err}\n{}", runner.log[runner.log.len() - 30..].join("\n")));
+        save_point(&mut points, &mut runner, "turn");
+        runner
+            .run(&Script::parse("until day 7").unwrap())
+            .unwrap_or_else(|err| panic!("into the new season: {err}\n{}", runner.log[runner.log.len() - 30..].join("\n")));
+        save_point(&mut points, &mut runner, "new7");
         let part = round.join("manifest.part");
         std::fs::write(&part, points.iter().map(|(name, day)| format!("{name} {day}\n")).collect::<String>())
             .unwrap();
@@ -20103,8 +20138,16 @@ mod tests {
     /// `a_recorded_season_replays_with_its_events`. Once the week's draws
     /// have matched, both stand at the same day: the original's dump of
     /// that day is held against the replica's records, the pool's persons
-    /// (0xbe3920) must stand equal, and every other block still apart is
-    /// listed for its own feature to close. Its `final.an3` would not do:
+    /// (0xbe3920), the players, the leagues' objects (0x1a09d48, 0x1a06008),
+    /// the clubs abroad (0x1a28dd8), the statistics tables
+    /// ([`STATISTICS_TABLES`]), the globals (0xb5cb68), the change list
+    /// with the ticker of jobs (0xa2e420), the men's own training
+    /// (0xa50028), the shirt sales (0xa51ea8), the merchandise
+    /// (0xa32860) and the world's objects ([`WORLD_OBJECTS`]) must stand
+    /// equal,
+    /// the clock's and the stack's blocks may not, and every other block
+    /// still apart is listed for its own feature to close. Its `final.an3`
+    /// would not do:
     /// `run.sh` takes it only after the game walked on, two days in one
     /// run of mid120, whose European games then moved four persons'
     /// moods and fifteen persons' points of the month.
@@ -20127,7 +20170,7 @@ mod tests {
         };
         let mut apart: Vec<String> = Vec::new();
         let mut played = 0;
-        for line in manifest.lines() {
+        'points: for line in manifest.lines() {
             let Some((name, day)) = line.split_once(' ') else { continue };
             let Ok(target) = day.trim().parse::<usize>() else { continue };
             let point = round.join(name);
@@ -20165,6 +20208,7 @@ mod tests {
             result.unwrap_or_else(|err| panic!("{name}: {err}\n{}", runner.log.join("\n")));
             a3_core::random::record(true);
             let mut checked = 0;
+            let held = WEEK_APART.iter().find(|(apart, _)| *apart == name).map(|&(_, draw)| draw);
             let today = runner.host.state().season.as_ref().unwrap().day;
             for day in today + 1..=target {
                 let walked = runner.run(&Script::parse(&format!("until day {day}")).unwrap());
@@ -20184,11 +20228,16 @@ mod tests {
                         .map(|(range, result, caller)| format!("{result} below {range} from {caller:#x}"))
                         .collect();
                     a3_core::random::record(false);
+                    if held == Some(draw) {
+                        eprintln!("{name}: the week still parts at draw {draw} before day {day}, as WEEK_APART holds");
+                        continue 'points;
+                    }
                     panic!("{name}: the week's draws part at draw {draw} before day {day}: ours {sites:?}, not {theirs:?}");
                 }
                 checked = ours.len().min(original.len());
                 walked.unwrap_or_else(|err| panic!("{name}: {err}"));
             }
+            assert!(held.is_none(), "{name} plays its week with the original's draws now: take it off WEEK_APART");
             let ours = a3_core::random::recorded();
             a3_core::random::record(false);
             // The original's game walks on past the script's end until
@@ -20207,26 +20256,355 @@ mod tests {
                 state.records.as_ref().expect("the loaded game").to_save(),
             )
             .expect("its own save reads back");
-            records.set_random_state(state.season.as_ref().expect("its season").random.state());
+            let season = state.season.as_ref().expect("its season");
+            records.set_random_state(season.random.state());
+            a3_core::career::write_notes(&mut records, &season.job_notes);
             // The replica's side on disk too, for a scratch example to hold
             // against `final.an3` field by field.
             if let Some(out) = std::env::var_os("A3_RT_OUT") {
                 records.to_save().write(&PathBuf::from(out).join(format!("{name}.an3"))).unwrap();
             }
-            let diffs = a3_files::an3::compare(
-                &a3_files::an3::Save::parse(&last).unwrap(),
-                &records.to_save(),
-            );
+            // Every computer club that played kept its kick-off's strength
+            // on the day and cohesion (`FUN_006ef296`'s fifth loop); a
+            // human's cohesion is stored again as his line-up opens.
+            let theirs = a3_core::records::Records::from_save(a3_files::an3::Save::parse(&last).unwrap()).unwrap();
+            let kept: Vec<String> = theirs
+                .teams
+                .iter()
+                .zip(&records.teams)
+                .enumerate()
+                .filter(|(_, (t, r))| t.human() == 0 && (t.day_strength(), t.cohesion()) != (r.day_strength(), r.cohesion()))
+                .map(|(k, (t, r))| format!("team {k}: {}/{} on the day, cohesion {}/{}", t.day_strength(), r.day_strength(), t.cohesion(), r.cohesion()))
+                .collect();
+            assert!(kept.is_empty(), "{name}: the kick-off's values stand apart (original/replica):\n{}", kept.join("\n"));
+            // Every computer club lined up after its last match
+            // (`FUN_00710893` → `FUN_0042a76e`) and one without a match
+            // kept its eleven; a human's strengths are reckoned again as
+            // his line-up opens.
+            let lined: Vec<String> = theirs
+                .teams
+                .iter()
+                .zip(&records.teams)
+                .filter(|(t, r)| {
+                    t.human() == 0
+                        && (t.lineup(), t.bench(), t.strengths(), t.spots()) != (r.lineup(), r.bench(), r.strengths(), r.spots())
+                })
+                .map(|(t, r)| format!("{}/{}: {:?} {:?}, {:?} {:?}", t.country(), t.number(), t.lineup(), t.strengths(), r.lineup(), r.strengths()))
+                .collect();
+            assert!(lined.is_empty(), "{name}: the computer clubs' line-ups stand apart (original/replica):\n{}", lined.join("\n"));
+            // The bank's week (`FUN_006482a6`, the fourth weekday) reckons
+            // its interest from the club's money, so only a club whose
+            // money stands alike can be held to it: two clubs of country
+            // 63 at mid120 book a few thousand apart elsewhere and earn a
+            // unit less.
+            let money = a3_core::finances::cash_and_result;
+            let alike: Vec<_> = theirs.teams.iter().zip(&records.teams).filter(|(t, r)| money(t) == money(r)).collect();
+            let booked: Vec<String> = alike
+                .iter()
+                .filter(|(t, r)| t.bank_interest() != r.bank_interest())
+                .map(|(t, r)| format!("{}/{}: {}/{}", t.country(), t.number(), t.bank_interest(), r.bank_interest()))
+                .collect();
+            assert!(alike.len() > theirs.teams.len() / 2, "{name}: only {} clubs' money stands alike", alike.len());
+            assert!(booked.is_empty(), "{name}: the bank's week booked apart (original/replica):\n{}", booked.join("\n"));
+            // Every league match leans both clubs' fans' class again
+            // (`FUN_0078f8ff`, team +0x11d); a promoted club well above
+            // its target turns to 5 by the week's matchday.
+            let leaning: Vec<String> = theirs
+                .teams
+                .iter()
+                .zip(&records.teams)
+                .filter(|(t, r)| t.get::<u8>(0x11d) != r.get::<u8>(0x11d))
+                .map(|(t, r)| format!("{}/{}: {}/{}", t.country(), t.number(), t.get::<u8>(0x11d), r.get::<u8>(0x11d)))
+                .collect();
+            assert!(leaning.is_empty(), "{name}: the fans' class leans apart (original/replica):\n{}", leaning.join("\n"));
+            // A league match keeps a clean sheet for a side that let
+            // nothing in (`FUN_0069e5a5`, team +0x338).
+            let clean: Vec<String> = theirs
+                .teams
+                .iter()
+                .zip(&records.teams)
+                .filter(|(t, r)| t.get::<u8>(0x338) != r.get::<u8>(0x338))
+                .map(|(t, r)| format!("{}/{}: {}/{}", t.country(), t.number(), t.get::<u8>(0x338), r.get::<u8>(0x338)))
+                .collect();
+            assert!(clean.is_empty(), "{name}: the clean sheets stand apart (original/replica):\n{}", clean.join("\n"));
+            // The league matchday's other counters: the table place after
+            // each matchday (+0x2ca, `FUN_0063ece9`), the last match's
+            // leagues (+0x315/+0x319, `FUN_0063e2df`) and the goals by
+            // the quarter hour (+0x88c/+0x892, `FUN_0069e224`,
+            // `FUN_0069e2b9`).
+            let counters = |t: &a3_core::records::Team| {
+                let bytes = |at: usize, n: usize| (at..at + n).map(|k| t.get::<u8>(k)).collect::<Vec<u8>>();
+                (bytes(0x2ca, 0x2e), [t.get::<u8>(0x315), t.get::<u8>(0x319)], bytes(0x88c, 12))
+            };
+            let counted: Vec<String> = theirs
+                .teams
+                .iter()
+                .zip(&records.teams)
+                .filter(|(t, r)| counters(t) != counters(r))
+                .map(|(t, r)| format!("{}/{}: {:?}/{:?}", t.country(), t.number(), counters(t), counters(r)))
+                .collect();
+            assert!(counted.is_empty(), "{name}: the matchday's counters stand apart (original/replica):\n{}", counted.join("\n"));
+            // The week's books of its matches: the European gates (+0x4b0,
+            // `FUN_00421d45`, a foreign club's at its one stadium), the
+            // bonuses paid (+0x500: the league's `FUN_00713b8f` with the
+            // walk's bench, the cups' `FUN_006ce00e`) and the travel
+            // (+0x520, `FUN_00622472`, the league visitor's too).
+            let books = |t: &a3_core::records::Team| [t.get::<i32>(0x4b0), t.get::<i32>(0x500), t.get::<i32>(0x520)];
+            let booked: Vec<String> = theirs
+                .teams
+                .iter()
+                .zip(&records.teams)
+                .filter(|(t, r)| books(t) != books(r))
+                .map(|(t, r)| format!("{}/{}: {:?}/{:?}", t.country(), t.number(), books(t), books(r)))
+                .collect();
+            assert!(booked.is_empty(), "{name}: the matches' books stand apart (original/replica):\n{}", booked.join("\n"));
+            // A man's absences and a past red's league ban end only as his
+            // club is stored back (`FUN_00637177`): the week's passes over
+            // the clubs, the resting countries' among them, and each
+            // match's release clear the internationals' call-ups run out
+            // weeks before.
+            let absences = |p: &a3_core::records::Player| {
+                (p.away_to(), p.away_kind(), p.national_to(), p.get::<u8>(0x26c), p.long_to(), p.league_ban(), p.sent_off_on())
+            };
+            let absent: Vec<String> = theirs
+                .players
+                .iter()
+                .zip(&records.players)
+                .enumerate()
+                .filter(|(_, (t, r))| absences(t) != absences(r))
+                .map(|(id, (t, r))| format!("man {id}: {:?}/{:?}", absences(t), absences(r)))
+                .collect();
+            assert!(absent.is_empty(), "{name}: {} men's absences stand apart (original/replica):\n{}", absent.len(), absent.join("\n"));
+            // A lapsed injury heals the same way, and on the day the
+            // original reaches it: the countries not played release every
+            // club on a league day (`FUN_0041108a`), and the week's look
+            // at its start the clubs it judges (`FUN_007511fa`).
+            let injury = |p: &a3_core::records::Player| {
+                (p.injured_on(), p.injured_to(), p.get::<u16>(0x1de), p.injury_kind(), p.visits())
+            };
+            let injured: Vec<String> = theirs
+                .players
+                .iter()
+                .zip(&records.players)
+                .enumerate()
+                .filter(|(_, (t, r))| injury(t) != injury(r))
+                .map(|(id, (t, r))| format!("man {id}: {:?}/{:?}", injury(t), injury(r)))
+                .collect();
+            assert!(injured.is_empty(), "{name}: {} men's injuries stand apart (original/replica):\n{}", injured.len(), injured.join("\n"));
+            // What the week's matches leave on their men: the doping
+            // control's pick among the match bits (`FUN_005dad80`), a
+            // marked match's half-time grade in the grade's high nibble
+            // (`FUN_006f8540`), the career's sendings-off (`FUN_0070492e`,
+            // `FUN_0070497d`) and the goals let in by the keeper standing
+            // at the chance (`FUN_00659945`).
+            let played = |p: &a3_core::records::Player| (p.match_bits(), p.grade(), p.honours(), p.conceded(), p.saves());
+            let marked: Vec<String> = theirs
+                .players
+                .iter()
+                .zip(&records.players)
+                .enumerate()
+                .filter(|(_, (t, r))| played(t) != played(r))
+                .map(|(id, (t, r))| format!("man {id}: {:?}/{:?}", played(t), played(r)))
+                .collect();
+            assert!(marked.is_empty(), "{name}: {} men's match bytes stand apart (original/replica):\n{}", marked.len(), marked.join("\n"));
+            // A sale agreed for the season's end takes its man off the
+            // transfer list but leaves the listing's mark on him
+            // (`FUN_0070ca69` calls no `FUN_0075a636`).
+            let marks: Vec<String> = theirs
+                .players
+                .iter()
+                .zip(&records.players)
+                .enumerate()
+                .filter(|(_, (t, r))| t.retiring() != r.retiring())
+                .map(|(id, (t, r))| format!("man {id} of {:?}: {:#04x}/{:#04x}", t.club(), t.retiring(), r.retiring()))
+                .collect();
+            assert!(marks.is_empty(), "{name}: {} men's R+0x26f stand apart (original/replica):\n{}", marks.len(), marks.join("\n"));
+            let (theirs_save, ours_save) = (a3_files::an3::Save::parse(&last).unwrap(), records.to_save());
+            // The clubs' and the men's statistics tables, the crowds and
+            // the referees stand equal but for what the original's stack
+            // held where a row's builder writes nothing and no other run
+            // holds the same: a crowd row's last word, the upper half of a
+            // frame pointer (`FUN_00725d61` under `FUN_0072540e` and
+            // `FUN_0072544d`), a sacked trainer's byte between his club's
+            // country and number (`FUN_007260ee`'s frame), and a referee's
+            // name behind its end (`FUN_00724345`'s buffer, a stack
+            // address among the earlier calls' leavings).
+            let stackless = |name: &str, data: &[u8]| {
+                let mut d = data.to_vec();
+                if name.starts_with("0xaf5d74[") || name == "0xaf723c" {
+                    d.chunks_exact_mut(0x18).for_each(|row| row[0x16..].fill(0));
+                } else if name.starts_with("0xaf85bc[") {
+                    d.chunks_exact_mut(0x28).for_each(|row| row[0x25] = 0);
+                } else if name.starts_with("0xb08364[") {
+                    for row in d.chunks_exact_mut(0x24) {
+                        let text = &mut row[2..0x20];
+                        let end = text.iter().position(|&c| c == 0).unwrap_or(text.len());
+                        text[end..].fill(0);
+                    }
+                }
+                d
+            };
+            let in_tables = |name: &str| STATISTICS_TABLES.iter().any(|family| name.starts_with(family));
+            let mut turns: Vec<&str> = Vec::new();
+            let tables: Vec<String> = theirs_save
+                .blocks
+                .iter()
+                .filter(|b| in_tables(&b.name))
+                .filter_map(|b| {
+                    turns.push(&b.name);
+                    let turn = turns.iter().filter(|n| **n == b.name).count();
+                    let ours = ours_save.blocks.iter().filter(|o| o.name == b.name).nth(turn - 1);
+                    (ours.map(|o| stackless(&o.name, &o.data)) != Some(stackless(&b.name, &b.data)))
+                        .then(|| format!("{} (its copy {turn})", b.name))
+                })
+                .collect();
+            assert!(tables.is_empty(), "{name}: the statistics tables stand apart:\n{}", tables.join("\n"));
+            let diffs = a3_files::an3::compare(&theirs_save, &ours_save);
             if diffs.header {
                 apart.push(format!("{name}: the headers differ"));
             }
-            let (persons, rest): (Vec<_>, Vec<_>) = diffs.blocks.into_iter().partition(|d| d.name.starts_with("0xbe3920["));
+            let (persons, rest): (Vec<_>, Vec<_>) = diffs
+                .blocks
+                .into_iter()
+                .partition(|d| d.name.starts_with("0xbe3920[") || d.name.starts_with("players["));
             assert!(
                 persons.is_empty(),
-                "{name}: the pool's persons stand apart:\n{}",
+                "{name}: the pool's persons or the players stand apart:\n{}",
                 persons.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
             );
-            for d in rest {
+            // The leagues' records of the matchday and the season, their
+            // results' counts and the Toto's first scorer
+            // (`a3_core::league_records`), and the clubs abroad given back
+            // with the line-up their load laid (`FUN_0063d860`).
+            let (leagues, rest): (Vec<_>, Vec<_>) = rest.into_iter().partition(|d| {
+                ["0x1a09d48[", "0x1a06008[", "0x1a28dd8["].iter().any(|family| d.name.starts_with(family))
+            });
+            assert!(
+                leagues.is_empty(),
+                "{name}: the league or abroad objects stand apart:\n{}",
+                leagues.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
+            );
+            // The humans' year calendars given their clubs' fixtures anew
+            // at each matchday's end (`a3_core::year::rebook_fixtures`),
+            // the day's match list emptied by each listing
+            // (`a3_core::matches::store_list`), the clubs looking for staff
+            // (`a3_core::staff_look`) and the betting shop's report emptied
+            // once shown (`a3_core::betting::clear_report`).
+            let (world, rest): (Vec<_>, Vec<_>) =
+                rest.into_iter().partition(|d| WORLD_OBJECTS.iter().any(|family| d.name.starts_with(family)));
+            assert!(
+                world.is_empty(),
+                "{name}: the world's objects stand apart:\n{}",
+                world.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
+            );
+            // The season's player lists — the top scorers, the assisters,
+            // the scorers, the own goals, the free kicks, the penalties,
+            // the penalty killers, the clubs' fair play and the Treter, and
+            // the top scorers' mark of a man still in the league, which his
+            // moves set (`a3_core::player_rankings`).
+            let goal_lists =
+                |save: &a3_files::an3::Save| save.block("0xb0b6b8").expect("the season's lists").data[0x3c..0x7954].to_vec();
+            let lists_apart: Vec<String> = goal_lists(&theirs_save)
+                .iter()
+                .zip(&goal_lists(&ours_save))
+                .enumerate()
+                .filter(|(_, (t, o))| t != o)
+                .map(|(at, (t, o))| format!("+{:#x}: {t}/{o}", at + 0x3c))
+                .collect();
+            assert!(lists_apart.is_empty(), "{name}: the season's player lists stand apart (original/replica):\n{}", lists_apart.join("\n"));
+            // The globals, where the load goes on and the season's weeks
+            // among them.
+            let globals = |save: &a3_files::an3::Save| save.block("0xb5cb68").expect("the globals").data.clone();
+            let (theirs_globals, ours_globals) = (globals(&theirs_save), globals(&ours_save));
+            let globals_apart: Vec<String> = theirs_globals
+                .iter()
+                .zip(&ours_globals)
+                .enumerate()
+                .filter(|(_, (t, o))| t != o)
+                .map(|(at, (t, o))| format!("+{at:#x}: {t}/{o}"))
+                .collect();
+            assert!(globals_apart.is_empty(), "{name}: the globals stand apart (original/replica):\n{}", globals_apart.join("\n"));
+            // The ticker of jobs and the change list's other two lists
+            // (`a3_core::career::write_notes`).
+            let changes = |save: &a3_files::an3::Save| save.block("0xa2e420").expect("the change list").data.clone();
+            assert!(
+                changes(&theirs_save) == changes(&ours_save),
+                "{name}: the change list stands apart; the tickers (original/replica):\n{:?}\n{:?}",
+                a3_core::career::read_notes(&theirs),
+                a3_core::career::read_notes(&records)
+            );
+            // The human clubs' stores of the men's own training, which a
+            // league match's goals, assists and saved big chances teach
+            // (`a3_core::training_day::match_lesson`).
+            let own_training: Vec<String> = theirs_save
+                .blocks
+                .iter()
+                .filter(|b| b.name.starts_with("0xa50028["))
+                .filter(|b| ours_save.block(&b.name).map(|o| &o.data) != Some(&b.data))
+                .map(|b| b.name.clone())
+                .collect();
+            assert!(own_training.is_empty(), "{name}: the men's own training stands apart: {own_training:?}");
+            // The human clubs' shirts sold by name, which each sales day
+            // shares out (`a3_core::merchandise::share_shirts`).
+            let shirts: Vec<String> = theirs
+                .trikots
+                .iter()
+                .zip(&records.trikots)
+                .enumerate()
+                .filter(|(_, (t, r))| t != r)
+                .map(|(slot, (t, r))| format!("slot {slot}: {:?}/{:?}", t.shirts(), r.shirts()))
+                .collect();
+            assert!(shirts.is_empty(), "{name}: the shirt sales stand apart (original/replica):\n{}", shirts.join("\n"));
+            // The human clubs' merchandise, whose sales move a week on
+            // behind the turns (`a3_core::merchandise::week_end`).
+            let ranges: Vec<String> = theirs_save
+                .blocks
+                .iter()
+                .filter(|b| b.name.starts_with("0xa32860["))
+                .filter(|b| ours_save.block(&b.name).map(|o| &o.data) != Some(&b.data))
+                .map(|b| b.name.clone())
+                .collect();
+            assert!(ranges.is_empty(), "{name}: the merchandise stands apart: {ranges:?}");
+            // The human clubs' line-ups as their last match kicked off,
+            // kept in their extra blocks' +0x22 (`a3_core::sim`'s
+            // kick-off, `FUN_006f7b67`): the eleven and the bench to +0x4a.
+            // Further on cup145's human record keeps two men the original
+            // cleared (+0x4a, +0x5e), and the cohesion's word at +0xc8
+            // (team +0x1ee) stands apart as a human's cohesion does.
+            let kept: Vec<String> = theirs
+                .extras
+                .iter()
+                .zip(&records.extras)
+                .enumerate()
+                .filter(|(_, (t, r))| t.bytes()[0x02..0x2a] != r.bytes()[0x02..0x2a])
+                .map(|(slot, _)| format!("slot {slot}"))
+                .collect();
+            assert!(kept.is_empty(), "{name}: the kick-off's line-ups stand apart: {kept:?}");
+            // The kept clubs' histories, their league games, points and
+            // goals counted as each match ends (`FUN_006406af`) and their
+            // national cup's games as each tie does (`FUN_00640754` in
+            // `FUN_006ce00e`).
+            let history = |save: &a3_files::an3::Save| save.block("0xa6d348").expect("the clubs' history").data.clone();
+            let histories: Vec<String> = history(&theirs_save)
+                .chunks(2)
+                .zip(history(&ours_save).chunks(2))
+                .enumerate()
+                .filter(|(_, (t, o))| t != o)
+                .map(|(k, (t, o))| format!("+{:#x}: {t:?}/{o:?}", 2 * k))
+                .collect();
+            assert!(histories.is_empty(), "{name}: the clubs' histories stand apart:\n{}", histories.join("\n"));
+            // The clock's seconds and the writer's stack leftovers differ
+            // between any two runs.
+            let by_design = |n: &str| a3_files::an3::REAL_TIME.contains(&n) || a3_files::an3::LEFTOVERS.contains(&n);
+            let asserted = |n: &str| {
+                in_tables(n)
+                    || n == "0xb5cb68"
+                    || n == "0xa2e420"
+                    || n.starts_with("0xa50028[")
+                    || n.starts_with("0xa51ea8[")
+                    || n.starts_with("0xa32860[")
+            };
+            for d in rest.into_iter().filter(|d| !asserted(&d.name) && !by_design(&d.name)) {
                 apart.push(format!("{name}: {d}"));
             }
         }

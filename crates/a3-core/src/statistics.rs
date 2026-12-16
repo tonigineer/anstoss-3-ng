@@ -421,10 +421,10 @@ pub struct AllTimeScorer {
     pub seasons: [u8; 3],
 }
 
-const ALL_TIME_SCORERS: usize = 0x15b0;
-const ALL_TIME_MATCHES: usize = 0x19fc;
-const ALL_TIME_ENTRY: usize = 0x16;
-const ALL_TIME_ENTRIES: usize = 50;
+pub(crate) const ALL_TIME_SCORERS: usize = 0x15b0;
+pub(crate) const ALL_TIME_MATCHES: usize = 0x19fc;
+pub(crate) const ALL_TIME_ENTRY: usize = 0x16;
+pub(crate) const ALL_TIME_ENTRIES: usize = 50;
 
 /// One of the club's lists under its manager in the extra block, its
 /// entries of 0x16 as stored.
@@ -1776,39 +1776,46 @@ fn crowd_row(level: u8, ground: (u8, u16), crowd: &Crowd) -> [u8; 0x18] {
     row
 }
 
-/// The list's insert (`FUN_006c5bac` on the vftable `0x831cb0`): a crowd
-/// no better than the twentieth's drops out; the new row takes the first
-/// place whose attendance it beats, the rows before that place shifting
-/// down over the weakest. A row of the very same attendance already stands
-/// in the list, the new one replaces it there, and only when that twin
-/// stands behind the place does the shift free the place as well. The
-/// saved list keeps twenty rows and no count of its own, so the shift
-/// simply loses the last row.
+/// The crowd lists' insert (`FUN_006c5bac` on the vftable `0x831cb0`),
+/// a row beating another by its attendance.
 fn insert_crowd(rows: &mut [u8], row: [u8; 0x18]) {
     let att = |e: &[u8]| i32::from_le_bytes([e[0], e[1], e[2], e[3]]);
-    let at = |k: usize| k * 0x18;
-    let n = (rows.len() / 0x18).min(20);
-    let new = att(&row);
-    if n == 0 || new <= att(&rows[at(n - 1)..]) {
+    offer(rows, &row, |new, old| att(new) > att(old));
+}
+
+/// The insert the game's ranked lists share (`FUN_006c5bac`, their
+/// vftables' +0xc): a row no better than the last's drops out; the new
+/// row takes the first place whose row it beats, the rows before that
+/// place shifting down over the weakest. A row whose first two words
+/// stand in the list already (`FUN_006c5b66`, the vftables' +8: a crowd
+/// list's attendance, the club ranking's club) is its twin: the new one
+/// replaces it there, and only when that twin stands behind the place
+/// does the shift free the place as well. The saved lists keep their
+/// rows and no count of their own, so the shift simply loses the last.
+pub(crate) fn offer(rows: &mut [u8], row: &[u8], beats: impl Fn(&[u8], &[u8]) -> bool) {
+    let size = row.len();
+    let n = rows.len() / size;
+    let at = |k: usize| k * size;
+    if n == 0 || !beats(row, &rows[at(n - 1)..at(n)]) {
         return;
     }
-    let i = (0..n).find(|&k| new > att(&rows[at(k)..])).unwrap_or(n - 1);
-    match (0..n).find(|&k| att(&rows[at(k)..]) == new) {
+    let i = (0..n).find(|&k| beats(row, &rows[at(k)..at(k + 1)])).unwrap_or(n - 1);
+    match (0..n).find(|&k| rows[at(k)..at(k) + 4] == row[..4]) {
         // The twin stands at or before the place: it is simply replaced.
-        Some(j) if j <= i => rows[at(j)..at(j) + 0x18].copy_from_slice(&row),
+        Some(j) if j <= i => rows[at(j)..at(j + 1)].copy_from_slice(row),
         // The twin stands behind it: it goes, and the rows before the
         // place shift down over its old ground.
         Some(j) => {
             for k in (i + 1..=j).rev() {
-                rows.copy_within(at(k) - 0x18..at(k), at(k));
+                rows.copy_within(at(k - 1)..at(k), at(k));
             }
-            rows[at(i)..at(i) + 0x18].copy_from_slice(&row);
+            rows[at(i)..at(i + 1)].copy_from_slice(row);
         }
         None => {
             for k in (i + 1..n).rev() {
-                rows.copy_within(at(k) - 0x18..at(k), at(k));
+                rows.copy_within(at(k - 1)..at(k), at(k));
             }
-            rows[at(i)..at(i) + 0x18].copy_from_slice(&row);
+            rows[at(i)..at(i + 1)].copy_from_slice(row);
         }
     }
 }
@@ -2573,9 +2580,9 @@ pub struct AllTime {
 /// block, 0x140 a country by its slot) and the Ewige Einsätze
 /// (`FUN_0045f0d4`, `DAT_00b1a988`, 0x118 a slot): twenty entries each,
 /// those with a first figure.
-const COUNTRY_SCORERS: (usize, usize, usize) = (0xc4b8, 0x140, 0x10);
+pub(crate) const COUNTRY_SCORERS: (usize, usize, usize) = (0xc4b8, 0x140, 0x10);
 const COUNTRY_GAMES: (usize, usize, usize) = (0xf2d0, 0x118, 0xe);
-const COUNTRY_ENTRIES: usize = 20;
+pub(crate) const COUNTRY_ENTRIES: usize = 20;
 
 pub fn all_time_scorers_of(records: &Records, country: u16) -> Vec<AllTime> {
     all_time(records, country, COUNTRY_SCORERS, |e, word| AllTime {
@@ -3310,11 +3317,12 @@ pub fn torjaeger(records: &Records, country: u16, level: u8) -> Vec<LigaRow> {
         .collect()
 }
 
-/// Book one goal into the league's season list (`FUN_00449bd6`): the
-/// scorer's entry — his id, his names' pool ids, his club's number and
-/// his goal count — opens at the list's first free slot when he has
-/// none, and the entries are held in descending goals, as the live game
-/// keeps the list match by match.
+/// Book one goal of a drawn match into the league's season list
+/// (`FUN_00449bd6`): the scorer's entry — his id, his names' pool ids,
+/// his club's number and his goal count — opens at the list's first free
+/// slot when he has none, and the entries are held in descending goals.
+/// A walked match leaves its figures on its men, and the lists weigh
+/// those as the original does ([`crate::player_rankings`]).
 pub fn book_goal(
     records: &mut Records,
     country: u16,
@@ -3420,21 +3428,21 @@ pub fn elfmeterkiller(records: &Records, country: u16, level: u8) -> Vec<LigaRow
         .collect()
 }
 
-/// The eigen goal scorers (`FUN_0044a810` from `DAT_00b106aa`): twenty
-/// entries of 8 — the club's number, his own goals, and his names' pool
-/// ids behind both.
+/// The own goal scorers (`FUN_0044a810` from `DAT_00b106a4`): twenty
+/// entries of 8 — the man's id, his names' pool ids, the club's number
+/// and his own goals.
 pub fn eigentore(records: &Records, country: u16, level: u8) -> Vec<LigaRow> {
-    let Some(b) = list_bytes(records, country, level, 0x4ff2, 0xa0, 8, 0x14) else {
+    let Some(b) = list_bytes(records, country, level, 0x4fec, 0xa0, 8, 0x14) else {
         return Vec::new();
     };
     (0..0x14)
         .filter_map(|i| {
             let e = &b[i * 8..i * 8 + 8];
-            (e[1] != 0).then(|| LigaRow {
-                first: u16::from_le_bytes([e[4], e[5]]),
-                last: u16::from_le_bytes([e[6], e[7]]),
-                team: i16::from(e[0]),
-                values: [e[1], 0, 0, 0, 0, 0].map(u16::from),
+            (e[7] != 0).then(|| LigaRow {
+                first: u16::from_le_bytes([e[2], e[3]]),
+                last: u16::from_le_bytes([e[4], e[5]]),
+                team: i16::from(e[6]),
+                values: [e[7], 0, 0, 0, 0, 0].map(u16::from),
             })
         })
         .collect()
@@ -3462,9 +3470,9 @@ pub struct Fairness {
 /// hundred bytes a league, a club's number and its red, yellow-red and
 /// yellow cards of the season in four bytes each, then the record's
 /// club and points (+0x60, +0x62).
-const FAIR_LIST: usize = 0x6d9c;
-const FAIR_LEAGUE: usize = 100;
-const FAIR_RECORD: usize = 0x60;
+pub(crate) const FAIR_LIST: usize = 0x6d9c;
+pub(crate) const FAIR_LEAGUE: usize = 100;
+pub(crate) const FAIR_RECORD: usize = 0x60;
 
 /// The Fairneß Mannschaft (`FUN_0044bb6d`): the first as many of the
 /// list's clubs as the league has, in the order the game keeps them —
@@ -3580,6 +3588,35 @@ pub fn open_fielded(records: &mut Records) {
         let at = FIELDED_AT + index * FIELDED_ENTRY;
         if let Some(list) = b.get_mut(at..at + FIELDED_ENTRY) {
             list.fill(0);
+        }
+    }
+}
+
+/// A man his club fielded goes onto its list (`FUN_0064033b`, from the
+/// graded pass of every match, `FUN_006f86e1`, for each man who stood
+/// minutes, and from a league match's books, `FUN_00744496`, for each who
+/// played): a club of a played country among its numbered teams stamps
+/// the lists with the day and takes him at its list's end, unless he
+/// stands in it already or it holds fifty (`FUN_0064049e`).
+pub(crate) fn field(records: &mut Records, (country, number): (u16, u16), id: u16) {
+    let c = usize::from(country);
+    if !records.globals.played(country as i16) || i32::from(number) >= i32::from(records.countries.team_count(c)) {
+        return;
+    }
+    let index = usize::try_from(records.countries.first_team(c)).unwrap_or(0) + usize::from(number);
+    let day = records.globals.day();
+    let Some(b) = records.block_mut(FIELDED) else { return };
+    b[FIELDED_STAMP..FIELDED_STAMP + 2].copy_from_slice(&day.to_le_bytes());
+    let at = FIELDED_AT + index * FIELDED_ENTRY;
+    let Some(list) = b.get_mut(at..at + FIELDED_ENTRY) else { return };
+    for slot in list.chunks_exact_mut(2) {
+        match u16::from_le_bytes([slot[0], slot[1]]) {
+            0 => {
+                slot.copy_from_slice(&id.to_le_bytes());
+                return;
+            }
+            man if man == id => return,
+            _ => {}
         }
     }
 }

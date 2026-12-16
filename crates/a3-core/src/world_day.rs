@@ -50,10 +50,11 @@ use crate::random::Random;
 use crate::records::{Player, Records, Team};
 
 /// The day of the world: `weekday` 0 sends the clubs of the more
-/// countries through [`club`], 1 those of the main country, 2 the rest of
-/// the world, 4 moves the funds' prices ([`fund_week`]); the other
-/// weekdays' steps are not here, nor the bank's week of the clubs on the
-/// fourth (`FUN_00648231`, `FUN_00648713`: `FUN_006482a6`). The mood's
+/// countries through [`club`], 1 those of the main country and counts the
+/// season's week, 2 the rest of
+/// the world, 4 moves the funds' prices ([`fund_week`]) and then runs the
+/// bank's week of the clubs ([`crate::bank_week::week`]); the other
+/// weekdays' steps are not here. The mood's
 /// tables give a man the reasons a club's week finds him
 /// ([`unvisited`]).
 pub fn day(records: &mut Records, weekday: i32, mood: &MoodTables, random: &mut Random) {
@@ -65,9 +66,16 @@ pub fn day(records: &mut Records, weekday: i32, mood: &MoodTables, random: &mut 
                 clubs_of(records, countries[k], mood, random);
             }
         }
-        1 => clubs_of(records, records.globals.main_country(), mood, random),
+        1 => {
+            clubs_of(records, records.globals.main_country(), mood, random);
+            let weeks = records.globals.season_weeks();
+            records.globals.set_season_weeks(weeks.wrapping_add(1));
+        }
         2 => rest_of_world(records, random),
-        4 => fund_week(&mut records.globals, random),
+        4 => {
+            fund_week(&mut records.globals, random);
+            crate::bank_week::week(records);
+        }
         _ => {}
     }
     luck_round_of_list(records, random);
@@ -91,10 +99,11 @@ pub fn day(records: &mut Records, weekday: i32, mood: &MoodTables, random: &mut 
 /// first month of a quarter (the month's number by three leaving one)
 /// the bank's rates move ([`quarter_rates`], `FUN_006489c8`). Then the
 /// human managers live their month ([`managers_month`]) and every
-/// referee's +8 halves ([`referees_month`]). Not here yet: the rest of
-/// `FUN_00784f66` (the quarter's `FUN_00648040` and its +0x4f4 into the
-/// losses, the halvings; its men's quarter is [`quarter_men`]). Behind
-/// the bank's rates the quarter's call money earns ([`quarter_interest`]).
+/// referee's +8 halves ([`referees_month`]). A quarter's month books each
+/// club's loans and bank interest ([`crate::finances::quarter_books`])
+/// and turns its men ([`quarter_men`]); not here yet: the rest of
+/// `FUN_00784f66`, the halvings. Behind the bank's rates the quarter's
+/// call money earns ([`quarter_interest`]).
 pub(crate) fn month(records: &mut Records, random: &mut Random) {
     let month = records.globals.date()[1];
     let mut walk = Vec::new();
@@ -213,13 +222,14 @@ fn club_month(records: &mut Records, (country, number): (u16, u16), month: u16, 
         fans_month(records, index);
     }
     if month % 3 == 1 {
+        if let Some(team) = records.team_mut(country, number) {
+            crate::finances::quarter_books(team);
+        }
         quarter_men(records, (country, number));
     }
     // The club's release with every part (`FUN_0063df96`, 0x785399)
     // stores each man back: an injury run out by the new month's day heals.
-    for id in records.team(country, number).map(|t| t.players()).unwrap_or_default() {
-        crate::training_day::store_back(records, id);
-    }
+    crate::training_day::store_squad(records, (country, number));
 }
 
 /// The word of marks on a man (R+0x1e2, the handle's +0xba) whose two
@@ -943,9 +953,7 @@ fn club(records: &mut Records, (country, number): (u16, u16), mood: &MoodTables,
     // The club released (`FUN_0063df96`, `FUN_0063d860`'s
     // `FUN_0063633f`) stores every man of its squad back: an injury run
     // out by today heals with it.
-    for id in records.team(country, number).map(|t| t.players()).unwrap_or_default() {
-        crate::training_day::store_back(records, id);
-    }
+    crate::training_day::store_squad(records, (country, number));
 }
 
 /// A man's earlier cases (L+0x31, R+0x22b; [`crate::court`]).
@@ -1229,6 +1237,9 @@ fn rest(records: &mut Records, (country, number): (u16, u16), (condition, freshn
     if let Some(team) = records.team_mut(country, number) {
         calm(team);
     }
+    // `FUN_00786931` releases the club with every part (`FUN_0063df96`):
+    // a lapsed injury or absence of a resting country's man ends here.
+    crate::training_day::store_squad(records, (country, number));
 }
 
 /// One man's rest (`FUN_0078680a`'s player body): two points of

@@ -889,6 +889,16 @@ pub fn report_open(records: &Records, human: usize) -> bool {
         .any(|&at| (0..PAGES).any(|page| short(b, at + page * 2 + n * 10) != 0))
 }
 
+/// The report emptied once its window has shown (`FUN_006da3a9`'s week
+/// case on a week's first day: event 0x122, then `FUN_007cff4b` on
+/// `0x1c68450`, before the board elections): the matchday's goals and top
+/// scorers it showed go with the rest, and a save of the week holds none.
+pub fn clear_report(records: &mut Records) {
+    if let Some(b) = records.block_mut(REPORT_AT) {
+        b.fill(0);
+    }
+}
+
 /// What a page's settlement left for the report dialog.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PageReport {
@@ -1152,7 +1162,7 @@ const TRAINER_MOST: usize = 0x31;
 
 /// A team's league as the day's row marks it (`FUN_0063e2df`): its level,
 /// ten for a number past the country's teams.
-fn level_of(records: &Records, (country, number): (u16, u16)) -> u8 {
+pub(crate) fn level_of(records: &Records, (country, number): (u16, u16)) -> u8 {
     match records.countries.kind(usize::from(country)) {
         1 | 2 if number < records.countries.team_count(usize::from(country)).max(0) as u16 => {
             records.team(country, number).map_or(10, |t| t.level())

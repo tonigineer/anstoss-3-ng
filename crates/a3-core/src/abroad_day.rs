@@ -37,6 +37,10 @@ pub fn day_end(records: &mut Records, random: &mut Random) {
                     man(player, random);
                 }
             }
+            // The club is loaded and released with every part (0xffff,
+            // `FUN_0063df96`), so an injury run out by today heals here
+            // in a country no match of its own ever releases.
+            crate::training_day::store_squad(records, (country as u16, number as u16));
         }
     }
 }

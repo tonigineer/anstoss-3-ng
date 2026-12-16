@@ -3660,8 +3660,6 @@ const TEAM_MEETING: u32 = 0x1000;
 const MOVED: u16 = 4 | 8;
 const MOVED_WORDS: [usize; 4] = [0xfe, 0x100, 0x102, 0x104];
 const MOVED_BYTES: [usize; 2] = [0x106, 0x107];
-/// The human clubs' shirt sales, by slot (`DAT_00a51ea8`).
-const SHIRT_SALES: &str = "0xa51ea8";
 
 /// The squad's will as the season opens (`FUN_0069eeeb`, team +0x958):
 /// ten times its players' mean morale (club +0xb50's players' +0xca, the
@@ -3754,8 +3752,8 @@ fn clear_club_seasons(records: &mut Records) {
             }
             // The shirts its players sold start again from none
             // (`FUN_00699351`, emptied, `FUN_006993e0`).
-            if let Some(b) = records.block_mut(&format!("{SHIRT_SALES}[{}]", human - 1)) {
-                b.fill(0);
+            if let Some(b) = records.trikots.get_mut(human - 1) {
+                b.rows_mut().fill(0);
             }
             let Some(extra) = records.extras.get_mut(human - 1) else { continue };
             // The fitness trainer's count starts anew (`FUN_00775219`'s
@@ -3811,7 +3809,7 @@ fn roll_globals(globals: &mut Globals) {
         globals.put::<u8>(0xb5dfb0 + k, 0xff);
     }
     globals.put::<u16>(0xb5dfc4, 0);
-    globals.put::<u16>(0xb5d1a4, 1);
+    globals.set_season_weeks(1);
 }
 
 /// Settles a club's season (`FUN_006219d2`), of the country `country`,
@@ -4142,8 +4140,7 @@ mod club_season_tests {
         }
         // The human club's shirt sales stand emptied as the original's.
         for slot in 0..4 {
-            let name = format!("{SHIRT_SALES}[{slot}]");
-            assert_eq!(ours.block(&name), theirs.block(&name), "{name}");
+            assert_eq!(ours.trikots.get(slot), theirs.trikots.get(slot), "slot {slot}");
         }
         let mut clubs = 0;
         for country in crate::opponent::played_nations(&theirs) {

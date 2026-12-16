@@ -270,8 +270,9 @@ const AMATEUR_CHECKED_BELOW: u16 = 17000;
 /// (`FUN_006b4727` over the pool's amateurs, `FUN_00407ecd` and
 /// `FUN_00408036`): one whose age (`FUN_006ff01b`) is above his strength
 /// and 29, or one past 30 with a draw of three at nought, goes into the
-/// pool (`FUN_0066d975`); the others close up in their order. (The note
-/// `FUN_005dbeb7` makes is left out.)
+/// pool (`FUN_0066d975`), gone from the club's lists
+/// ([`crate::player_rankings::left`], `FUN_005dbeb7`); the others close
+/// up in their order.
 fn retire_amateurs(records: &mut Records, country: u8, number: u16, random: &mut Random) {
     let Some(today) = crate::free_agents::today(records) else { return };
     let [up, amateurs] = crate::youth::pool(records, country, number);
@@ -283,6 +284,7 @@ fn retire_amateurs(records: &mut Records, country: u8, number: u16, random: &mut
         };
         let age = crate::statistics::age_on(p, today);
         if i32::from(p.strength()) + AMATEUR_YEARS_OVER < age || age > AMATEUR_OLD && random.below(3) == 0 {
+            crate::player_rankings::left(records, id, (u16::from(country), number));
             end_career(records, id, random);
         } else {
             kept.push(id);
@@ -700,13 +702,15 @@ fn pool(records: &mut Records, id: u16, random: &mut Random) {
     }
 }
 
-/// A player ends his career at his club (`FUN_0070de6c`): out of its
+/// A player ends his career at his club (`FUN_0070de6c`): gone from its
+/// lists ([`crate::player_rankings::left`], `FUN_005dbeb7`), out of its
 /// squad and its line-up (`FUN_0070e01a`, `FUN_0070d9c5`), off the
 /// transfer list and the watch lists, his retiring bits gone, and into
 /// the pool (`FUN_0066d975`). (His national legends, `FUN_0066df9e`, the
 /// original never notes; the other lists he is taken from are not
 /// built.)
 pub fn retire(records: &mut Records, country: u16, number: u16, id: u16, random: &mut Random) {
+    crate::player_rankings::left(records, id, (country, number));
     if let Some(team) = records.team_mut(country, number) {
         let squad: Vec<u16> = team.players().into_iter().filter(|&p| p != id).collect();
         team.set_players(&squad);
@@ -769,10 +773,12 @@ fn lets_go(records: &Records, country: u8, number: u16) -> bool {
 /// country of the first two kinds comes by its team or amateur record
 /// and draws nothing — and, where [`lets_go`] says so, each of its men
 /// goes into the pool (`FUN_006300cc`: `FUN_0066d964`, `FUN_006364cf`)
-/// and its squad's count to nought. (`FUN_006300cc`'s second case,
+/// and its squad's count to nought; given back (`FUN_0063df96`), a club
+/// abroad keeps the line-up its load laid ([`crate::sim::give_back_abroad`]).
+/// (`FUN_006300cc`'s second case,
 /// `FUN_00630688` thinning a squad to eleven, `FUN_00637e1f` never asks
 /// for.)
-pub fn release_unkept(records: &mut Records, random: &mut Random) {
+pub fn release_unkept(records: &mut Records, pitch: &crate::lineup::Tables, random: &mut Random) {
     let more = usize::try_from(records.globals.more_count()).unwrap_or(0).min(4);
     let more_countries = records.globals.more_countries();
     let played = std::iter::once(records.globals.main_country()).chain(more_countries[..more].iter().copied());
@@ -795,27 +801,35 @@ pub fn release_unkept(records: &mut Records, random: &mut Random) {
             if !kept {
                 crate::transfer_week::load_abroad(random);
             }
-            if !lets_go(records, country, number) {
-                continue;
+            if lets_go(records, country, number) {
+                let_go(records, (country, number), kept, random);
             }
-            let squad = if kept {
-                records.team(u16::from(country), number).map(|t| t.players())
-            } else {
-                records.abroad_squad(country, number)
-            };
-            for id in squad.unwrap_or_default() {
-                end_career(records, id, random);
-            }
-            if kept {
-                if let Some(team) = records.team_mut(u16::from(country), number) {
-                    team.set_players(&[]);
-                }
-            } else {
-                records.set_abroad_squad(country, number, &[]);
+            if !kept {
+                crate::sim::give_back_abroad(records, pitch, (country, number));
             }
         }
     }
     crate::amateur_club::release(records);
+}
+
+/// Every man of a club [`lets_go`] names goes into the pool and its
+/// squad's count to nought (`FUN_006300cc`).
+fn let_go(records: &mut Records, (country, number): (u8, u16), kept: bool, random: &mut Random) {
+    let squad = if kept {
+        records.team(u16::from(country), number).map(|t| t.players())
+    } else {
+        records.abroad_squad(country, number)
+    };
+    for id in squad.unwrap_or_default() {
+        end_career(records, id, random);
+    }
+    if kept {
+        if let Some(team) = records.team_mut(u16::from(country), number) {
+            team.set_players(&[]);
+        }
+    } else {
+        records.set_abroad_squad(country, number, &[]);
+    }
 }
 
 /// A career's end into a human club's history (`FUN_0070e8c4` of kind 7):
@@ -1908,30 +1922,36 @@ mod tests {
     /// The season's turn draws once for every club abroad of a country of
     /// no kind, in its countries' order, and empties the clubs it lets go
     /// of: a club abroad and a played country's amateur club given a man
-    /// each come out with none (`FUN_00630a83`).
+    /// each come out with none (`FUN_00630a83`). Each club abroad given
+    /// back keeps the line-up bytes its load laid, the 5-3-2's spots and
+    /// the cohesion 200, as the original's NewSeason000 holds them, half
+    /// of them still nought on its SeasonEnd364.
     #[test]
     #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
     fn the_turn_lets_the_clubs_abroad_go_as_the_original() {
         use a3_files::an3::Save;
-        let keeps = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"))
-            .parent()
-            .unwrap()
-            .join("saves-kept");
-        let read = || Records::from_save(Save::read(&keeps.join("SeasonEnd364.an3")).unwrap()).unwrap();
-        let mut ours = read();
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let pitch = crate::data::Data::load(&dir).unwrap().rules.pitch;
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let read = |name: &str| Records::from_save(Save::read(&keeps.join(name)).unwrap()).unwrap();
+        let mut ours = read("SeasonEnd364.an3");
         let abroad: Vec<(u8, u16)> = (1..COUNTRIES as u8)
             .filter(|&c| ours.countries.kind(usize::from(c)) == 0)
             .flat_map(|c| (0..u16::from(ours.abroad_count(c))).map(move |n| (c, n)))
             .collect();
         assert!(abroad.iter().all(|&(c, n)| ours.abroad_squad(c, n).is_some_and(|s| s.is_empty())));
+        let lineups = |r: &Records| (0..0x28).map(|k| r.block(&format!("0x1a28dd8[{k}]")).unwrap()[0x72..0x11c].to_vec()).collect::<Vec<_>>();
+        let theirs = lineups(&read("NewSeason000.an3"));
+        assert_ne!(lineups(&ours), theirs);
         let (mut random, mut expect) = (Random::new(5), Random::new(5));
-        release_unkept(&mut ours, &mut random);
+        release_unkept(&mut ours, &pitch, &mut random);
         for _ in &abroad {
             expect.below(30);
         }
         assert_eq!(random, expect, "{} clubs abroad", abroad.len());
+        assert_eq!(lineups(&ours), theirs);
 
-        let mut ours = read();
+        let mut ours = read("SeasonEnd364.an3");
         let main = ours.globals.main_country() as u16;
         let amateur = ours.countries.team_count(usize::from(main)) as u16 + 3;
         let (country, number) = abroad[0];
@@ -1940,7 +1960,7 @@ mod tests {
         ours.team_mut(main, amateur).unwrap().set_players(&men[1..]);
         crate::amateur_club::release(&mut ours);
         assert_eq!(ours.team(main, amateur).unwrap().players(), &men[1..]);
-        release_unkept(&mut ours, &mut Random::new(5));
+        release_unkept(&mut ours, &pitch, &mut Random::new(5));
         assert_eq!(ours.abroad_squad(country, number), Some(vec![]));
         assert!(ours.team(main, amateur).unwrap().players().is_empty());
     }

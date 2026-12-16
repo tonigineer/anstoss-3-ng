@@ -95,7 +95,7 @@ pub fn season(records: &Records, data: &Data, random: Random) -> Season {
         national_turn: None,
         random,
         donations: Vec::new(),
-        job_notes: Vec::new(),
+        job_notes: crate::career::read_notes(records),
         development: Vec::new(),
         winter_due: false,
         exam: None,
@@ -325,10 +325,12 @@ const MATCHES_RESUMED: u16 = 0x3e6;
 /// The word a save keeps for where its load goes on (`DAT_00b5d172`, which
 /// `FUN_006da3a9` reads): the original sets it to the half weeks at the
 /// week's start (`FUN_0064e40f`) and to 0x3e6 in its state 3, before the
-/// day's matches. Left at the loaded save's value, a save written in the
-/// turn before the matches would load into the week's turns and play the
-/// day twice. A save in the season's turn, which the original marks 0x3e5
-/// in its state 0xd, takes the half weeks.
+/// day's matches, and the cycle marks it in both places. The save dialog
+/// marks it again: left at the loaded save's value, a save written in the
+/// turn before the matches of a week the cycle has not yet walked would
+/// load into the week's turns and play the day twice. A save in the
+/// season's turn, which the original marks 0x3e5 in its state 0xd, takes
+/// the half weeks.
 pub fn mark_resume(records: &mut Records, before_match: bool) {
     let word = if before_match { MATCHES_RESUMED } else { records.globals.half_weeks() };
     records.globals.set_resume(word);

@@ -163,10 +163,28 @@ pub const HISTORY_WORLD_CUP: usize = 0x5c;
 /// a word each (`FUN_006412b6`).
 pub const HISTORY_EUROPEAN_GAMES: usize = 0x74;
 
+/// Where a club's history counts its national cup's games won, drawn and
+/// lost, a word each (`FUN_0064124b`).
+const HISTORY_CUP_GAMES: usize = 0x6e;
+
 /// A European game into a kept club's history (`FUN_006407f9`, between
 /// `FUN_0064059d` and `FUN_006405f6`): more goals than the other one
 /// more won, as many one more drawn, fewer one more lost.
 pub fn history_european_game(records: &mut Records, country: u16, number: u16, own: u8, other: u8) {
+    history_game(records, (country, number), own, other, HISTORY_EUROPEAN_GAMES);
+}
+
+/// A national cup's game into a kept club's history (`FUN_00640754`,
+/// called by `FUN_006ce00e` for the match's first side and then its
+/// second, each with its own goals first), counted as a European one is.
+/// A tie the shoot-out decides counts as drawn: the penalties never reach
+/// the match's goals. England's league cup counts nowhere, its call of
+/// `FUN_006ce00e` passing 1, which skips the count (0x6ce1e5).
+pub fn history_cup_game(records: &mut Records, country: u16, number: u16, own: u8, other: u8) {
+    history_game(records, (country, number), own, other, HISTORY_CUP_GAMES);
+}
+
+fn history_game(records: &mut Records, (country, number): (u16, u16), own: u8, other: u8, games: usize) {
     if !kept(records, country, number) {
         return;
     }
@@ -176,11 +194,45 @@ pub fn history_european_game(records: &mut Records, country: u16, number: u16, o
         std::cmp::Ordering::Equal => 1,
         std::cmp::Ordering::Less => 2,
     };
-    let at = index * HISTORY_CLUB + HISTORY_EUROPEAN_GAMES + 2 * which;
+    let at = index * HISTORY_CLUB + games + 2 * which;
     if let Some(w) = records.block_mut(HISTORY).and_then(|b| b.get_mut(at..at + 2)) {
         let v = i16::from_le_bytes([w[0], w[1]]).wrapping_add(1);
         w.copy_from_slice(&v.to_le_bytes());
     }
+}
+
+/// Where a club's history counts its league games won, drawn and lost
+/// (+0x68, a word each), its league points (+0x7a) and its league goals
+/// scored and conceded (+0x7c, +0x7e).
+const HISTORY_LEAGUE_GAMES: usize = 0x68;
+const HISTORY_LEAGUE_POINTS: usize = 0x7a;
+const HISTORY_LEAGUE_GOALS: usize = 0x7c;
+
+/// A league game into a kept club's history (`FUN_006406af`, called by
+/// `FUN_007108d3` for the home side and then the away side, each with its
+/// own goals first; its count `FUN_00641195`): the goals both ways added,
+/// a win three points and one more won, a draw one point and one more
+/// drawn, a defeat one more lost.
+pub fn history_league_game(records: &mut Records, country: u16, number: u16, own: u8, other: u8) {
+    if !kept(records, country, number) {
+        return;
+    }
+    let Some(index) = records.team_index(country, number) else { return };
+    let (which, points) = match own.cmp(&other) {
+        std::cmp::Ordering::Greater => (0, 3),
+        std::cmp::Ordering::Equal => (1, 1),
+        std::cmp::Ordering::Less => (2, 0),
+    };
+    let at = index * HISTORY_CLUB;
+    let Some(h) = records.block_mut(HISTORY).and_then(|b| b.get_mut(at..at + HISTORY_CLUB)) else { return };
+    let mut add = |at: usize, by: i16| {
+        let v = i16::from_le_bytes([h[at], h[at + 1]]).wrapping_add(by);
+        h[at..at + 2].copy_from_slice(&v.to_le_bytes());
+    };
+    add(HISTORY_LEAGUE_GOALS, i16::from(own));
+    add(HISTORY_LEAGUE_GOALS + 2, i16::from(other));
+    add(HISTORY_LEAGUE_POINTS, points);
+    add(HISTORY_LEAGUE_GAMES + 2 * which, 1);
 }
 
 /// A title into a kept club's history (`FUN_0064059d` …

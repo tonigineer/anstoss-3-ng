@@ -714,9 +714,14 @@ fn take_teams(records: &mut Records, nation: u8, count: usize, kind: u8) {
     let nation = usize::from(nation);
     countries.put(TEAM_COUNT + 2 * nation, count as i16);
     countries.put(KIND + nation, kind);
-    if KEEPS_TEAMS.get(nation).is_some_and(|&k| k != 0) {
+    if keeps_teams(nation) {
         countries.put(HAS_TEAMS + nation, count as u8);
     }
+}
+
+/// Whether a nation is one of the program's table (`DAT_0089e0b8`).
+pub(crate) fn keeps_teams(nation: usize) -> bool {
+    KEEPS_TEAMS.get(nation).is_some_and(|&k| k != 0)
 }
 
 /// `FUN_00687e7c` for a country not played, from team `first` on: the

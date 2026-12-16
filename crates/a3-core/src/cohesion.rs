@@ -1,10 +1,11 @@
 //! How well a team plays together — "Eingespieltheit", from 0 to 200 — as
-//! the original reckons it for a human club (`FUN_0069774b`): how long the
-//! best sixteen of the squad have been at the club, each of the eleven on
-//! his own position or a foreign one, those who understand each other blindly or do not get on side by side,
-//! the matches the eleven have played, and what training and the manager's
-//! time at the club add; less one for each of the sixteen injured for a
-//! week or more.
+//! the original reckons it (`FUN_0069774b`): how long the best sixteen of
+//! the squad have been at the club, each of the eleven on his own position
+//! or a foreign one, those who understand each other blindly or do not get
+//! on side by side; for a human club the matches the eleven have played,
+//! and what training and the manager's time at the club add, for a
+//! computer club the season's weeks ([`computer`]); less one for each of
+//! the sixteen injured for a week or more.
 //!
 //! Not yet: the twenty it costs when the formation is not the last match's
 //! (the club object's +0xa97, +0xa98).
@@ -35,6 +36,44 @@ pub fn of(tables: &Tables, club: &ClubState, today: NaiveDate) -> i32 {
     if let Some(seasons) = club.national_seasons {
         return national(tables, club, seasons);
     }
+    let Some(parts) = parts(tables, club, today) else { return 0 };
+    (parts.base + parts.matches + club.cohesion_bonus - parts.injured).clamp(0, MOST)
+}
+
+/// A computer club's cohesion (`FUN_0069774b` for club +0x8a nought), as
+/// the match day's kick-off stores it: neither the eleven's matches nor
+/// training count, but the game's day (`DAT_00b5cbd4`) adds four for each
+/// week before day 99 and from there 42 and two a week. The two do not
+/// meet: day 98 adds 56, day 99 only 42.
+pub fn computer(tables: &Tables, club: &ClubState, today: NaiveDate, day: i32) -> i32 {
+    if let Some(seasons) = club.national_seasons {
+        return national(tables, club, seasons);
+    }
+    let Some(parts) = parts(tables, club, today) else { return 0 };
+    (parts.base + season_weeks(day) - parts.injured).clamp(0, MOST)
+}
+
+fn season_weeks(day: i32) -> i32 {
+    if day < LATE_DAY { day / 7 * 4 } else { LATE_BASE + (day - LATE_DAY) / 7 * 2 }
+}
+
+/// The day from which a computer club's weeks count two, and what it
+/// starts from there.
+const LATE_DAY: i32 = 99;
+const LATE_BASE: i32 = 42;
+
+/// What a club's cohesion is made of whoever runs it: the months and the
+/// eleven's places and pairs (`base`), the eleven's matches three times
+/// over a man (`matches`, a human club's alone) and the sixteen injured.
+struct Parts {
+    base: i32,
+    matches: i32,
+    injured: i32,
+}
+
+/// [`Parts`] of a club's cohesion; none for a squad without a player,
+/// whose cohesion is nought.
+fn parts(tables: &Tables, club: &ClubState, today: NaiveDate) -> Option<Parts> {
     let status = |p: usize| club.status.get(p).copied().unwrap_or_default();
     let form = |p: usize| lineup::form(lineup::fitness_of(&club.fitness, p));
     let strength = |p: usize| i32::from(club.players[p].strength);
@@ -72,7 +111,7 @@ pub fn of(tables: &Tables, club: &ClubState, today: NaiveDate) -> i32 {
         next[position] += 1;
     }
     if chosen.is_empty() {
-        return 0;
+        return None;
     }
     let months: i32 =
         chosen.iter().map(|&p| months_at_club(status(p).joined, today).min(MOST_MONTHS)).sum();
@@ -106,10 +145,8 @@ pub fn of(tables: &Tables, club: &ClubState, today: NaiveDate) -> i32 {
         matches += i32::from(s.matches) - i32::from(a) - i32::from(b);
         players += 1;
     }
-    if players > 0 {
-        cohesion += matches * 3 / players;
-    }
-    (cohesion + club.cohesion_bonus - injured).clamp(0, MOST)
+    let matches = if players > 0 { matches * 3 / players } else { 0 };
+    Some(Parts { base: cohesion, matches, injured })
 }
 
 /// A national team's cohesion (`FUN_0069774b` for club +0x103 = 200): the
@@ -181,4 +218,15 @@ pub fn bonus(training: i32, signed: Option<NaiveDate>, start_year: i32) -> i32 {
         _ => 0,
     };
     training + tenure
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_computer_clubs_weeks_count_four_then_from_day_99_two_over_42() {
+        let weeks = [0, 6, 7, 98, 99, 105, 106, 133].map(season_weeks);
+        assert_eq!(weeks, [0, 0, 4, 56, 42, 42, 44, 50]);
+    }
 }

@@ -7,14 +7,15 @@
 //! `FUN_006fc45a`, `FUN_006fc8c6`); the engine books goals and events into
 //! its tail; at the matchday's end `FUN_00550f29` copies the match record
 //! over its head and reckons the match's marks — the ball's share, the
-//! referee's verdict, the rating, the playing time, the TV's share. The
-//! replica scores its matches without the original's engine, so the
-//! record carries what the stand-in knows: the sides, the score and the
-//! half's, the first leg, the competition, the ground, the crowd and the
-//! gate, the referee the schedule gave it, and the scorers without a
-//! minute. The engine's counters — chances, cards, corners, fouls, the
-//! men's grades and the weather — stay at nought, and the marks are
-//! reckoned over them as the original does. The pre-match walk empties
+//! referee's verdict, the rating, the playing time, the TV's share. A
+//! match the walk played lays its record as the day's row holds it
+//! ([`crate::sim::Match::record`]); for one it did not, the record
+//! carries what the stand-in knows: the sides, the score and the half's,
+//! the first leg, the competition, the ground, the crowd and the gate,
+//! and the referee the schedule gave it, its counters at nought, and its
+//! scorers listed without a minute. The walked match's goals stand as the
+//! engine listed them while they fell (`FUN_006fc478`). Either way the
+//! marks are reckoned over the record as the original does. The pre-match walk empties
 //! the human clubs' men of the match as well, and the scorers name
 //! themselves to the other side's ([`crate::interview::foe_scored`]).
 
@@ -48,12 +49,16 @@ pub const NO_MINUTE: u8 = 0xff;
 /// the TV's share (+0x60e) and its station (+0x60f: the country's slot
 /// times eight and the station).
 const EVENTS: usize = 0x49a;
+const EVENT_AT: usize = 0x5c8;
+const EVENT: usize = 6;
 const SHARE: usize = 0x604;
 const VERDICT: usize = 0x608;
 const RATING: usize = 0x60a;
 const MINUTES: usize = 0x60c;
 const TV_SHARE: usize = 0x60e;
 const STATION: usize = 0x60f;
+/// The match's best man (`FUN_006fce12`).
+const BEST: usize = 0x610;
 /// A station not drawn yet (`FUN_006ef296`'s `local_8c9`).
 const NO_STATION: u8 = 99;
 
@@ -92,6 +97,18 @@ pub struct Played {
     /// (`FUN_006fb1d1`); nought for a match it did not walk.
     pub tv: [i32; 2],
     pub tv_share: u8,
+    /// The walked match's record as the day's row holds it
+    /// ([`crate::sim::Match::record`]), which the report's head copies
+    /// whole; none for a match the walk did not play.
+    pub record: Option<Vec<u8>>,
+    /// The match's best man ([`crate::sim::Match::best_man`]).
+    pub best: u16,
+    /// The goals the walk listed as they fell ([`crate::sim::Match::goal_rows`]);
+    /// none for a match it did not play, whose scorers stand listed instead.
+    pub goal_rows: Option<Vec<crate::sim::GoalRow>>,
+    /// The events the walk listed ([`crate::sim::Match::events`]); none
+    /// for a match it did not play.
+    pub events: Vec<crate::sim::Event>,
 }
 
 /// A walked match's figures the marks read off its record, each side's
@@ -237,7 +254,18 @@ pub fn write(records: &mut Records, played: &Played, random: &mut Random) -> boo
     let walked = played.stations;
     let stations = walked.unwrap_or_else(|| stations(records, played.sides, keepers.map(|k| k.is_some()), random));
     let mut report = vec![0u8; REPORT_SIZE];
-    lay_record(&mut report, played);
+    match &played.record {
+        Some(record) => {
+            report[..record.len()].copy_from_slice(record);
+            // The tie's second leg and its extra time, which the row's
+            // record of a cup game carries beside the walk's.
+            report[0xc] |= played.flags;
+            // The TV's share stands in the report behind the record,
+            // laid by the walk before the match (`FUN_006fb1d1`).
+            report[TV_SHARE] = played.tv_share;
+        }
+        None => lay_record(&mut report, played),
+    }
     lay_referee(&mut report, records, played.sides, played.referee);
     lay_goals(&mut report, played);
     // Before the match the walk empties the human clubs' men of the match
@@ -263,6 +291,7 @@ pub fn write(records: &mut Records, played: &Played, random: &mut Random) -> boo
         own[RATING..RATING + 2].copy_from_slice(&marks.rating.to_le_bytes());
         own[MINUTES..MINUTES + 2].copy_from_slice(&marks.minutes.to_le_bytes());
         own[TV_SHARE] = marks.tv_share;
+        own[BEST..BEST + 2].copy_from_slice(&played.best.to_le_bytes());
         if let Some(b) = records.block_mut(&format!("{REPORTS:#x}[{}]", human - 1))
             && let Some(slot) = b.get_mut(..REPORT_SIZE)
         {
@@ -359,12 +388,24 @@ fn lay_referee(r: &mut [u8], records: &Records, sides: [(u8, i16); 2], referee: 
     r[0x458..0x45a].copy_from_slice(&i16::from(b[7] as i8).to_le_bytes());
 }
 
-/// The scorers, the home side's goals before the away side's, each with
-/// the score after it.
+/// The goals: a walked match's as the engine listed them, else the
+/// scorers, the home side's goals before the away side's, each with the
+/// score after it.
 fn lay_goals(r: &mut [u8], p: &Played) {
     let mut score = [0u8; 2];
     let mut count = 0;
-    for side in 0..2 {
+    for g in p.goal_rows.iter().flatten().take(GOALS_MOST) {
+        let at = GOAL_AT + count * GOAL;
+        r[at..at + 2].copy_from_slice(&g.scorer.to_le_bytes());
+        r[at + 2..at + 4].copy_from_slice(&g.assist.to_le_bytes());
+        r[at + 4] = u8::from(g.first);
+        r[at + 5] = g.score[0];
+        r[at + 6] = g.score[1];
+        r[at + 7] = g.minute;
+        r[at + 8] = g.kind;
+        count += 1;
+    }
+    for side in (0..2).filter(|_| p.goal_rows.is_none()) {
         for &id in &p.scorers[side] {
             if count == GOALS_MOST {
                 break;
@@ -380,7 +421,15 @@ fn lay_goals(r: &mut [u8], p: &Played) {
         }
     }
     r[GOALS..GOALS + 2].copy_from_slice(&(count as i16).to_le_bytes());
-    r[EVENTS..EVENTS + 2].copy_from_slice(&0i16.to_le_bytes());
+    let events = &p.events[..p.events.len().min(crate::sim::EVENTS)];
+    for (k, e) in events.iter().enumerate() {
+        let at = EVENT_AT + k * EVENT;
+        r[at] = e.kind;
+        r[at + 1] = e.minute;
+        r[at + 2..at + 4].copy_from_slice(&e.man.to_le_bytes());
+        r[at + 4..at + 6].copy_from_slice(&e.value.to_le_bytes());
+    }
+    r[EVENTS..EVENTS + 2].copy_from_slice(&(events.len() as i16).to_le_bytes());
 }
 
 /// The marks `FUN_00550f29` reckons, the same in both sides' reports.
@@ -530,5 +579,55 @@ mod tests {
         r[0xe] = 5;
         let m = marks(&r, &mut random);
         assert_eq!(m.rating, 2, "six goals are the second class");
+    }
+
+    /// A walked match's record, which its report's head copies whole: a
+    /// league game's goals copied to +0x08/+0x09 by the walk's end, a
+    /// second leg's to +0x0a/+0x0b the other way round behind the first
+    /// leg's, the stands' crowds, the men who played — the eleven, then
+    /// those who came on — and the computer coach's talk at the break.
+    #[test]
+    fn a_walked_match_lays_its_whole_record() {
+        let mut m = crate::sim::Match { ids: [14, 9, 14, 84], goals: [3, 1], kind: 5, ..Default::default() };
+        m.stands = [10525, 7011, 10525, 10525];
+        m.home_crowd = 37479;
+        m.sides[0].started = [0x71a; 11];
+        m.sides[0].came_on[0] = 0x731;
+        m.sides[0].break_talk = 3;
+        let r = m.record();
+        assert_eq!(r.len(), crate::sim::RECORD);
+        assert_eq!((r[8], r[9], r[0xa], r[0xb]), (3, 1, 0, 0));
+        assert_eq!(i32::from_le_bytes(r[0x44..0x48].try_into().unwrap()), 7011);
+        assert_eq!(i32::from_le_bytes(r[0x50..0x54].try_into().unwrap()), 37479);
+        assert_eq!(u16::from_le_bytes([r[0xea + 22], r[0xeb + 22]]), 0x731);
+        assert_eq!(r[0xa3], 3);
+        let second = crate::sim::Match { kind: 0x8000_0000, leg: [2, 0], ..m };
+        let r = second.record();
+        assert_eq!((r[8], r[9], r[0xa], r[0xb]), (2, 0, 1, 3));
+    }
+
+    /// A walked match's goals stand in the order they fell, each with its
+    /// assister, minute and kind, and its events behind them; the
+    /// stand-in's scorers do not join them.
+    #[test]
+    fn a_walked_match_lists_its_goals_as_they_fell() {
+        use crate::sim::{Event, GoalRow};
+        let rows = vec![
+            GoalRow { scorer: 0x71a, assist: 0x720, first: false, score: [0, 1], minute: 12, kind: 3 },
+            GoalRow { scorer: 0x731, assist: 0, first: true, score: [1, 1], minute: 47, kind: 5 },
+        ];
+        let played = Played {
+            scorers: [vec![0x731], vec![0x71a]],
+            goal_rows: Some(rows),
+            events: vec![Event { kind: 4, minute: 57, man: 0x730, value: 24 }],
+            ..Default::default()
+        };
+        let mut r = vec![0u8; REPORT_SIZE];
+        lay_goals(&mut r, &played);
+        assert_eq!(i16::from_le_bytes([r[GOALS], r[GOALS + 1]]), 2);
+        assert_eq!(&r[GOAL_AT..GOAL_AT + 9], &[0x1a, 7, 0x20, 7, 0, 0, 1, 12, 3]);
+        assert_eq!(&r[GOAL_AT + GOAL..GOAL_AT + GOAL + 9], &[0x31, 7, 0, 0, 1, 1, 1, 47, 5]);
+        assert_eq!(i16::from_le_bytes([r[EVENTS], r[EVENTS + 1]]), 1);
+        assert_eq!(&r[EVENT_AT..EVENT_AT + EVENT], &[4, 57, 0x30, 7, 24, 0]);
     }
 }
