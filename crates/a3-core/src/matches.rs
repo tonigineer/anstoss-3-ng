@@ -2213,6 +2213,8 @@ fn settle(
         for club in [home, away] {
             crate::fan_trend::after_match(records, &rules.league, (nation, club), md + 1);
         }
+        crate::honours::history_league_game(records, nation, home, result[0], result[1]);
+        crate::honours::history_league_game(records, nation, away, result[1], result[0]);
         // A side the other let score nothing keeps a clean sheet, home
         // first (`FUN_0069e5a5` on the match's +0x10, then its +0xe).
         for (club, against) in [(home, result[1]), (away, result[0])] {

@@ -20538,6 +20538,20 @@ mod tests {
                 .map(|(slot, _)| format!("slot {slot}"))
                 .collect();
             assert!(kept.is_empty(), "{name}: the kick-off's line-ups stand apart: {kept:?}");
+            // The kept clubs' histories, their league games, points and
+            // goals counted as each match ends (`FUN_006406af`, +0x68 to
+            // +0x6e and +0x7a to the record's end). The cup games between
+            // (+0x6e, `FUN_00640754` in `FUN_006ce00e`) are not counted yet.
+            let history = |save: &a3_files::an3::Save| save.block("0xa6d348").expect("the clubs' history").data.clone();
+            let league = |at: usize| (0x68..0x6e).contains(&(at % 0x80)) || at % 0x80 >= 0x7a;
+            let histories: Vec<String> = history(&theirs_save)
+                .chunks(2)
+                .zip(history(&ours_save).chunks(2))
+                .enumerate()
+                .filter(|(k, (t, o))| league(2 * k) && t != o)
+                .map(|(k, (t, o))| format!("+{:#x}: {t:?}/{o:?}", 2 * k))
+                .collect();
+            assert!(histories.is_empty(), "{name}: the clubs' histories stand apart:\n{}", histories.join("\n"));
             // The clock's seconds and the writer's stack leftovers differ
             // between any two runs.
             let by_design = |n: &str| a3_files::an3::REAL_TIME.contains(&n) || a3_files::an3::LEFTOVERS.contains(&n);
