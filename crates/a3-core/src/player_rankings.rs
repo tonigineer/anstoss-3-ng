@@ -3,7 +3,8 @@
 //! played country, home first), in the lists block at `DAT_00b0b6b8` the
 //! Liga pages draw ([`crate::statistics::torjaeger`] and its
 //! neighbours): the top scorers, the assisters, the scorers, the own
-//! goals, the free kicks, the penalties and the penalty killers.
+//! goals, the free kicks, the penalties, the penalty killers, the clubs'
+//! fair play and the Treter.
 //!
 //! The lists are never sorted whole: each match offers a list the men
 //! its figures name, and a man goes in at his place or moves up to it
@@ -12,7 +13,7 @@
 //! in the globals (`DAT_00b5df6c`, a word a list).
 
 use crate::records::{Player, Records};
-use crate::statistics::{league_of, LISTS, LISTS_AT};
+use crate::statistics::{league_of, league_size, FAIR_LEAGUE, FAIR_LIST, FAIR_RECORD, LISTS, LISTS_AT};
 
 /// A list of the block: its address, its length per league slot, its
 /// entry's width and count, where the entry keeps the key it is ordered
@@ -50,6 +51,13 @@ const ELFMETER: List = List { at: 0xb114b4, league: 200, entry: 10, count: 20, k
 /// The penalty killers (`DAT_00b11c84`, `FUN_00743811`): id, names, the
 /// club's number, the big chances he saved as the key, those he let in.
 const KILLER: List = List { at: 0xb11c84, league: 200, entry: 10, count: 20, key: 7, day: 6 };
+/// The Treter (`DAT_00b1283c`, `FUN_00743dd4`): id, names, the club's
+/// number, his league reds, yellow-reds and yellows, ordered by
+/// [`card_points`] from the first of them.
+const TRETER: List = List { at: 0xb1283c, league: 200, entry: 10, count: 20, key: 7, day: 8 };
+/// The clubs' fair play (`DAT_00b12454`, `FUN_00743b29`) keeps no men,
+/// only the day it last moved.
+const FAIR_DAY: usize = 7;
 
 /// The league slots the lists keep, and so the day's marks
 /// (`DAT_01c446ec`, ten bytes).
@@ -77,6 +85,9 @@ struct Figures {
     free_kicks: [u8; 2],
     saves: u8,
     conceded: u8,
+    /// His league cards of the season: yellows, reds, yellow-reds.
+    cards: [u8; 3],
+    played: bool,
 }
 
 impl Figures {
@@ -97,9 +108,15 @@ impl Figures {
             free_kicks: p.free_kicks(),
             saves: p.saves(),
             conceded: p.conceded(),
+            cards: p.league_cards(),
+            played: p.match_bits() & PLAYED != 0,
         }
     }
 }
+
+/// The match bit (R+0x25b) of a man who played, the one the Treter and
+/// the fair play's cards (`FUN_00745e29`) look at.
+const PLAYED: u8 = 1;
 
 /// The game walks into a day's matches (`FUN_00710839` → `FUN_007440c8`):
 /// every league's lists owe their last match's figures a clearing.
@@ -114,11 +131,15 @@ pub(crate) fn arm(records: &mut Records) {
 /// with assists into the assisters and again into the scorers
 /// (`FUN_00742c42`); then each man with an own goal, a free-kick goal, a
 /// penalty goal or a saved big chance into that list, one list after the
-/// other (`FUN_00742f35`, `FUN_007431cd`, `FUN_007434df`, `FUN_00743811`).
+/// other (`FUN_00742f35`, `FUN_007431cd`, `FUN_007434df`, `FUN_00743811`);
+/// last each man who played into the Treter and the club's cards of the
+/// match into its fair play (`FUN_00743b29`).
 pub(crate) fn after_match(records: &mut Records, (nation, level): (u16, u8), team: u16) {
     let Some(slot) = league_of(records, nation, level) else { return };
     let Some(squad) = records.team(nation, team).map(|t| t.players()) else { return };
     let men: Vec<Figures> = squad.iter().filter_map(|&id| records.player(id).map(|p| Figures::of(id, p))).collect();
+    let cards = crate::matches::cards(records, nation, team);
+    let teams = usize::try_from(league_size(records, nation, level)).unwrap_or(0);
     let club = team as u8;
     let today = records.globals.day() as i16;
     let mut moved = records.globals.lists_moved();
@@ -167,6 +188,13 @@ pub(crate) fn after_match(records: &mut Records, (nation, level): (u16, u8), tea
             took(&KILLER);
         }
     }
+    for man in men.iter().filter(|m| m.played) {
+        if treter(block, slot, club, man) {
+            took(&TRETER);
+        }
+    }
+    fair_play(block, slot, club, teams, cards);
+    moved[FAIR_DAY] = today;
     records.globals.set_lists_moved(moved);
 }
 
@@ -325,6 +353,65 @@ fn killer(block: &mut [u8], slot: usize, club: u8, man: &Figures) -> bool {
     })
 }
 
+/// The Treter (`FUN_00743dd4`): every man who played is weighed, so a man
+/// without a card goes in too while the list has room for a key of
+/// nought; the page shows only those with points. A listed man is always
+/// rewritten.
+fn treter(block: &mut [u8], slot: usize, club: u8, man: &Figures) -> bool {
+    let [yellow, red, yellow_red] = man.cards;
+    let key = points(red, yellow_red, yellow);
+    place_by(list(block, &TRETER, slot), &TRETER, (man.id, key), card_points, |_| true, |e, new| {
+        if new {
+            write_names(e, man.names);
+        }
+        e[6] = club;
+        e[7] = red;
+        e[8] = yellow_red;
+        e[9] = yellow;
+    })
+}
+
+/// Five a red card, three a yellow-red, one a yellow: the Treter's and
+/// the fair play's weight.
+fn points(red: u8, yellow_red: u8, yellow: u8) -> u16 {
+    u16::from(red) * 5 + u16::from(yellow_red) * 3 + u16::from(yellow)
+}
+
+/// A Treter entry's points, from its reds, yellow-reds and yellows.
+fn card_points(e: &[u8]) -> u16 {
+    points(e[7], e[8], e[9])
+}
+
+/// The clubs' fair play (`FUN_00743b29`): the club's row among as many
+/// of the league's rows as it has clubs (`FUN_00635a35`) adds the
+/// match's reds, yellow-reds and yellows, each a byte that wraps, and
+/// moves up past every row with fewer points, a tie staying behind. The
+/// season's record for one match goes to a match that reaches it, so on
+/// a tie the later club takes it, the record of nought among them.
+fn fair_play(block: &mut [u8], slot: usize, club: u8, teams: usize, [yellow, yellow_red, red]: [i16; 3]) {
+    let from = FAIR_LIST + slot * FAIR_LEAGUE;
+    let rows = &mut block[from..from + FAIR_RECORD];
+    let row_points = |rows: &[u8], k: usize| points(rows[k * 4 + 1], rows[k * 4 + 2], rows[k * 4 + 3]);
+    for k in 0..teams.min(FAIR_RECORD / 4) {
+        if rows[k * 4] != club {
+            continue;
+        }
+        let e = &mut rows[k * 4..k * 4 + 4];
+        e[1] = e[1].wrapping_add(red as u8);
+        e[2] = e[2].wrapping_add(yellow_red as u8);
+        e[3] = e[3].wrapping_add(yellow as u8);
+        let own = row_points(rows, k);
+        let to = (0..k).rev().take_while(|&j| row_points(rows, j) < own).last().unwrap_or(k);
+        rows[to * 4..(k + 1) * 4].rotate_right(4);
+    }
+    let of_match = i32::from(red) * 5 + i32::from(yellow_red) * 3 + i32::from(yellow);
+    let record = &mut block[from + FAIR_RECORD..from + FAIR_LEAGUE];
+    if i32::from(i16::from_le_bytes([record[2], record[3]])) <= of_match {
+        record[..2].copy_from_slice(&u16::from(club).to_le_bytes());
+        record[2..].copy_from_slice(&(of_match as i16).to_le_bytes());
+    }
+}
+
 fn write_names(e: &mut [u8], [first, last]: [u16; 2]) {
     e[2..4].copy_from_slice(&first.to_le_bytes());
     e[4..6].copy_from_slice(&last.to_le_bytes());
@@ -341,12 +428,24 @@ fn write_names(e: &mut [u8], [first, last]: [u16; 2]) {
 fn place(
     entries: &mut [u8],
     list: &List,
+    man: (u16, u16),
+    rewrite: impl FnOnce(&mut [u8]) -> bool,
+    write: impl FnOnce(&mut [u8], bool),
+) -> bool {
+    place_by(entries, list, man, |e| u16::from(e[list.key]), rewrite, write)
+}
+
+/// [`place`] with an entry's key weighed from more than its one byte.
+fn place_by(
+    entries: &mut [u8],
+    list: &List,
     (id, key): (u16, u16),
+    weigh: impl Fn(&[u8]) -> u16,
     rewrite: impl FnOnce(&mut [u8]) -> bool,
     write: impl FnOnce(&mut [u8], bool),
 ) -> bool {
     let (n, w) = (list.count, list.entry);
-    let key_of = |e: &[u8], k: usize| u16::from(e[k * w + list.key]);
+    let key_of = |e: &[u8], k: usize| weigh(&e[k * w..(k + 1) * w]);
     if key_of(entries, n - 1) > key {
         return false;
     }
@@ -420,7 +519,36 @@ mod tests {
             free_kicks: [0; 2],
             saves: 0,
             conceded: 0,
+            cards: [0; 3],
+            played: false,
         }
+    }
+
+    #[test]
+    fn every_man_who_played_goes_into_the_treter_while_it_has_room() {
+        let mut block = vec![0u8; 0x8000];
+        assert!(treter(&mut block, 0, 2, &Figures { played: true, ..man(3) }));
+        // Two yellows and a yellow-red weigh five and pass the man without.
+        assert!(treter(&mut block, 0, 2, &Figures { played: true, cards: [2, 0, 1], ..man(4) }));
+        let at = TRETER.at - LISTS_AT;
+        assert_eq!(block[at..at + 12], [4, 0, 11, 0, 12, 0, 2, 0, 1, 2, 3, 0]);
+    }
+
+    #[test]
+    fn a_club_moves_up_the_fair_play_past_fewer_points_and_a_match_reaching_the_record_takes_it() {
+        let mut block = vec![0u8; 0x8000];
+        let from = FAIR_LIST + 2 * FAIR_LEAGUE;
+        block[from..from + 12].copy_from_slice(&[4, 0, 1, 0, 5, 0, 0, 1, 6, 0, 0, 0]);
+        // A yellow-red ties the first club's three points: past the
+        // second, behind the first.
+        fair_play(&mut block, 2, 6, 3, [0, 1, 0]);
+        assert_eq!(block[from..from + 12], [4, 0, 1, 0, 6, 0, 1, 0, 5, 0, 0, 1]);
+        assert_eq!(block[from + FAIR_RECORD..from + FAIR_LEAGUE], [6, 0, 3, 0]);
+        // A row past the league's clubs takes no cards, but its match
+        // still weighs for the record.
+        fair_play(&mut block, 2, 5, 2, [1, 0, 1]);
+        assert_eq!(block[from + 8..from + 12], [5, 0, 0, 1]);
+        assert_eq!(block[from + FAIR_RECORD..from + FAIR_LEAGUE], [5, 0, 6, 0]);
     }
 
     #[test]

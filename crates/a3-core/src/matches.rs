@@ -2742,7 +2742,7 @@ const SECOND_YELLOW_COUNTS: u16 = 0x1c;
 /// `FUN_00745eb2`): yellow, second yellow — in [`SECOND_YELLOW_COUNTS`]
 /// one more yellow with it — and straight red. Its fair-play points
 /// weigh them one, three and five.
-fn cards(records: &Records, nation: u16, team: u16) -> crate::league_records::Cards {
+pub(crate) fn cards(records: &Records, nation: u16, team: u16) -> crate::league_records::Cards {
     let squad = records.team(nation, team).map(|t| t.players()).unwrap_or_default();
     let (mut red, mut yellow, mut second) = (0i16, 0i16, 0i16);
     for bits in squad.iter().filter_map(|&id| records.player(id)).map(|p| p.match_bits()).filter(|b| b & PLAYED != 0) {
@@ -2836,8 +2836,7 @@ const STATION_GAMES: usize = 0xe;
 /// (`FUN_005db9b7`), the used men's list (`FUN_0064033b`), the position
 /// a human club's man learns (`FUN_00745281`, which may draw), the human
 /// club's list of its men (`FUN_007441f4`, `FUN_00633384`) and its
-/// trainer's record of the run (`FUN_006d586f`); and the lists of
-/// `FUN_00741aef` that [`crate::player_rankings`] does not keep yet.
+/// trainer's record of the run (`FUN_006d586f`).
 fn book_men(records: &mut Records, nation: u16, level: u8, team: u16, side: &sim::Side) {
     let Some(t) = records.team(nation, team) else { return };
     let human = t.humans() != [0, 0];

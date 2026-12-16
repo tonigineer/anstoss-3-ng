@@ -3463,9 +3463,9 @@ pub struct Fairness {
 /// hundred bytes a league, a club's number and its red, yellow-red and
 /// yellow cards of the season in four bytes each, then the record's
 /// club and points (+0x60, +0x62).
-const FAIR_LIST: usize = 0x6d9c;
-const FAIR_LEAGUE: usize = 100;
-const FAIR_RECORD: usize = 0x60;
+pub(crate) const FAIR_LIST: usize = 0x6d9c;
+pub(crate) const FAIR_LEAGUE: usize = 100;
+pub(crate) const FAIR_RECORD: usize = 0x60;
 
 /// The Fairneß Mannschaft (`FUN_0044bb6d`): the first as many of the
 /// list's clubs as the league has, in the order the game keeps them —
