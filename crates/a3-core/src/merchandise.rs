@@ -426,10 +426,10 @@ impl Range {
         Some(place)
     }
 
-    /// The week's sales of every article move on (`FUN_00611336`, in
-    /// `FUN_0064e40f` after the orders have moved): the nine weeks of
-    /// sales before shift one on, last week's stands behind them, and
-    /// the article begins the new week with nothing sold or taken.
+    /// The week's sales of every article move on (`FUN_00611336`): the
+    /// nine weeks of sales before shift one on, last week's stands behind
+    /// them, and the article begins the new week with nothing sold or
+    /// taken.
     pub fn clear_week(&mut self) {
         for place in 0..ARTICLES {
             let at = place * ARTICLE;
@@ -1152,13 +1152,25 @@ pub fn week(records: &mut Records, tables: &MerchandiseTables, (country, number)
         range.i16_(PROPOSED)
     };
     range.0[PROPOSED..PROPOSED + 2].copy_from_slice(&proposed.to_le_bytes());
-    // `FUN_0064e40f` runs right after the orders above in the week's
-    // block: every article's sales move on for the new week.
-    range.clear_week();
     range.write(records, slot);
     if let Some(team) = records.team_mut(country, number) {
         team.put::<i32>(BOUGHT_AT, team.get::<i32>(BOUGHT_AT).wrapping_add(bought));
     }
+}
+
+/// A human club's articles close their week (`FUN_006141c0` →
+/// `FUN_00611336`, in `FUN_0064e40f`'s loop over the human clubs). That
+/// loop stands behind the turns and runs even under a load's hold, which
+/// skips the week's block of [`week`]: a game saved in its turn has its
+/// orders moved but not its sales, its turn still sees last week's sold
+/// and taken, and the original loading it shifts the sales once, as the
+/// round trip's saves of mid120 and cup145 show.
+pub fn week_end(records: &mut Records, (country, number): (u16, u16)) {
+    let Some(team) = records.team(country, number) else { return };
+    let Some(slot) = usize::from(team.human()).checked_sub(1).filter(|&s| s < 4) else { return };
+    let Some(mut range) = Range::of(records, team) else { return };
+    range.clear_week();
+    range.write(records, slot);
 }
 
 /// The week's proposal (`FUN_00611894` with a free place): the marketing
@@ -1581,6 +1593,49 @@ mod tests {
         assert_eq!(sold.shirts, after.article(0).unwrap().sold - before.article(0).unwrap().sold);
         let team = records.team(country, number).unwrap();
         assert_eq!(team.get::<i32>(MERCHANDISE_TAKEN), taken_before + taken);
+    }
+
+    /// A's merchandise week leaves every article's sales as they were for
+    /// the turn; its end then moves the nine weeks one on, last week's
+    /// behind them, and starts the week with nothing sold or taken.
+    #[test]
+    fn the_sales_move_on_at_the_weeks_end_not_in_its_block() {
+        let dir = std::env::var("ANSTOSS3_DIR").unwrap_or_default();
+        let game = std::path::Path::new(&dir);
+        if dir.is_empty() || !game.join("saves/A.an3").exists() {
+            eprintln!("no A among the saves; the week's sales go unchecked");
+            return;
+        }
+        use a3_files::an3::Save;
+        let exe = Exe::open(&game.join("anstoss3.exe")).unwrap();
+        let tables = MerchandiseTables::load(&exe).unwrap();
+        let mut records = Records::from_save(Save::read(&game.join("saves/A.an3")).unwrap()).unwrap();
+        let (country, number) = (0..records.teams.len())
+            .map(|i| &records.teams[i])
+            .find(|t| (1..=4).contains(&t.human()))
+            .map(|t| (u16::from(t.country()), u16::from(t.number())))
+            .unwrap();
+        let range = |records: &Records| Range::of(records, records.team(country, number).unwrap()).unwrap();
+        let sales = |r: &Range, place: usize| -> Vec<i32> {
+            (0..12).map(|k| r.i32_(place * ARTICLE + SOLD + 4 * k)).collect()
+        };
+        let before = range(&records);
+        let places: Vec<usize> = (0..ARTICLES).filter(|&p| before.0[p * ARTICLE + ACTIVE] != 0).collect();
+        assert!(places.iter().any(|&p| before.i32_(p * ARTICLE + SOLD) != 0), "A sold nothing last week");
+        week(&mut records, &tables, (country, number), &mut crate::random::Random::new(7));
+        let turn = range(&records);
+        for &p in &places {
+            assert_eq!(sales(&turn, p), sales(&before, p), "place {p} in the turn");
+        }
+        week_end(&mut records, (country, number));
+        let after = range(&records);
+        for &p in &places {
+            let (b, a) = (sales(&turn, p), sales(&after, p));
+            // +0x20 sold, +0x24 to +0x44 the nine weeks, +0x48 last
+            // week's, +0x4c taken.
+            assert_eq!(&a[1..10], &b[2..11], "place {p}");
+            assert_eq!((a[0], a[10], a[11]), (0, b[0], 0), "place {p}");
+        }
     }
 
     /// A's human club sells its other articles on the fourth weekday of

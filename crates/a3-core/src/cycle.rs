@@ -2064,6 +2064,9 @@ impl Cycle {
                     // week ends (`FUN_0064e40f`).
                     crate::season::keep_forms(records, &mut season.clubs, &self.data.world);
                     crate::settlement::keep_club_money(records);
+                    // A closing tournament's week turns in `FUN_0064eba4`,
+                    // which moves no article's sales on.
+                    let tournament = tournament_week(records);
                     for club in crate::statistics::human_clubs(records) {
                         // The week's book of gained and lost abilities
                         // ends with the week (`FUN_0064e40f`'s
@@ -2074,6 +2077,11 @@ impl Cycle {
                             .team(u16::from(club.0), club.1 as u16)
                             .map_or(0, |t| t.human());
                         records.clear_abilities_week(slot);
+                        // Its articles' sales move a week on
+                        // (`FUN_006141c0`), after the turns.
+                        if !tournament {
+                            crate::merchandise::week_end(records, (u16::from(club.0), club.1 as u16));
+                        }
                         crate::presale::week_end(
                             records,
                             &self.data.calendar,
