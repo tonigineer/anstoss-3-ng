@@ -666,6 +666,68 @@ pub fn drop_told(notes: &mut Vec<JobNote>) {
     notes.retain(|n| !n.told);
 }
 
+/// The ticker in the save: `CDatenWechselliste` at 0xa2e420 (built by
+/// `FUN_005dfad0`, 0x644 bytes, the block from its +0x20) holds three
+/// lists, the ticker the second at the object's +0x13c, the block's
+/// +0x11c: a count word, two bytes nothing writes, and fifty entries.
+const CHANGE_LIST: &str = "0xa2e420";
+const TICKER: usize = 0x11c;
+const NOTE_SIZE: usize = 0x14;
+const NOTE_FIRST: usize = 4;
+
+/// The ticker as the save holds it: the counted entries; rows past the
+/// count are leftovers of `FUN_005df9ab`'s compaction.
+pub fn read_notes(records: &Records) -> Vec<JobNote> {
+    let Some(b) = records.block(CHANGE_LIST).filter(|b| b.len() >= TICKER + NOTE_FIRST + MOST_JOB_NOTES * NOTE_SIZE)
+    else {
+        return Vec::new();
+    };
+    let word = |at: usize| i16::from_le_bytes([b[at], b[at + 1]]);
+    let flag = |at: usize| b[at..at + 4].iter().any(|&x| x != 0);
+    let count = usize::try_from(word(TICKER)).unwrap_or(0).min(MOST_JOB_NOTES);
+    (0..count)
+        .map(|k| TICKER + NOTE_FIRST + k * NOTE_SIZE)
+        .map(|e| JobNote {
+            first: word(e),
+            second: word(e + 2),
+            kind: word(e + 4),
+            club: (b[e + 6], word(e + 8) as u16),
+            told: flag(e + 0xc),
+            live: flag(e + 0x10),
+        })
+        .collect()
+}
+
+/// The ticker into the save's block, as the original's object stands at
+/// its writing (`FUN_006ed31e`): the count and the counted entries. The
+/// bytes the adders leave alone stay as the block held them: the byte
+/// behind the country (+7), the word behind the number (+0xa), and the
+/// first man of an entry no hire filled (+0: `FUN_005df851` and
+/// `FUN_005df799` never write it, `FUN_005df904` only with the live
+/// flag). Rows past the count keep the block's too, which stand for the
+/// original's leftovers only as far as no compaction moved rows since the
+/// block was last written.
+pub fn write_notes(records: &mut Records, notes: &[JobNote]) {
+    let Some(b) = records.block_mut(CHANGE_LIST).filter(|b| b.len() >= TICKER + NOTE_FIRST + MOST_JOB_NOTES * NOTE_SIZE)
+    else {
+        return;
+    };
+    let notes = &notes[..notes.len().min(MOST_JOB_NOTES)];
+    b[TICKER..TICKER + 2].copy_from_slice(&(notes.len() as i16).to_le_bytes());
+    for (k, n) in notes.iter().enumerate() {
+        let e = TICKER + NOTE_FIRST + k * NOTE_SIZE;
+        if n.live {
+            b[e..e + 2].copy_from_slice(&n.first.to_le_bytes());
+        }
+        b[e + 2..e + 4].copy_from_slice(&n.second.to_le_bytes());
+        b[e + 4..e + 6].copy_from_slice(&n.kind.to_le_bytes());
+        b[e + 6] = n.club.0;
+        b[e + 8..e + 10].copy_from_slice(&n.club.1.to_le_bytes());
+        b[e + 0xc..e + 0x10].copy_from_slice(&u32::from(n.told).to_le_bytes());
+        b[e + 0x10..e + 0x14].copy_from_slice(&u32::from(n.live).to_le_bytes());
+    }
+}
+
 /// A human the other clubs weigh for a post (`FUN_0074f3da`'s list, four
 /// entries of ten bytes): his number, his standing (`FUN_006a61e5`, put
 /// twice at +2 and +4, the row of [`CHANCES`] each post's roll reads),
@@ -1664,6 +1726,27 @@ mod tests {
         post_vacancy(&mut notes, 0, (1, 1), 3);
         assert_eq!(notes.len(), MOST_JOB_NOTES);
         assert_eq!(notes[MOST_JOB_NOTES - 1], JobNote::default());
+    }
+
+    /// The ticker goes into the change list's block and reads back as it
+    /// went; an entry no hire filled keeps the first man its row held, as
+    /// the original's adders never write him, and a row past the count
+    /// keeps its leftovers.
+    #[test]
+    fn the_ticker_goes_into_the_save_and_back() {
+        let mut records = Records::blank();
+        let row = |k: usize| TICKER + NOTE_FIRST + k * NOTE_SIZE;
+        let b = records.block_mut(CHANGE_LIST).unwrap();
+        b[row(1)..row(1) + 2].copy_from_slice(&777i16.to_le_bytes());
+        b[row(2) + 2] = 0x55;
+        let filled = JobNote { first: 287, second: 26, kind: 2, club: (14, 12), told: false, live: true };
+        let open = JobNote { first: 0, second: -2, kind: 3, club: (14, 300), told: true, live: false };
+        write_notes(&mut records, &[filled.clone(), open.clone()]);
+        let b = records.block(CHANGE_LIST).unwrap();
+        assert_eq!(&b[TICKER..TICKER + 2], &[2, 0]);
+        assert_eq!(&b[row(0)..row(1)], &[31, 1, 26, 0, 2, 0, 14, 0, 12, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(b[row(2) + 2], 0x55);
+        assert_eq!(read_notes(&records), [filled, JobNote { first: 777, ..open }]);
     }
 
     /// On day 126 a club with an open post rolls twice for the sought

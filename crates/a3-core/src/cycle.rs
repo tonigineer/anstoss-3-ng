@@ -2034,6 +2034,7 @@ impl Cycle {
                         // The autosave and every save of the turns load
                         // into the week's turns again.
                         crate::load::mark_resume(records, false);
+                        crate::career::write_notes(records, &season.job_notes);
                         self.autosave(records, season.day / WEEK_DAYS);
                     }
                     season.week_hold = false;

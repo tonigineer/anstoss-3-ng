@@ -52,12 +52,14 @@ fn write(cx: &mut Cx, name: &str) {
     // The writer writes the random generator's state with the records
     // (`FUN_006ed31e` reads `DAT_0089dcc0` and `DAT_0089dcc4`): a save
     // carries the game's draws forward, not whatever the load left there.
-    if let Some((state, before_match)) =
-        cx.state.season.as_ref().map(|season| (season.random.state(), season.before_match))
+    if let Some(season) = cx.state.season.as_ref()
         && let Some(records) = cx.state.records.as_mut()
     {
-        records.set_random_state(state);
-        a3_core::load::mark_resume(records, before_match);
+        records.set_random_state(season.random.state());
+        a3_core::load::mark_resume(records, season.before_match);
+        // The ticker of jobs lives in the season; the original's lives in
+        // the object the writer packs (0xa2e420).
+        a3_core::career::write_notes(records, &season.job_notes);
     }
     let Some(bytes) =
         cx.state.records.as_ref().and_then(|records| records.to_save().to_bytes_stored().ok())

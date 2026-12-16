@@ -20025,6 +20025,7 @@ mod tests {
         let season = state.season.as_ref().expect("its season");
         records.set_random_state(season.random.state());
         a3_core::load::mark_resume(&mut records, season.before_match);
+        a3_core::career::write_notes(&mut records, &season.job_notes);
         records.to_save().to_bytes_stored().expect("the bytes fit")
     }
 
@@ -20117,7 +20118,8 @@ mod tests {
     /// that day is held against the replica's records, the pool's persons
     /// (0xbe3920), the players, the leagues' objects (0x1a09d48, 0x1a06008),
     /// the clubs abroad (0x1a28dd8), the statistics tables
-    /// ([`STATISTICS_TABLES`]) and the globals (0xb5cb68) must stand equal,
+    /// ([`STATISTICS_TABLES`]), the globals (0xb5cb68) and the change list
+    /// with the ticker of jobs (0xa2e420) must stand equal,
     /// the clock's and the stack's blocks may not, and every other block
     /// still apart is listed for its own feature to close. Its `final.an3`
     /// would not do:
@@ -20223,7 +20225,9 @@ mod tests {
                 state.records.as_ref().expect("the loaded game").to_save(),
             )
             .expect("its own save reads back");
-            records.set_random_state(state.season.as_ref().expect("its season").random.state());
+            let season = state.season.as_ref().expect("its season");
+            records.set_random_state(season.random.state());
+            a3_core::career::write_notes(&mut records, &season.job_notes);
             // The replica's side on disk too, for a scratch example to hold
             // against `final.an3` field by field.
             if let Some(out) = std::env::var_os("A3_RT_OUT") {
@@ -20476,10 +20480,20 @@ mod tests {
                 .map(|(at, (t, o))| format!("+{at:#x}: {t}/{o}"))
                 .collect();
             assert!(globals_apart.is_empty(), "{name}: the globals stand apart (original/replica):\n{}", globals_apart.join("\n"));
+            // The ticker of jobs and the change list's other two lists
+            // (`a3_core::career::write_notes`).
+            let changes = |save: &a3_files::an3::Save| save.block("0xa2e420").expect("the change list").data.clone();
+            assert!(
+                changes(&theirs_save) == changes(&ours_save),
+                "{name}: the change list stands apart; the tickers (original/replica):\n{:?}\n{:?}",
+                a3_core::career::read_notes(&theirs),
+                a3_core::career::read_notes(&records)
+            );
             // The clock's seconds and the writer's stack leftovers differ
             // between any two runs.
             let by_design = |n: &str| a3_files::an3::REAL_TIME.contains(&n) || a3_files::an3::LEFTOVERS.contains(&n);
-            for d in rest.into_iter().filter(|d| !in_tables(&d.name) && d.name != "0xb5cb68" && !by_design(&d.name)) {
+            let asserted = |n: &str| in_tables(n) || n == "0xb5cb68" || n == "0xa2e420";
+            for d in rest.into_iter().filter(|d| !asserted(&d.name) && !by_design(&d.name)) {
                 apart.push(format!("{name}: {d}"));
             }
         }

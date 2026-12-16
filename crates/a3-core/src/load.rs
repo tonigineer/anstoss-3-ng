@@ -95,7 +95,7 @@ pub fn season(records: &Records, data: &Data, random: Random) -> Season {
         national_turn: None,
         random,
         donations: Vec::new(),
-        job_notes: Vec::new(),
+        job_notes: crate::career::read_notes(records),
         development: Vec::new(),
         winter_due: false,
         exam: None,
