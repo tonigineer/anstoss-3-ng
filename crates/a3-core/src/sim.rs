@@ -273,7 +273,8 @@ pub struct Side {
     pub posts: u8,
     pub bars: u8,
     /// +0xd4,+0xd6 (+0x130,+0x132/+0x324,+0x326): the side's first cards,
-    /// both counters lifted together.
+    /// both counters lifted together; a marked match ages the second out
+    /// as it does the shots at goal ([`cool_down`]).
     pub cautions: [i16; 2],
     /// +0xd8 (+0x134/+0x328): bit 1 raised by the side's first card.
     pub caution_bits: u16,
@@ -452,10 +453,18 @@ pub struct Side {
     /// midfield and its defence, each a tenth of the strengths it sums
     /// (`FUN_006f6fc7`).
     pub day: [i16; 4],
+    /// +0xc0, +0xc2 (+0x11c../+0x310..): the freshness and the condition
+    /// of the club's eleven and bench at the kick-off, each averaged
+    /// ([`lay_fitness`]); +0xc4 a human trainer's board confidence, -1
+    /// for a computer's.
+    pub fitness: [i16; 2],
+    pub confidence: i16,
     /// +0xd0 (+0x12c/+0x320): the side's shots at goal, one for each
     /// duel block of the second flags' 0x200 (`FUN_00658677` with its
     /// third parameter two, which leaves +0xce and +0xcf be), and +0xd2's
-    /// bit 1 it raises.
+    /// bit 1 it raises. A marked match's minutes let each such bit age
+    /// out ten minutes on ([`cool_down`]), so the count is the last ten
+    /// minutes' at most.
     pub goal_shots: i16,
     pub goal_shot_bits: u16,
     /// +0x154, +0x166, +0x178, +0x18a, +0x1ae (+0x1b0../+0x3a4..): one
@@ -546,6 +555,11 @@ pub struct Match {
     /// each goal write), in the order they fell, and how many stand there.
     pub goal_rows: [GoalRow; GOAL_LOG],
     pub goal_rows_len: u8,
+    /// +0x248, +0x43c: the clock's minute of each side's last named
+    /// scorer in a league or relegation game outside the day's own list
+    /// (`FUN_00740aad` → `FUN_00740959`), the quality-one shot that only
+    /// named its man among them; nought for none.
+    pub scored_at: [i16; 2],
     /// The match's events as a human club's report lists them, six bytes
     /// each from its +0x5c8, their count at +0x49a.
     pub events: [Event; EVENTS],
@@ -612,7 +626,7 @@ pub struct Match {
     /// walk `FUN_006ef296`).
     pub injury_window: [u8; 2],
     /// +0x466: the match's weather, which the kick-off asks of the day
-    /// (`FUN_006f6fc7`'s `FUN_00783b2a(0xe, 0)`, not ported): nought.
+    /// (`FUN_006f6fc7`'s `FUN_00783b2a(0xe, 0)`, [`crate::presale::weather`]).
     pub weather: u8,
     /// +0x468: this match's place in the day's row, set by the pre-match
     /// walk.
@@ -687,6 +701,20 @@ pub struct Match {
 }
 
 impl Match {
+    /// A league or relegation game outside the day's own list, whose
+    /// goals keep their minutes (`FUN_00740aad`'s gate).
+    fn keeps_minutes(&self) -> bool {
+        let kind = self.kind & 0x7f00_0000;
+        (kind == 0 || kind == RELEGATION_KIND) && !self.exhibition
+    }
+
+    /// +0x45e: a league game's matchday, the kind's low six bits, -1 for
+    /// a cup, a relegation or a European game or one of the day's own
+    /// list (`FUN_006f6fc7`).
+    fn matchday(&self) -> i16 {
+        if self.kind & 0x7f00_0000 == 0 && !self.exhibition { (self.kind & 0x3f) as i16 } else { -1 }
+    }
+
     /// An entered man's part in the match (`FUN_006587d9`): the first
     /// side's places first, nought for a man not entered.
     pub(crate) fn part_of(&self, id: u16) -> i16 {
@@ -796,6 +824,9 @@ impl Match {
             put(&mut r, b + 0xb2, &s.talk_max.to_le_bytes());
             put(&mut r, b + 0xb4, &s.shot_pwr.to_le_bytes());
             put(&mut r, b + 0xb6, &s.hurt_places.to_le_bytes());
+            put(&mut r, b + 0xc0, &s.fitness[0].to_le_bytes());
+            put(&mut r, b + 0xc2, &s.fitness[1].to_le_bytes());
+            put(&mut r, b + 0xc4, &s.confidence.to_le_bytes());
             for (k, v) in s.day.iter().enumerate() {
                 put(&mut r, b + 0xc6 + k * 2, &v.to_le_bytes());
             }
@@ -826,6 +857,7 @@ impl Match {
             put(&mut r, b + 0x1d2, &s.came_at);
             put(&mut r, b + 0x1e4, &self.cards[which].to_le_bytes());
             put(&mut r, b + 0x1e8, &self.bonus[which].to_le_bytes());
+            put(&mut r, b + 0x1ec, &self.scored_at[which].to_le_bytes());
             put(&mut r, b + 0x1ee, &s.bribed.to_le_bytes());
             put(&mut r, b + 0x1f0, &s.twin_names.to_le_bytes());
             put(&mut r, b + 0x1f2, &s.idle_regulars.to_le_bytes());
@@ -839,6 +871,9 @@ impl Match {
         put(&mut r, 0x454, &self.referee_lean.to_le_bytes());
         put(&mut r, 0x458, &self.referee.to_le_bytes());
         put(&mut r, 0x45a, &self.bookings.to_le_bytes());
+        // The kick-off (`FUN_006f6fc7`) names a league game's matchday,
+        // which the graded pass's strips index by; -1 for any other.
+        put(&mut r, 0x45e, &self.matchday().to_le_bytes());
         put(&mut r, 0x460, &u16::from(self.doping).to_le_bytes());
         put(&mut r, 0x462, &self.injury_window);
         r[0x466] = self.weather;
@@ -1180,7 +1215,7 @@ const GAME_MINUTES: i16 = 90;
 /// flagged 0xe000) keeps no runs.
 fn post_match_droughts(m: &Match, records: &mut Records) {
     let kind = m.kind & 0x7f00_0000;
-    let kept = (kind == 0 || kind == RELEGATION_KIND) && !m.exhibition;
+    let kept = m.keeps_minutes();
     let after = |which: usize| {
         let last = m.goal_log.iter().rev().find(|g| usize::from(g.1) == which + 1).filter(|_| kept);
         GAME_MINUTES - last.map_or(0, |g| i16::from(g.0)).min(GAME_MINUTES)
@@ -1890,6 +1925,9 @@ pub fn kick_off_strengths(m: &mut Match, records: &Records, data: &crate::data::
     kick_off_strengths_of(m, teams, records, data, random);
 }
 
+/// The country the kick-off asks the weather of, whatever the match's.
+const GERMANY: u8 = 0xe;
+
 /// [`kick_off_strengths`] over the two club objects the caller holds —
 /// a national side's loaded from its block (`FUN_0063a88f`), whose will
 /// to win stands at [`crate::national::WILL`].
@@ -1900,6 +1938,7 @@ fn kick_off_strengths_of(
     data: &crate::data::Data,
     random: &mut Random,
 ) {
+    m.weather = crate::presale::weather(records, GERMANY, &data.presale);
     let mut wills = [0i16; 2];
     let mut conditions = [0i32; 2];
     for which in 0..2 {
@@ -2177,6 +2216,7 @@ pub fn kick_off_row(row: &mut [Match], records: &mut Records, data: &crate::data
                 side.tilt = team.style();
                 side.stance = team.effort();
                 side.tier = team.hardness();
+                lay_fitness(side, team, records);
             }
             side.talk_max = TALKS;
             keep_human_tactics(records, m.ids[which * 2], m.ids[which * 2 + 1]);
@@ -2265,6 +2305,7 @@ pub fn kick_off_nations(row: &mut [Match], records: &mut Records, data: &crate::
                 side.tilt = team.style();
                 side.stance = team.effort();
                 side.tier = team.hardness();
+                lay_fitness(side, team, records);
             }
             side.talk_max = TALKS;
             if let Some(team) = &teams[which] {
@@ -2272,6 +2313,31 @@ pub fn kick_off_nations(row: &mut [Match], records: &mut Records, data: &crate::
             }
         }
     }
+}
+
+/// The club's fitness and its trainer's standing laid over the side at
+/// the kick-off (`FUN_006f7d4d`): the freshness (`FUN_006ff649`) and the
+/// condition (`FUN_00457e00`) of each man of its eleven and bench, summed
+/// as shorts and averaged into +0xc0 and +0xc2, 50 each for a club of no
+/// man; a human trainer's (club +0x8a, the team's first human) board
+/// confidence (`FUN_006f7c57` → `FUN_007701b2`) at +0xc4, -1 for none.
+fn lay_fitness(side: &mut Side, team: &crate::records::Team, records: &Records) {
+    let men: Vec<&Player> =
+        team.lineup().iter().chain(team.bench().iter()).filter(|&&id| id != 0).filter_map(|&id| records.player(id)).collect();
+    side.fitness = if men.is_empty() {
+        [50, 50]
+    } else {
+        let count = men.len() as i16;
+        let sum = |of: fn(&Player) -> i16| men.iter().fold(0i16, |sum, &p| sum.wrapping_add(of(p)));
+        [
+            sum(crate::computer_training::fresh_percent) / count,
+            sum(crate::computer_training::cond_percent) / count,
+        ]
+    };
+    side.confidence = match usize::from(team.humans()[0]).checked_sub(1) {
+        Some(slot) => crate::stock::confidence(records, slot) as i16,
+        None => -1,
+    };
 }
 
 /// Whether a side of the match is a national side (club 200).
@@ -4059,14 +4125,16 @@ const CARD_MARK: u16 = 1;
 const CARD_RED: u16 = 0x80;
 
 /// A man's grade closed as he goes off (`FUN_00658a38`): the minutes he
-/// stood (the clock's minute less +0x1d2, nought for the eleven, which
-/// then keeps them), and his grade's tenths drawn toward three by them —
+/// stood (the clock's minute less +0x1d2, nought for the eleven), which
+/// +0x1d2 then keeps in place of the minute he came on, and his grade's
+/// tenths drawn toward three by them —
 /// over thirty and the minutes, at most ninety — held to one to six in
 /// halves (`FUN_0065803c`), marked closed ([`GRADE_CLOSED`]) and, past
 /// twenty minutes, stood.
 fn close_grade(side: &mut Side, id: u16, minute: i16) {
     let Some(i) = side.entries.iter().position(|&e| e == id) else { return };
-    let stood = minute as u8;
+    let stood = (minute as u8).wrapping_sub(side.came_at[i]);
+    side.came_at[i] = stood;
     let over = (i16::from(stood) + 30).clamp(30, 90);
     side.grades[i] = grade_over(side.grades[i], over) | GRADE_CLOSED;
     if GRADE_AFTER < i16::from(stood) {
@@ -4681,6 +4749,21 @@ fn wear(m: &mut Match, which: usize, clock: &Clock, records: &Records) {
     }
 }
 
+/// A marked match's minute ages the side's shots at goal and first cards
+/// (`FUN_006f51c0`): each count's bit word shifts up a place, and a bit
+/// that reached 0x400, raised ten minutes before, takes one off its
+/// count first. A minute's second shot raises no second bit, so it never
+/// ages out.
+fn cool_down(side: &mut Side) {
+    const AGED: u16 = 0x400;
+    for (count, bits) in [(&mut side.goal_shots, &mut side.goal_shot_bits), (&mut side.cautions[1], &mut side.caution_bits)] {
+        if *bits & AGED != 0 && 0 < *count {
+            *count -= 1;
+        }
+        *bits = (*bits & !AGED) << 1;
+    }
+}
+
 /// Whether the set pieces (`FUN_006f543f`) settled the minute. The gates
 /// `FUN_0065cf8d` ask whether a side's block carries its pressed marks at
 /// +0x38 bits 0x40/0x80 — they stand clear, so the set piece goes on. Both
@@ -4703,8 +4786,11 @@ fn set_pieces(
     random: &mut Random,
 ) -> bool {
     // FUN_0073f237's minute to the commentary; the block at DAT_00a35ea8
-    // cleared, FUN_006f51c0 twice — silent.
+    // cleared — silent.
     crate::live::post(m, shown_at(clock), crate::live::Post::Minute(clock.minute));
+    for side in &mut m.sides {
+        cool_down(side);
+    }
     if ask_extra_minute(m, 1, m.sides[0].style, m.nat_bits & 1 != 0, clock, random)
         || ask_extra_minute(m, 0, m.sides[1].style, m.nat_bits & 2 != 0, clock, random)
     {
@@ -5964,8 +6050,17 @@ fn minute_logged(
 ) {
     let before = m.goals;
     let listed = usize::from(m.goal_rows_len);
+    let named = |m: &Match| m.sides.each_ref().map(|s| s.goal_book.iter().filter(|g| g.0 != 0).count());
+    let named_before = named(m);
     minute_play(m, clock, records, data, random);
     log_goals(m, before, shown_at(clock));
+    if m.keeps_minutes() {
+        for (which, (now, was)) in named(m).into_iter().zip(named_before).enumerate() {
+            if was < now {
+                m.scored_at[which] = clock.minute;
+            }
+        }
+    }
     // The report's row takes the clock's own minute (+0xe), past 45 or 90
     // in the added time, where the log above stops at the half's end.
     for row in &mut m.goal_rows[listed..usize::from(m.goal_rows_len)] {
@@ -13668,5 +13763,38 @@ mod tests {
         eprintln!("{decoded} pairs of multipliers drawn on {seg} days, {drawn} of our matches' among them");
         assert!(seg >= 3 && decoded >= 25, "only {seg} days and {decoded} pairs reach the chances");
         assert!(parting.is_empty(), "chances the original chose at class sums we did not line up: {parting:?}");
+    }
+
+    /// A marked match's minutes age a side's shots at goal and first
+    /// cards out: the bit a shot raised reaches 0x400 ten minutes on and
+    /// takes the count down in the eleventh; the first counter keeps the
+    /// card.
+    #[test]
+    fn a_shot_at_goal_ages_out_ten_minutes_on() {
+        let mut side = Side { goal_shots: 2, goal_shot_bits: 1, cautions: [1, 1], caution_bits: 1, ..Default::default() };
+        for _ in 0..10 {
+            cool_down(&mut side);
+        }
+        assert_eq!((side.goal_shots, side.goal_shot_bits, side.cautions[1]), (2, 0x400, 1));
+        cool_down(&mut side);
+        assert_eq!((side.goal_shots, side.goal_shot_bits), (1, 0), "a second shot of the minute stays counted");
+        assert_eq!((side.cautions, side.caution_bits), ([1, 0], 0));
+    }
+
+    /// A man going off keeps the minutes he stood where the minute he
+    /// came on stood, nought for the eleven: a starter off in the 61st
+    /// keeps 61, a man on at 60 and off at 75 keeps 15, too few to stand.
+    #[test]
+    fn a_man_going_off_keeps_the_minutes_he_stood() {
+        let mut side = Side::default();
+        side.entries[0] = 7;
+        side.entries[12] = 9;
+        side.came_at[12] = 60;
+        side.grades = [0x23; LEDGER_SLOTS];
+        close_grade(&mut side, 7, 61);
+        close_grade(&mut side, 9, 75);
+        assert_eq!((side.came_at[0], side.came_at[12]), (61, 15));
+        assert_ne!(side.grades[0] & GRADE_STOOD, 0);
+        assert_eq!(side.grades[12] & GRADE_STOOD, 0);
     }
 }

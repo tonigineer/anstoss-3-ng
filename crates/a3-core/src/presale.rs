@@ -362,6 +362,39 @@ fn country_index(records: &Records, country: u8, t: &PresaleTables) -> usize {
     usize::from(records.globals.get::<u8>(0xb5d92a + row * 0x28 + col))
 }
 
+/// A match's weather (`FUN_00783b2a`), which the kick-off asks of
+/// Germany whatever the match's country: the country's sales index
+/// ([`country_index`]) read as a sky, then the day of the year
+/// (`DAT_00b5cbd4`) or the month (`DAT_00b5cbdc`) picks the weather: 13
+/// for the first sky between days 261 and 329, the fourth to the sixth
+/// skies their own in December and January, 2 for a sky past the sixth.
+/// The interview's facts read it off the report.
+pub fn weather(records: &Records, country: u8, t: &PresaleTables) -> u8 {
+    let month = records.globals.get::<i16>(0xb5cbdc);
+    let day = records.globals.day();
+    let winter = month == 12 || month == 1;
+    match country_index(records, country, t) {
+        0 => {
+            if (0x105..=0x149).contains(&day) {
+                13
+            } else {
+                10
+            }
+        }
+        1 => 6,
+        2 => 12,
+        3 if winter => 5,
+        3 if (6..=8).contains(&month) => 4,
+        3 if (3..=5).contains(&month) || (9..=11).contains(&month) => 7,
+        3 => 1,
+        4 if winter => 9,
+        4 => 8,
+        5 if winter => 3,
+        5 => 11,
+        _ => 2,
+    }
+}
+
 /// How the distance between the clubs carries the away fans
 /// (`FUN_0078e97c`): more the nearer, little from abroad.
 fn distance(home: &Side, away: &Side) -> f32 {
