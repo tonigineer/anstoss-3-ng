@@ -140,7 +140,9 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     // The European cups' games of a European day on the first row
     // (`FUN_0062a325`'s 0x50000000, [`crate::europe_day::play_day`]),
     // walked and played in their own row.
+    let listed_before = sides.len();
     posted.extend(crate::europe_day::play_day(records, data, day, &mut sides, &mut notices, &mut season.random));
+    let european = crate::europe_day::european(calendar.entry(0, day)) && sides.len() > listed_before;
     // The leagues' reports of the humans' matches, in the day's order,
     // once every match of the day is settled (`FUN_00550f29`).
     for played in &reports {
@@ -160,7 +162,8 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     }
     // A day with a national or league cup match: the top scorers' cup
     // goals (`FUN_005db9a3`).
-    if cup_spans.iter().any(|&((_, family), ref at)| matches!(family, CUP_CODE | LEAGUE_CUP_CODE) && !at.is_empty()) {
+    let cup_played = cup_spans.iter().any(|&((_, family), ref at)| matches!(family, CUP_CODE | LEAGUE_CUP_CODE) && !at.is_empty());
+    if cup_played {
         crate::player_rankings::cup_goals(records);
     }
     crate::training_day::refresh_individual(records, &mut season.clubs, world);
@@ -168,7 +171,8 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     crate::amateur_club::release(records);
     let reported = faced.iter().map(|f| f.club).collect();
     let walked = reports.iter().filter(|p| p.counts.is_some()).map(|p| p.sides).collect();
-    MatchDay { leagues: played, reported, faced, controls, cups, posted, notices, walked, sides, listed: held, logs }
+    let ranked = !played.is_empty() || cup_played || european;
+    MatchDay { leagues: played, reported, faced, controls, cups, posted, notices, walked, sides, listed: held, ranked, logs }
 }
 
 /// The day's listed league matches in one row ([`walk_row`]), walked
@@ -639,6 +643,10 @@ pub struct MatchDay {
     /// does the matchday's end run (`FUN_00710839` → `FUN_007108d3`),
     /// the national cups' draws among it (`FUN_0062eac3`).
     pub listed: bool,
+    /// Whether the day settled a league match, a national or league cup
+    /// tie or a European cup game (`FUN_007108d3`'s three flags), on
+    /// which its end rebuilds the club ranking ([`crate::club_ranking`]).
+    pub ranked: bool,
     /// The day's row as the walk left them, each with its league, for
     /// the match screen to replay ([`crate::live`]).
     pub logs: Vec<crate::live::Walked>,
@@ -2831,9 +2839,10 @@ const STATION_GAMES: usize = 0xe;
 /// the thirtieth. At his twentieth league match a contract whose term
 /// says so runs a year longer, where one year is left, no club waits
 /// for him, his picks' state is not one and he is not retiring
-/// (`FUN_007073f6`). Seams: the humans' watched men (`FUN_00418d23`,
-/// `DAT_00a4d118`), the country's all-time appearances
-/// (`FUN_005db9b7`), the used men's list (`FUN_0064033b`), the position
+/// (`FUN_007073f6`). One who played goes onto the club's list of the men
+/// it fielded ([`crate::statistics::field`]). Seams: the humans' watched
+/// men (`FUN_00418d23`, `DAT_00a4d118`), the country's all-time
+/// appearances (`FUN_005db9b7`), the position
 /// a human club's man learns (`FUN_00745281`, which may draw), the human
 /// club's list of its men (`FUN_007441f4`, `FUN_00633384`) and its
 /// trainer's record of the run (`FUN_006d586f`).
@@ -2926,6 +2935,9 @@ fn book_men(records: &mut Records, nation: u16, level: u8, team: u16, side: &sim
         }
         p.set_league_ban(ban);
         p.set_sent_off_on(on);
+        if bits & PLAYED != 0 {
+            crate::statistics::field(records, (nation, team), id);
+        }
     }
 }
 

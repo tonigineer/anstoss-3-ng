@@ -65,6 +65,12 @@ use crate::sim;
 
 /// The first row's European day (`& 0x7f000000`).
 const EUROPEAN: u32 = 0x5000_0000;
+
+/// Whether a day's first row is a European cups' day.
+pub(crate) fn european(code: u32) -> bool {
+    code & KIND == EUROPEAN
+}
+
 /// The first row's Intertoto day, and its rounds' first ties and how
 /// many each lists (`FUN_004212b0`'s arguments).
 const INTERTOTO: u32 = 0x2000_0000;
@@ -385,6 +391,27 @@ pub fn play_day(records: &mut Records, data: &Data, day: usize, sides: &mut Vec<
         if let Some(p) = records.block_mut(run.block).and_then(|b| b.get_mut(at..at + PAIRING)) {
             p.copy_from_slice(&tie);
         }
+        // Every game's crowd goes into the international list of the
+        // biggest (`FUN_0072544d`, at the record's end of the loop), on
+        // the game's ground, its sides' level bytes nought and its goals
+        // as the record keeps them: the pairing's, both legs' in the
+        // pairing's order.
+        let side = |which: usize| (m.ids[which * 2] as u8, m.ids[which * 2 + 1] as i16);
+        crate::statistics::book_crowd(
+            records,
+            false,
+            u16::from(m.home_nation),
+            0,
+            (m.home_nation, m.home_id),
+            crate::statistics::Crowd {
+                attendance: u32::try_from(m.crowd.max(0)).unwrap_or(0),
+                home: side(0),
+                away: side(1),
+                goals: [tie[8], tie[9]],
+                second: [tie[0xa], tie[0xb]],
+                flags: 0,
+            },
+        );
     }
     // Then the day's results page: the group tables and the draws
     // (`FUN_0062dfa3`, [`crate::europe_groups::results_day`]).

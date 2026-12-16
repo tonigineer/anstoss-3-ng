@@ -1279,8 +1279,8 @@ fn marked_referee(m: &mut Match, records: &mut Records, random: &mut Random) {
 /// Intertoto game's or the European supercup's (the branch for the
 /// kinds the others leave, 0x50000000, 0x20000000 and 0x60000000 among
 /// them) takes the international tie's
-/// demand ([`crate::presale::european_crowd`]) and books its gate at
-/// +0x38 ([`crate::crowd::european_gate`]); its pitch wears at the
+/// demand ([`crate::presale::european_crowd`]) and books its crowd and
+/// gate ([`crate::crowd::european_gate`]); its pitch wears at the
 /// match's ground (+0x28), its lean as the league's. The world cup's
 /// game (0x70000000, 0x78c5bd) fills its ground as a tournament's does,
 /// half to each side whoever plays ([`crate::crowd::nations_fans`]),
@@ -1319,7 +1319,8 @@ pub fn crowd_row(row: &mut [Match], records: &mut Records, data: &crate::data::D
                 crate::presale::european_crowd(records, side(0), side(1), ground, m.stage, today, &data.presale)
             {
                 m.fans = [home, away];
-                m.gate = crate::crowd::european_gate(records, side(0), ground, m.fans, prices);
+                let taken = crate::crowd::european_gate(records, side(0), ground, m.fans, prices);
+                (m.crowd, m.gate, m.gross, m.visitors) = (taken.crowd, taken.gate, taken.gross, taken.away);
                 m.form = crowd_lean(home, away);
             }
             crate::crowd::wear(records, side(0), ground, random);
@@ -7064,6 +7065,7 @@ pub fn post_match_grades(
         if minutes == 0 {
             continue;
         }
+        statistics::field(records, (m.ids[at], m.ids[at + 1]), id);
         let Some(&(_, form)) = kickoff.iter().find(|(man, _)| *man == id && id != 0) else { continue };
         let Some(p) = records.player_mut(id) else { continue };
         if minutes < 0x14 {

@@ -2400,6 +2400,7 @@ impl Cycle {
                 let mut fine_questions = Vec::new();
                 let mut walk = None;
                 let mut day_after = false;
+                let mut ranked = false;
                 let mut listed_sides = Vec::new();
                 {
                     let mut guard = self.state();
@@ -2621,6 +2622,7 @@ impl Cycle {
                         // its draw window rolls its order before
                         // `FUN_0062ea8b` and `FUN_0062c74b` draw.
                         day_after = true;
+                        ranked = played.ranked;
                         listed_sides = std::mem::take(&mut played.sides);
                         // The interview after a human's match
                         // (`FUN_007108d3`'s tail): its fixtures stand
@@ -2833,6 +2835,11 @@ impl Cycle {
                         // matchday the tournament is drawn.
                         crate::national::tournament_day(records, &self.data, season.day, &mut season.random);
                         crate::abroad_day::lots(records, &self.data.calendar, season.day, &mut season.random);
+                        // The club ranking afresh (`FUN_007255ec`), on
+                        // a day of a league, cup or European game.
+                        if ranked {
+                            crate::club_ranking::rebuild(records);
+                        }
                         crate::year::note_next_matches(records, &self.data, season.day, &mut season.random);
                         crate::year::load_next_opponents(records, &listed_sides, &mut season.random);
                     }

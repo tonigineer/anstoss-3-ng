@@ -18,6 +18,7 @@ pub mod calendar;
 pub mod cards;
 pub mod career;
 pub mod club_moves;
+pub mod club_ranking;
 pub mod club_tables;
 pub mod cohesion;
 pub mod court;

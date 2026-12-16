@@ -20038,9 +20038,13 @@ mod tests {
     /// The leagues' and the countries' statistics tables the round trip
     /// holds equal: the minutes without a goal for and against, the fans,
     /// the goals by the quarter hour, the clean sheets, the most goals in
-    /// a match, the crowds, the referees and the best men by position.
-    const STATISTICS_TABLES: [&str; 9] =
-        ["0xae88e0[", "0xae9088[", "0xaeb4c8[", "0xaed340[", "0xaf0798[", "0xaf2fac[", "0xaf5d74[", "0xb08364[", "0xb0affc["];
+    /// a match, the crowds, the referees, the best men by position, the
+    /// trainers sacked most often, the international crowds, the European
+    /// club ranking and the men each club fielded.
+    const STATISTICS_TABLES: [&str; 13] = [
+        "0xae88e0[", "0xae9088[", "0xaeb4c8[", "0xaed340[", "0xaf0798[", "0xaf2fac[", "0xaf5d74[", "0xb08364[", "0xb0affc[",
+        "0xaf85bc[", "0xaf723c", "0xb080d8", "0xa75968",
+    ];
 
     /// The replica's points of its season of save A: the save it writes
     /// at the first line-up from each, with the generator of the moment
@@ -20385,13 +20389,17 @@ mod tests {
             // the referees stand equal but for what the original's stack
             // held where a row's builder writes nothing and no other run
             // holds the same: a crowd row's last word, the upper half of a
-            // frame pointer (`FUN_00725d61` under `FUN_0072540e`), and a
-            // referee's name behind its end (`FUN_00724345`'s buffer, a
-            // stack address among the earlier calls' leavings).
+            // frame pointer (`FUN_00725d61` under `FUN_0072540e` and
+            // `FUN_0072544d`), a sacked trainer's byte between his club's
+            // country and number (`FUN_007260ee`'s frame), and a referee's
+            // name behind its end (`FUN_00724345`'s buffer, a stack
+            // address among the earlier calls' leavings).
             let stackless = |name: &str, data: &[u8]| {
                 let mut d = data.to_vec();
-                if name.starts_with("0xaf5d74[") {
+                if name.starts_with("0xaf5d74[") || name == "0xaf723c" {
                     d.chunks_exact_mut(0x18).for_each(|row| row[0x16..].fill(0));
+                } else if name.starts_with("0xaf85bc[") {
+                    d.chunks_exact_mut(0x28).for_each(|row| row[0x25] = 0);
                 } else if name.starts_with("0xb08364[") {
                     for row in d.chunks_exact_mut(0x24) {
                         let text = &mut row[2..0x20];

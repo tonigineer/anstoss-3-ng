@@ -1776,39 +1776,46 @@ fn crowd_row(level: u8, ground: (u8, u16), crowd: &Crowd) -> [u8; 0x18] {
     row
 }
 
-/// The list's insert (`FUN_006c5bac` on the vftable `0x831cb0`): a crowd
-/// no better than the twentieth's drops out; the new row takes the first
-/// place whose attendance it beats, the rows before that place shifting
-/// down over the weakest. A row of the very same attendance already stands
-/// in the list, the new one replaces it there, and only when that twin
-/// stands behind the place does the shift free the place as well. The
-/// saved list keeps twenty rows and no count of its own, so the shift
-/// simply loses the last row.
+/// The crowd lists' insert (`FUN_006c5bac` on the vftable `0x831cb0`),
+/// a row beating another by its attendance.
 fn insert_crowd(rows: &mut [u8], row: [u8; 0x18]) {
     let att = |e: &[u8]| i32::from_le_bytes([e[0], e[1], e[2], e[3]]);
-    let at = |k: usize| k * 0x18;
-    let n = (rows.len() / 0x18).min(20);
-    let new = att(&row);
-    if n == 0 || new <= att(&rows[at(n - 1)..]) {
+    offer(rows, &row, |new, old| att(new) > att(old));
+}
+
+/// The insert the game's ranked lists share (`FUN_006c5bac`, their
+/// vftables' +0xc): a row no better than the last's drops out; the new
+/// row takes the first place whose row it beats, the rows before that
+/// place shifting down over the weakest. A row whose first two words
+/// stand in the list already (`FUN_006c5b66`, the vftables' +8: a crowd
+/// list's attendance, the club ranking's club) is its twin: the new one
+/// replaces it there, and only when that twin stands behind the place
+/// does the shift free the place as well. The saved lists keep their
+/// rows and no count of their own, so the shift simply loses the last.
+pub(crate) fn offer(rows: &mut [u8], row: &[u8], beats: impl Fn(&[u8], &[u8]) -> bool) {
+    let size = row.len();
+    let n = rows.len() / size;
+    let at = |k: usize| k * size;
+    if n == 0 || !beats(row, &rows[at(n - 1)..at(n)]) {
         return;
     }
-    let i = (0..n).find(|&k| new > att(&rows[at(k)..])).unwrap_or(n - 1);
-    match (0..n).find(|&k| att(&rows[at(k)..]) == new) {
+    let i = (0..n).find(|&k| beats(row, &rows[at(k)..at(k + 1)])).unwrap_or(n - 1);
+    match (0..n).find(|&k| rows[at(k)..at(k) + 4] == row[..4]) {
         // The twin stands at or before the place: it is simply replaced.
-        Some(j) if j <= i => rows[at(j)..at(j) + 0x18].copy_from_slice(&row),
+        Some(j) if j <= i => rows[at(j)..at(j + 1)].copy_from_slice(row),
         // The twin stands behind it: it goes, and the rows before the
         // place shift down over its old ground.
         Some(j) => {
             for k in (i + 1..=j).rev() {
-                rows.copy_within(at(k) - 0x18..at(k), at(k));
+                rows.copy_within(at(k - 1)..at(k), at(k));
             }
-            rows[at(i)..at(i) + 0x18].copy_from_slice(&row);
+            rows[at(i)..at(i + 1)].copy_from_slice(row);
         }
         None => {
             for k in (i + 1..n).rev() {
-                rows.copy_within(at(k) - 0x18..at(k), at(k));
+                rows.copy_within(at(k - 1)..at(k), at(k));
             }
-            rows[at(i)..at(i) + 0x18].copy_from_slice(&row);
+            rows[at(i)..at(i + 1)].copy_from_slice(row);
         }
     }
 }
@@ -3581,6 +3588,35 @@ pub fn open_fielded(records: &mut Records) {
         let at = FIELDED_AT + index * FIELDED_ENTRY;
         if let Some(list) = b.get_mut(at..at + FIELDED_ENTRY) {
             list.fill(0);
+        }
+    }
+}
+
+/// A man his club fielded goes onto its list (`FUN_0064033b`, from the
+/// graded pass of every match, `FUN_006f86e1`, for each man who stood
+/// minutes, and from a league match's books, `FUN_00744496`, for each who
+/// played): a club of a played country among its numbered teams stamps
+/// the lists with the day and takes him at its list's end, unless he
+/// stands in it already or it holds fifty (`FUN_0064049e`).
+pub(crate) fn field(records: &mut Records, (country, number): (u16, u16), id: u16) {
+    let c = usize::from(country);
+    if !records.globals.played(country as i16) || i32::from(number) >= i32::from(records.countries.team_count(c)) {
+        return;
+    }
+    let index = usize::try_from(records.countries.first_team(c)).unwrap_or(0) + usize::from(number);
+    let day = records.globals.day();
+    let Some(b) = records.block_mut(FIELDED) else { return };
+    b[FIELDED_STAMP..FIELDED_STAMP + 2].copy_from_slice(&day.to_le_bytes());
+    let at = FIELDED_AT + index * FIELDED_ENTRY;
+    let Some(list) = b.get_mut(at..at + FIELDED_ENTRY) else { return };
+    for slot in list.chunks_exact_mut(2) {
+        match u16::from_le_bytes([slot[0], slot[1]]) {
+            0 => {
+                slot.copy_from_slice(&id.to_le_bytes());
+                return;
+            }
+            man if man == id => return,
+            _ => {}
         }
     }
 }
