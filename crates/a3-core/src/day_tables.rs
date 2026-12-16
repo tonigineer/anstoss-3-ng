@@ -158,6 +158,35 @@ pub(crate) fn insert(list: &mut [u8], new: &[u8], rank: fn(&[u8], &[u8]) -> i32)
     }
 }
 
+/// The men's lists' insert (`CNormaleListe::FUN_006c58fe`): a row whose
+/// value does not beat the last's stays out; else it goes before the
+/// first row it beats, and where the man (the id, its first word) stands
+/// already it goes over his row, the rows between moving down only when
+/// that place lies above his row. The list's rows are as long as the new
+/// one.
+pub(crate) fn offer(list: &mut [u8], new: &[u8], value: fn(&[u8]) -> i32) {
+    let row = new.len();
+    let n = list.len().checked_div(row).unwrap_or(0);
+    let at = |k: usize| k * row..(k + 1) * row;
+    if n == 0 || value(new) <= value(&list[at(n - 1)]) {
+        return;
+    }
+    let beats = (0..n).find(|&k| value(new) > value(&list[at(k)])).unwrap_or(n);
+    match (0..n).find(|&k| list[at(k)][..2] == new[..2]) {
+        None => {
+            list.copy_within(beats * row..(n - 1) * row, (beats + 1) * row);
+            list[at(beats)].copy_from_slice(new);
+        }
+        Some(own) => {
+            list[at(own)].copy_from_slice(new);
+            if beats < own {
+                list.copy_within(beats * row..own * row, (beats + 1) * row);
+                list[at(beats)].copy_from_slice(new);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,6 +199,22 @@ mod tests {
             return None;
         }
         Some(Records::from_save(a3_files::an3::Save::read(&path).unwrap()).unwrap())
+    }
+
+    /// A man the list holds keeps his one row: a better value moves it up
+    /// before the first row it beats, a worse one takes his row where it
+    /// stands, as the original's insert does; a value not above the
+    /// last's stays out.
+    #[test]
+    fn a_listed_man_keeps_one_row_and_only_a_better_value_moves_it() {
+        let value = |e: &[u8]| i32::from(e[2]);
+        let mut list = vec![1, 0, 5, 2, 0, 4, 3, 0, 2, 0, 0, 0];
+        offer(&mut list, &[3, 0, 6], value);
+        assert_eq!(list, [3, 0, 6, 1, 0, 5, 2, 0, 4, 0, 0, 0]);
+        offer(&mut list, &[1, 0, 1], value);
+        assert_eq!(list, [3, 0, 6, 1, 0, 1, 2, 0, 4, 0, 0, 0]);
+        offer(&mut list, &[4, 0, 0], value);
+        assert_eq!(list, [3, 0, 6, 1, 0, 1, 2, 0, 4, 0, 0, 0]);
     }
 
     /// On save A the main country's day gives up to twenty of its referees

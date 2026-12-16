@@ -2024,6 +2024,10 @@ impl Cycle {
                     // a game was loaded in keeps none (`FUN_0064e40f` →
                     // `FUN_006ecfeb`).
                     if !held {
+                        // The leagues' best men at every position, before
+                        // the managers' loop (`FUN_0064e40f`'s
+                        // `FUN_0072582e`).
+                        crate::league_best::week_start(records);
                         for manager in records.managers.iter_mut() {
                             manager.put::<u32>(Self::TURN_FLAG, 0);
                         }

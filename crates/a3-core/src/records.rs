@@ -2002,8 +2002,36 @@ pub struct Records {
     save: Save,
 }
 
+/// The loader reads one object twice in each round of its first loop, the
+/// league's crowds (`0xaf5d74[i]`), the second read over the first, and the
+/// writer writes the object it holds twice. So the game holds a save's
+/// second copy, and both copies it writes are alike: `Last` makes every
+/// copy the last, as a load holds it; `First` makes every copy the first,
+/// which [`Records::block_mut`] changes, as a write leaves them. Copies
+/// left apart would hand the original's loader the list as it was read,
+/// without the matches booked since.
+enum Twins {
+    Last,
+    First,
+}
+
+fn align_twins(blocks: &mut [Block], keep: Twins) {
+    let mut first: HashMap<String, usize> = HashMap::new();
+    for k in 0..blocks.len() {
+        let Some(&at) = first.get(&blocks[k].name) else {
+            first.insert(blocks[k].name.clone(), k);
+            continue;
+        };
+        match keep {
+            Twins::Last => blocks[at].data = blocks[k].data.clone(),
+            Twins::First => blocks[k].data = blocks[at].data.clone(),
+        }
+    }
+}
+
 impl Records {
-    pub fn from_save(save: Save) -> io::Result<Self> {
+    pub fn from_save(mut save: Save) -> io::Result<Self> {
+        align_twins(&mut save.blocks, Twins::Last);
         let blocks: HashMap<&str, &[u8]> =
             save.blocks.iter().map(|block| (block.name.as_str(), block.data.as_slice())).collect();
         let block = |name: String| {
@@ -2096,6 +2124,7 @@ impl Records {
     /// The save with the records written back into their blocks.
     pub fn to_save(&self) -> Save {
         let mut save = self.save.clone();
+        align_twins(&mut save.blocks, Twins::First);
         let mut records: HashMap<String, Vec<(usize, &[u8])>> = HashMap::new();
         let mut put =
             |name: String, at: usize, bytes| records.entry(name).or_default().push((at, bytes));

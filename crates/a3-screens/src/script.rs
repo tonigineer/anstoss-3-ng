@@ -20035,6 +20035,13 @@ mod tests {
     /// comes to.
     const ROUND_TRIP: &str = "runs/roundtrip";
 
+    /// The leagues' and the countries' statistics tables the round trip
+    /// holds equal: the minutes without a goal for and against, the fans,
+    /// the goals by the quarter hour, the clean sheets, the most goals in
+    /// a match, the crowds, the referees and the best men by position.
+    const STATISTICS_TABLES: [&str; 9] =
+        ["0xae88e0[", "0xae9088[", "0xaeb4c8[", "0xaed340[", "0xaf0798[", "0xaf2fac[", "0xaf5d74[", "0xb08364[", "0xb0affc["];
+
     /// The replica's points of its season of save A: the save it writes
     /// at the first line-up from each, with the generator of the moment
     /// and the day of the moment in it, kept under `runs/roundtrip/`
@@ -20104,8 +20111,9 @@ mod tests {
     /// `a_recorded_season_replays_with_its_events`. Once the week's draws
     /// have matched, both stand at the same day: the original's dump of
     /// that day is held against the replica's records, the pool's persons
-    /// (0xbe3920), the players, the leagues' objects (0x1a09d48, 0x1a06008)
-    /// and the clubs abroad (0x1a28dd8) must stand equal, and every other block
+    /// (0xbe3920), the players, the leagues' objects (0x1a09d48, 0x1a06008),
+    /// the clubs abroad (0x1a28dd8) and the statistics tables
+    /// ([`STATISTICS_TABLES`]) must stand equal, and every other block
     /// still apart is listed for its own feature to close. Its `final.an3`
     /// would not do:
     /// `run.sh` takes it only after the game walked on, two days in one
@@ -20371,10 +20379,43 @@ mod tests {
                 .map(|(id, (t, r))| format!("man {id} of {:?}: {:#04x}/{:#04x}", t.club(), t.retiring(), r.retiring()))
                 .collect();
             assert!(marks.is_empty(), "{name}: {} men's R+0x26f stand apart (original/replica):\n{}", marks.len(), marks.join("\n"));
-            let diffs = a3_files::an3::compare(
-                &a3_files::an3::Save::parse(&last).unwrap(),
-                &records.to_save(),
-            );
+            let (theirs_save, ours_save) = (a3_files::an3::Save::parse(&last).unwrap(), records.to_save());
+            // The clubs' and the men's statistics tables, the crowds and
+            // the referees stand equal but for what the original's stack
+            // held where a row's builder writes nothing and no other run
+            // holds the same: a crowd row's last word, the upper half of a
+            // frame pointer (`FUN_00725d61` under `FUN_0072540e`), and a
+            // referee's name behind its end (`FUN_00724345`'s buffer, a
+            // stack address among the earlier calls' leavings).
+            let stackless = |name: &str, data: &[u8]| {
+                let mut d = data.to_vec();
+                if name.starts_with("0xaf5d74[") {
+                    d.chunks_exact_mut(0x18).for_each(|row| row[0x16..].fill(0));
+                } else if name.starts_with("0xb08364[") {
+                    for row in d.chunks_exact_mut(0x24) {
+                        let text = &mut row[2..0x20];
+                        let end = text.iter().position(|&c| c == 0).unwrap_or(text.len());
+                        text[end..].fill(0);
+                    }
+                }
+                d
+            };
+            let in_tables = |name: &str| STATISTICS_TABLES.iter().any(|family| name.starts_with(family));
+            let mut turns: Vec<&str> = Vec::new();
+            let tables: Vec<String> = theirs_save
+                .blocks
+                .iter()
+                .filter(|b| in_tables(&b.name))
+                .filter_map(|b| {
+                    turns.push(&b.name);
+                    let turn = turns.iter().filter(|n| **n == b.name).count();
+                    let ours = ours_save.blocks.iter().filter(|o| o.name == b.name).nth(turn - 1);
+                    (ours.map(|o| stackless(&o.name, &o.data)) != Some(stackless(&b.name, &b.data)))
+                        .then(|| format!("{} (its copy {turn})", b.name))
+                })
+                .collect();
+            assert!(tables.is_empty(), "{name}: the statistics tables stand apart:\n{}", tables.join("\n"));
+            let diffs = a3_files::an3::compare(&theirs_save, &ours_save);
             if diffs.header {
                 apart.push(format!("{name}: the headers differ"));
             }
@@ -20399,7 +20440,7 @@ mod tests {
                 "{name}: the league or abroad objects stand apart:\n{}",
                 leagues.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
             );
-            for d in rest {
+            for d in rest.into_iter().filter(|d| !in_tables(&d.name)) {
                 apart.push(format!("{name}: {d}"));
             }
         }

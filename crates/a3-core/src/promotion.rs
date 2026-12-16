@@ -1661,29 +1661,11 @@ fn entry(player: &crate::records::Player, count: u8) -> [u8; MOST_ENTRY] {
     e
 }
 
-/// Offers an entry to a record list (`CNormaleListe::FUN_006c58fe`, by
-/// the count descending, `0x723f8f`): only one that beats the last; it
-/// goes before the first it beats, over his own entry if he has one.
+/// Offers an entry to a record list ([`crate::day_tables::offer`], by
+/// the count descending, `0x723f8f`).
 fn offer(list: &mut [u8], new: [u8; MOST_ENTRY]) {
-    let count = |e: &[u8]| i16::from_le_bytes([e[10], e[11]]);
-    let id = |e: &[u8]| u16::from_le_bytes([e[0], e[1]]);
-    let at = |k: usize| k * MOST_ENTRY..(k + 1) * MOST_ENTRY;
-    if list.len() < MOST * MOST_ENTRY || count(&new) <= count(&list[at(MOST - 1)]) {
-        return;
-    }
-    let beats = (0..MOST).find(|&k| count(&new) > count(&list[at(k)])).unwrap_or(MOST);
-    match (0..MOST).find(|&k| id(&list[at(k)]) == id(&new)) {
-        None => {
-            list.copy_within(beats * MOST_ENTRY..(MOST - 1) * MOST_ENTRY, (beats + 1) * MOST_ENTRY);
-            list[at(beats)].copy_from_slice(&new);
-        }
-        Some(own) => {
-            list[at(own)].copy_from_slice(&new);
-            if beats < own {
-                list.copy_within(beats * MOST_ENTRY..own * MOST_ENTRY, (beats + 1) * MOST_ENTRY);
-                list[at(beats)].copy_from_slice(&new);
-            }
-        }
+    if let Some(list) = list.get_mut(..MOST * MOST_ENTRY) {
+        crate::day_tables::offer(list, &new, |e| i32::from(i16::from_le_bytes([e[10], e[11]])));
     }
 }
 

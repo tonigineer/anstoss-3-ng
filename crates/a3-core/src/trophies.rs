@@ -46,6 +46,10 @@ const YEARS: i16 = 5;
 pub struct History([u8; CLUB]);
 
 impl History {
+    pub(crate) fn bytes(&self) -> &[u8; CLUB] {
+        &self.0
+    }
+
     pub fn get(&self, at: usize) -> i16 {
         i16::from_le_bytes([self.0[at], self.0[at + 1]])
     }

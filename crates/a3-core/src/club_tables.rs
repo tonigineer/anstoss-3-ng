@@ -40,10 +40,10 @@ struct List {
     row: usize,
     clear: Clear,
     /// Bytes the original leaves as its stack held them (the row's byte
-    /// behind a country stored as a byte, the fans' row's last word); the
-    /// replica writes nought, so only the test against the original's kept
-    /// saves (`a_league_day_rebuilds_the_tables_a_save_keeps`) reads them,
-    /// to mask them out.
+    /// behind a country stored as a byte); the replica writes nought, so
+    /// only the test against the original's kept saves
+    /// (`a_league_day_rebuilds_the_tables_a_save_keeps`) reads them, to
+    /// mask them out.
     #[cfg_attr(not(test), allow(dead_code))]
     loose: &'static [usize],
 }
@@ -77,6 +77,7 @@ const NO_GOAL_AGAINST: List = List { base: 0xae9088, rows: ROWS, row: 6, clear: 
 /// The penalties awarded and scored (`DAT_00aeab60`, 0xf4 a league; the
 /// club's +0xdea and +0xdeb, the team's +0x332 and +0x333).
 const PENALTIES: List = List { base: 0xaeab40, rows: ROWS, row: 8, clear: Clear::All, loose: &[] };
+const PENALTIES_STRIDE: u32 = 0xf4;
 /// The places above the season's target (`DAT_00aec230`, 0xc4 a league).
 const TARGET: List = List { base: 0xaec210, rows: ROWS, row: 6, clear: Clear::Target, loose: &[] };
 const NO_TARGET: i16 = -100;
@@ -113,7 +114,7 @@ const PLAYER_ROWS: usize = 20;
 /// The fans (`DAT_00aeb4e8`, 0x154 a league, `FUN_00722f4e`): their number
 /// (an i32 at +4), and their share, ten times the number over the
 /// country's base (+8); by the number (`FUN_00722f09`).
-const FANS: List = List { base: 0xaeb4c8, rows: ROWS, row: 12, clear: Clear::All, loose: &[10, 11] };
+const FANS: List = List { base: 0xaeb4c8, rows: ROWS, row: 12, clear: Clear::All, loose: &[] };
 /// The day's form (`DAT_00aec9d8`, 0xf4 a league, `FUN_007230e1`): ten
 /// times the mean grade of the men who started (the record's +0x273, its
 /// low four bits), and how many of the club's men the league's Elf des
@@ -233,7 +234,7 @@ pub fn rebuild(records: &mut Records, league: &LeagueTables, country: u16, level
             let mut fans_row = r.clone();
             fans_row.extend_from_slice(&f.to_le_bytes());
             fans_row.extend_from_slice(&share.to_le_bytes());
-            fans_row.resize(FANS.row, 0);
+            fans_row.extend_from_slice(&fans_tail(index).to_le_bytes());
             let form_row = form_row(records, team, country, number);
             let tenure_row = tenure_row(records, team, country, number);
             let gates = gates(records, team, country, number, numbers.len());
@@ -326,6 +327,16 @@ impl Fans {
         let share = if f < 1 || self.base == 0 { 0 } else { (i64::from(f) * 10 / i64::from(self.base)) as i16 };
         (f, share)
     }
+}
+
+/// The fans' row's last word, which `FUN_00722f4e` never writes: its
+/// frame's row ends two bytes into the stack word where the penalties'
+/// row builder before it (`FUN_00722ea5`, called from the same depth of
+/// `FUN_00724739` with one argument fewer) kept its list object's address,
+/// and no call between reaches that deep. So the word is that address's
+/// upper half, 0xae for every league; the kept saves all carry it.
+fn fans_tail(index: usize) -> u16 {
+    ((PENALTIES.base + index as u32 * PENALTIES_STRIDE) >> 16) as u16
 }
 
 /// A club's row of the day's form (`FUN_007230e1`).

@@ -2203,6 +2203,9 @@ fn settle(
                 t.put::<u8>(CLEAN_SHEETS, t.get::<u8>(CLEAN_SHEETS).wrapping_add(1));
             }
         }
+        // Then the scorers of a first-league home side's match go to the
+        // most goals in a match (`FUN_007250cb`).
+        crate::goals_in_a_match::after_match(records, nation, home, away);
         // The human sides' reports are written once the day's matches
         // are all settled (`FUN_00550f29` after `FUN_007108d3`'s loop).
         if let Some(club) = report::human_side(records, sides) {
