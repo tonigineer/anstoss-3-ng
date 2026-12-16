@@ -3811,7 +3811,7 @@ fn roll_globals(globals: &mut Globals) {
         globals.put::<u8>(0xb5dfb0 + k, 0xff);
     }
     globals.put::<u16>(0xb5dfc4, 0);
-    globals.put::<u16>(0xb5d1a4, 1);
+    globals.set_season_weeks(1);
 }
 
 /// Settles a club's season (`FUN_006219d2`), of the country `country`,

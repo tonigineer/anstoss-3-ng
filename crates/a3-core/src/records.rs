@@ -1694,6 +1694,10 @@ record! {
     /// Where the game cycle goes on after loading (`FUN_006da3a9`): 998
     /// inside the week, the half weeks at a week's turn.
     0xb5d172 => resume, set_resume: u16;
+    /// The season's weeks, one at its start (`FUN_0077655c`) and one more
+    /// on every main country's club day (`FUN_007848fa`'s weekday 1).
+    /// Nothing the decompile names reads it back.
+    0xb5d1a4 => season_weeks, set_season_weeks: u16;
     /// A lottery drawn for every season after the first, below 1000 (the
     /// first season sets it to 1): only at 0 does Atlantis open for a
     /// training camp (`DAT_00b5d174`).

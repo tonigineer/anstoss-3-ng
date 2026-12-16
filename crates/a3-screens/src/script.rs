@@ -20112,8 +20112,9 @@ mod tests {
     /// have matched, both stand at the same day: the original's dump of
     /// that day is held against the replica's records, the pool's persons
     /// (0xbe3920), the players, the leagues' objects (0x1a09d48, 0x1a06008),
-    /// the clubs abroad (0x1a28dd8) and the statistics tables
-    /// ([`STATISTICS_TABLES`]) must stand equal, and every other block
+    /// the clubs abroad (0x1a28dd8), the statistics tables
+    /// ([`STATISTICS_TABLES`]) and the globals (0xb5cb68) must stand equal,
+    /// the clock's and the stack's blocks may not, and every other block
     /// still apart is listed for its own feature to close. Its `final.an3`
     /// would not do:
     /// `run.sh` takes it only after the game walked on, two days in one
@@ -20440,7 +20441,28 @@ mod tests {
                 "{name}: the league or abroad objects stand apart:\n{}",
                 leagues.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
             );
-            for d in rest.into_iter().filter(|d| !in_tables(&d.name)) {
+            // The globals, where the load goes on and the season's weeks
+            // among them, but for the days the season's player lists last
+            // moved (0xb5df6c, `FUN_007421bb`), whose lists the replica
+            // keeps only as the season starts.
+            let globals = |save: &a3_files::an3::Save| {
+                let mut d = save.block("0xb5cb68").expect("the globals").data.clone();
+                d[0x13e4..0x13e4 + 0x3c].fill(0);
+                d
+            };
+            let (theirs_globals, ours_globals) = (globals(&theirs_save), globals(&ours_save));
+            let globals_apart: Vec<String> = theirs_globals
+                .iter()
+                .zip(&ours_globals)
+                .enumerate()
+                .filter(|(_, (t, o))| t != o)
+                .map(|(at, (t, o))| format!("+{at:#x}: {t}/{o}"))
+                .collect();
+            assert!(globals_apart.is_empty(), "{name}: the globals stand apart (original/replica):\n{}", globals_apart.join("\n"));
+            // The clock's seconds and the writer's stack leftovers differ
+            // between any two runs.
+            let by_design = |n: &str| a3_files::an3::REAL_TIME.contains(&n) || a3_files::an3::LEFTOVERS.contains(&n);
+            for d in rest.into_iter().filter(|d| !in_tables(&d.name) && d.name != "0xb5cb68" && !by_design(&d.name)) {
                 apart.push(format!("{name}: {d}"));
             }
         }

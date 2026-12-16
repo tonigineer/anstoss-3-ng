@@ -50,7 +50,8 @@ use crate::random::Random;
 use crate::records::{Player, Records, Team};
 
 /// The day of the world: `weekday` 0 sends the clubs of the more
-/// countries through [`club`], 1 those of the main country, 2 the rest of
+/// countries through [`club`], 1 those of the main country and counts the
+/// season's week, 2 the rest of
 /// the world, 4 moves the funds' prices ([`fund_week`]) and then runs the
 /// bank's week of the clubs ([`crate::bank_week::week`]); the other
 /// weekdays' steps are not here. The mood's
@@ -65,7 +66,11 @@ pub fn day(records: &mut Records, weekday: i32, mood: &MoodTables, random: &mut 
                 clubs_of(records, countries[k], mood, random);
             }
         }
-        1 => clubs_of(records, records.globals.main_country(), mood, random),
+        1 => {
+            clubs_of(records, records.globals.main_country(), mood, random);
+            let weeks = records.globals.season_weeks();
+            records.globals.set_season_weeks(weeks.wrapping_add(1));
+        }
         2 => rest_of_world(records, random),
         4 => {
             fund_week(&mut records.globals, random);

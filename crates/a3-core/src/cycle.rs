@@ -2031,6 +2031,9 @@ impl Cycle {
                         for manager in records.managers.iter_mut() {
                             manager.put::<u32>(Self::TURN_FLAG, 0);
                         }
+                        // The autosave and every save of the turns load
+                        // into the week's turns again.
+                        crate::load::mark_resume(records, false);
                         self.autosave(records, season.day / WEEK_DAYS);
                     }
                     season.week_hold = false;
@@ -2459,7 +2462,11 @@ impl Cycle {
                         // routine done, the day's list is drawn again and
                         // played (`FUN_0062a325(day)`, `FUN_00710839` when
                         // it holds any): its marks are the doping pairs
-                        // the matches take.
+                        // the matches take. Between the two lists the
+                        // original marks its load to go on in the
+                        // matches, so a dump or a save from here on
+                        // carries 0x3e6.
+                        crate::load::mark_resume(records, true);
                         let (listed, nations) =
                             crate::matches::list_day_row(records, &self.data.calendar, season.day, &mut season.random);
                         // The last information before the humans'
