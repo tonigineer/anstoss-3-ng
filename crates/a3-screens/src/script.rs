@@ -20048,12 +20048,17 @@ mod tests {
     const WORLD_OBJECTS: [&str; 4] = ["0x1c2f030[", "0x1baf6f0", "0x1c46f48", "0x1c68450"];
 
     /// The round trip's points whose week still parts from the original's,
-    /// with the draw it parts at, each held for its own feature. From the
-    /// turn on, the original trains the club the dismissed manager signed
-    /// with right behind the boards (`FUN_0074a1ec` at 0x74a764), where
-    /// the replica's day goes on to its news and the computers' training
-    /// (roundtrip-signed-club-training).
-    const WEEK_APART: [(&str, usize); 2] = [("turn", 155), ("new7", 150)];
+    /// with the draw it parts at, each held for its own feature. The
+    /// turn's sixth day parts at the day's news, where the original draws
+    /// a pick of six (0x5e9b60) that the replica's news.rs passes by
+    /// (roundtrip-turn-day6-news).
+    const WEEK_APART: [(&str, usize); 1] = [("turn", 53684)];
+
+    /// The round trip's points whose week plays with the original's draws
+    /// but whose last day's records still stand apart, each held for its
+    /// own feature: after the new season's second week the computer clubs'
+    /// line-ups differ (roundtrip-new7-line-ups).
+    const STATE_APART: [&str; 1] = ["new7"];
 
     /// The replica's points of its season of save A: the save it writes
     /// at the first line-up from each, with the generator of the moment
@@ -20229,7 +20234,9 @@ mod tests {
                         .collect();
                     a3_core::random::record(false);
                     if held == Some(draw) {
-                        eprintln!("{name}: the week still parts at draw {draw} before day {day}, as WEEK_APART holds");
+                        eprintln!(
+                            "{name}: the week still parts at draw {draw} before day {day}, as WEEK_APART holds: ours {sites:?}, not {theirs:?}"
+                        );
                         continue 'points;
                     }
                     panic!("{name}: the week's draws part at draw {draw} before day {day}: ours {sites:?}, not {theirs:?}");
@@ -20251,6 +20258,10 @@ mod tests {
             );
             played += 1;
             eprintln!("{name}: the week played on with the original's {} draws", original.len());
+            if STATE_APART.contains(&name) {
+                eprintln!("{name}: its last day's records are not held equal, as STATE_APART holds");
+                continue;
+            }
             let state = runner.host.state();
             let mut records = a3_core::records::Records::from_save(
                 state.records.as_ref().expect("the loaded game").to_save(),
