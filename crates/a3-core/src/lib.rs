@@ -75,6 +75,7 @@ pub mod jobs;
 pub mod league;
 pub mod licence;
 pub mod league_clubs;
+pub mod league_records;
 pub mod league_unrest;
 pub mod lineup;
 pub mod load;

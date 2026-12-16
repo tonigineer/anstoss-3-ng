@@ -1069,19 +1069,14 @@ fn load_event_sides(m: &Match, which: usize, records: Option<&Records>, random: 
 fn abroad_object(records: &Records, data: &crate::data::Data, country: u16, number: u16, mood: u8) -> Option<crate::records::Team> {
     const TEAM_NAME: usize = 0x20;
     const NAME_LEN: usize = 0x40;
-    const LINEUP: usize = 0x72;
-    const TEAM_LINEUP: usize = 0x148;
-    const LINEUP_LEN: usize = 0xaa;
     const TEAM_A4: usize = 0xca;
     const TACTIC: u8 = 3;
-    const COHESION: u8 = 0xc8;
     const FANS_CLASS: u8 = 3;
     const TRAP: u8 = 0xa0;
     const FOUR: u8 = 4;
     const WILL: i16 = 150;
     let c = u8::try_from(country).ok()?;
-    let first = usize::from(records.countries.abroad(usize::from(country))).checked_sub(1)?;
-    let block = records.block(&format!("0x1a28dd8[{}]", first + usize::from(number)))?;
+    let block = abroad_record(records, c, number)?;
     let mut team = crate::records::Team::new(&vec![0u8; crate::records::Team::SIZE]).ok()?;
     for (i, &b) in block.iter().take(NAME_LEN).take_while(|&&b| b != 0).enumerate() {
         team.put::<u8>(TEAM_NAME + i, b);
@@ -1092,14 +1087,7 @@ fn abroad_object(records: &Records, data: &crate::data::Data, country: u16, numb
     team.set_league_place(0);
     team.set_level(u8::from(marked));
     team.set_respect(if marked { 0x50 } else { 0x82 });
-    for (i, &b) in block.get(LINEUP..LINEUP + LINEUP_LEN)?.iter().enumerate() {
-        team.put::<u8>(TEAM_LINEUP + i, b);
-    }
-    if let Some((_, spots)) = data.rules.pitch.formations.first() {
-        team.set_spots(spots.map(|(x, y)| [x, y]));
-    }
-    team.set_formation(0);
-    team.set_cohesion(COHESION);
+    lay_abroad_lineup(&mut team, block, &data.rules.pitch)?;
     team.set_style(TACTIC);
     team.set_effort(TACTIC);
     team.set_hardness(TACTIC);
@@ -1114,6 +1102,42 @@ fn abroad_object(records: &Records, data: &crate::data::Data, country: u16, numb
     team.set_will_base(WILL);
     team.set_players(&records.abroad_squad(c, number).unwrap_or_default());
     Some(team)
+}
+
+/// A club abroad's record (`0x1a28dd8[k]`, by its country's first).
+fn abroad_record(records: &Records, country: u8, number: u16) -> Option<&[u8]> {
+    let first = usize::from(records.countries.abroad(usize::from(country))).checked_sub(1)?;
+    records.block(&format!("0x1a28dd8[{}]", first + usize::from(number)))
+}
+
+/// What the load lays in a club abroad's line-up bytes (`FUN_0063d5fa`):
+/// the record's own (+0x72, 0xaa bytes), with the 5-3-2's spots
+/// (`FUN_00696e3a(0)`), the formation 0 and the cohesion -0x38 over them.
+fn lay_abroad_lineup(team: &mut crate::records::Team, record: &[u8], pitch: &crate::lineup::Tables) -> Option<()> {
+    const LINEUP: usize = 0x72;
+    const TEAM_LINEUP: usize = 0x148;
+    const LINEUP_LEN: usize = 0xaa;
+    const COHESION: u8 = 0xc8;
+    for (i, &b) in record.get(LINEUP..LINEUP + LINEUP_LEN)?.iter().enumerate() {
+        team.put::<u8>(TEAM_LINEUP + i, b);
+    }
+    if let Some((_, spots)) = pitch.formations.first() {
+        team.set_spots(spots.map(|(x, y)| [x, y]));
+    }
+    team.set_formation(0);
+    team.set_cohesion(COHESION);
+    Some(())
+}
+
+/// A club abroad given back with nothing done to its line-up since its
+/// load (`FUN_0063df96` → `FUN_0063d860`): the bytes the load laid stay
+/// in its record, the spots and the cohesion among them, as the transfer
+/// week's and the season end's passes over these clubs leave them.
+pub(crate) fn give_back_abroad(records: &mut Records, pitch: &crate::lineup::Tables, (country, number): (u8, u16)) {
+    let Some(mut team) = crate::records::Team::new(&vec![0u8; crate::records::Team::SIZE]).ok() else { return };
+    if abroad_record(records, country, number).and_then(|b| lay_abroad_lineup(&mut team, b, pitch)).is_some() {
+        records.set_abroad_lineup(country, number, &team);
+    }
 }
 
 /// Where a side stands in the humans' lists: the list of the national
@@ -1914,6 +1938,14 @@ pub fn kick_off_row(row: &mut [Match], records: &mut Records, data: &crate::data
             }
             side.talk_max = TALKS;
             keep_human_tactics(records, m.ids[which * 2], m.ids[which * 2 + 1]);
+        }
+        // The loop's end gives a club abroad back (`FUN_0063df96` →
+        // `FUN_0063d860`): its line-up bytes, with the 5-3-2's spots and
+        // the cohesion its load laid there, stay in its record.
+        for (which, team) in abroad.iter().enumerate() {
+            if let Some(team) = team {
+                records.set_abroad_lineup(m.ids[which * 2] as u8, m.ids[which * 2 + 1], team);
+            }
         }
     }
 }

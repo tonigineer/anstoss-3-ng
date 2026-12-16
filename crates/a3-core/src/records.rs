@@ -1744,6 +1744,9 @@ const AGREED_AT: u32 = 0x1be0b40;
 const ABROAD_SQUAD_COUNT: usize = 0x36 - 0x20;
 const ABROAD_SQUAD: usize = 0x38 - 0x20;
 const ABROAD_LINEUP: usize = 0x92 - 0x20;
+const ABROAD_LINEUP_END: usize = ABROAD_LINEUP + 0xaa;
+/// Where a team record keeps the same bytes (its eleven to its formation).
+const TEAM_LINEUP: usize = 0x148;
 const AGREED_PAGE: usize = a3_files::an3::LIST_PAGE;
 const AGREED_PAGE_ENTRIES: usize = 100;
 const AGREED_PAGE_HEAD: usize = 4;
@@ -2243,6 +2246,20 @@ impl Records {
             b[ABROAD_SQUAD + 2 * k..ABROAD_SQUAD + 2 * k + 2].copy_from_slice(&id.to_le_bytes());
         }
         b[ABROAD_SQUAD_COUNT] = ids.len() as u8;
+    }
+
+    /// A club abroad's line-up bytes stored back from its club object as
+    /// the walk gives it back (`FUN_0063d860`: club +0xa9a, 0xaa bytes,
+    /// to the record's +0x92), taken from the team's +0x148 its load laid
+    /// them at.
+    pub fn set_abroad_lineup(&mut self, country: u8, number: u16, team: &Team) {
+        let Some(name) = self.abroad_block(country, number) else { return };
+        let Some(b) = self.block_mut(&name) else { return };
+        for (k, at) in (ABROAD_LINEUP..ABROAD_LINEUP_END).enumerate() {
+            if let Some(byte) = b.get_mut(at) {
+                *byte = team.get::<u8>(TEAM_LINEUP + k);
+            }
+        }
     }
 
     /// A sponsor's name, by its number from 1 (`0xbdeea0`, a name every

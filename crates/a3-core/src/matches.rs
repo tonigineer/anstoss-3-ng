@@ -338,6 +338,23 @@ pub fn list_day_row(records: &Records, calendar: &Calendar, day: usize, random: 
     (picks, Vec::new())
 }
 
+/// What the day's list does to the leagues it takes besides their picks
+/// ([`list_day_row`]): each clears its matchday's first scorer
+/// (`FUN_00691983`), whether or not a pair stays open. The week's start
+/// lists the day six on, and the day lists itself before its matches.
+pub fn clear_first_scorers(records: &mut Records, calendar: &Calendar, day: usize) {
+    if calendar.entry(0, day) & LISTING_KIND != 0 {
+        return;
+    }
+    for (country, level) in listing_order(records) {
+        let Some(row) = calendar.row(country, usize::from(level)) else { continue };
+        let entry = calendar.entry(row, day);
+        if entry != 0 && entry < LISTING_MATCHDAYS {
+            crate::league_records::clear_first_scorer(records, (country, level));
+        }
+    }
+}
+
 /// The leagues the day's list walks (`FUN_0062a325`): the main country's
 /// by level (`DAT_00b5cbb0`, its `0xae60c4` count), then each further
 /// country's first (`DAT_00b5cbb4`, `DAT_00b5cbae` of them).
@@ -1865,6 +1882,12 @@ fn settle(
         return Vec::new();
     };
     let games = league.open_games();
+    if !games.is_empty() {
+        crate::league_records::open_matchday(records, (nation, level));
+    }
+    let Some(league) = League::of(records, nation, level) else {
+        return Vec::new();
+    };
     // The byte where each place writes its place after this matchday, and
     // where the count and the crowd stand — all taken before the count is
     // raised, since they lie on the matchday as it was played.
@@ -1945,6 +1968,10 @@ fn settle(
         if let Some(slot) = block.get_mut(at..at + 2) {
             slot.copy_from_slice(&goals.to_le_bytes());
         }
+    }
+    crate::league_records::book_matchday_crowd(records, (nation, level), crowd);
+    if let Some(row) = walked {
+        crate::league_records::walk_first_scorer(records, (nation, level), row);
     }
     let nat = u8::try_from(nation).unwrap_or(0);
     let takings: Vec<(i32, i32)> = booked.iter().map(|&(att, money, _)| (att, money)).collect();
@@ -2070,6 +2097,11 @@ fn settle(
         homes.iter().zip(&aways).zip(&scored).zip(&takings).zip(&visiting).enumerate()
     {
         let worn = walked.and_then(|row| row.get(k));
+        // The match's goals and crowd in the league's records of the
+        // season and the matchday, before the clubs take it.
+        crate::league_records::book_goals(records, (nation, level), [result[0], result[1]]);
+        let ground = capacity(records, nation, home);
+        crate::league_records::book_gate(records, (nation, level), home, attendance, ground);
         // Both clubs' last match into their team records (`FUN_0063fa32`
         // at 0x710a40): the sides, each with its club's league beside its
         // country byte (+0x01/+0x05, `FUN_0063e2df`, which the listing
@@ -2156,6 +2188,7 @@ fn settle(
         if let Some(t) = records.team_mut(nation, home) {
             t.put::<i16>(FREE_TICKETS, 0);
         }
+        crate::league_records::count_result(records, (nation, level), [result[0], result[1]]);
         // Which way both clubs' fans' class leans, home first, read after
         // the first match has written the league's count back.
         for club in [home, away] {
@@ -2652,7 +2685,11 @@ fn settle_men(
     }
     crate::europe_day::team_runs(records, (nat, home), goals[0], goals[1], true);
     crate::europe_day::team_runs(records, (nat, away), goals[1], goals[0], true);
-    let points = clubs.map(|team| fair_points(records, nation, team));
+    let cards = clubs.map(|team| cards(records, nation, team));
+    let points = cards.map(|[yellow, second, red]| (red * 5 + second * 3 + yellow) as u8);
+    for side in cards {
+        crate::league_records::book_cards(records, (nation, level), side);
+    }
     let means = [m.sides[0].grade_mean, m.sides[1].grade_mean];
     let at = m.kind as usize;
     human_matchday(records, (nation, home), at, [points[0], points[1]], means);
@@ -2687,13 +2724,13 @@ const STRAIGHT_RED: u8 = 0x20;
 /// yellows as well (`FUN_0067800a`).
 const SECOND_YELLOW_COUNTS: u16 = 0x1c;
 
-/// A club's fair-play points of the match (`FUN_00745e29` over its men
-/// who played, `FUN_00745eb2`): five a straight red, three a second
-/// yellow — in [`SECOND_YELLOW_COUNTS`] one more as a yellow — and one
-/// a yellow.
-fn fair_points(records: &Records, nation: u16, team: u16) -> u8 {
+/// A club's cards of the match (`FUN_00745e29` over its men who played,
+/// `FUN_00745eb2`): yellow, second yellow — in [`SECOND_YELLOW_COUNTS`]
+/// one more yellow with it — and straight red. Its fair-play points
+/// weigh them one, three and five.
+fn cards(records: &Records, nation: u16, team: u16) -> crate::league_records::Cards {
     let squad = records.team(nation, team).map(|t| t.players()).unwrap_or_default();
-    let (mut red, mut yellow, mut second) = (0i32, 0i32, 0i32);
+    let (mut red, mut yellow, mut second) = (0i16, 0i16, 0i16);
     for bits in squad.iter().filter_map(|&id| records.player(id)).map(|p| p.match_bits()).filter(|b| b & PLAYED != 0) {
         if bits & SECOND_YELLOW != 0 {
             second += 1;
@@ -2706,7 +2743,7 @@ fn fair_points(records: &Records, nation: u16, team: u16) -> u8 {
             yellow += 1;
         }
     }
-    (red * 5 + second * 3 + yellow) as u8
+    [yellow, second, red]
 }
 
 /// A human club's rows of a league matchday in its extra block, at the

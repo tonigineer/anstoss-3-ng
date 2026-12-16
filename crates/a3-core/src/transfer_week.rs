@@ -122,7 +122,7 @@ pub fn week(records: &mut Records, rules: &crate::season::Rules, random: &mut Ra
     }
     bests.store(records);
     restock_abroad(records, rules, random);
-    stale_listings(records, false, random);
+    stale_listings(records, &rules.pitch, false, random);
     posted
 }
 
@@ -141,7 +141,8 @@ pub(crate) fn load_abroad(random: &mut Random) -> u8 {
 /// The closing pass (`FUN_004290b3`): one week in three, a club abroad
 /// of a country drawn from the table, of a number drawn, with under
 /// three men takes a new one (`FUN_0066cb41`), who goes onto the
-/// transfer list for a fee (`FUN_0075a129(L, 0, 0)`).
+/// transfer list for a fee (`FUN_0075a129(L, 0, 0)`); the club goes back
+/// with the line-up its load laid ([`crate::sim::give_back_abroad`]).
 fn restock_abroad(records: &mut Records, rules: &crate::season::Rules, random: &mut Random) {
     if random.below(3) != 0 {
         return;
@@ -159,6 +160,7 @@ fn restock_abroad(records: &mut Records, rules: &crate::season::Rules, random: &
             crate::transfers::list_for_sale(records, &rules.value, id, false);
         }
     }
+    crate::sim::give_back_abroad(records, &rules.pitch, (country, number));
 }
 
 /// The half week the transfer list closes for loans (`DAT_00b5cbd2 ==
@@ -265,8 +267,10 @@ const ABROAD: u8 = 0;
 /// (`FUN_00428e4d`): with no year left he leaves for good, in his last
 /// he retires once over 32, with more he comes off the list — over 32
 /// retiring and down to one year (`FUN_00428c9f`). His listing's mark
-/// stays.
-pub(crate) fn stale_listings(records: &mut Records, season_end: bool, random: &mut Random) {
+/// stays. A club abroad, loaded for it, goes back with the line-up its
+/// load laid, whether or not the man was still its own
+/// ([`crate::sim::give_back_abroad`]).
+pub(crate) fn stale_listings(records: &mut Records, pitch: &crate::lineup::Tables, season_end: bool, random: &mut Random) {
     let today = i32::from(records.globals.day());
     for l in crate::transfers::listings(records) {
         if crate::transfers::pending(records, l.id) {
@@ -290,6 +294,7 @@ pub(crate) fn stale_listings(records: &mut Records, season_end: bool, random: &m
                 strike(records, l.id, STRUCK_ABROAD, club, (0, 0));
                 leave(records, club, l.id, random);
             }
+            crate::sim::give_back_abroad(records, pitch, (l.country, l.number));
             continue;
         }
         let played = records.globals.played(i16::from(l.country));
@@ -356,8 +361,8 @@ fn leave(records: &mut Records, (country, number): (u8, i16), id: u16, random: &
 /// season's count (`FUN_00759d0c`). (`FUN_00428b95` before them would
 /// take the countries not played off, but it removes from a copy it
 /// never loaded: nothing changes.)
-pub fn close_season(records: &mut Records, random: &mut Random) {
-    stale_listings(records, true, random);
+pub fn close_season(records: &mut Records, pitch: &crate::lineup::Tables, random: &mut Random) {
+    stale_listings(records, pitch, true, random);
     crate::transfers::shift_days(records, SEASON_SHIFT);
 }
 
@@ -1259,7 +1264,7 @@ mod tests {
             to: (0, 0),
         };
         records.struck.clear();
-        stale_listings(&mut records, false, &mut Random::new(3));
+        stale_listings(&mut records, &rules.pitch, false, &mut Random::new(3));
         assert!(records.struck.contains(&want), "{:?}", records.struck);
         assert!(!records.team(club.0, club.1).unwrap().players().contains(&man));
     }
@@ -1331,7 +1336,7 @@ mod season_tests {
         crate::settlement::settle_season(b, &data.rules.league);
         crate::settlement::close_managers(b, &mut r);
         crate::statistics::roll_ranking(b);
-        close_season(b, &mut r);
+        close_season(b, &data.rules.pitch, &mut r);
         crate::promotion::take(b, &drawn);
     }
 

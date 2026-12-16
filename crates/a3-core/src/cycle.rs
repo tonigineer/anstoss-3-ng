@@ -1937,6 +1937,7 @@ impl Cycle {
                             &mut season.random,
                         );
                         let ahead = crate::matches::listed_row(records, &self.data.calendar, season.day + 6, &listed);
+                        crate::matches::clear_first_scorers(records, &self.data.calendar, season.day + 6);
                         // In the 64th half week the clubs renew their
                         // staff's contracts and a human trainer's runs on
                         // or out (`FUN_00751c5c`), its news before the
@@ -2152,8 +2153,9 @@ impl Cycle {
                         // league playing drawing its doping pair; once the
                         // day's routine is done it is drawn again, and the
                         // matches take that second list.
-                        if let Some(records) = state.records.as_ref() {
+                        if let Some(records) = state.records.as_mut() {
                             crate::matches::list_day(records, &self.data.calendar, season.day, &mut season.random);
+                            crate::matches::clear_first_scorers(records, &self.data.calendar, season.day);
                         }
                         // The human clubs' day starts it (`FUN_0064f981`):
                         // on the second weekday the computer clubs'
@@ -3181,10 +3183,10 @@ impl Cycle {
                 crate::settlement::close_managers(records, &mut season.random);
                 crate::statistics::roll_ranking(records);
                 // The transfer list closes the season (`FUN_00428fa2`).
-                crate::transfer_week::close_season(records, &mut season.random);
+                crate::transfer_week::close_season(records, &self.data.rules.pitch, &mut season.random);
                 // The clubs kept without squads let their men go
                 // (`FUN_00630a83`).
-                crate::rollover::release_unkept(records, &mut season.random);
+                crate::rollover::release_unkept(records, &self.data.rules.pitch, &mut season.random);
                 // The staff age, grow and retire behind it (`FUN_006b5a01`).
                 crate::staff_aging::close_season(records, &mut season.random);
                 // And the computer clubs hire their trainers and managers

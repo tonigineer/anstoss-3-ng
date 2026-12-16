@@ -20104,7 +20104,8 @@ mod tests {
     /// `a_recorded_season_replays_with_its_events`. Once the week's draws
     /// have matched, both stand at the same day: the original's dump of
     /// that day is held against the replica's records, the pool's persons
-    /// (0xbe3920) and the players must stand equal, and every other block
+    /// (0xbe3920), the players, the leagues' objects (0x1a09d48, 0x1a06008)
+    /// and the clubs abroad (0x1a28dd8) must stand equal, and every other block
     /// still apart is listed for its own feature to close. Its `final.an3`
     /// would not do:
     /// `run.sh` takes it only after the game walked on, two days in one
@@ -20385,6 +20386,18 @@ mod tests {
                 persons.is_empty(),
                 "{name}: the pool's persons or the players stand apart:\n{}",
                 persons.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
+            );
+            // The leagues' records of the matchday and the season, their
+            // results' counts and the Toto's first scorer
+            // (`a3_core::league_records`), and the clubs abroad given back
+            // with the line-up their load laid (`FUN_0063d860`).
+            let (leagues, rest): (Vec<_>, Vec<_>) = rest.into_iter().partition(|d| {
+                ["0x1a09d48[", "0x1a06008[", "0x1a28dd8["].iter().any(|family| d.name.starts_with(family))
+            });
+            assert!(
+                leagues.is_empty(),
+                "{name}: the league or abroad objects stand apart:\n{}",
+                leagues.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
             );
             for d in rest {
                 apart.push(format!("{name}: {d}"));
