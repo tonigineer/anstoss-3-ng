@@ -20441,13 +20441,30 @@ mod tests {
                 "{name}: the league or abroad objects stand apart:\n{}",
                 leagues.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
             );
+            // The season's goal lists — the top scorers, the assisters and
+            // the scorers (`a3_core::player_rankings`) — but for the top
+            // scorers' mark of a man still in a played league, which his
+            // transfer moves (`FUN_007429a0`).
+            let goal_lists = |save: &a3_files::an3::Save| {
+                let mut d = save.block("0xb0b6b8").expect("the season's lists").data[0x3c..0x4fec].to_vec();
+                d[..16000].chunks_exact_mut(0x10).for_each(|e| e[6] = 0);
+                d
+            };
+            let lists_apart: Vec<String> = goal_lists(&theirs_save)
+                .iter()
+                .zip(&goal_lists(&ours_save))
+                .enumerate()
+                .filter(|(_, (t, o))| t != o)
+                .map(|(at, (t, o))| format!("+{:#x}: {t}/{o}", at + 0x3c))
+                .collect();
+            assert!(lists_apart.is_empty(), "{name}: the season's goal lists stand apart (original/replica):\n{}", lists_apart.join("\n"));
             // The globals, where the load goes on and the season's weeks
-            // among them, but for the days the season's player lists last
-            // moved (0xb5df6c, `FUN_007421bb`), whose lists the replica
-            // keeps only as the season starts.
+            // among them, but for the days the season's other player lists
+            // last moved (0xb5df72 on, `FUN_00742f35` and its siblings),
+            // which the replica keeps only as the season starts.
             let globals = |save: &a3_files::an3::Save| {
                 let mut d = save.block("0xb5cb68").expect("the globals").data.clone();
-                d[0x13e4..0x13e4 + 0x3c].fill(0);
+                d[0x13ea..0x13f6].fill(0);
                 d
             };
             let (theirs_globals, ours_globals) = (globals(&theirs_save), globals(&ours_save));

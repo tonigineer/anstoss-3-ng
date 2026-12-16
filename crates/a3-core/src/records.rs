@@ -1684,6 +1684,11 @@ record! {
     /// The European ranking: 0x25 countries, a row of 0x24 bytes each
     /// starting with the country (`DAT_00b5d1a8`, `memset` 0x534).
     0xb5d1a8 => ranking, set_ranking: [u8; 37 * 0x24];
+    /// The day each of the season's player lists last weighed a man
+    /// ([`crate::player_rankings`], `DAT_00b5df6c`): the top scorers, the
+    /// assisters, the scorers, the own goals, the free kicks, the
+    /// penalties, the penalty killers, the fair play and the Treter.
+    0xb5df6c => lists_moved, set_lists_moved: [i16; 9];
     /// A player for each position whose market value counts a fifth more,
     /// by id.
     0xb5dfd0 => stars, set_stars: [u16; 11];
@@ -1972,6 +1977,10 @@ pub struct Records {
     /// [`crate::transfer_week::Struck`]), shown by dialog 321. Runtime
     /// only: no save keeps them.
     pub struck: Vec<crate::transfer_week::Struck>,
+    /// The league slots whose lists' last match figures the day's
+    /// matches have yet to clear ([`crate::player_rankings::arm`],
+    /// `DAT_01c446ec`). Runtime only, as in the original.
+    pub(crate) lists_armed: [bool; crate::player_rankings::SLOTS],
     /// The two fan article agencies' offers the last human season start
     /// made ([`crate::agencies`], `DAT_01be0e18`, `DAT_01be0e20`).
     /// Runtime only: no save keeps them, so after a load they are nought.
@@ -2107,6 +2116,7 @@ impl Records {
             celebrity_tip: Default::default(),
             manager_lists: HashMap::new(),
             struck: Vec::new(),
+            lists_armed: [false; crate::player_rankings::SLOTS],
             luck,
             names,
             persons_read: persons.clone(),

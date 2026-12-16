@@ -3310,11 +3310,12 @@ pub fn torjaeger(records: &Records, country: u16, level: u8) -> Vec<LigaRow> {
         .collect()
 }
 
-/// Book one goal into the league's season list (`FUN_00449bd6`): the
-/// scorer's entry — his id, his names' pool ids, his club's number and
-/// his goal count — opens at the list's first free slot when he has
-/// none, and the entries are held in descending goals, as the live game
-/// keeps the list match by match.
+/// Book one goal of a drawn match into the league's season list
+/// (`FUN_00449bd6`): the scorer's entry — his id, his names' pool ids,
+/// his club's number and his goal count — opens at the list's first free
+/// slot when he has none, and the entries are held in descending goals.
+/// A walked match leaves its figures on its men, and the lists weigh
+/// those as the original does ([`crate::player_rankings`]).
 pub fn book_goal(
     records: &mut Records,
     country: u16,

@@ -57,6 +57,7 @@ const GOAL_UNITS: i32 = 200;
 pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Season, listed: &[Listed], nations: Vec<sim::Match>) -> MatchDay {
     let (world, calendar) = (&data.world, &data.calendar);
     let day = season.day;
+    crate::player_rankings::arm(records);
     // What the walk logged of the human matches: the commentary's posts,
     // the elevens laid and the chances, which the match screen replays.
     let ((day_row, spans, cup_spans, mut posted, mut notices), log) =
@@ -156,6 +157,11 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
     // played their day ([`crate::abroad_day`], `FUN_0041108a`).
     if !played.is_empty() {
         crate::abroad_day::day_end(records, &mut season.random);
+    }
+    // A day with a national or league cup match: the top scorers' cup
+    // goals (`FUN_005db9a3`).
+    if cup_spans.iter().any(|&((_, family), ref at)| matches!(family, CUP_CODE | LEAGUE_CUP_CODE) && !at.is_empty()) {
+        crate::player_rankings::cup_goals(records);
     }
     crate::training_day::refresh_individual(records, &mut season.clubs, world);
     // The amateur clubs the day loaded go back to their records.
@@ -2454,6 +2460,12 @@ fn mark_match(
         for (id, kind) in takers {
             scorers[usize::from(!at_home)].push(id);
             book_scorer(records, (nation, level), team, (id, kind), individual);
+            // A drawn match has no figures of the match on its men to
+            // weigh, so its goals go one by one into the top scorers.
+            let names = records.player(id).map(|p| (p.first_name(), p.last_name()));
+            if let Some((first, last)) = names {
+                statistics::book_goal(records, nation, level, id, first, last, u8::try_from(team).unwrap_or(0));
+            }
         }
         // The side's substitutions: one to three of the strongest waiting
         // men replace the weakest field men of the eleven. The original
@@ -2607,9 +2619,9 @@ fn mark_match(
 
 /// What a league goal leaves beside the scorer's own counters: its
 /// lesson by the goal's kind (`FUN_00740aad`; a drawn goal names none,
-/// so only Torinstinkt), his line in the league's top scorers, and the
-/// season's first scorer of a low league for the Toto's scorer tip, once
-/// (`FUN_00692045` writes the field at +0x1a04).
+/// so only Torinstinkt) and the season's first scorer of a low league
+/// for the Toto's scorer tip, once (`FUN_00692045` writes the field at
+/// +0x1a04).
 fn book_scorer(
     records: &mut Records,
     (nation, level): (u16, u8),
@@ -2618,10 +2630,6 @@ fn book_scorer(
     individual: &IndividualTables,
 ) {
     crate::training_day::goal_lessons(records, individual, (nation, team), id, kind);
-    let names = records.player(id).map(|p| (p.first_name(), p.last_name()));
-    if let Some((first, last)) = names {
-        statistics::book_goal(records, nation, level, id, first, last, u8::try_from(team).unwrap_or(0));
-    }
     if level < 6
         && let Some(name) = League::block_name(records, nation, level)
         && let Some(b) = records.block_mut(&name)
@@ -2640,13 +2648,15 @@ fn book_scorer(
 /// sat-out step to the rest (`FUN_006f86e1`'s `FUN_006f8b3f` and
 /// `FUN_006f8d88`), and those who stood leave the youth round
 /// (`FUN_007471bd`); the goals its books name a taker for stand on him
-/// ([`sim::post_match_books`]) and his line in the lists
-/// ([`book_scorer`]). Then both teams' runs, the league's among them
+/// ([`sim::post_match_books`]) with their lessons ([`book_scorer`]).
+/// Then both teams' runs, the league's among them
 /// (`FUN_0069e937` with 1); each side's fair-play points of the match
 /// (`FUN_00745e29`) and both sides' mean grades into a human club's
 /// matchday rows ([`human_matchday`]); each club's men booked
-/// ([`book_men`], `FUN_00741aef` → `FUN_00744654`) and its picked men
-/// tested (`FUN_005dae5f`, closing `FUN_00741aef`), home first; each
+/// ([`book_men`], `FUN_00741aef` → `FUN_00744654`), its men into the
+/// season's player lists ([`crate::player_rankings::after_match`]) and
+/// its picked men tested (`FUN_005dae5f`, closing `FUN_00741aef`), home
+/// first; each
 /// club's count among the referees' favourites (`FUN_007466b2`); and
 /// both squads marked for their next match (`FUN_00710893` →
 /// `FUN_0062f609`, [`crate::europe_day::mark_for_next`]). The human
@@ -2700,6 +2710,7 @@ fn settle_men(
     for (which, &team) in clubs.iter().enumerate() {
         book_men(records, nation, level, team, &m.sides[which]);
         crate::match_dates::book_career_goals(records, (nation, level), team);
+        crate::player_rankings::after_match(records, (nation, level), team);
         if m.doping {
             let men: Vec<u16> = m.picked[which].iter().copied().filter(|&id| id != 0).collect();
             controls.extend(crate::doping_control::test(records, nation, team, &men, random));
@@ -2825,8 +2836,8 @@ const STATION_GAMES: usize = 0xe;
 /// (`FUN_005db9b7`), the used men's list (`FUN_0064033b`), the position
 /// a human club's man learns (`FUN_00745281`, which may draw), the human
 /// club's list of its men (`FUN_007441f4`, `FUN_00633384`) and its
-/// trainer's record of the run (`FUN_006d586f`); and the rest of
-/// `FUN_00741aef`'s lists but the scorers'.
+/// trainer's record of the run (`FUN_006d586f`); and the lists of
+/// `FUN_00741aef` that [`crate::player_rankings`] does not keep yet.
 fn book_men(records: &mut Records, nation: u16, level: u8, team: u16, side: &sim::Side) {
     let Some(t) = records.team(nation, team) else { return };
     let human = t.humans() != [0, 0];

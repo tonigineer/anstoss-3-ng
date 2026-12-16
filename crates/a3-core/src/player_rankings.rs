@@ -1,0 +1,294 @@
+//! The season's player lists as each league match moves them
+//! (`FUN_007108d3` → `FUN_00741aef`, for both clubs of a match in a
+//! played country, home first), in the lists block at `DAT_00b0b6b8` the
+//! Liga pages draw ([`crate::statistics::torjaeger`] and its
+//! neighbours).
+//!
+//! The lists are never sorted whole: each match offers a list the men
+//! its figures name, and a man goes in at his place or moves up to it
+//! ([`place`]). So a tie keeps the newest first, and a man whose figure
+//! fell back stays where he stood. A list that took a man notes the day
+//! in the globals (`DAT_00b5df6c`, a word a list).
+
+use crate::records::{Player, Records};
+use crate::statistics::{league_of, LISTS, LISTS_AT};
+
+/// A list of the block: its address, its length per league slot, its
+/// entry's width and count, where the entry keeps the key it is ordered
+/// by, and which of the days at `DAT_00b5df6c` it notes.
+struct List {
+    at: usize,
+    league: usize,
+    entry: usize,
+    count: usize,
+    key: usize,
+    day: usize,
+}
+
+/// The top scorers (`DAT_00b0b6f4`, `FUN_007421bb`): id, names, whether
+/// he still plays in a played league (+6), the club's number (+7), his
+/// league goals as the key (+8), the last match's (+9), then his free
+/// kicks, penalties, goals from distance, headers and cup goals.
+const TOR: List = List { at: 0xb0b6f4, league: 0x640, entry: 0x10, count: 100, key: 8, day: 0 };
+/// The assisters (`DAT_00b0f574`, `FUN_00742c42`): id, names, the club's
+/// number, his assists as the key, the last match's.
+const VORLAGEN: List = List { at: 0xb0f574, league: 200, entry: 10, count: 20, key: 7, day: 1 };
+/// The scorers' points (`DAT_00b0fd44`, `FUN_00742548`): id, names, the
+/// club's number, goals and assists together as the key, then his goals,
+/// the last match's, his assists and the last match's.
+const SCORER: List = List { at: 0xb0fd44, league: 0xf0, entry: 0xc, count: 20, key: 7, day: 2 };
+
+/// The league slots the lists keep, and so the day's marks
+/// (`DAT_01c446ec`, ten bytes).
+pub(crate) const SLOTS: usize = 10;
+
+/// Whether the man's lists name him by his nickname alone (R+0x1b4's bit
+/// 31, `FUN_006feadd`): the top scorers' and the scorers' lists then keep
+/// no first name and the nickname as the last.
+const BY_NICKNAME: u32 = 0x8000_0000;
+
+/// A man's figures as the club's copy of him holds them at the update
+/// (`FUN_00636638`'s L, saved at R+0x23c and on).
+struct Figures {
+    id: u16,
+    names: [u16; 2],
+    shown_names: [u16; 2],
+    goals: u8,
+    cup_goals: u8,
+    kinds: [u8; 5],
+    last_goals: u8,
+    assists: u8,
+    last_assists: u8,
+}
+
+impl Figures {
+    fn of(id: u16, p: &Player) -> Self {
+        let names = [p.first_name(), p.last_name()];
+        Self {
+            id,
+            names,
+            shown_names: if p.shown() & BY_NICKNAME != 0 { [0, p.nickname()] } else { names },
+            goals: p.goals()[0],
+            cup_goals: p.goals()[1],
+            kinds: p.goal_kinds(),
+            last_goals: p.last_goals(),
+            assists: p.assists(),
+            last_assists: p.last_assists(),
+        }
+    }
+}
+
+/// The game walks into a day's matches (`FUN_00710839` → `FUN_007440c8`):
+/// every league's lists owe their last match's figures a clearing.
+pub(crate) fn arm(records: &mut Records) {
+    records.lists_armed = [true; SLOTS];
+}
+
+/// One club's men into its league's lists after a league match
+/// (`FUN_00741aef`), its squad in its order: the slot's last match
+/// figures cleared, if the day has not yet (`FUN_007440de`); each man who
+/// scored into the top scorers and the scorers (`FUN_00741bb3`); each man
+/// with assists into the assisters and again into the scorers
+/// (`FUN_00742c42`).
+pub(crate) fn after_match(records: &mut Records, (nation, level): (u16, u8), team: u16) {
+    let Some(slot) = league_of(records, nation, level) else { return };
+    let Some(squad) = records.team(nation, team).map(|t| t.players()) else { return };
+    let men: Vec<Figures> = squad.iter().filter_map(|&id| records.player(id).map(|p| Figures::of(id, p))).collect();
+    let club = team as u8;
+    let today = records.globals.day() as i16;
+    let mut moved = records.globals.lists_moved();
+    let armed = records.lists_armed.get_mut(slot).map(std::mem::take).unwrap_or(false);
+    let Some(block) = records.block_mut(LISTS) else { return };
+    if armed {
+        let tor = list(block, &TOR, slot);
+        tor.chunks_exact_mut(TOR.entry).for_each(|e| e[9] = 0);
+        let vorlagen = list(block, &VORLAGEN, slot);
+        vorlagen.chunks_exact_mut(VORLAGEN.entry).for_each(|e| e[8] = 0);
+    }
+    let mut took = |list: &List| moved[list.day] = today;
+    for man in men.iter().filter(|m| m.last_goals != 0) {
+        if top_scorer(block, slot, club, man) {
+            took(&TOR);
+        }
+        if scorer(block, slot, club, man) {
+            took(&SCORER);
+        }
+    }
+    for man in men.iter().filter(|m| m.assists != 0) {
+        if assister(block, slot, club, man) {
+            took(&VORLAGEN);
+        }
+        if scorer(block, slot, club, man) {
+            took(&SCORER);
+        }
+    }
+    records.globals.set_lists_moved(moved);
+}
+
+/// A day with a cup match (`FUN_007108d3`'s end, `FUN_005db9a3` →
+/// `FUN_007428b2`): every top scorer still in a played league takes his
+/// cup goals anew, and the list notes the day.
+pub(crate) fn cup_goals(records: &mut Records) {
+    let today = records.globals.day() as i16;
+    let Some(block) = records.block(LISTS) else { return };
+    let mut listed = Vec::new();
+    for slot in 0..SLOTS {
+        let from = TOR.at - LISTS_AT + slot * TOR.league;
+        for k in 0..TOR.count {
+            let Some(e) = block.get(from + k * TOR.entry..from + (k + 1) * TOR.entry) else { continue };
+            let id = u16::from_le_bytes([e[0], e[1]]);
+            if e[6] != 0 && id != 0 {
+                listed.push((from + k * TOR.entry, id));
+            }
+        }
+    }
+    if listed.is_empty() {
+        return;
+    }
+    let goals: Vec<(usize, u8)> =
+        listed.into_iter().map(|(at, id)| (at, records.player(id).map_or(0, |p| p.goals()[1]))).collect();
+    let mut moved = records.globals.lists_moved();
+    moved[TOR.day] = today;
+    records.globals.set_lists_moved(moved);
+    if let Some(block) = records.block_mut(LISTS) {
+        for (at, cup) in goals {
+            block[at + 0xe] = cup;
+        }
+    }
+}
+
+fn list<'a>(block: &'a mut [u8], list: &List, slot: usize) -> &'a mut [u8] {
+    let from = list.at - LISTS_AT + slot * list.league;
+    &mut block[from..from + list.count * list.entry]
+}
+
+/// The top scorers (`FUN_007421bb`): a listed man is rewritten only once
+/// his goals changed, and his names and mark stay as they went in.
+fn top_scorer(block: &mut [u8], slot: usize, club: u8, man: &Figures) -> bool {
+    let key = man.goals;
+    place(list(block, &TOR, slot), &TOR, (man.id, u16::from(key)), |e| e[8] != key, |e, new| {
+        if new {
+            write_names(e, man.shown_names);
+            e[6] = 1;
+        }
+        e[7] = club;
+        e[8] = key;
+        e[9] = man.last_goals;
+        e[0xa] = man.kinds[1];
+        e[0xb] = man.kinds[0];
+        e[0xc] = man.kinds[3];
+        e[0xd] = man.kinds[2];
+        e[0xe] = man.cup_goals;
+    })
+}
+
+/// The scorers' points (`FUN_00742548`): goals and assists weighed as a
+/// word, kept as a byte; a listed man is always rewritten.
+fn scorer(block: &mut [u8], slot: usize, club: u8, man: &Figures) -> bool {
+    let key = u16::from(man.goals) + u16::from(man.assists);
+    place(list(block, &SCORER, slot), &SCORER, (man.id, key), |_| true, |e, new| {
+        if new {
+            write_names(e, man.shown_names);
+        }
+        e[6] = club;
+        e[7] = key as u8;
+        e[8] = man.goals;
+        e[9] = man.last_goals;
+        e[0xa] = man.assists;
+        e[0xb] = man.last_assists;
+    })
+}
+
+/// The assisters (`FUN_00742c42`): a listed man is rewritten only once
+/// his assists changed. A new man's last match's assists are not written
+/// (0x742e2b on): he keeps those of the entry he pushed down.
+fn assister(block: &mut [u8], slot: usize, club: u8, man: &Figures) -> bool {
+    let key = man.assists;
+    place(list(block, &VORLAGEN, slot), &VORLAGEN, (man.id, u16::from(key)), |e| e[7] != key, |e, new| {
+        if new {
+            write_names(e, man.names);
+        } else {
+            e[8] = man.last_assists;
+        }
+        e[6] = club;
+        e[7] = key;
+    })
+}
+
+fn write_names(e: &mut [u8], [first, last]: [u16; 2]) {
+    e[2..4].copy_from_slice(&first.to_le_bytes());
+    e[4..6].copy_from_slice(&last.to_le_bytes());
+}
+
+/// One man offered to a list (the insert all seven lists share): he is
+/// weighed only with a key at least the last entry's, an empty one
+/// holding 0, and his place is the first whose key is no more than his,
+/// so a tie goes in before the men it ties. A man not listed pushes the
+/// rest down from there, the last falling off; a listed one is rewritten
+/// where `rewrite` says so and then moves up to the place, never down.
+/// Whether he was weighed, which notes the list's day.
+fn place(
+    entries: &mut [u8],
+    list: &List,
+    (id, key): (u16, u16),
+    rewrite: impl Fn(&[u8]) -> bool,
+    write: impl FnOnce(&mut [u8], bool),
+) -> bool {
+    let (n, w) = (list.count, list.entry);
+    let key_of = |e: &[u8], k: usize| u16::from(e[k * w + list.key]);
+    if key_of(entries, n - 1) > key {
+        return false;
+    }
+    let at = (0..n).find(|&k| key >= key_of(entries, k)).unwrap_or(n - 1);
+    let listed = (0..n).find(|&k| u16::from_le_bytes([entries[k * w], entries[k * w + 1]]) == id);
+    match listed {
+        None => {
+            entries.copy_within(at * w..(n - 1) * w, (at + 1) * w);
+            let e = &mut entries[at * w..(at + 1) * w];
+            e[..2].copy_from_slice(&id.to_le_bytes());
+            write(e, true);
+        }
+        Some(k) if rewrite(&entries[k * w..(k + 1) * w]) => {
+            write(&mut entries[k * w..(k + 1) * w], false);
+            if at < k {
+                entries[at * w..(k + 1) * w].rotate_right(w);
+            }
+        }
+        Some(_) => {}
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: u16, key: u8) -> [u8; 10] {
+        let mut e = [0u8; 10];
+        e[..2].copy_from_slice(&id.to_le_bytes());
+        e[7] = key;
+        e
+    }
+
+    fn ids(entries: &[u8]) -> Vec<(u16, u8)> {
+        entries.chunks_exact(10).map(|e| (u16::from_le_bytes([e[0], e[1]]), e[7])).collect()
+    }
+
+    #[test]
+    fn a_list_places_a_tie_before_the_men_it_ties_and_moves_a_man_only_up() {
+        let mut entries: Vec<u8> = [entry(1, 5), entry(2, 3), entry(3, 3), entry(0, 0)].concat();
+        let list = List { at: 0, league: 0, entry: 10, count: 4, key: 7, day: 0 };
+        let set = |key: u8| move |e: &mut [u8], _new: bool| e[7] = key;
+        // A new man tying the second goes in before both of the tie.
+        assert!(place(&mut entries, &list, (4, 3), |_| true, set(3)));
+        assert_eq!(ids(&entries), [(1, 5), (4, 3), (2, 3), (3, 3)]);
+        // The last listed moves up past the men he now ties.
+        assert!(place(&mut entries, &list, (3, 5), |_| true, set(5)));
+        assert_eq!(ids(&entries), [(3, 5), (1, 5), (4, 3), (2, 3)]);
+        // A key under the last entry's is not weighed, nor listed.
+        assert!(!place(&mut entries, &list, (9, 2), |_| true, set(2)));
+        // A listed man whose key fell back keeps his place.
+        assert!(place(&mut entries, &list, (3, 4), |_| true, set(4)));
+        assert_eq!(ids(&entries), [(3, 4), (1, 5), (4, 3), (2, 3)]);
+    }
+}
