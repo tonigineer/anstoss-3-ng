@@ -1937,6 +1937,7 @@ impl Cycle {
                             &mut season.random,
                         );
                         let ahead = crate::matches::listed_row(records, &self.data.calendar, season.day + 6, &listed);
+                        crate::matches::store_list(records, &ahead);
                         crate::matches::clear_first_scorers(records, &self.data.calendar, season.day + 6);
                         // In the 64th half week the clubs renew their
                         // staff's contracts and a human trainer's runs on
@@ -2170,7 +2171,10 @@ impl Cycle {
                         // day's routine is done it is drawn again, and the
                         // matches take that second list.
                         if let Some(records) = state.records.as_mut() {
-                            crate::matches::list_day(records, &self.data.calendar, season.day, &mut season.random);
+                            let (listed, mut row) =
+                                crate::matches::list_day_row(records, &self.data.calendar, season.day, &mut season.random);
+                            row.splice(0..0, crate::matches::listed_row(records, &self.data.calendar, season.day, &listed));
+                            crate::matches::store_list(records, &row);
                             crate::matches::clear_first_scorers(records, &self.data.calendar, season.day);
                         }
                         // The human clubs' day starts it (`FUN_0064f981`):
@@ -2340,6 +2344,9 @@ impl Cycle {
                         self.season(|s| s.current = manager);
                         self.ask(Request::with(BET_REPORT, Args::None))?;
                     }
+                    if let Some(records) = self.state().records.as_mut() {
+                        crate::betting::clear_report(records);
+                    }
                     // Then the week's board elections, the state
                     // machine's week case 2 in its own order: the
                     // humans' own clubs first, the run ending with the
@@ -2479,6 +2486,9 @@ impl Cycle {
                         crate::load::mark_resume(records, true);
                         let (listed, nations) =
                             crate::matches::list_day_row(records, &self.data.calendar, season.day, &mut season.random);
+                        let mut row = crate::matches::listed_row(records, &self.data.calendar, season.day, &listed);
+                        row.extend(nations.iter().cloned());
+                        crate::matches::store_list(records, &row);
                         // The last information before the humans'
                         // matches is taken as they stand before the
                         // first is played (`FUN_006ef296`'s records,
@@ -2851,6 +2861,7 @@ impl Cycle {
                         }
                         crate::year::note_next_matches(records, &self.data, season.day, &mut season.random);
                         crate::year::load_next_opponents(records, &listed_sides, &mut season.random);
+                        crate::year::rebook_fixtures(records, &self.data.calendar);
                     }
                 }
                 // Only behind those windows — the cup draw window they

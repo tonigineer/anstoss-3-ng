@@ -4274,6 +4274,9 @@ mod tests {
         // tie a cup one (0x08), and the drawing names the human's next
         // tie on the second round's day (115) — or drops the entry when
         // he lost, as the original zeroes it for a club out of the cup.
+        // The matchday's end books the fixtures anew (`FUN_0072f6f3`),
+        // each tie's ground the home side's dword of the pairing whole,
+        // its second byte with it (`FUN_0041a943`).
         let hum = usize::from(records.team(nation, cup_gate.0).unwrap().human()) - 1;
         let cal = &records.calendars[hum];
         let e = cal.entry(59);
@@ -4290,11 +4293,7 @@ mod tests {
         assert_eq!(&e[14..16], &p[6..8], "the entry's away club");
         assert_eq!(&e[0x10..0x12], &[hg, ag], "the entry's score");
         assert_eq!(e[0x14] & 0x28, 0x28, "the entry's flags {:#02x}", e[0x14]);
-        assert_eq!(
-            &e[0x16..0x1a],
-            &[p[0], 0, p[2], p[3]],
-            "the entry's venue"
-        );
+        assert_eq!(&e[0x16..0x1a], &p[0..4], "the entry's venue");
         let won = p[0xd] == 0;
         let e2 = cal.entry(115);
         match (32..48).find(|&r| {
@@ -4315,11 +4314,7 @@ mod tests {
                 assert_eq!(e2[12], p[4], "the entry's away country");
                 assert_eq!(&e2[14..16], &p[6..8], "the entry's away club");
                 assert_eq!(&e2[0x10..0x14], &[0, 0, 0, 0], "the entry already holds a result");
-                assert_eq!(
-                    &e2[0x16..0x1a],
-                    &[p[0], 0, p[2], p[3]],
-                    "the entry's venue"
-                );
+                assert_eq!(&e2[0x16..0x1a], &p[0..4], "the entry's venue");
             }
             None => {
                 assert!(!won, "club {} won and vanished from round two", cup_gate.0);
@@ -20047,6 +20042,11 @@ mod tests {
         "0xaf85bc[", "0xaf723c", "0xb080d8", "0xa75968",
     ];
 
+    /// The world's objects the round trip holds equal: the humans' year
+    /// calendars, the day's match list, the clubs looking for staff and
+    /// the betting shop's report.
+    const WORLD_OBJECTS: [&str; 4] = ["0x1c2f030[", "0x1baf6f0", "0x1c46f48", "0x1c68450"];
+
     /// The replica's points of its season of save A: the save it writes
     /// at the first line-up from each, with the generator of the moment
     /// and the day of the moment in it, kept under `runs/roundtrip/`
@@ -20120,8 +20120,9 @@ mod tests {
     /// the clubs abroad (0x1a28dd8), the statistics tables
     /// ([`STATISTICS_TABLES`]), the globals (0xb5cb68), the change list
     /// with the ticker of jobs (0xa2e420), the men's own training
-    /// (0xa50028), the shirt sales (0xa51ea8) and the merchandise
-    /// (0xa32860) must stand equal,
+    /// (0xa50028), the shirt sales (0xa51ea8), the merchandise
+    /// (0xa32860) and the world's objects ([`WORLD_OBJECTS`]) must stand
+    /// equal,
     /// the clock's and the stack's blocks may not, and every other block
     /// still apart is listed for its own feature to close. Its `final.an3`
     /// would not do:
@@ -20454,6 +20455,19 @@ mod tests {
                 leagues.is_empty(),
                 "{name}: the league or abroad objects stand apart:\n{}",
                 leagues.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
+            );
+            // The humans' year calendars given their clubs' fixtures anew
+            // at each matchday's end (`a3_core::year::rebook_fixtures`),
+            // the day's match list emptied by each listing
+            // (`a3_core::matches::store_list`), the clubs looking for staff
+            // (`a3_core::staff_look`) and the betting shop's report emptied
+            // once shown (`a3_core::betting::clear_report`).
+            let (world, rest): (Vec<_>, Vec<_>) =
+                rest.into_iter().partition(|d| WORLD_OBJECTS.iter().any(|family| d.name.starts_with(family)));
+            assert!(
+                world.is_empty(),
+                "{name}: the world's objects stand apart:\n{}",
+                world.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
             );
             // The season's player lists — the top scorers, the assisters,
             // the scorers, the own goals, the free kicks, the penalties,

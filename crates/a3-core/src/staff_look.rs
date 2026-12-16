@@ -15,8 +15,10 @@
 //! human trainer, put his row on the endangered list of
 //! `CGefaehrdeteJobs` ([`crate::jobs_at_risk`], `FUN_005df411`,
 //! `FUN_005df335`). The pacing word (`DAT_01bac560` +0x24, `FUN_006cbcf6`)
-//! and the clubs short of staff by league (`DAT_01c46f68`, `FUN_00764523`)
-//! no save keeps and nothing here reads; they are not built.
+//! no save keeps and nothing here reads; it is not built. The clubs
+//! looking for a manager or a trainer by league (`DAT_01c46f68`, the save's
+//! block `0x1c46f48`), which the job enquiry's lists read, are emptied
+//! before the look and filled club by club behind it ([`vacancies`]).
 
 use crate::data::Data;
 use crate::finances::CLUB_TO_TEAM;
@@ -86,6 +88,9 @@ pub fn mark_played(records: &mut Records, (country, number): (u16, u16), league:
 /// its class, so its squad is stored back: an injury run out since the
 /// weekend's match heals here.
 pub fn week_start(records: &mut Records, data: &Data, jobs: &mut Vec<crate::jobs_at_risk::JobRisk>, random: &mut Random) {
+    if let Some(b) = records.block_mut(VACANCIES) {
+        b.fill(0);
+    }
     let countries = crate::opponent::played_nations(records);
     let Some((&main, more)) = countries.split_first() else { return };
     for number in 0..records.countries.team_count(usize::from(main)).max(0) as u16 {
@@ -100,6 +105,72 @@ pub fn week_start(records: &mut Records, data: &Data, jobs: &mut Vec<crate::jobs
             look(records, data, (country, number), jobs, random);
             crate::training_day::store_squad(records, (country, number));
         }
+    }
+}
+
+/// The clubs looking for staff (`0x1c46f48`, its data from `0x1c46f68`):
+/// by league (`DAT_00ae5fda` of the country and the club's class), the
+/// counts of those looking at once, then of those looking for next
+/// season, then 24 club numbers a league for each.
+const VACANCIES: &str = "0x1c46f48";
+const LOOKING_NEXT: usize = 0x14;
+const CLUBS_AT_ONCE: usize = 0x28;
+const CLUBS_NEXT: usize = 0x208;
+const LEAGUE_CLUBS: usize = 0x30;
+/// Only leagues of a class under this list their clubs.
+const LISTED_UNDER: u8 = 7;
+/// A man's contract years (the person's +0x2c, a human's +0x172): one
+/// means it runs out with the season.
+const CONTRACT_YEARS: usize = 0x2c;
+const LAST_YEAR: i16 = 1;
+
+/// A club's entry among the vacancies (`FUN_00764523`, the end of
+/// `FUN_0075133e`): at once where the boss's post stands empty and the
+/// manager's or the trainer's with it, a human counting as the man in
+/// his post; for next season where the manager's contract — the boss's
+/// while the post of manager is empty, a human's own — or the trainer's
+/// runs out with the season.
+fn vacancies(records: &mut Records, club: (u16, u16)) {
+    let Some(team) = records.team(club.0, club.1) else { return };
+    if team.level() >= LISTED_UNDER {
+        return;
+    }
+    let league = i32::from(records.countries.first_league(usize::from(club.0))) + i32::from(team.level());
+    let Ok(league) = usize::try_from(league) else { return };
+    let [boss, trainer, manager] = team.staff();
+    let [human_trainer, human_manager] = team.humans();
+    let last_year = |id: u16| {
+        (1..=PERSON_LAST).contains(&id)
+            && records.persons.get(usize::from(id)).is_some_and(|p| i16::from(p.get::<u8>(CONTRACT_YEARS)) == LAST_YEAR)
+    };
+    let at_once = boss == 0 && ((human_manager == 0 && manager == 0) || (human_trainer == 0 && trainer == 0));
+    let mut next = if human_manager != 0 {
+        usize::from(human_manager)
+            .checked_sub(1)
+            .and_then(|slot| records.managers.get(slot))
+            .is_some_and(|m| m.contract_years() == LAST_YEAR)
+    } else if manager != 0 {
+        last_year(manager)
+    } else {
+        boss != 0 && last_year(boss)
+    };
+    next |= trainer != 0 && last_year(trainer);
+    let number = u16::from(team.number());
+    let Some(b) = records.block_mut(VACANCIES) else { return };
+    let mut add = |counts: usize, clubs: usize| {
+        let count_at = counts + 2 * league;
+        let Some(count) = b.get(count_at..count_at + 2).map(|w| i16::from_le_bytes([w[0], w[1]])) else { return };
+        let at = clubs + league * LEAGUE_CLUBS + 2 * usize::try_from(count).unwrap_or(0);
+        if let Some(slot) = b.get_mut(at..at + 2) {
+            slot.copy_from_slice(&number.to_le_bytes());
+            b[count_at..count_at + 2].copy_from_slice(&(count + 1).to_le_bytes());
+        }
+    };
+    if at_once {
+        add(0, CLUBS_AT_ONCE);
+    }
+    if next {
+        add(LOOKING_NEXT, CLUBS_NEXT);
     }
 }
 
@@ -134,6 +205,7 @@ fn look(records: &mut Records, data: &Data, club: (u16, u16), jobs: &mut Vec<cra
     if let Some(team) = records.team_mut(club.0, club.1) {
         team.put::<u8>(PLAYED_AT, 0);
     }
+    vacancies(records, club);
 }
 
 /// One staff man's job judged (`FUN_006317c6`, `FUN_007516a4`,
@@ -393,6 +465,46 @@ mod tests {
         assert_eq!(records.managers[slot].illegal_closed(), 0x8000_0000);
         mark_played(&mut records, human, true);
         assert_eq!(records.managers[slot].illegal_closed(), 0);
+    }
+
+    /// A club without a boss and a manager looks for one at once, and one
+    /// whose trainer's contract runs out with the season for next season
+    /// too, under its league's index (`FUN_00764523`); a club fully
+    /// staffed for longer is not listed.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_club_short_of_staff_lists_itself_among_the_vacancies() {
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        if !keeps.join("A.an3").exists() {
+            eprintln!("no A among the saves");
+            return;
+        }
+        let mut records = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let (short, full) = {
+            let computer = |n: &u16| {
+                let t = records.team(u16::from(GERMANY), *n).unwrap();
+                t.level() == 1 && t.humans() == [0, 0] && t.staff()[1] != 0
+            };
+            let mut numbers = (0..records.countries.team_count(usize::from(GERMANY)) as u16).filter(computer);
+            (numbers.next().unwrap(), numbers.next().unwrap())
+        };
+        let trainer = records.team(u16::from(GERMANY), short).unwrap().staff()[1];
+        records.team_mut(u16::from(GERMANY), short).unwrap().set_staff([0, trainer, 0]);
+        records.persons[usize::from(trainer)].put::<u8>(CONTRACT_YEARS, 1);
+        let [boss, coach, manager] = records.team(u16::from(GERMANY), full).unwrap().staff();
+        records.team_mut(u16::from(GERMANY), full).unwrap().set_staff([boss, coach.max(1), manager.max(2)]);
+        for id in records.team(u16::from(GERMANY), full).unwrap().staff() {
+            records.persons[usize::from(id)].put::<u8>(CONTRACT_YEARS, 3);
+        }
+        records.block_mut(VACANCIES).unwrap().fill(0);
+        vacancies(&mut records, (u16::from(GERMANY), short));
+        vacancies(&mut records, (u16::from(GERMANY), full));
+        let league = usize::try_from(records.countries.first_league(usize::from(GERMANY))).unwrap() + 1;
+        let b = records.block(VACANCIES).unwrap();
+        let word = |at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
+        assert_eq!((word(2 * league), word(CLUBS_AT_ONCE + league * LEAGUE_CLUBS)), (1, short));
+        assert_eq!((word(LOOKING_NEXT + 2 * league), word(CLUBS_NEXT + league * LEAGUE_CLUBS)), (1, short));
     }
 
     /// The week's look releases every German club, even one of a class

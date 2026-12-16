@@ -324,6 +324,41 @@ pub fn list_day(records: &Records, calendar: &Calendar, day: usize, random: &mut
     list_day_row(records, calendar, day, random).0
 }
 
+/// The day's list as the game keeps it, and the save with it (block
+/// `0x1baf6f0`: the count at `DAT_01baf710`, the 0x498-byte records from
+/// `DAT_01baf714`). Every listing empties the buffer first
+/// (`FUN_0062a325`'s `memset` of 0x2df00 bytes) and its count is what it
+/// listed, so a day without matches leaves it empty — the week's poll of
+/// its last day (`FUN_006da3a9`'s case 2) as much as each day's two
+/// listings (its case 3), the poll's list being what a save at the turn
+/// holds and the black cash box's teams to incite come from. A listed
+/// record holds its sides, the side's league for a league's pairs
+/// (+0x01/+0x05, `FUN_0063e2df`), the round, the ground and the doping
+/// mark; the walk's figures of a played match are not kept here.
+pub fn store_list(records: &mut Records, row: &[sim::Match]) {
+    const LIST: &str = "0x1baf6f0";
+    const RECORDS_AT: usize = 4;
+    let levels: Vec<[u8; 2]> = row
+        .iter()
+        .map(|m| {
+            let level = |k: usize| crate::betting::level_of(records, (m.ids[2 * k], m.ids[2 * k + 1]));
+            if m.kind & LISTING_KIND == 0 { [level(0), level(1)] } else { [0, 0] }
+        })
+        .collect();
+    let Some(b) = records.block_mut(LIST) else { return };
+    b.fill(0);
+    let room = b.len().saturating_sub(RECORDS_AT) / sim::RECORD;
+    let mut count = 0u32;
+    for (m, [home, away]) in row.iter().zip(levels).take(room) {
+        let at = RECORDS_AT + count as usize * sim::RECORD;
+        let mut r = m.record();
+        (r[1], r[5]) = (home, away);
+        b[at..at + sim::RECORD].copy_from_slice(&r);
+        count += 1;
+    }
+    b[..RECORDS_AT].copy_from_slice(&count.to_le_bytes());
+}
+
 /// [`list_day`] with the nations' matches its row 0 drew: a tournament's
 /// group day lists them with the grounds it draws (`FUN_0067dde0`), and
 /// those the matchday plays ([`play_day`]); any other day lists none.
