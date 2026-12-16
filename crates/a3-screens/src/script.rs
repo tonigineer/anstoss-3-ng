@@ -20523,6 +20523,21 @@ mod tests {
                 .map(|b| b.name.clone())
                 .collect();
             assert!(ranges.is_empty(), "{name}: the merchandise stands apart: {ranges:?}");
+            // The human clubs' line-ups as their last match kicked off,
+            // kept in their extra blocks' +0x22 (`a3_core::sim`'s
+            // kick-off, `FUN_006f7b67`): the eleven and the bench to +0x4a.
+            // Further on cup145's human record keeps two men the original
+            // cleared (+0x4a, +0x5e), and the cohesion's word at +0xc8
+            // (team +0x1ee) stands apart as a human's cohesion does.
+            let kept: Vec<String> = theirs
+                .extras
+                .iter()
+                .zip(&records.extras)
+                .enumerate()
+                .filter(|(_, (t, r))| t.bytes()[0x02..0x2a] != r.bytes()[0x02..0x2a])
+                .map(|(slot, _)| format!("slot {slot}"))
+                .collect();
+            assert!(kept.is_empty(), "{name}: the kick-off's line-ups stand apart: {kept:?}");
             // The clock's seconds and the writer's stack leftovers differ
             // between any two runs.
             let by_design = |n: &str| a3_files::an3::REAL_TIME.contains(&n) || a3_files::an3::LEFTOVERS.contains(&n);

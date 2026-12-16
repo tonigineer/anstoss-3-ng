@@ -2028,6 +2028,27 @@ fn kick_off_reset(m: &Match, records: &mut Records, friendly: bool) {
             }
         }
     }
+    for which in (0..2).filter(|&w| !is_national(m, w)) {
+        keep_kick_off_lineup(records, m.ids[which * 2], m.ids[which * 2 + 1]);
+    }
+}
+
+/// The club's line-up as it kicks off (+0xa9a), kept as its +0x9f0
+/// (`FUN_006f7b67`), which the walk stores back into a human club's
+/// extra block (`FUN_0063c908`, `DAT_00a5809a` + slot × 0x2940); the
+/// team record's +0x148 holds the line-up the club object loads.
+fn keep_kick_off_lineup(records: &mut Records, country: u16, number: u16) {
+    const TEAM_LINEUP: usize = 0x148;
+    const KEPT_LINEUP: usize = 0xa5809a - 0xa58078;
+    const LINEUP_BYTES: usize = 0xaa;
+    let Some(team) = records.team(country, number) else { return };
+    let Some(slot) = usize::from(team.human()).checked_sub(1).filter(|&s| s < 4) else { return };
+    let bytes: Vec<u8> = (0..LINEUP_BYTES).map(|k| team.get::<u8>(TEAM_LINEUP + k)).collect();
+    if let Some(extra) = records.extras.get_mut(slot) {
+        for (k, byte) in bytes.into_iter().enumerate() {
+            extra.put::<u8>(KEPT_LINEUP + k, byte);
+        }
+    }
 }
 
 /// What the match leaves in each man's record of both squads as the
