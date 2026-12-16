@@ -183,7 +183,8 @@ pub fn play_day(records: &mut Records, data: &crate::data::Data, season: &mut Se
 /// ([`crate::career::nerves_after_walk`]).
 /// The row, the leagues' spans in it, what the walk told the human
 /// clubs and the meetings' report lines, one per meeting. The walk's
-/// lessons wait: the settlement's scorers teach theirs.
+/// lessons wait: the settlement's scorers, assists and saving keepers
+/// teach theirs.
 /// `drawn` are the nations' matches the day's list drew, a tournament's
 /// group day's ([`list_day_row`]); a qualifiers' day lists its own here.
 pub(crate) fn walk_day(
@@ -2656,8 +2657,10 @@ fn book_scorer(
 /// sat-out step to the rest (`FUN_006f86e1`'s `FUN_006f8b3f` and
 /// `FUN_006f8d88`), and those who stood leave the youth round
 /// (`FUN_007471bd`); the goals its books name a taker for stand on him
-/// ([`sim::post_match_books`]) with their lessons ([`book_scorer`]).
-/// Then both teams' runs, the league's among them
+/// ([`sim::post_match_books`]) with their lessons ([`book_scorer`]),
+/// and its assists and saved big chances teach theirs
+/// ([`crate::training_day::assist_lesson`],
+/// [`crate::training_day::save_lesson`]). Then both teams' runs, the league's among them
 /// (`FUN_0069e937` with 1); each side's fair-play points of the match
 /// (`FUN_00745e29`) and both sides' mean grades into a human club's
 /// matchday rows ([`human_matchday`]); each club's men booked
@@ -2702,6 +2705,15 @@ fn settle_men(
         for taker in takers {
             scorers[which].push(taker.0);
             book_scorer(records, (nation, level), team, taker, individual);
+        }
+        // The original teaches at the event, behind the league gate of
+        // `FUN_00740dc4` and `FUN_00741038`, which only this settlement
+        // passes; a side's keeper book names the other club's keeper.
+        for &id in side.assist_book.iter().take_while(|&&id| id != 0) {
+            crate::training_day::assist_lesson(records, individual, (nation, team), id);
+        }
+        for &(id, _) in side.keeper_book.iter().take_while(|&&(id, _)| id != 0).filter(|&&(_, saved)| saved) {
+            crate::training_day::save_lesson(records, individual, (nation, clubs[1 - which]), id);
         }
     }
     crate::europe_day::team_runs(records, (nat, home), goals[0], goals[1], true);

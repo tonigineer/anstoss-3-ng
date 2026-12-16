@@ -20489,10 +20489,22 @@ mod tests {
                 a3_core::career::read_notes(&theirs),
                 a3_core::career::read_notes(&records)
             );
+            // The human clubs' stores of the men's own training, which a
+            // league match's goals, assists and saved big chances teach
+            // (`a3_core::training_day::match_lesson`).
+            let own_training: Vec<String> = theirs_save
+                .blocks
+                .iter()
+                .filter(|b| b.name.starts_with("0xa50028["))
+                .filter(|b| ours_save.block(&b.name).map(|o| &o.data) != Some(&b.data))
+                .map(|b| b.name.clone())
+                .collect();
+            assert!(own_training.is_empty(), "{name}: the men's own training stands apart: {own_training:?}");
             // The clock's seconds and the writer's stack leftovers differ
             // between any two runs.
             let by_design = |n: &str| a3_files::an3::REAL_TIME.contains(&n) || a3_files::an3::LEFTOVERS.contains(&n);
-            let asserted = |n: &str| in_tables(n) || n == "0xb5cb68" || n == "0xa2e420";
+            let asserted =
+                |n: &str| in_tables(n) || n == "0xb5cb68" || n == "0xa2e420" || n.starts_with("0xa50028[");
             for d in rest.into_iter().filter(|d| !asserted(&d.name) && !by_design(&d.name)) {
                 apart.push(format!("{name}: {d}"));
             }
