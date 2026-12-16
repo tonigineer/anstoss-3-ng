@@ -246,6 +246,9 @@ pub struct Side {
     /// +0x49 (+0xa5/+0x299): the own goals the side's men put in their
     /// own net (`FUN_006590c8`, `FUN_00659311` of the kind five).
     pub own_goals: u8,
+    /// +0x47 (+0xa3/+0x297): the kind of the computer coach's talk at the
+    /// break ([`half_talk`]), nought for none.
+    pub break_talk: u8,
     /// +0x3d (+0x99/+0x28d): the straight reds whose kind came from the
     /// other table (`FUN_006748ea`, see `straight_red`), and side two's
     /// cards whose kind did (`FUN_00674794`, see `booking`).
@@ -619,6 +622,10 @@ pub struct Match {
     pub crowd: i32,
     pub gross: i32,
     pub visitors: i32,
+    /// +0x40..+0x4c and +0x50: the crowd each of the ground's four
+    /// stands took, and the home fans among it.
+    pub stands: [i32; 4],
+    pub home_crowd: i32,
     /// +0x24: a game of the day's own list — a friendly (`FUN_00625310`
     /// lays 1) or a tournament's (`FUN_00625974` lays 2). The plain pass then wears its men by
     /// the friendly rows ([`FRIENDLY_WEAR_ROWS`]), no graded pass follows
@@ -629,6 +636,10 @@ pub struct Match {
     /// (+0x60e) — both laid by the walk ([`tv_money`]).
     pub tv: [i32; 2],
     pub tv_share: u8,
+    /// The match's best man, the close's throw among both sides' best
+    /// grades (`FUN_006f8f44`), which `FUN_006fce12` keeps at a human
+    /// club's report's +0x610; nought for none.
+    pub best_man: u16,
 }
 
 impl Match {
@@ -640,7 +651,168 @@ impl Match {
             .find_map(|side| side.entries.iter().position(|&e| e as i16 == id as i16).map(|slot| side.parts[slot]))
             .unwrap_or(0)
     }
+
+    /// The match's 0x498-byte record as the day's row holds it once the
+    /// walk has ended (`DAT_01baf714` + 0x498 a match), which
+    /// `FUN_00550f29` copies over the human sides' reports: every field
+    /// the replica keeps at its offset, and the goals the walk's end
+    /// copies (`FUN_006f0efd`) — a single game's or a first leg's to
+    /// +0x08/+0x09, a second leg's to +0x0a/+0x0b the other way round.
+    pub fn record(&self) -> Vec<u8> {
+        let mut r = vec![0u8; RECORD];
+        let put = |r: &mut [u8], at: usize, bytes: &[u8]| r[at..at + bytes.len()].copy_from_slice(bytes);
+        for (k, id) in self.ids.iter().enumerate() {
+            put(&mut r, k * 2, &id.to_le_bytes());
+        }
+        // +0x01 and +0x05 hold the sides' leagues the listing lays
+        // (`FUN_0063e2df`), which the walk's row leaves nought.
+        r[1] = 0;
+        r[5] = 0;
+        let [h, a] = self.goals.map(|g| g as u8);
+        if self.kind & TWO_LEGS == 0 {
+            (r[8], r[9]) = (h, a);
+        } else {
+            (r[8], r[9]) = (self.leg[0], self.leg[1]);
+            (r[0xa], r[0xb]) = (a, h);
+        }
+        put(&mut r, 0xe, &self.goals[0].to_le_bytes());
+        put(&mut r, 0x10, &self.goals[1].to_le_bytes());
+        put(&mut r, 0x12, &self.half);
+        put(&mut r, 0x14, &self.score90);
+        put(&mut r, 0x16, &self.score10);
+        put(&mut r, 0x18, &self.score75);
+        put(&mut r, 0x1a, &self.score85);
+        r[0x1c] = self.half_score as u8;
+        r[0x1d] = self.flags;
+        put(&mut r, 0x20, &self.kind.to_le_bytes());
+        put(&mut r, 0x24, &u16::from(self.exhibition).to_le_bytes());
+        put(&mut r, 0x26, &self.stage.to_le_bytes());
+        put(&mut r, 0x28, &u16::from(self.home_nation).to_le_bytes());
+        put(&mut r, 0x2a, &self.home_id.to_le_bytes());
+        put(&mut r, 0x34, &self.crowd.to_le_bytes());
+        put(&mut r, 0x38, &self.gate.to_le_bytes());
+        put(&mut r, 0x3c, &self.gross.to_le_bytes());
+        for (k, v) in self.stands.iter().enumerate() {
+            put(&mut r, 0x40 + k * 4, &v.to_le_bytes());
+        }
+        put(&mut r, 0x50, &self.home_crowd.to_le_bytes());
+        put(&mut r, 0x54, &self.visitors.to_le_bytes());
+        for (which, s) in self.sides.iter().enumerate() {
+            let b = SIDE_AT + which * SIDE_SIZE;
+            for (k, v) in s.strengths.iter().enumerate() {
+                put(&mut r, b + k * 2, &v.to_le_bytes());
+            }
+            put(&mut r, b + 0xa, &s.nerve.to_le_bytes());
+            put(&mut r, b + 0xc, &s.morale.to_le_bytes());
+            for (k, v) in s.rated.iter().enumerate() {
+                put(&mut r, b + 0xe + k * 2, &v.to_le_bytes());
+            }
+            put(&mut r, b + 0x1c, &s.strength.to_le_bytes());
+            put(&mut r, b + 0x1e, &s.mental.to_le_bytes());
+            for (k, v) in s.lines.iter().enumerate() {
+                put(&mut r, b + 0x20 + k * 2, &v.to_le_bytes());
+            }
+            put(&mut r, b + 0x2c, &s.fatigue.to_le_bytes());
+            put(&mut r, b + 0x2e, &s.style.to_le_bytes());
+            r[b + 0x30] = s.tilt;
+            r[b + 0x31] = s.tier;
+            r[b + 0x32] = s.stance;
+            r[b + 0x33] = s.aggr as u8;
+            r[b + 0x34] = s.talks;
+            r[b + 0x35] = s.men;
+            r[b + 0x39] = s.chances;
+            r[b + 0x3a] = s.grade_mean;
+            r[b + 0x3b] = s.press_to;
+            r[b + 0x3c] = s.press_from;
+            r[b + 0x3d] = s.other_reds;
+            put(&mut r, b + 0x40, &s.marked.to_le_bytes());
+            r[b + 0x43] = s.hard_fouls;
+            r[b + 0x44] = s.hurt;
+            r[b + 0x45] = s.forwards_hurt;
+            r[b + 0x47] = s.break_talk;
+            r[b + 0x49] = s.own_goals;
+            r[b + 0x4c] = s.posts;
+            r[b + 0x4d] = s.bars;
+            put(&mut r, b + 0x4e, &s.foul_marks.to_le_bytes());
+            put(&mut r, b + 0x50, &s.first_hurt[0].to_le_bytes());
+            put(&mut r, b + 0x52, &s.first_hurt[1].to_le_bytes());
+            for k in 0..11 {
+                put(&mut r, b + 0x54 + k * 2, &s.started[k].to_le_bytes());
+                put(&mut r, b + 0x78 + k * 2, &u16::from(s.started_kinds[k]).to_le_bytes());
+            }
+            for k in 11..LEDGER_SLOTS {
+                put(&mut r, b + 0x54 + k * 2, &s.entries[k].to_le_bytes());
+            }
+            // +0x8e: the men who played, the eleven and then those who
+            // came on.
+            let played = s.started.iter().chain(s.came_on.iter().filter(|&&id| id != 0));
+            for (k, id) in played.take(LEDGER_SLOTS).enumerate() {
+                put(&mut r, b + 0x8e + k * 2, &id.to_le_bytes());
+            }
+            put(&mut r, b + 0xb2, &s.talk_max.to_le_bytes());
+            put(&mut r, b + 0xb4, &s.shot_pwr.to_le_bytes());
+            put(&mut r, b + 0xb6, &s.hurt_places.to_le_bytes());
+            for (k, v) in s.day.iter().enumerate() {
+                put(&mut r, b + 0xc6 + k * 2, &v.to_le_bytes());
+            }
+            put(&mut r, b + 0xd0, &s.goal_shots.to_le_bytes());
+            put(&mut r, b + 0xd2, &s.goal_shot_bits.to_le_bytes());
+            put(&mut r, b + 0xd4, &s.cautions[0].to_le_bytes());
+            put(&mut r, b + 0xd6, &s.cautions[1].to_le_bytes());
+            put(&mut r, b + 0xd8, &s.caution_bits.to_le_bytes());
+            put(&mut r, b + 0xda, &s.corners.to_le_bytes());
+            put(&mut r, b + 0xdc, &s.reds.to_le_bytes());
+            put(&mut r, b + 0xde, &s.straight_reds.to_le_bytes());
+            put(&mut r, b + 0xe4, &self.tv[which].to_le_bytes());
+            put(&mut r, b + 0xf2, &s.attitude.to_le_bytes());
+            put(&mut r, b + 0xf4, &s.assistant.to_le_bytes());
+            put(&mut r, b + 0xf6, &s.pressed.to_le_bytes());
+            r[b + 0xf8] = u8::from(s.meeting);
+            r[b + 0xf9] = s.meeting_speech as u8;
+            for k in 0..LEDGER_SLOTS {
+                put(&mut r, b + 0xfa + k * 2, &s.entries[k].to_le_bytes());
+                put(&mut r, b + 0x11e + k * 2, &s.parts[k].to_le_bytes());
+            }
+            put(&mut r, b + 0x142, &s.grades);
+            for (k, at) in [0x154, 0x166, 0x178, 0x18a, 0x1ae].into_iter().enumerate() {
+                put(&mut r, b + at, &s.tallies[k]);
+            }
+            put(&mut r, b + 0x19c, &s.conditions);
+            put(&mut r, b + 0x1c0, &s.ledger);
+            put(&mut r, b + 0x1d2, &s.came_at);
+            put(&mut r, b + 0x1e4, &self.cards[which].to_le_bytes());
+            put(&mut r, b + 0x1e8, &self.bonus[which].to_le_bytes());
+            put(&mut r, b + 0x1ee, &s.bribed.to_le_bytes());
+            put(&mut r, b + 0x1f0, &s.twin_names.to_le_bytes());
+            put(&mut r, b + 0x1f2, &s.idle_regulars.to_le_bytes());
+        }
+        put(&mut r, 0x444, &self.advantage.to_le_bytes());
+        put(&mut r, 0x446, &self.form.to_le_bytes());
+        put(&mut r, 0x448, &self.ends_at.to_le_bytes());
+        put(&mut r, 0x44e, &self.referee_id.to_le_bytes());
+        r[0x450] = self.chance_slot;
+        r[0x451] = self.added_draw;
+        put(&mut r, 0x454, &self.referee_lean.to_le_bytes());
+        put(&mut r, 0x458, &self.referee.to_le_bytes());
+        put(&mut r, 0x45a, &self.bookings.to_le_bytes());
+        put(&mut r, 0x460, &u16::from(self.doping).to_le_bytes());
+        put(&mut r, 0x462, &self.injury_window);
+        r[0x466] = self.weather;
+        put(&mut r, 0x468, &self.index.to_le_bytes());
+        put(&mut r, 0x474, &self.nat_bits.to_le_bytes());
+        for (k, v) in self.boards.iter().enumerate() {
+            put(&mut r, 0x478 + k * 2, &v.to_le_bytes());
+        }
+        r
+    }
 }
+
+/// A match's record in the day's row.
+pub const RECORD: usize = 0x498;
+/// The sides' blocks within the record: the first at +0x5c, the second
+/// this far behind it.
+const SIDE_AT: usize = 0x5c;
+const SIDE_SIZE: usize = 0x1f4;
 
 /// The day's clock, `DAT_01bad044` and its state globals: minute (+0xe),
 /// extra-time state (+0x10: none, extra time, penalties) and second-half
@@ -934,7 +1106,7 @@ fn close_match(
     // news to a human's club (`FUN_006fce12`) waits
     let best = best_men(&graded);
     if !best.is_empty() {
-        random.below(best.len() as u32);
+        m.best_man = best[random.below(best.len() as u32) as usize];
     }
     post_match_droughts(m, records);
     post_match_wear(m, records);
@@ -1321,6 +1493,7 @@ pub fn crowd_row(row: &mut [Match], records: &mut Records, data: &crate::data::D
                 m.fans = [home, away];
                 let taken = crate::crowd::european_gate(records, side(0), ground, m.fans, prices);
                 (m.crowd, m.gate, m.gross, m.visitors) = (taken.crowd, taken.gate, taken.gross, taken.away);
+                (m.home_crowd, m.stands) = (taken.home, taken.stands);
                 m.form = crowd_lean(home, away);
             }
             crate::crowd::wear(records, side(0), ground, random);
@@ -1335,6 +1508,7 @@ pub fn crowd_row(row: &mut [Match], records: &mut Records, data: &crate::data::D
                 m.fans = [home, away];
                 let taken = crate::crowd::cup_gate(records, side(0), side(1), ground, m.fans, prices, deduction, (m.kind, m.stage));
                 (m.crowd, m.gate, m.gross, m.visitors) = (taken.crowd, taken.gate, taken.gross, taken.away);
+                (m.home_crowd, m.stands) = (taken.home, taken.stands);
                 m.form = crowd_lean(home, away);
             }
             crate::crowd::wear(records, side(0), ground, random);
@@ -1349,6 +1523,7 @@ pub fn crowd_row(row: &mut [Match], records: &mut Records, data: &crate::data::D
                 m.fans = [home, away];
                 let taken = crate::crowd::supercup_gate(records, side(0), ground, m.fans, prices, deduction);
                 (m.crowd, m.gate, m.gross, m.visitors) = (taken.crowd, taken.gate, taken.gross, taken.away);
+                (m.home_crowd, m.stands) = (taken.home, taken.stands);
                 m.form = crowd_lean(home, away);
             }
             crate::crowd::wear(records, side(0), ground, random);
@@ -1364,6 +1539,7 @@ pub fn crowd_row(row: &mut [Match], records: &mut Records, data: &crate::data::D
             m.fans = [home, away];
             let taken = crate::crowd::league_gate(records, side(0), side(1), m.fans, prices, matchday);
             (m.crowd, m.gate, m.gross, m.visitors) = (taken.crowd, taken.gate, taken.gross, taken.away);
+            (m.home_crowd, m.stands) = (taken.home, taken.stands);
             m.form = crowd_lean(home, away);
         }
         crate::crowd::wear(records, side(0), side(0), random);
@@ -6629,8 +6805,8 @@ const PERSON_IDS: u16 = 0x5dc;
 const HALF_PRESS_FROM: u8 = 45;
 
 /// A coach's talk at the break (`FUN_0064ad03`), the kinds the computer's
-/// break gives (its kind kept at +0x47, which nothing the replica plays
-/// reads): 1 sinks the side's mood by fifty
+/// break gives (its kind kept at +0x47, which only the human sides'
+/// reports read back): 1 sinks the side's mood by fifty
 /// and lifts the club's by eight (four in a game of the day's own list,
 /// +0x24), 2 by twenty and three (one), 3 lifts the mood by ten (and
 /// sinks the club's by two in a game of the day's own list), 4 lifts a
@@ -6639,6 +6815,7 @@ const HALF_PRESS_FROM: u8 = 45;
 fn half_talk(m: &mut Match, which: usize, kind: u8, records: &mut Records) {
     let other = m.goals[1 - which];
     let side = &mut m.sides[which];
+    side.break_talk = kind;
     let club = match kind {
         1 => {
             side.morale = side.morale.wrapping_sub(50);
