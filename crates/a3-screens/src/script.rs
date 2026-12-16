@@ -20048,17 +20048,18 @@ mod tests {
     const WORLD_OBJECTS: [&str; 4] = ["0x1c2f030[", "0x1baf6f0", "0x1c46f48", "0x1c68450"];
 
     /// The round trip's points whose week still parts from the original's,
-    /// with the draw it parts at, each held for its own feature. The
-    /// turn's sixth day parts at the day's news, where the original draws
-    /// a pick of six (0x5e9b60) that the replica's news.rs passes by
-    /// (roundtrip-turn-day6-news).
-    const WEEK_APART: [(&str, usize); 1] = [("turn", 53684)];
+    /// with the draw it parts at, each held for its own feature: a point
+    /// goes on the list when the comparison names the draw its week parts
+    /// at, and off it when its own feature closes the part. None of the
+    /// four points is on it.
+    const WEEK_APART: [(&str, usize); 0] = [];
 
     /// The round trip's points whose week plays with the original's draws
     /// but whose last day's records still stand apart, each held for its
     /// own feature: after the new season's second week the computer clubs'
-    /// line-ups differ (roundtrip-new7-line-ups).
-    const STATE_APART: [&str; 1] = ["new7"];
+    /// line-ups differ (roundtrip-new7-line-ups), and the turn's last day
+    /// holds them apart the same way (roundtrip-turn-line-ups).
+    const STATE_APART: [&str; 2] = ["new7", "turn"];
 
     /// The replica's points of its season of save A: the save it writes
     /// at the first line-up from each, with the generator of the moment
