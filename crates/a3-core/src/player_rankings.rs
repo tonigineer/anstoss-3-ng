@@ -2,7 +2,8 @@
 //! (`FUN_007108d3` → `FUN_00741aef`, for both clubs of a match in a
 //! played country, home first), in the lists block at `DAT_00b0b6b8` the
 //! Liga pages draw ([`crate::statistics::torjaeger`] and its
-//! neighbours).
+//! neighbours): the top scorers, the assisters, the scorers, the own
+//! goals, the free kicks, the penalties and the penalty killers.
 //!
 //! The lists are never sorted whole: each match offers a list the men
 //! its figures name, and a man goes in at his place or moves up to it
@@ -37,6 +38,18 @@ const VORLAGEN: List = List { at: 0xb0f574, league: 200, entry: 10, count: 20, k
 /// club's number, goals and assists together as the key, then his goals,
 /// the last match's, his assists and the last match's.
 const SCORER: List = List { at: 0xb0fd44, league: 0xf0, entry: 0xc, count: 20, key: 7, day: 2 };
+/// The own goals (`DAT_00b106a4`, `FUN_00742f35`): id, names, the club's
+/// number, his own goals as the key.
+const EIGENTORE: List = List { at: 0xb106a4, league: 0xa0, entry: 8, count: 20, key: 7, day: 3 };
+/// The free kicks (`DAT_00b10ce4`, `FUN_007431cd`): id, names, the club's
+/// number, those he took, those he scored as the key, the missed.
+const FREISTOSS: List = List { at: 0xb10ce4, league: 200, entry: 10, count: 20, key: 8, day: 4 };
+/// The penalties (`DAT_00b114b4`, `FUN_007434df`), laid out as the free
+/// kicks.
+const ELFMETER: List = List { at: 0xb114b4, league: 200, entry: 10, count: 20, key: 8, day: 5 };
+/// The penalty killers (`DAT_00b11c84`, `FUN_00743811`): id, names, the
+/// club's number, the big chances he saved as the key, those he let in.
+const KILLER: List = List { at: 0xb11c84, league: 200, entry: 10, count: 20, key: 7, day: 6 };
 
 /// The league slots the lists keep, and so the day's marks
 /// (`DAT_01c446ec`, ten bytes).
@@ -59,6 +72,11 @@ struct Figures {
     last_goals: u8,
     assists: u8,
     last_assists: u8,
+    own_goals: u8,
+    penalties: [u8; 2],
+    free_kicks: [u8; 2],
+    saves: u8,
+    conceded: u8,
 }
 
 impl Figures {
@@ -74,6 +92,11 @@ impl Figures {
             last_goals: p.last_goals(),
             assists: p.assists(),
             last_assists: p.last_assists(),
+            own_goals: p.own_goals(),
+            penalties: p.penalties(),
+            free_kicks: p.free_kicks(),
+            saves: p.saves(),
+            conceded: p.conceded(),
         }
     }
 }
@@ -89,7 +112,9 @@ pub(crate) fn arm(records: &mut Records) {
 /// figures cleared, if the day has not yet (`FUN_007440de`); each man who
 /// scored into the top scorers and the scorers (`FUN_00741bb3`); each man
 /// with assists into the assisters and again into the scorers
-/// (`FUN_00742c42`).
+/// (`FUN_00742c42`); then each man with an own goal, a free-kick goal, a
+/// penalty goal or a saved big chance into that list, one list after the
+/// other (`FUN_00742f35`, `FUN_007431cd`, `FUN_007434df`, `FUN_00743811`).
 pub(crate) fn after_match(records: &mut Records, (nation, level): (u16, u8), team: u16) {
     let Some(slot) = league_of(records, nation, level) else { return };
     let Some(squad) = records.team(nation, team).map(|t| t.players()) else { return };
@@ -120,6 +145,26 @@ pub(crate) fn after_match(records: &mut Records, (nation, level): (u16, u8), tea
         }
         if scorer(block, slot, club, man) {
             took(&SCORER);
+        }
+    }
+    for man in men.iter().filter(|m| m.own_goals != 0) {
+        if own_goal(block, slot, club, man) {
+            took(&EIGENTORE);
+        }
+    }
+    for man in men.iter().filter(|m| m.free_kicks[1] != 0) {
+        if free_kick(block, slot, club, man) {
+            took(&FREISTOSS);
+        }
+    }
+    for man in men.iter().filter(|m| m.penalties[1] != 0) {
+        if penalty(block, slot, club, man) {
+            took(&ELFMETER);
+        }
+    }
+    for man in men.iter().filter(|m| m.saves != 0) {
+        if killer(block, slot, club, man) {
+            took(&KILLER);
         }
     }
     records.globals.set_lists_moved(moved);
@@ -215,6 +260,71 @@ fn assister(block: &mut [u8], slot: usize, club: u8, man: &Figures) -> bool {
     })
 }
 
+/// The own goals (`FUN_00742f35`): a listed man is rewritten only once his
+/// own goals changed.
+fn own_goal(block: &mut [u8], slot: usize, club: u8, man: &Figures) -> bool {
+    let key = man.own_goals;
+    place(list(block, &EIGENTORE, slot), &EIGENTORE, (man.id, u16::from(key)), |e| e[7] != key, |e, new| {
+        if new {
+            write_names(e, man.names);
+        }
+        e[6] = club;
+        e[7] = key;
+    })
+}
+
+/// The free kicks (`FUN_007431cd`): a listed man is always rewritten.
+fn free_kick(block: &mut [u8], slot: usize, club: u8, man: &Figures) -> bool {
+    taken_and_scored(block, &FREISTOSS, slot, club, man, man.free_kicks, |_| true)
+}
+
+/// The penalties (`FUN_007434df`): a listed man is rewritten only when the
+/// penalties his entry says he took stand apart from his penalty goals
+/// among the goals' kinds: 0x74370d compares the man's +0x42 where the
+/// field it writes is his +0x4c.
+fn penalty(block: &mut [u8], slot: usize, club: u8, man: &Figures) -> bool {
+    let goals = man.kinds[0];
+    taken_and_scored(block, &ELFMETER, slot, club, man, man.penalties, |e| e[7] != goals)
+}
+
+fn taken_and_scored(
+    block: &mut [u8],
+    of: &List,
+    slot: usize,
+    club: u8,
+    man: &Figures,
+    [taken, scored]: [u8; 2],
+    rewrite: impl FnOnce(&mut [u8]) -> bool,
+) -> bool {
+    place(list(block, of, slot), of, (man.id, u16::from(scored)), rewrite, |e, new| {
+        if new {
+            write_names(e, man.names);
+        }
+        e[6] = club;
+        e[7] = taken;
+        e[8] = scored;
+        e[9] = taken.wrapping_sub(scored);
+    })
+}
+
+/// The penalty killers (`FUN_00743811`): a listed man always takes the
+/// club, and the rest only once his saves or the goals he let in changed.
+fn killer(block: &mut [u8], slot: usize, club: u8, man: &Figures) -> bool {
+    let (saves, conceded) = (man.saves, man.conceded);
+    let rewrite = |e: &mut [u8]| {
+        e[6] = club;
+        e[7] != saves || e[8] != conceded
+    };
+    place(list(block, &KILLER, slot), &KILLER, (man.id, u16::from(saves)), rewrite, |e, new| {
+        if new {
+            write_names(e, man.names);
+            e[6] = club;
+        }
+        e[7] = saves;
+        e[8] = conceded;
+    })
+}
+
 fn write_names(e: &mut [u8], [first, last]: [u16; 2]) {
     e[2..4].copy_from_slice(&first.to_le_bytes());
     e[4..6].copy_from_slice(&last.to_le_bytes());
@@ -225,13 +335,14 @@ fn write_names(e: &mut [u8], [first, last]: [u16; 2]) {
 /// holding 0, and his place is the first whose key is no more than his,
 /// so a tie goes in before the men it ties. A man not listed pushes the
 /// rest down from there, the last falling off; a listed one is rewritten
-/// where `rewrite` says so and then moves up to the place, never down.
-/// Whether he was weighed, which notes the list's day.
+/// where `rewrite` says so, which may write the entry itself, and then
+/// moves up to the place, never down. Whether he was weighed, which notes
+/// the list's day.
 fn place(
     entries: &mut [u8],
     list: &List,
     (id, key): (u16, u16),
-    rewrite: impl Fn(&[u8]) -> bool,
+    rewrite: impl FnOnce(&mut [u8]) -> bool,
     write: impl FnOnce(&mut [u8], bool),
 ) -> bool {
     let (n, w) = (list.count, list.entry);
@@ -248,13 +359,14 @@ fn place(
             e[..2].copy_from_slice(&id.to_le_bytes());
             write(e, true);
         }
-        Some(k) if rewrite(&entries[k * w..(k + 1) * w]) => {
-            write(&mut entries[k * w..(k + 1) * w], false);
-            if at < k {
-                entries[at * w..(k + 1) * w].rotate_right(w);
+        Some(k) => {
+            if rewrite(&mut entries[k * w..(k + 1) * w]) {
+                write(&mut entries[k * w..(k + 1) * w], false);
+                if at < k {
+                    entries[at * w..(k + 1) * w].rotate_right(w);
+                }
             }
         }
-        Some(_) => {}
     }
     true
 }
@@ -290,5 +402,54 @@ mod tests {
         // A listed man whose key fell back keeps his place.
         assert!(place(&mut entries, &list, (3, 4), |_| true, set(4)));
         assert_eq!(ids(&entries), [(3, 4), (1, 5), (4, 3), (2, 3)]);
+    }
+
+    fn man(id: u16) -> Figures {
+        Figures {
+            id,
+            names: [11, 12],
+            shown_names: [0, 13],
+            goals: 0,
+            cup_goals: 0,
+            kinds: [0; 5],
+            last_goals: 0,
+            assists: 0,
+            last_assists: 0,
+            own_goals: 0,
+            penalties: [0; 2],
+            free_kicks: [0; 2],
+            saves: 0,
+            conceded: 0,
+        }
+    }
+
+    #[test]
+    fn a_listed_penalty_killer_takes_his_new_club_and_a_penalty_taker_is_weighed_by_his_penalty_goals() {
+        let mut block = vec![0u8; 0x8000];
+        let mut keeper = Figures { saves: 2, conceded: 1, ..man(7) };
+        assert!(killer(&mut block, 0, 3, &keeper));
+        let at = KILLER.at - LISTS_AT;
+        assert_eq!(block[at..at + 9], [7, 0, 11, 0, 12, 0, 3, 2, 1]);
+        // Unchanged figures leave the entry but for the club.
+        assert!(killer(&mut block, 0, 5, &keeper));
+        assert_eq!(block[at + 6..at + 9], [5, 2, 1]);
+        keeper.conceded = 4;
+        assert!(killer(&mut block, 0, 5, &keeper));
+        assert_eq!(block[at + 7..at + 9], [2, 4]);
+
+        let mut taker = Figures { penalties: [2, 1], kinds: [1, 0, 0, 0, 0], ..man(9) };
+        assert!(penalty(&mut block, 0, 4, &taker));
+        let at = ELFMETER.at - LISTS_AT;
+        assert_eq!(block[at + 6..at + 10], [4, 2, 1, 1]);
+        // His second penalty goal brings his goals' kind to the two he took
+        // as his entry holds them, so the entry stays.
+        taker.penalties = [3, 2];
+        taker.kinds[0] = 2;
+        assert!(penalty(&mut block, 0, 4, &taker));
+        assert_eq!(block[at + 6..at + 10], [4, 2, 1, 1]);
+        taker.penalties = [4, 3];
+        taker.kinds[0] = 3;
+        assert!(penalty(&mut block, 0, 4, &taker));
+        assert_eq!(block[at + 6..at + 10], [4, 4, 3, 1]);
     }
 }

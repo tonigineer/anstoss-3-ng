@@ -3421,21 +3421,21 @@ pub fn elfmeterkiller(records: &Records, country: u16, level: u8) -> Vec<LigaRow
         .collect()
 }
 
-/// The eigen goal scorers (`FUN_0044a810` from `DAT_00b106aa`): twenty
-/// entries of 8 — the club's number, his own goals, and his names' pool
-/// ids behind both.
+/// The own goal scorers (`FUN_0044a810` from `DAT_00b106a4`): twenty
+/// entries of 8 — the man's id, his names' pool ids, the club's number
+/// and his own goals.
 pub fn eigentore(records: &Records, country: u16, level: u8) -> Vec<LigaRow> {
-    let Some(b) = list_bytes(records, country, level, 0x4ff2, 0xa0, 8, 0x14) else {
+    let Some(b) = list_bytes(records, country, level, 0x4fec, 0xa0, 8, 0x14) else {
         return Vec::new();
     };
     (0..0x14)
         .filter_map(|i| {
             let e = &b[i * 8..i * 8 + 8];
-            (e[1] != 0).then(|| LigaRow {
-                first: u16::from_le_bytes([e[4], e[5]]),
-                last: u16::from_le_bytes([e[6], e[7]]),
-                team: i16::from(e[0]),
-                values: [e[1], 0, 0, 0, 0, 0].map(u16::from),
+            (e[7] != 0).then(|| LigaRow {
+                first: u16::from_le_bytes([e[2], e[3]]),
+                last: u16::from_le_bytes([e[4], e[5]]),
+                team: i16::from(e[6]),
+                values: [e[7], 0, 0, 0, 0, 0].map(u16::from),
             })
         })
         .collect()
