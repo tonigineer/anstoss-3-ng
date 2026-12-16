@@ -332,11 +332,13 @@ pub(crate) fn stale_listings(records: &mut Records, pitch: &crate::lineup::Table
     }
 }
 
-/// A listed player leaves his club for good (`FUN_0070de6c`): out of its
-/// squad, line-up and bench (`FUN_0070e01a`), off the list, his career
-/// over (`FUN_0066d975`).
+/// A listed player leaves his club for good (`FUN_0070de6c`): gone from
+/// its lists ([`crate::player_rankings::left`]), out of its squad,
+/// line-up and bench (`FUN_0070e01a`), off the list, his career over
+/// (`FUN_0066d975`).
 fn leave(records: &mut Records, (country, number): (u8, i16), id: u16, random: &mut Random) {
     let Ok(number) = u16::try_from(number) else { return };
+    crate::player_rankings::left(records, id, (u16::from(country), number));
     let teams = records.countries.kind(usize::from(country)) != ABROAD;
     if let Some(team) = records.team_mut(u16::from(country), number).filter(|_| teams) {
         let squad: Vec<u16> = team.players().into_iter().filter(|&p| p != id).collect();

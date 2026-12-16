@@ -275,8 +275,9 @@ fn mishap(records: &mut Records, (country, number): (u8, u16), told: &mut Told, 
 
 /// An amateur out hurt and not on trial slips (`FUN_006c3daf`), once for
 /// the injury: a status and a point down; at the lowest status and under
-/// strength 3 he gives up — out of the pool, his career ended
-/// (`FUN_0070e31e`, `FUN_0066d975`).
+/// strength 3 he gives up — out of the pool, gone from the club's lists
+/// ([`crate::player_rankings::left`]), his career ended (`FUN_0070e31e`,
+/// `FUN_005dbeb7`, `FUN_0066d975`).
 fn slip_amateur(records: &mut Records, club: (u8, u16), id: u16, told: &mut Told, random: &mut Random) {
     let Some(p) = records.player(id) else { return };
     if p.picks() & ON_TRIAL != 0 || !out_hurt(records, p) || p.retiring() & SLIPPED != 0 {
@@ -290,6 +291,7 @@ fn slip_amateur(records: &mut Records, club: (u8, u16), id: u16, told: &mut Told
     if status < 1 && strength < GIVES_UP_BELOW {
         told.post(AMATEUR_GONE_TEXT, Fill::Named(id));
         crate::youth::leave_pool(records, club, id);
+        crate::player_rankings::left(records, id, (u16::from(club.0), club.1));
         crate::rollover::end_career(records, id, random);
         return;
     }

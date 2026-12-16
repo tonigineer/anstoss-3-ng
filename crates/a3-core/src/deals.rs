@@ -29,8 +29,7 @@
 //! (`FUN_0070eccd`, [`supertransfer`]).
 //!
 //! Left out: the human clubs' training plans of a player between them (`FUN_00746ddf`),
-//! the human clubs' record fees and all-time lists
-//! (`FUN_005dbeb7`, `FUN_005dbefc`, `FUN_006d5931`) and the share market's
+//! the human clubs' record fees (`FUN_006d5931`) and the share market's
 //! note (`FUN_00405bf3`).
 
 use chrono::NaiveDate;
@@ -413,12 +412,14 @@ pub(crate) fn new_ties(p: &mut Player, absent: bool) {
     p.set_morale(crate::mood::morale(p));
 }
 
-/// A club lets a player go (`FUN_0070e3f5`): its will to win moved by
-/// him, his station closed and his season left behind, the fee into its
-/// sales and its net, out of its squad, line-up and bench; to a club of
-/// another country no more home-grown.
+/// A club lets a player go (`FUN_0070e3f5`): gone from its lists
+/// ([`crate::player_rankings::left`]), its will to win moved by him, his
+/// station closed and his season left behind, the fee into its sales and
+/// its net, out of its squad, line-up and bench; to a club of another
+/// country no more home-grown.
 pub(crate) fn let_go(records: &mut Records, club: (u8, i16), id: u16, fee: u32, buyer: Option<u8>) {
     let Ok(number) = u16::try_from(club.1) else { return };
+    crate::player_rankings::left(records, id, (u16::from(club.0), number));
     let age = today(records).and_then(|d| records.player(id).map(|p| crate::statistics::age_on(p, d))).unwrap_or(0);
     let p = records.player(id).cloned();
     if let (Some(team), Some(p)) = (records.team_mut(u16::from(club.0), number), p.as_ref()) {
@@ -447,7 +448,8 @@ pub(crate) fn let_go(records: &mut Records, club: (u8, i16), id: u16, fee: u32, 
 
 /// A club takes a player in (`FUN_0070e4c1`): its will to win moved by
 /// him, off its watch list, the fee out of its net into its purchases,
-/// into its squad by his position with its bytes, a new station.
+/// into its squad by his position with its bytes, back on its lists
+/// ([`crate::player_rankings::joined`]), a new station.
 pub(crate) fn bring_in(records: &mut Records, club: (u8, i16), id: u16, fee: u32) {
     let Ok(number) = u16::try_from(club.1) else { return };
     let age = today(records).and_then(|d| records.player(id).map(|p| crate::statistics::age_on(p, d))).unwrap_or(0);
@@ -468,6 +470,7 @@ pub(crate) fn bring_in(records: &mut Records, club: (u8, i16), id: u16, fee: u32
     if let Some(p) = records.player_mut(id) {
         p.set_club([club.0, club.1 as u8]);
     }
+    crate::player_rankings::joined(records, id, (u16::from(club.0), number));
     open_station(records, id, club, fee);
 }
 
@@ -600,9 +603,10 @@ fn shirt_at(records: &Records, club: (u8, i16), id: u16, random: &mut Random) ->
 /// set): each human club's history keeps it in the season's week
 /// (`FUN_0070e8c4`), his season at the old club is left behind, his
 /// strength steps by chance at a computer club (`FUN_0070e588`), the
-/// contract becomes his (`FUN_0070db4b`: no next club, his line-up marks
-/// and intensity fresh; his cards and bans gone with the country, his
-/// season's goals with the country or the league), he changes squads, the
+/// contract becomes his (`FUN_0070db4b`: gone from the seller's lists,
+/// no next club, his line-up marks and intensity fresh; his cards and
+/// bans gone with the country, his season's goals with the country or the
+/// league), he changes squads and is back on the buyer's lists, the
 /// fee is booked at both clubs and kept as what he cost, what the seller
 /// owed him is paid, he leaves the transfer list and is marked as moved
 /// in the season (R+0x15e 0x800); both squads' best by position are
@@ -747,6 +751,7 @@ fn carry_out(
         let (now, day) = (records.globals.date()[2], records.globals.day_of_year());
         y > now || (y == now && d > day)
     });
+    crate::player_rankings::left(records, id, (seller_c, seller_n));
     let Some(p) = records.player_mut(id) else { return };
     if !human_buyer {
         step_strength(p, random);
@@ -754,6 +759,7 @@ fn carry_out(
     take_contract(p, terms, year, seller.0 == buyer.0, levels[0] == levels[1]);
     p.put::<u32>(0x158, fee / THOUSAND);
     change_squads(records, id, seller, buyer);
+    crate::player_rankings::joined(records, id, (buyer_c, buyer_n));
     book_fee(records, seller, buyer, fee);
     settle_owed(records, seller, id);
     // A man who stood on the list is noted struck from it, the seller
@@ -924,8 +930,8 @@ pub const WITH_OPTION: u8 = 3;
 /// clubs, he leaves the transfer list, a computer club numbers him, a new
 /// station opens, and outside July and August he may not play in the
 /// European cups as after a transfer. Then both clubs plan their search
-/// anew as after one. Left out as in a transfer: the records
-/// (`FUN_005dbeb7`, `FUN_005dbefc`).
+/// anew as after one. The lists mark him as after a transfer
+/// ([`crate::player_rankings::left`], [`crate::player_rankings::joined`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn lend(
     records: &mut Records,
@@ -971,6 +977,7 @@ pub(crate) fn lend(
     });
     let mut terms = *terms;
     terms[0xc] = 1;
+    crate::player_rankings::left(records, id, (u16::from(lender.0), lender_n));
     let Some(p) = records.player_mut(id) else { return };
     step_strength(p, random);
     take_contract(p, &terms, year, lender.0 == borrower.0, levels[0] == levels[1]);
@@ -981,6 +988,7 @@ pub(crate) fn lend(
     }
     p.set_terms(bits);
     change_squads(records, id, lender, borrower);
+    crate::player_rankings::joined(records, id, (u16::from(borrower.0), borrower_n));
     if let Some(p) = records.player_mut(id) {
         new_ties(p, absent);
     }

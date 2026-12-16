@@ -11,9 +11,16 @@
 //! ([`place`]). So a tie keeps the newest first, and a man whose figure
 //! fell back stays where he stood. A list that took a man notes the day
 //! in the globals (`DAT_00b5df6c`, a word a list).
+//!
+//! Between matches a man's move out of a club or into one marks whether
+//! his top scorers' entry still plays in the league ([`left`],
+//! [`joined`]).
 
 use crate::records::{Player, Records};
-use crate::statistics::{league_of, league_size, FAIR_LEAGUE, FAIR_LIST, FAIR_RECORD, LISTS, LISTS_AT};
+use crate::statistics::{
+    league_of, league_size, ALL_TIME_ENTRIES, ALL_TIME_ENTRY, ALL_TIME_MATCHES, ALL_TIME_SCORERS, COUNTRY_ENTRIES,
+    COUNTRY_SCORERS, FAIR_LEAGUE, FAIR_LIST, FAIR_RECORD, LISTS, LISTS_AT,
+};
 
 /// A list of the block: its address, its length per league slot, its
 /// entry's width and count, where the entry keeps the key it is ordered
@@ -227,6 +234,97 @@ pub(crate) fn cup_goals(records: &mut Records) {
         for (at, cup) in goals {
             block[at + 0xe] = cup;
         }
+    }
+}
+
+/// The national side's number, whose club keeps no list of its most
+/// fielded (`FUN_00633291`).
+const NATIONAL_SIDE: u16 = 200;
+
+/// A man leaves a club of a played country (`FUN_005dbeb7`, from every
+/// move out: a transfer or a loan, a release, a career's end, an amateur
+/// given up): the country's all-time scorers no longer count him among
+/// its players (`FUN_005dc3d9`, his first entry by his id at +4), and the
+/// club's league and its human's scorers mark him gone ([`mark`],
+/// `FUN_007429a0`).
+pub(crate) fn left(records: &mut Records, id: u16, (country, number): (u16, u16)) {
+    if !records.globals.played(country as i16) {
+        return;
+    }
+    let (at, per_slot, entry) = COUNTRY_SCORERS;
+    let from = at + usize::from(records.countries.slot(usize::from(country))) * per_slot;
+    if let Some(e) = records
+        .block_mut(LISTS)
+        .and_then(|b| b.get_mut(from..from + COUNTRY_ENTRIES * entry))
+        .and_then(|l| l.chunks_exact_mut(entry).find(|e| u16::from_le_bytes([e[4], e[5]]) == id))
+    {
+        e[8] = 0;
+    }
+    mark(records, id, (country, number), false);
+}
+
+/// A man joins a club of a played country (`FUN_005dbefc`, after a
+/// transfer, a loan or a signing): the club's league and its human's
+/// scorers mark him back ([`mark`], `FUN_00742af1`), and so do the human's
+/// most fielded (`FUN_007448c5`), the national side keeping none.
+pub(crate) fn joined(records: &mut Records, id: u16, (country, number): (u16, u16)) {
+    if !records.globals.played(country as i16) {
+        return;
+    }
+    mark(records, id, (country, number), true);
+    if let Some(team) = records.team(country, number).filter(|t| t.humans() != [0, 0] && number != NATIONAL_SIDE) {
+        let manager = team.human();
+        mark_under_manager(records, id, manager, ALL_TIME_MATCHES, true);
+    }
+}
+
+/// Whether a man still plays in the league of a played country's club
+/// (`FUN_007429a0` clearing, `FUN_00742af1` setting): his entry among
+/// the top scorers of its slot (`FUN_00677a97`: the main country's by the
+/// club's level, unchecked), if he has one, takes the mark and the list
+/// notes the day though the mark stood so already; a human club's scorers
+/// under its manager mark him alike.
+fn mark(records: &mut Records, id: u16, (country, number): (u16, u16), plays: bool) {
+    let Some(team) = records.team(country, number) else { return };
+    let (level, human, manager) = (team.level(), team.humans() != [0, 0], team.human());
+    let slot = if records.globals.main_country() == country as i16 {
+        Some(usize::from(level))
+    } else {
+        league_of(records, country, level)
+    };
+    let today = records.globals.day() as i16;
+    let marked = slot.filter(|&s| s < SLOTS).is_some_and(|slot| {
+        let Some(block) = records.block_mut(LISTS) else { return false };
+        list(block, &TOR, slot)
+            .chunks_exact_mut(TOR.entry)
+            .find(|e| u16::from_le_bytes([e[0], e[1]]) == id)
+            .map(|e| e[6] = u8::from(plays))
+            .is_some()
+    });
+    if marked {
+        let mut moved = records.globals.lists_moved();
+        moved[TOR.day] = today;
+        records.globals.set_lists_moved(moved);
+    }
+    if human {
+        mark_under_manager(records, id, manager, ALL_TIME_SCORERS, plays);
+    }
+}
+
+/// One of a human club's lists under its manager (`FUN_00633115`,
+/// `FUN_00633291`: the extra of its manager slot, one to four): the
+/// first entry of the man's id and birth year (the club's copy's +0xce,
+/// which tells a reused id apart) says whether he plays for the club.
+fn mark_under_manager(records: &mut Records, id: u16, manager: u8, at: usize, plays: bool) {
+    let year = records.player(id).map_or(0, Player::birth_year);
+    let Some(extra) = usize::from(manager).checked_sub(1).and_then(|slot| records.extras.get_mut(slot)) else {
+        return;
+    };
+    if let Some(e) = (0..ALL_TIME_ENTRIES)
+        .map(|k| at + k * ALL_TIME_ENTRY)
+        .find(|&e| extra.get::<u16>(e) == id && extra.get::<u16>(e + 6) == year)
+    {
+        extra.put::<u16>(e + 8, u16::from(plays));
     }
 }
 
@@ -579,5 +677,49 @@ mod tests {
         taker.kinds[0] = 3;
         assert!(penalty(&mut block, 0, 4, &taker));
         assert_eq!(block[at + 6..at + 10], [4, 4, 3, 1]);
+    }
+
+    /// A top scorer of the first league who leaves his club is marked out
+    /// of it and back in once he joins a club of it, the list noting the
+    /// day each time; a man the list does not hold leaves the day alone.
+    #[test]
+    fn a_top_scorer_leaving_or_joining_a_club_marks_his_entry_and_the_day() {
+        // The kept saves are played game files, not repo fixtures: CI has
+        // none.
+        let Some(keeps) = std::env::var_os("HOME")
+            .map(|home| std::path::PathBuf::from(home).join(".local/share/anstoss-3.1/saves-kept"))
+            .filter(|k| k.exists())
+        else {
+            eprintln!("no kept saves at $HOME/.local/share/anstoss-3.1/saves-kept");
+            return;
+        };
+        let save = a3_files::an3::Save::read(&keeps.join("S2late.an3")).expect("S2late among the kept saves");
+        let mut records = Records::from_save(save).unwrap();
+        let main = records.globals.main_country() as u16;
+        let at = TOR.at - LISTS_AT;
+        let block = records.block(LISTS).unwrap()[at..at + TOR.count * TOR.entry].to_vec();
+        let (k, id, club) = block
+            .chunks_exact(TOR.entry)
+            .enumerate()
+            .map(|(k, e)| (k, u16::from_le_bytes([e[0], e[1]])))
+            .find_map(|(k, id)| {
+                let [country, number] = records.player(id)?.club();
+                let club = (u16::from(country), u16::from(number));
+                (club.0 == main && records.team(club.0, club.1)?.level() == 0).then_some((k, id, club))
+            })
+            .expect("a first league's top scorer at a club of it");
+        let mark_of = |records: &Records| records.block(LISTS).unwrap()[at + k * TOR.entry + 6];
+        assert_eq!(mark_of(&records), 1);
+        records.globals.set_lists_moved([-1; 9]);
+        let today = records.globals.day() as i16;
+        left(&mut records, 0x7fff, club);
+        assert_eq!(records.globals.lists_moved()[TOR.day], -1);
+        left(&mut records, id, club);
+        assert_eq!(mark_of(&records), 0);
+        assert_eq!(records.globals.lists_moved(), [today, -1, -1, -1, -1, -1, -1, -1, -1]);
+        records.globals.set_lists_moved([-1; 9]);
+        joined(&mut records, id, club);
+        assert_eq!(mark_of(&records), 1);
+        assert_eq!(records.globals.lists_moved()[TOR.day], today);
     }
 }

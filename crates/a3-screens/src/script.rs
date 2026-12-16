@@ -20443,15 +20443,11 @@ mod tests {
             );
             // The season's player lists — the top scorers, the assisters,
             // the scorers, the own goals, the free kicks, the penalties,
-            // the penalty killers, the clubs' fair play and the Treter
-            // (`a3_core::player_rankings`) — but for the top scorers' mark
-            // of a man still in a played league, which his transfer moves
-            // (`FUN_007429a0`).
-            let goal_lists = |save: &a3_files::an3::Save| {
-                let mut d = save.block("0xb0b6b8").expect("the season's lists").data[0x3c..0x7954].to_vec();
-                d[..16000].chunks_exact_mut(0x10).for_each(|e| e[6] = 0);
-                d
-            };
+            // the penalty killers, the clubs' fair play and the Treter, and
+            // the top scorers' mark of a man still in the league, which his
+            // moves set (`a3_core::player_rankings`).
+            let goal_lists =
+                |save: &a3_files::an3::Save| save.block("0xb0b6b8").expect("the season's lists").data[0x3c..0x7954].to_vec();
             let lists_apart: Vec<String> = goal_lists(&theirs_save)
                 .iter()
                 .zip(&goal_lists(&ours_save))

@@ -28,8 +28,7 @@
 //! The club's youths too old for its youth next season join the list
 //! behind its players (`FUN_006b4230`).
 //!
-//! Left out: the lists and notes beside (`FUN_005dbeb7`, `FUN_005dbefc`,
-//! `FUN_00405bf3`).
+//! Left out: the share market's note (`FUN_00405bf3`).
 
 use chrono::NaiveDate;
 

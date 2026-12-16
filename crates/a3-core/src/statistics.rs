@@ -421,10 +421,10 @@ pub struct AllTimeScorer {
     pub seasons: [u8; 3],
 }
 
-const ALL_TIME_SCORERS: usize = 0x15b0;
-const ALL_TIME_MATCHES: usize = 0x19fc;
-const ALL_TIME_ENTRY: usize = 0x16;
-const ALL_TIME_ENTRIES: usize = 50;
+pub(crate) const ALL_TIME_SCORERS: usize = 0x15b0;
+pub(crate) const ALL_TIME_MATCHES: usize = 0x19fc;
+pub(crate) const ALL_TIME_ENTRY: usize = 0x16;
+pub(crate) const ALL_TIME_ENTRIES: usize = 50;
 
 /// One of the club's lists under its manager in the extra block, its
 /// entries of 0x16 as stored.
@@ -2573,9 +2573,9 @@ pub struct AllTime {
 /// block, 0x140 a country by its slot) and the Ewige Einsätze
 /// (`FUN_0045f0d4`, `DAT_00b1a988`, 0x118 a slot): twenty entries each,
 /// those with a first figure.
-const COUNTRY_SCORERS: (usize, usize, usize) = (0xc4b8, 0x140, 0x10);
+pub(crate) const COUNTRY_SCORERS: (usize, usize, usize) = (0xc4b8, 0x140, 0x10);
 const COUNTRY_GAMES: (usize, usize, usize) = (0xf2d0, 0x118, 0xe);
-const COUNTRY_ENTRIES: usize = 20;
+pub(crate) const COUNTRY_ENTRIES: usize = 20;
 
 pub fn all_time_scorers_of(records: &Records, country: u16) -> Vec<AllTime> {
     all_time(records, country, COUNTRY_SCORERS, |e, word| AllTime {

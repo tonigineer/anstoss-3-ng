@@ -270,8 +270,9 @@ const AMATEUR_CHECKED_BELOW: u16 = 17000;
 /// (`FUN_006b4727` over the pool's amateurs, `FUN_00407ecd` and
 /// `FUN_00408036`): one whose age (`FUN_006ff01b`) is above his strength
 /// and 29, or one past 30 with a draw of three at nought, goes into the
-/// pool (`FUN_0066d975`); the others close up in their order. (The note
-/// `FUN_005dbeb7` makes is left out.)
+/// pool (`FUN_0066d975`), gone from the club's lists
+/// ([`crate::player_rankings::left`], `FUN_005dbeb7`); the others close
+/// up in their order.
 fn retire_amateurs(records: &mut Records, country: u8, number: u16, random: &mut Random) {
     let Some(today) = crate::free_agents::today(records) else { return };
     let [up, amateurs] = crate::youth::pool(records, country, number);
@@ -283,6 +284,7 @@ fn retire_amateurs(records: &mut Records, country: u8, number: u16, random: &mut
         };
         let age = crate::statistics::age_on(p, today);
         if i32::from(p.strength()) + AMATEUR_YEARS_OVER < age || age > AMATEUR_OLD && random.below(3) == 0 {
+            crate::player_rankings::left(records, id, (u16::from(country), number));
             end_career(records, id, random);
         } else {
             kept.push(id);
@@ -700,13 +702,15 @@ fn pool(records: &mut Records, id: u16, random: &mut Random) {
     }
 }
 
-/// A player ends his career at his club (`FUN_0070de6c`): out of its
+/// A player ends his career at his club (`FUN_0070de6c`): gone from its
+/// lists ([`crate::player_rankings::left`], `FUN_005dbeb7`), out of its
 /// squad and its line-up (`FUN_0070e01a`, `FUN_0070d9c5`), off the
 /// transfer list and the watch lists, his retiring bits gone, and into
 /// the pool (`FUN_0066d975`). (His national legends, `FUN_0066df9e`, the
 /// original never notes; the other lists he is taken from are not
 /// built.)
 pub fn retire(records: &mut Records, country: u16, number: u16, id: u16, random: &mut Random) {
+    crate::player_rankings::left(records, id, (country, number));
     if let Some(team) = records.team_mut(country, number) {
         let squad: Vec<u16> = team.players().into_iter().filter(|&p| p != id).collect();
         team.set_players(&squad);
