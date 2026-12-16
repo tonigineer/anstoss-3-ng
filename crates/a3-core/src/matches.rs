@@ -1585,6 +1585,13 @@ fn settle_walked_tie(
     }
     book_tie_crowd(records, sides[0], sides[1], [hg, ag], m.crowd, family);
     tie_month_points(records, m);
+    // `FUN_006ce00e` reads a first game's goals at the match's +0x08/+0x09
+    // and a second's at +0x0b/+0x0a (its +0x20 bit 0x80000000): this
+    // game's alone, the home side's first, either way.
+    if family == CUP_CODE {
+        crate::honours::history_cup_game(records, u16::from(sides[0].0), sides[0].1, hg, ag);
+        crate::honours::history_cup_game(records, u16::from(sides[1].0), sides[1].1, ag, hg);
+    }
     crate::europe_day::team_runs(records, sides[0], hg, ag, false);
     crate::europe_day::team_runs(records, sides[1], ag, ag, false);
     let clubs = sides.map(|(country, number)| (u16::from(country), number));
@@ -3470,6 +3477,69 @@ mod board_tests {
         play_cups(&mut records, &data, day, &mut Random::new(3));
         let after = records.managers[0].confidence_swings();
         assert_eq!((after[0], after[1]), (before[0] + 1, before[1]));
+    }
+
+    /// A national cup tie counts in both kept clubs' histories
+    /// (`FUN_00640754` in `FUN_006ce00e`, the object 0xa6d348 at +0x6e):
+    /// Germany's first round of the new season played, each kept club of
+    /// a tie gains one cup game, won, drawn (the shoot-out's) or lost by
+    /// the goals the tie keeps, and no other club's history moves.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn a_cup_tie_counts_in_both_kept_clubs_histories() {
+        use a3_files::an3::Save;
+        const GERMANY: u16 = 14;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut records = Records::from_save(Save::read(&keeps.join("NewSeason000.an3")).unwrap()).unwrap();
+        let data = crate::data::Data::load(&dir).unwrap();
+        let row = data.calendar.row(GERMANY, 0).unwrap();
+        let day = (0..364).find(|&d| data.calendar.entry(row, d) & 0x7f00_00ff == CUP_CODE | 1).unwrap();
+        let (_, listed) = cup_listing(&records, &data.calendar, GERMANY, day).unwrap();
+        let before = records.block("0xa6d348").unwrap().to_vec();
+        play_cups(&mut records, &data, day, &mut Random::new(3));
+        let after = records.block("0xa6d348").unwrap().to_vec();
+        let name = format!("{CUPS_AT:#x}[{}]", records.countries.slot(usize::from(GERMANY)));
+        let cup = records.block(&name).unwrap();
+        let games = |h: &[u8], i: usize| -> [i16; 3] {
+            std::array::from_fn(|k| i16::from_le_bytes([h[i * 0x80 + 0x6e + 2 * k], h[i * 0x80 + 0x6f + 2 * k]]))
+        };
+        let mut moved = std::collections::BTreeSet::new();
+        let mut counted = 0;
+        for m in &listed {
+            let at = PAIRINGS + (m.kind & 0xff) as usize * PAIRING;
+            let goals = [cup[at + 8], cup[at + 9]];
+            for k in 0..2 {
+                let (country, number) = (m.ids[2 * k], m.ids[2 * k + 1]);
+                if !records.globals.played(country as i16)
+                    || i32::from(number) >= i32::from(records.countries.team_count(usize::from(country)))
+                {
+                    continue;
+                }
+                let i = records.team_index(country, number).unwrap();
+                let which = match goals[k].cmp(&goals[1 - k]) {
+                    std::cmp::Ordering::Greater => 0,
+                    std::cmp::Ordering::Equal => 1,
+                    std::cmp::Ordering::Less => 2,
+                };
+                let mut want = games(&before, i);
+                want[which] += 1;
+                assert_eq!(games(&after, i), want, "club {country}/{number}'s cup games");
+                moved.insert(i);
+                counted += 1;
+            }
+        }
+        assert!(counted >= 2, "kept clubs among the round's ties");
+        // Other countries' cups may play the same day; only their cup
+        // games may move.
+        for i in (0..before.len() / 0x80).filter(|i| !moved.contains(i)) {
+            let rest = |h: &[u8]| [&h[i * 0x80..i * 0x80 + 0x6e], &h[i * 0x80 + 0x74..(i + 1) * 0x80]].concat();
+            assert_eq!(rest(&before), rest(&after), "club {i}'s history");
+        }
+        for n in 0..records.countries.team_count(usize::from(GERMANY)).max(0) as u16 {
+            let i = records.team_index(GERMANY, n).unwrap();
+            assert!(moved.contains(&i) || games(&before, i) == games(&after, i), "German club {n}'s cup games");
+        }
     }
 
     /// England's first cup games, which a replay follows when level
