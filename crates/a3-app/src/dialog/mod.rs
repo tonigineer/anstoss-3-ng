@@ -892,7 +892,7 @@ fn receive(game: Res<Game>, mut host: ResMut<OpenDialog>, mut shows: Shows) {
 struct Shows<'w, 's> {
     look: Res<'w, Look>,
     commands: Commands<'w, 's>,
-    fps: Query<'w, 's, &'static mut Visibility, With<crate::fps::FpsText>>,
+    overlay: Query<'w, 's, &'static mut Visibility, With<crate::fps::Overlay>>,
     next: ResMut<'w, NextState<Screen>>,
 }
 
@@ -912,15 +912,15 @@ impl Shows<'_, '_> {
                 if popup && remastered::offers(to) && self.look.showing_remastered() {
                     // The remastered popup lies over the screen as it was
                     // drawn, which the next frame captures — without the
-                    // frame rate.
-                    self.fps.iter_mut().for_each(|mut v| *v = Visibility::Hidden);
+                    // overlay in the corner.
+                    self.overlay.iter_mut().for_each(|mut v| *v = Visibility::Hidden);
                     self.commands.spawn(Screenshot::primary_window()).observe(
                         move |captured: On<ScreenshotCaptured>,
                               mut underlay: ResMut<Underlay>,
-                              mut fps: Query<&mut Visibility, With<crate::fps::FpsText>>,
+                              mut overlay: Query<&mut Visibility, With<crate::fps::Overlay>>,
                               mut next: ResMut<NextState<Screen>>| {
                             *underlay = Underlay { from, picture: canvas_of(&captured.image) };
-                            fps.iter_mut().for_each(|mut v| *v = Visibility::Inherited);
+                            overlay.iter_mut().for_each(|mut v| *v = Visibility::Inherited);
                             next.set(Screen::Dialog(to));
                         },
                     );

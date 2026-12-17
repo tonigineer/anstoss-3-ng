@@ -34,6 +34,7 @@ mod pace;
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
+use bevy::window::{MonitorSelection, WindowMode};
 
 const EXPORT_FLAG: &str = "--export-backgrounds";
 const SCRIPT_FLAG: &str = "--script";
@@ -136,6 +137,7 @@ fn main() -> AppExit {
             primary_window: Some(Window {
                 title: "Anstoss 3.1".into(),
                 resolution: (1600, 900).into(),
+                mode: window_mode(),
                 ..default()
             }),
             ..default()
@@ -155,6 +157,18 @@ fn main() -> AppExit {
         ))
         .add_plugins(music::plugin)
         .run()
+}
+
+/// On Windows the game fills the primary screen without a frame, as the
+/// original does. Borderless rather than exclusive fullscreen: the monitor
+/// keeps its resolution, which the canvas is letterboxed into anyway, and
+/// Alt+Tab to the console beside it is instant.
+fn window_mode() -> WindowMode {
+    if cfg!(windows) {
+        WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
+    } else {
+        WindowMode::Windowed
+    }
 }
 
 /// The command line: the game directory, if it names one, and what to do

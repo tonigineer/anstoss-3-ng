@@ -28,13 +28,20 @@ rights holders of ANSTOSS. "ANSTOSS" is a trademark of its owner.
 Anstoss 3.1 is developed against the **GOG version**. Its `anstoss3.exe` is
 the final patched build, file version 1.1.0.0. Some of the game's rules are
 tables inside that executable, and Anstoss 3.1 reads them at that build's
-addresses, so it would misread an unpatched CD version. It doesn't check
-which build it has been given.
+addresses, so it would misread an unpatched CD version. It reads any build it
+is given, and names the one it found in the window's corner (see below).
 
 - It needs the **installed game folder**, and writes into it. An ISO image or
-  the CD alone isn't enough. A CD installation brought up to the final patch
-  may work, but this is untested.
+  the CD alone isn't enough.
+- The CD edition of 2003 from Computer Bild Spiele has the same build and
+  works as well. It lacks the extro video of the GOG version, so the game
+  ends without it. Other CD installations brought up to the final patch may
+  work, but are untested.
 - Season data updates, which bring new squads in `Data.a3`, load as well.
+
+The top-left corner of the window names the build Anstoss 3.1 found, beside
+the frame rate, for example `ANSTOSS 3 Version 1.40 (GOG, 2003-07-02)`.
+`unknown build` there means a build it hasn't been checked against.
 
 ## The game folder
 
