@@ -13,6 +13,7 @@
 //! `--export-backgrounds` writes each picture with a mask of what to repaint
 //! (white) for the tool to read.
 
+use std::collections::HashMap;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
@@ -107,6 +108,24 @@ pub(super) fn export(game: &Game) -> Result<Vec<PathBuf>, Box<dyn Error>> {
         written.extend([art_path, mask_path]);
     }
     Ok(written)
+}
+
+/// The wide pictures made this run, by dialog. Making one takes up to a
+/// third of a second until `tools/outpaint.py` has filled the cache, and
+/// reading it from there still a tenth.
+#[derive(Resource, Default)]
+pub(super) struct Backdrops(HashMap<u16, RgbaImage>);
+
+impl Backdrops {
+    /// The wide picture of dialog `id`, made from its artwork the first time.
+    pub(super) fn get(&mut self, id: u16, artwork: impl FnOnce() -> RgbaImage) -> RgbaImage {
+        self.0.entry(id).or_insert_with(|| load(id, &artwork())).clone()
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 /// The wide picture of a dialog, from the tool's results in `<cache>/wide`;
@@ -229,4 +248,25 @@ fn dilate(mask: &GrayImage, radius: i32) -> GrayImage {
         });
         Luma([if hit { 255 } else { 0 }])
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use image::Rgba;
+
+    use super::*;
+
+    #[test]
+    fn the_wide_picture_of_a_screen_is_made_once_a_run() {
+        let mut backdrops = Backdrops::default();
+        let mut made = 0;
+        let mut artwork = || {
+            made += 1;
+            RgbaImage::from_pixel(640, 480, Rgba([40, 90, 160, 255]))
+        };
+        let first = backdrops.get(256, &mut artwork);
+        let again = backdrops.get(256, &mut artwork);
+        assert_eq!(made, 1);
+        assert!(first == again);
+    }
 }

@@ -12,6 +12,7 @@ dependencies = [
  "bevy",
  "chrono",
  "image",
+ "sysinfo",
 ]
 
 [[package]]

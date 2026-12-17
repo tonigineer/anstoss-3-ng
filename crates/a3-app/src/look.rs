@@ -1,13 +1,14 @@
-//! The two looks, switched with F9 like the special editions of Monkey Island:
-//! the classic 640×480 original, pixel for pixel, and a remastered 16:9
-//! rendition drawn at full resolution.
+//! The two looks: the classic 640×480 original, pixel for pixel, and a
+//! remastered 16:9 rendition drawn at full resolution. The look is chosen at
+//! start, the classic one unless `--remastered` asks for the other, and kept
+//! for the run.
 //!
 //! Every screen is laid out on one 1920×1080 canvas. The classic screen sits in
 //! its middle at 2.25× — 1440×1080 — so both looks put each element in the
-//! same place. Both are always rendered: the remastered look underneath, the
-//! classic one on top with black pillarboxes, and switching crossfades the
-//! classic layer in or out. A screen without a remastered look shows the
-//! classic one in both, and F9 does nothing there.
+//! same place. In the remastered look both are rendered: the remastered look
+//! underneath, the classic one on top with black pillarboxes, faded out. The
+//! classic look puts nothing of the remastered one together. A screen without
+//! a remastered look shows the classic one in both.
 //!
 //! Classic frames are uploaded at their own resolution and scaled on the GPU
 //! by [`SharpMaterial`], so a change costs one small texture upload.
@@ -36,13 +37,14 @@ const SWITCH_SECS: f32 = 0.6;
 pub fn plugin(app: &mut App) {
     embedded_asset!(app, "sharp.wesl");
     app.add_plugins(UiMaterialPlugin::<SharpMaterial>::default())
-        .init_resource::<Look>()
-        .add_systems(Update, (fit_to_window, switch, (animate, fade_classic).chain()));
+        .add_systems(Startup, announce)
+        .add_systems(Update, (fit_to_window, (animate, fade_classic).chain()));
 }
 
+/// The look of the run, which `main` inserts from the command line.
 #[derive(Resource)]
 pub struct Look {
-    /// The look the player chose.
+    /// The look chosen at start.
     remastered: bool,
     /// Whether the screen on show has a remastered look.
     offered: bool,
@@ -50,13 +52,13 @@ pub struct Look {
     blend: f32,
 }
 
-impl Default for Look {
-    fn default() -> Self {
-        Self { remastered: false, offered: true, blend: 0.0 }
-    }
-}
-
 impl Look {
+    pub fn new(remastered: bool) -> Self {
+        let mut look = Self { remastered, offered: true, blend: 0.0 };
+        look.blend = look.target();
+        look
+    }
+
     /// Whether the screen on show is in the remastered look.
     pub fn showing_remastered(&self) -> bool {
         self.remastered && self.offered
@@ -71,15 +73,6 @@ impl Look {
     pub fn offer(&mut self, offered: bool) {
         self.offered = offered;
         self.blend = self.target();
-    }
-
-    /// F9: the other look, if the screen on show has both; whether it
-    /// switched.
-    pub fn switch(&mut self) -> bool {
-        if self.offered {
-            self.remastered = !self.remastered;
-        }
-        self.offered
     }
 
     fn target(&self) -> f32 {
@@ -118,9 +111,9 @@ fn fit_to_window(window: Single<&Window, With<PrimaryWindow>>, mut scale: ResMut
     }
 }
 
-fn switch(keys: Res<ButtonInput<KeyCode>>, mut look: ResMut<Look>) {
-    if keys.just_pressed(KeyCode::F9) && look.switch() {
-        info!("{} look", if look.remastered { "Remastered" } else { "Classic" });
+fn announce(look: Res<Look>) {
+    if look.remastered {
+        info!("Remastered look");
     }
 }
 
@@ -411,15 +404,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn f9_does_nothing_on_a_screen_without_a_remastered_look() {
-        let mut look = Look::default();
-        assert!(look.switch() && look.showing_remastered());
-        // The classic look shows at once, and stays.
+    fn a_screen_without_a_remastered_look_shows_the_classic_one() {
+        let mut look = Look::new(true);
+        assert!(look.showing_remastered() && look.blend == 1.0);
+        // The classic look shows at once.
         look.offer(false);
         assert!(!look.showing_remastered() && look.blend == 0.0);
-        assert!(!look.switch() && look.remastered);
         // The next screen with a remastered look shows it, as chosen.
         look.offer(true);
         assert!(look.showing_remastered() && look.blend == 1.0);
+    }
+
+    #[test]
+    fn the_classic_look_shows_on_every_screen_unless_the_remastered_one_is_chosen() {
+        let mut look = Look::new(false);
+        for offered in [true, false, true] {
+            look.offer(offered);
+            assert!(!look.showing_remastered() && look.blend == 0.0);
+        }
     }
 }

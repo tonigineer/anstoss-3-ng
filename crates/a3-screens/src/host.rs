@@ -110,6 +110,17 @@ impl Host {
         self.is_open() && !self.answered
     }
 
+    /// Puts dialog `id` alone on top, opened by its screen as a request
+    /// without arguments opens it; whether a screen runs it. It lets every
+    /// screen be drawn and timed without playing up to it.
+    pub fn open_alone(&mut self, game: &Game, id: u16) -> bool {
+        let Some(opened) = self.opened(game, Request::new(id)) else { return false };
+        self.open = vec![opened];
+        self.backdrop = None;
+        self.answered = false;
+        true
+    }
+
     /// Opens the cycle's next request, if it has come.
     pub fn poll(&mut self, game: &Game) -> Change {
         let requests = self.requests.get_mut().unwrap_or_else(PoisonError::into_inner);
