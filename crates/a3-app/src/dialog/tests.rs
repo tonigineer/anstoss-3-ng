@@ -155,6 +155,7 @@ fn open_once(
 /// popup, whether it has a remastered look, microseconds, the classic
 /// frame's hash, the wide picture's — for the release build:
 /// `cargo test --release -p a3-app opening_every_screen -- --ignored --nocapture`.
+/// `A3_LOOKS` names the looks to time, `classic,remastered` without it.
 #[test]
 #[ignore = "reads an installed game from $ANSTOSS3_DIR; a measurement, best run alone in release"]
 fn opening_every_screen_is_timed_in_both_looks() {

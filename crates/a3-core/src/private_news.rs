@@ -230,15 +230,12 @@ const LAW_TAX_BASE: usize = 0xb5dfaa;
 /// The court draws at most fifteen men before it gives up.
 const LAW_TRIES: usize = 15;
 
-/// The black cash's family (10, `FUN_005e9b22`): six scandals its box
-/// brings once it holds more than `DAT_00a3b3bc` ([`LAW_POOR_CASH`]).
-/// One of six is drawn, and drawn once more when its pick was met lately
-/// (by the pick + 17000); a pick not met has its turn either way, with
-/// the box paying `DAT_00a3b3bc` for picks 0 to 2 (text 0x2d6) or the
-/// riot's hundred thousand ([`LAW_RIOT_FINE`], `DAT_00a3b37c`, text
-/// 0x2d7) for picks 3 and 4 only over a box holding more than that, pick
-/// 5 told bare (text 0x2d8, [`ROBBERY_TEXT`]) and emptying the box. The
-/// fine is formatted into 0x2d6 and 0x2d7 (`FUN_005e9cfb`).
+/// The black cash's family (10, `FUN_005e9b22`), whose six scandals
+/// [`cash_box`] tells. Its box's threshold and small fine are both
+/// `DAT_00a3b3bc` ([`LAW_POOR_CASH`]), its big fine the riot's
+/// `DAT_00a3b37c` ([`LAW_RIOT_FINE`]); `FUN_005e9cfb` formats the fine
+/// into texts 0x2d6 and 0x2d7. A pick met lately stands among the recent
+/// events as the pick + 17000.
 const CASH_FAMILY: u16 = 10;
 /// The code the scandals are told under — the same 0x5c the box's
 /// robberies tell under ([`ROBBERY_EVENT`]).
@@ -723,17 +720,16 @@ const PROTEST_TEXT: u16 = 0x71f;
 /// for the club's human manager, if it has one. `today` is the day counter,
 /// `league` the goal classes his board weighs the club by, `planned`
 /// whether today's row of the club's plan holds training, `recent` the
-/// events lately met. What it tells
-/// goes to `posted`; the family drawn last is handed back, 0 for none or
-/// for a day ended before the draw. Of the families' happenings the
-/// training's ([`training`]), the trainer's ([`trainer`]), the fans' ([`fans`]), the ground's
-/// ([`ground`]), the stadium's ([`stadium`]), the board's ([`boardroom`]), the law's ([`law`]), the
-/// black cash's ([`cash_box`]) and the
-/// media's ([`media`])
-/// are built, and of the
-/// team-mates' ([`teammates`]) a player-manager's friendships; the
-/// salary dispute ([`crate::salary_dispute`]) leaves its question in
-/// `asked`; the others take their draw of the day all the same. `mood` gives a man his
+/// events lately met. What it tells goes to `posted`; the family drawn
+/// last is handed back, 0 for none or for a day ended before the draw. Of
+/// the families' happenings the training's ([`training`]), the trainer's
+/// ([`trainer`]), the fans' ([`fans`]), the ground's ([`ground`]), the
+/// stadium's ([`stadium`]), the board's ([`boardroom`]), the law's
+/// ([`law`]), the black cash's ([`cash_box`]) and the media's
+/// ([`media`]) are built, and of the team-mates' ([`teammates`]) a
+/// player-manager's friendships; the salary dispute
+/// ([`crate::salary_dispute`]) leaves its question in `asked`; the others
+/// take their draw of the day all the same. `mood` gives a man his
 /// reasons, `medical` the default length of an injury's kind and
 /// `calendar` the league's matchdays.
 pub fn day(
@@ -1346,14 +1342,14 @@ fn black_cash(records: &mut Records, club: (u16, u16), posted: &mut Vec<Posted>,
 }
 
 /// The black cash's family (10, `FUN_005e9b22`): over a box of
-/// [`LAW_POOR_CASH`] nothing is drawn; else one of six scandals, drawn
-/// once more when its pick was met lately, has its turn — the box paying
-/// the ten thousand fine (text 0x2d6) for picks 0 to 2, the riot's
+/// [`LAW_POOR_CASH`] or less nothing is drawn; else one of six scandals,
+/// drawn once more when its pick was met lately, has its turn — the box
+/// paying the ten thousand fine (text 0x2d6) for picks 0 to 2, the riot's
 /// hundred thousand ([`LAW_RIOT_FINE`], text 0x2d7) for picks 3 and 4
 /// only over a box holding more than that, and pick 5 told bare (text
-/// 0x2d8) and emptying the box. The met-lately pick is taken up whether
-/// the box paid or not, and goes among the recent ones only when it did.
-/// Whether the box paid.
+/// 0x2d8, [`ROBBERY_TEXT`]) and emptying the box. A pick not met lately
+/// is taken up whether the box paid or not, and goes among the recent ones
+/// only when it did. Whether the box paid.
 fn cash_box(records: &mut Records, (slot, club): (usize, (u16, u16)), recent: &mut Vec<i32>, posted: &mut Vec<Posted>, random: &mut Random) -> bool {
     let mut cash = records.managers.get(slot).map_or(0, |m| m.black_cash());
     if cash <= LAW_POOR_CASH {

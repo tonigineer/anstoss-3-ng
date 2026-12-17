@@ -87,11 +87,12 @@ pub fn take(records: &mut Records, data: &crate::data::Data, slot: usize, random
 }
 
 /// A manager of a game held in records signs with `club`
-/// (`FUN_00751141`): his record names the club, the club's record him,
-/// the taking draws ([`take`]), the club's grounds are laid out new
-/// unless kept ([`crate::grounds::generate::new_grounds`], the map's
-/// `rand()` seeded `seed`) and the season follows the club as the records
-/// hold it. False when the manager or the club is not in the records.
+/// (`FUN_00751141`): the club takes a data area of its own
+/// ([`data_area`]), his record names the area and the club, the club's
+/// record him, the taking draws ([`take`]), the club's grounds are laid
+/// out new unless kept ([`crate::grounds::generate::new_grounds`], the
+/// map's `rand()` seeded `seed`) and the season follows the club as the
+/// records hold it. False when the manager or the club is not in the records.
 pub fn sign(
     season: &mut crate::season::Season,
     records: &mut Records,
@@ -133,10 +134,10 @@ pub fn sign(
 /// (team +0xb5 nought) it takes the first of the four whose extra data is
 /// not in use, cleared with the area's other three blocks, its two words
 /// set, marked in use and named in the club's +0xb5; the number it took
-/// is returned, and 0 for a club that kept its own. The original's
-/// training, its load and its save find the human's plan and his men's
-/// own training there: a club left without one is trained as a
-/// computer's.
+/// is returned, and 0 for a club that kept its own or when all four are
+/// in use. The original's training, its load and its save find the
+/// human's plan and his men's own training there: a club left without one
+/// is trained as a computer's.
 pub fn data_area(records: &mut Records, (nation, number): (u16, u16)) -> u16 {
     if records.team(nation, number).is_none_or(|team| team.human() != 0) {
         return 0;

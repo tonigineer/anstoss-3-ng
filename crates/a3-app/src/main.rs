@@ -14,8 +14,9 @@
 //! folder the program sits in, else from where GOG installs the game — the
 //! Bottles prefix on Linux, `C:\GOG Games` on Windows.
 //!
-//! F9 shows and hides an overlay of what the program is doing: its frame
-//! rate, memory, the screen on show and the builds (see [`overlay`]).
+//! F9 shows and hides an overlay, hidden at start, of what the program is
+//! doing: its frame rate, its memory, the screen on show, the original's
+//! build and its own version (see [`overlay`]).
 //!
 //! `--remastered` shows the remastered look on the screens that have one, for
 //! the whole run; it is kept for its development, while the game is played in
@@ -24,7 +25,9 @@
 //! `--export-backgrounds` writes the artwork of every remastered dialog to the
 //! cache directory and exits, for `tools/outpaint.py` to extend to 16:9.
 //! `--script <file>` plays a script without a window, prints what came up
-//! and exits (see [`a3_screens::script`]); `--original <file>` plays it on
+//! and exits (see [`a3_screens::script`]); with it, `--shot <file>` saves
+//! the screen it ends on, in the classic look, and `--draws <file>` the
+//! random draws it made. `--original <file>` plays a script on
 //! the original instead, through the probe in it on `$A3PROBE_PORT` (see
 //! [`a3_screens::original`], `tools/oracle/run.sh`), and with `--explore`
 //! answers the dialogs the script does not know with OK. `--screens` prints the

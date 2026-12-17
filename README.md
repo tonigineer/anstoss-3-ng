@@ -20,8 +20,8 @@ An unofficial, fan-made reimplementation of **ANSTOSS 3 – Der
 Fußballmanager** (Ascaron, 2000), in Rust, for Linux and Windows. It aims to
 match the original screen for screen; every finished screen is checked
 pixel by pixel against the original running under Wine. The classic 640×480
-look is the default; on the screens that have one, F9 switches to a
-remastered 16:9 look.
+look is the default; a remastered 16:9 look for some screens is still in
+development.
 
 ## You need the original game
 
@@ -37,7 +37,8 @@ ANSTOSS; "ANSTOSS" is a trademark of its owner.
 ## Documentation
 
 The [documentation](https://tonigineer.github.io/anstoss-3-ng/) covers which
-copy of the game works, where Anstoss 3.1 looks for it, and how to install it:
+copy of the game works, where Anstoss 3.1 looks for it, what its info overlay
+shows, and how to install it:
 
 - [Introduction](https://tonigineer.github.io/anstoss-3-ng/introduction.html)
 - [Installing on Windows](https://tonigineer.github.io/anstoss-3-ng/install-windows.html)

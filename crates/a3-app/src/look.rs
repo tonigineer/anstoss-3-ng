@@ -48,7 +48,7 @@ pub struct Look {
     remastered: bool,
     /// Whether the screen on show has a remastered look.
     offered: bool,
-    /// 0 is classic, 1 remastered; in between while switching.
+    /// 0 is classic, 1 remastered.
     blend: f32,
 }
 
@@ -81,7 +81,8 @@ impl Look {
 }
 
 /// Pixel art scaled to any size with every source pixel kept a crisp square
-/// ("sharp bilinear", see `sharp.wesl`), tinted for the crossfade.
+/// ("sharp bilinear", see `sharp.wesl`), with a tint whose alpha fades the
+/// classic layer out over the remastered look.
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 pub struct SharpMaterial {
     #[uniform(0)]
@@ -99,7 +100,7 @@ impl UiMaterial for SharpMaterial {
     }
 }
 
-/// Part of the classic layer; fades out as the remastered look fades in.
+/// Part of the classic layer, faded out where the remastered look shows.
 #[derive(Component)]
 pub struct ClassicLayer;
 
@@ -178,7 +179,7 @@ pub fn spawn_stage(commands: &mut Commands, screen: Screen) -> Entity {
 
 /// Spawns the classic layer: `screen` filling the 4:3 middle of the canvas,
 /// with black pillarboxes left and right. Returns the material showing it,
-/// to be [`touch`]ed whenever the screen's pixels change.
+/// which [`show_frame`] takes whenever the screen's pixels change.
 pub fn spawn_classic_layer(
     commands: &mut Commands,
     stage: Entity,

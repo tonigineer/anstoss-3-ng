@@ -12,9 +12,9 @@ use bevy::window::PrimaryWindow;
 use bevy::winit::WINIT_WINDOWS;
 
 const FALLBACK_HZ: f64 = 60.0;
-/// Windows reports the refresh rate in whole hertz, rounded down
-/// (`dmDisplayFrequency`, which winit passes on): a 59.94 Hz display reads
-/// 59, a 159.97 Hz one 159 or 160. Held to that rate, frames come a little
+/// Windows reports the refresh rate in whole hertz (`dmDisplayFrequency`,
+/// which winit passes on), often rounded down: a 59.94 Hz display reads 59,
+/// a 159.97 Hz one 159 or 160. Held to that rate, frames come a little
 /// slower than the display wants them, and with vsync waiting, as it does
 /// there, a refresh now and then shows no new frame. A hertz more keeps the
 /// pacer ahead of the display, and vsync holds the rate.

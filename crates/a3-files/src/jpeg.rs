@@ -49,8 +49,9 @@ struct Huffman {
     max_code: [i32; 18],
     val_offset: [i32; 18],
     values: Vec<u8>,
-    /// By the next `LOOKUP_BITS` bits, the length of the code they start
-    /// with and its value; 0 where that code is longer.
+    /// By the next [`LOOKUP_BITS`] bits, the length of the code they start
+    /// with in the high byte and its value in the low one; 0 where that
+    /// code is longer.
     lookup: Vec<u16>,
 }
 
@@ -116,7 +117,8 @@ impl Bits<'_> {
 
     fn bits(&mut self, n: u32) -> Option<i32> {
         if n > 32 {
-            // As many ones and zeros shifted through, as a bit at a time.
+            // Only a broken file asks for more than 32 bits. Read a bit at
+            // a time, they keep the last 32, as the tests' plain reader does.
             let mut v = 0i32;
             for _ in 0..n {
                 v = v.wrapping_shl(1) | self.bits(1)?;

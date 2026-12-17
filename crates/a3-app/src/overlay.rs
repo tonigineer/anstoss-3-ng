@@ -245,8 +245,9 @@ fn hertz(hz: f64) -> String {
     hundredths.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
-/// The frames a second of the frames that ended in the last `REFRESH_SECS`
-/// before `now`: how many there were over how long they took.
+/// The frames a second of the frames that ended in the last
+/// [`REFRESH_SECS`] before `now`: how many there were over how long they
+/// took.
 fn frame_rate(frames: impl Iterator<Item = (f64, f64)>, now: f64) -> Option<f64> {
     let recent = frames.filter(|&(end, _)| end > now - REFRESH_SECS);
     let (count, took) = recent.fold((0u32, 0.0), |(count, took), (_, t)| (count + 1, took + t));
@@ -254,7 +255,7 @@ fn frame_rate(frames: impl Iterator<Item = (f64, f64)>, now: f64) -> Option<f64>
 }
 
 /// The lowest frame rate in each of `count` equal columns of the last
-/// `HISTORY_SECS` before `now`, or `None` where no frame was. A frame
+/// [`HISTORY_SECS`] before `now`, or `None` where no frame was. A frame
 /// counts in every column it lasted into, so that a single slow frame shows
 /// however narrow the columns are.
 fn columns(frames: impl Iterator<Item = (f64, f64)>, now: f64, count: usize) -> Vec<Option<f64>> {
@@ -273,7 +274,7 @@ fn columns(frames: impl Iterator<Item = (f64, f64)>, now: f64, count: usize) -> 
 }
 
 /// The graph of each column's lowest frame rate, from 0 at the bottom to
-/// `GRAPH_HEADROOM` times the `paced` rate at the top, each column joined
+/// [`GRAPH_HEADROOM`] times the `paced` rate at the top, each column joined
 /// to the next, with a faint line at the paced rate.
 fn draw_graph(lowest: &[Option<f64>], paced: f64) -> RgbaImage {
     let (width, height) = GRAPH_SIZE;
