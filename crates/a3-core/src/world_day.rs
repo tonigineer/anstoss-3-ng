@@ -39,9 +39,8 @@
 //! hundred-roll on +0xa7, whose table no save hands the replica, and
 //! what the rolls answer to — the moods, the play and the club's
 //! standing; the weekly parts of
-//! the other weekdays (`FUN_00417a8a` with its two-rolls on the second,
-//! `FUN_00648e0d` with hundreds on the fourth, `FUN_00786080` on the
-//! sixth).
+//! the other weekdays (`FUN_00648e0d` with hundreds on the fourth,
+//! `FUN_00786080` on the sixth).
 
 use crate::computer_training::{cond_percent, fresh_percent, train};
 use crate::finances::CLUB_TO_TEAM;
@@ -50,14 +49,21 @@ use crate::random::Random;
 use crate::records::{Player, Records, Team};
 
 /// The day of the world: `weekday` 0 sends the clubs of the more
-/// countries through [`club`], 1 those of the main country and counts the
-/// season's week, 2 the rest of
+/// countries through [`club`], 1 runs the week's marks of the human
+/// managers ([`crate::manager_marks::week`]) and then those of the main
+/// country and counts the season's week, 2 the rest of
 /// the world, 4 moves the funds' prices ([`fund_week`]) and then runs the
 /// bank's week of the clubs ([`crate::bank_week::week`]); the other
 /// weekdays' steps are not here. The mood's
 /// tables give a man the reasons a club's week finds him
 /// ([`unvisited`]).
-pub fn day(records: &mut Records, weekday: i32, mood: &MoodTables, random: &mut Random) {
+pub fn day(
+    records: &mut Records,
+    weekday: i32,
+    mood: &MoodTables,
+    league: &crate::league::LeagueTables,
+    random: &mut Random,
+) {
     match weekday {
         0 => {
             let countries = records.globals.more_countries();
@@ -67,6 +73,9 @@ pub fn day(records: &mut Records, weekday: i32, mood: &MoodTables, random: &mut 
             }
         }
         1 => {
+            // The marks fall before the country's clubs, as the original's
+            // driver runs them, so their two-rolls keep the day's order.
+            crate::manager_marks::week(records, league, random);
             clubs_of(records, records.globals.main_country(), mood, random);
             let weeks = records.globals.season_weeks();
             records.globals.set_season_weeks(weeks.wrapping_add(1));

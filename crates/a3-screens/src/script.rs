@@ -12506,16 +12506,16 @@ mod tests {
     /// Probe1's week, each the matter of a part of its own: the computer
     /// clubs' injuries breaking out in their matches, whose draws follow
     /// the engine's (an injury run out heals as the original's, with the
-    /// kick-off's eleven and the club day's squads stored back), and the
-    /// condition and freshness their men's matches, friendlies
-    /// and tournament games leave (daily-reckoning-match-wear). The human
-    /// club's money agrees, its season tickets selling day by day.
-    const STILL_APART: [&str; 3] = ["injury", "condition", "freshness"];
+    /// kick-off's eleven and the club day's squads stored back). The
+    /// condition and freshness their men's matches, friendlies and
+    /// tournament games leave (daily-reckoning-match-wear) agree man by
+    /// man all week, as the human club's money and its season tickets do.
+    const STILL_APART: [&str; 1] = ["injury"];
 
-    /// What of [`STILL_APART`] parts only where a match did: the men of a
-    /// club that played one that day by the original's dumps, and the men
-    /// whose injury parts. Everywhere else the computer clubs' week, their
-    /// days off and the rest of the world's agree.
+    /// The fitness parts a match's wear explains: the men of a club that
+    /// played one that day by the original's dumps, and the men whose
+    /// injury parts. Everywhere else the computer clubs' week, their days
+    /// off and the rest of the world's agree.
     const MATCH_WEAR: [&str; 2] = ["condition", "freshness"];
 
     /// The oracle's week from Probe1 (`tools/oracle/check.sh` step 1,
@@ -12562,7 +12562,7 @@ mod tests {
         let script = include_str!("../../../tools/oracle/scripts/training-week.txt");
         let how = "the oracle's play.sh of tools/oracle/scripts/training-week.txt on Probe1";
         let Some(seen) = week_against_dumps(script, "runs/training-week", how, &[]) else { return };
-        assert!(seen.contains_key("condition"), "the computer clubs' condition still parts: {seen:?}");
+        assert!(seen.is_empty(), "the computer clubs' week parts: {seen:?}");
         // The week did train: the original's own days part in the human
         // squad's condition and its men's own training.
         let dumps = PathBuf::from(std::env::var_os("ANSTOSS3_ORACLE").unwrap()).join("runs/training-week");
@@ -20048,12 +20048,18 @@ mod tests {
     const WORLD_OBJECTS: [&str; 4] = ["0x1c2f030[", "0x1baf6f0", "0x1c46f48", "0x1c68450"];
 
     /// The round trip's points whose week still parts from the original's,
-    /// with the draw it parts at, each held for its own feature. From the
-    /// turn on, the original trains the club the dismissed manager signed
-    /// with right behind the boards (`FUN_0074a1ec` at 0x74a764), where
-    /// the replica's day goes on to its news and the computers' training
-    /// (roundtrip-signed-club-training).
-    const WEEK_APART: [(&str, usize); 2] = [("turn", 155), ("new7", 150)];
+    /// with the draw it parts at, each held for its own feature: a point
+    /// goes on the list when the comparison names the draw its week parts
+    /// at, and off it when its own feature closes the part. None of the
+    /// four points is on it.
+    const WEEK_APART: [(&str, usize); 0] = [];
+
+    /// The round trip's points whose week plays with the original's draws
+    /// but whose last day's records still stand apart, each held for its
+    /// own feature: after the new season's second week the computer clubs'
+    /// line-ups differ (roundtrip-new7-line-ups), and the turn's last day
+    /// holds them apart the same way (roundtrip-turn-line-ups).
+    const STATE_APART: [&str; 2] = ["new7", "turn"];
 
     /// The replica's points of its season of save A: the save it writes
     /// at the first line-up from each, with the generator of the moment
@@ -20229,7 +20235,9 @@ mod tests {
                         .collect();
                     a3_core::random::record(false);
                     if held == Some(draw) {
-                        eprintln!("{name}: the week still parts at draw {draw} before day {day}, as WEEK_APART holds");
+                        eprintln!(
+                            "{name}: the week still parts at draw {draw} before day {day}, as WEEK_APART holds: ours {sites:?}, not {theirs:?}"
+                        );
                         continue 'points;
                     }
                     panic!("{name}: the week's draws part at draw {draw} before day {day}: ours {sites:?}, not {theirs:?}");
@@ -20251,6 +20259,10 @@ mod tests {
             );
             played += 1;
             eprintln!("{name}: the week played on with the original's {} draws", original.len());
+            if STATE_APART.contains(&name) {
+                eprintln!("{name}: its last day's records are not held equal, as STATE_APART holds");
+                continue;
+            }
             let state = runner.host.state();
             let mut records = a3_core::records::Records::from_save(
                 state.records.as_ref().expect("the loaded game").to_save(),
@@ -20419,6 +20431,37 @@ mod tests {
                 .map(|(id, (t, r))| format!("man {id} of {:?}: {:#04x}/{:#04x}", t.club(), t.retiring(), r.retiring()))
                 .collect();
             assert!(marks.is_empty(), "{name}: {} men's R+0x26f stand apart (original/replica):\n{}", marks.len(), marks.join("\n"));
+            // The week's marks of the human managers (`FUN_00417a8a`,
+            // the second weekday): the popularity it costs, the
+            // confidence history with its sum and count, the nerves
+            // and the marks' sum and count, a clubless man's standing
+            // and the week's task word.
+            let marked = |m: &a3_core::records::Manager| {
+                (
+                    m.popularity(),
+                    m.confidence_history(),
+                    m.confidence_sum(),
+                    m.confidence_weeks(),
+                    m.nerves(),
+                    m.marks_sum(),
+                    m.marks_weeks(),
+                    m.standing_marks(),
+                    m.task_weeks(),
+                )
+            };
+            let manager_marks: Vec<String> = theirs
+                .managers
+                .iter()
+                .zip(&records.managers)
+                .enumerate()
+                .filter(|(slot, (t, r))| *slot < usize::from(records.globals.humans()) && marked(t) != marked(r))
+                .map(|(slot, (t, r))| format!("human {slot}: {:?}/{:?}", marked(t), marked(r)))
+                .collect();
+            assert!(
+                manager_marks.is_empty(),
+                "{name}: the week's marks of the managers stand apart (original/replica):\n{}",
+                manager_marks.join("\n")
+            );
             let (theirs_save, ours_save) = (a3_files::an3::Save::parse(&last).unwrap(), records.to_save());
             // The clubs' and the men's statistics tables, the crowds and
             // the referees stand equal but for what the original's stack

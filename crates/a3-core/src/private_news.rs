@@ -230,6 +230,22 @@ const LAW_TAX_BASE: usize = 0xb5dfaa;
 /// The court draws at most fifteen men before it gives up.
 const LAW_TRIES: usize = 15;
 
+/// The black cash's family (10, `FUN_005e9b22`), whose six scandals
+/// [`cash_box`] tells. Its box's threshold and small fine are both
+/// `DAT_00a3b3bc` ([`LAW_POOR_CASH`]), its big fine the riot's
+/// `DAT_00a3b37c` ([`LAW_RIOT_FINE`]); `FUN_005e9cfb` formats the fine
+/// into texts 0x2d6 and 0x2d7. A pick met lately stands among the recent
+/// events as the pick + 17000.
+const CASH_FAMILY: u16 = 10;
+/// The code the scandals are told under — the same 0x5c the box's
+/// robberies tell under ([`ROBBERY_EVENT`]).
+const CASH_EVENT: u16 = 0x5c;
+const CASH_MET: i32 = 17_000;
+const CASH_TRIES: usize = 2;
+const CASH_SCANDALS: u32 = 6;
+const CASH_FINE_TEXT: u16 = 0x2d6;
+const CASH_BIG_FINE_TEXT: u16 = 0x2d7;
+
 /// The media's family (3) and its happenings by weight: the thirty-one
 /// entries at `0x88e370` that `FUN_005f3b97` registers with a cap of
 /// 0xffffffff, which the picker `FUN_0060be4d` raises to the weights' sum
@@ -704,16 +720,16 @@ const PROTEST_TEXT: u16 = 0x71f;
 /// for the club's human manager, if it has one. `today` is the day counter,
 /// `league` the goal classes his board weighs the club by, `planned`
 /// whether today's row of the club's plan holds training, `recent` the
-/// events lately met. What it tells
-/// goes to `posted`; the family drawn last is handed back, 0 for none or
-/// for a day ended before the draw. Of the families' happenings the
-/// training's ([`training`]), the trainer's ([`trainer`]), the fans' ([`fans`]), the ground's
-/// ([`ground`]), the stadium's ([`stadium`]), the board's ([`boardroom`]), the law's ([`law`]) and the
-/// media's ([`media`])
-/// are built, and of the
-/// team-mates' ([`teammates`]) a player-manager's friendships; the
-/// salary dispute ([`crate::salary_dispute`]) leaves its question in
-/// `asked`; the others take their draw of the day all the same. `mood` gives a man his
+/// events lately met. What it tells goes to `posted`; the family drawn
+/// last is handed back, 0 for none or for a day ended before the draw. Of
+/// the families' happenings the training's ([`training`]), the trainer's
+/// ([`trainer`]), the fans' ([`fans`]), the ground's ([`ground`]), the
+/// stadium's ([`stadium`]), the board's ([`boardroom`]), the law's
+/// ([`law`]), the black cash's ([`cash_box`]) and the media's
+/// ([`media`]) are built, and of the team-mates' ([`teammates`]) a
+/// player-manager's friendships; the salary dispute
+/// ([`crate::salary_dispute`]) leaves its question in `asked`; the others
+/// take their draw of the day all the same. `mood` gives a man his
 /// reasons, `medical` the default length of an injury's kind and
 /// `calendar` the league's matchdays.
 pub fn day(
@@ -765,6 +781,8 @@ pub fn day(
         money(records, club, recent, posted, random);
     } else if family == STANDARD_FAMILY {
         standard(recent, random);
+    } else if family == CASH_FAMILY {
+        cash_box(records, (slot, club), recent, posted, random);
     } else if family == LAW_FAMILY {
         law(records, club, posted, random);
     } else if family == crate::salary_dispute::FAMILY {
@@ -1321,6 +1339,50 @@ fn black_cash(records: &mut Records, club: (u16, u16), posted: &mut Vec<Posted>,
     if let Some(m) = records.managers.get_mut(slot) {
         m.set_black_cash(0);
     }
+}
+
+/// The black cash's family (10, `FUN_005e9b22`): over a box of
+/// [`LAW_POOR_CASH`] or less nothing is drawn; else one of six scandals,
+/// drawn once more when its pick was met lately, has its turn — the box
+/// paying the ten thousand fine (text 0x2d6) for picks 0 to 2, the riot's
+/// hundred thousand ([`LAW_RIOT_FINE`], text 0x2d7) for picks 3 and 4
+/// only over a box holding more than that, and pick 5 told bare (text
+/// 0x2d8, [`ROBBERY_TEXT`]) and emptying the box. A pick not met lately
+/// is taken up whether the box paid or not, and goes among the recent ones
+/// only when it did. Whether the box paid.
+fn cash_box(records: &mut Records, (slot, club): (usize, (u16, u16)), recent: &mut Vec<i32>, posted: &mut Vec<Posted>, random: &mut Random) -> bool {
+    let mut cash = records.managers.get(slot).map_or(0, |m| m.black_cash());
+    if cash <= LAW_POOR_CASH {
+        return false;
+    }
+    for _ in 0..CASH_TRIES {
+        let pick = random.below(CASH_SCANDALS);
+        let key = pick as i32 + CASH_MET;
+        if recent.contains(&key) {
+            continue;
+        }
+        match pick {
+            0..=2 => {
+                posted.push(Posted { club, code: CASH_EVENT, text: CASH_FINE_TEXT, fill: Fill::Money(LAW_POOR_CASH, 0) });
+                cash -= LAW_POOR_CASH;
+            }
+            3 | 4 if cash > LAW_RIOT_FINE => {
+                posted.push(Posted { club, code: CASH_EVENT, text: CASH_BIG_FINE_TEXT, fill: Fill::Money(LAW_RIOT_FINE, 0) });
+                cash -= LAW_RIOT_FINE;
+            }
+            5 => {
+                posted.push(Posted::plain(club, CASH_EVENT, ROBBERY_TEXT));
+                cash = 0;
+            }
+            _ => return false,
+        }
+        if let Some(m) = records.managers.get_mut(slot) {
+            m.set_black_cash(cash);
+        }
+        crate::news::add_recent(recent, key);
+        return true;
+    }
+    false
 }
 
 /// The training's family (1, `FUN_0060ec50`): nothing on the weekend's
@@ -2702,6 +2764,77 @@ mod tests {
     fn the_families_weigh_1761_of_ten_thousand() {
         assert_eq!(FAMILIES.iter().map(|&(w, _)| w).sum::<u32>(), 1761);
         assert!(FAMILIES.iter().enumerate().all(|(k, &(_, code))| usize::from(code) == k + 1));
+    }
+
+    /// The black cash's family: no draw over a box of ten thousand or
+    /// less; a pick met lately drawn once more, two met ending the
+    /// family; the box paying its ten thousand fine, a pick 3 taken up
+    /// over a box not holding a hundred thousand without paying, and
+    /// pick 5 emptying the box and told bare.
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn the_black_cash_family_pays_for_its_scandals() {
+        use a3_files::an3::Save;
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let keeps = dir.parent().unwrap().join("saves-kept");
+        let mut r = Records::from_save(Save::read(&keeps.join("A.an3")).unwrap()).unwrap();
+        let (hc, hn) = crate::statistics::human_clubs(&r)[0];
+        let club = (u16::from(hc), hn as u16);
+        let slot = usize::from(r.team(club.0, club.1).unwrap().humans()[1]) - 1;
+        let seed = |keep: &dyn Fn(&mut Random) -> bool| (0..100_000u64).find(|&s| keep(&mut Random::new(s))).unwrap();
+
+        r.managers[slot].set_black_cash(LAW_POOR_CASH);
+        let mut random = Random::new(1);
+        assert!(!cash_box(&mut r, (slot, club), &mut Vec::new(), &mut Vec::new(), &mut random));
+        assert!(random == Random::new(1) && r.managers[slot].black_cash() == LAW_POOR_CASH, "no draw over a poor box");
+
+        // A pick met lately drawn once more; the second is a small one.
+        let s = seed(&|random| {
+            let met = random.below(CASH_SCANDALS);
+            let again = random.below(CASH_SCANDALS);
+            again != met && again < 3
+        });
+        let mut expected = Random::new(s);
+        let met = expected.below(CASH_SCANDALS);
+        let paid = expected.below(CASH_SCANDALS);
+        r.managers[slot].set_black_cash(20_000);
+        let mut recent = vec![met as i32 + CASH_MET];
+        let mut posted = Vec::new();
+        let mut random = Random::new(s);
+        assert!(cash_box(&mut r, (slot, club), &mut recent, &mut posted, &mut random));
+        assert!(random == expected, "the met pick drawn once more");
+        assert_eq!(posted, [Posted { club, code: CASH_EVENT, text: CASH_FINE_TEXT, fill: Fill::Money(LAW_POOR_CASH, 0) }]);
+        assert_eq!(r.managers[slot].black_cash(), 10_000);
+        assert_eq!(recent, [met as i32 + CASH_MET, paid as i32 + CASH_MET]);
+        // The very same two met: the family draws twice and gives up.
+        r.managers[slot].set_black_cash(20_000);
+        let mut recent = vec![met as i32 + CASH_MET, paid as i32 + CASH_MET];
+        let mut posted = Vec::new();
+        let mut random = Random::new(s);
+        assert!(!cash_box(&mut r, (slot, club), &mut recent, &mut posted, &mut random));
+        assert!(random == expected && posted.is_empty() && r.managers[slot].black_cash() == 20_000, "two met draw nothing more");
+
+        // A pick 3 over a box not holding the hundred thousand: taken
+        // up, told nothing, kept out of the recent ones.
+        let s = seed(&|random| random.below(CASH_SCANDALS) == 3);
+        r.managers[slot].set_black_cash(LAW_POOR_CASH + 1);
+        let mut posted = Vec::new();
+        let mut random = Random::new(s);
+        assert!(!cash_box(&mut r, (slot, club), &mut Vec::new(), &mut posted, &mut random));
+        let mut expected = Random::new(s);
+        expected.below(CASH_SCANDALS);
+        assert!(random == expected && posted.is_empty(), "the pick taken up without paying");
+        assert_eq!(r.managers[slot].black_cash(), LAW_POOR_CASH + 1);
+
+        // Pick 5 empties the box, told bare under 0x5c.
+        let s = seed(&|random| random.below(CASH_SCANDALS) == 5);
+        r.managers[slot].set_black_cash(50_000);
+        let mut recent = Vec::new();
+        let mut posted = Vec::new();
+        assert!(cash_box(&mut r, (slot, club), &mut recent, &mut posted, &mut Random::new(s)));
+        assert_eq!(posted, [Posted::plain(club, CASH_EVENT, ROBBERY_TEXT)]);
+        assert_eq!(r.managers[slot].black_cash(), 0);
+        assert_eq!(recent, [5 + CASH_MET]);
     }
 
     /// A's human manager on his own day: a finished stand told first and

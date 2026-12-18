@@ -82,6 +82,7 @@ pub mod league_records;
 pub mod league_unrest;
 pub mod lineup;
 pub mod load;
+pub mod manager_marks;
 pub mod market;
 pub mod marking;
 pub mod match_dates;

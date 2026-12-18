@@ -16,3 +16,4 @@ a3-screens.workspace = true
 bevy.workspace = true
 chrono = { workspace = true, features = ["clock"] }
 image.workspace = true
+sysinfo.workspace = true

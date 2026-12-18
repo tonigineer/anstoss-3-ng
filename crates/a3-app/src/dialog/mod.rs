@@ -5,7 +5,7 @@
 //! screens, which the [`Host`] keeps open. Each control keeps its state in
 //! the open dialog's [`View`], input lands on invisible hotspots above both
 //! looks, and the classic and remastered renderers both draw from that one
-//! state — which is what lets F9 switch looks mid-dialog.
+//! state.
 
 mod ambience;
 mod backdrop;
@@ -14,6 +14,8 @@ mod decor;
 mod decorations;
 mod layout;
 mod remastered;
+#[cfg(test)]
+mod tests;
 
 use std::error::Error;
 use std::path::PathBuf;
@@ -72,6 +74,7 @@ pub fn plugin(app: &mut App) {
         .init_resource::<Held>()
         .init_resource::<Resting>()
         .init_resource::<Underlay>()
+        .init_resource::<backdrop::Backdrops>()
         .add_systems(
             Update,
             (
@@ -250,6 +253,7 @@ fn open(
     mut look: ResMut<Look>,
     under: Option<Res<classic::ClassicDialog>>,
     underlay: Res<Underlay>,
+    mut backdrops: ResMut<backdrop::Backdrops>,
 ) {
     let Screen::Dialog(id) = *screen.get() else { return };
     let Some(dialog) = game.dialogs.get(&id) else {
@@ -267,13 +271,15 @@ fn open(
         look.offer(remastered);
     }
     let picture = a3_screens::classic::picture(&game, dialog);
-    let wide = remastered.then(|| {
+    // Only the look on show is put together: the remastered one's picture
+    // takes up to a third of a second.
+    let wide = look.showing_remastered().then(|| match dialog.frame {
         // The remastered look frames popups its own way.
-        let art = a3_screens::classic::art(&game, dialog);
-        match dialog.frame {
-            Some(frame) => wide_popup(&game, under.as_deref(), &underlay, frame, &art),
-            None => backdrop::load(id, &art),
+        Some(frame) => {
+            let art = a3_screens::classic::art(&game, dialog);
+            wide_popup(&game, under.as_deref(), &underlay, &mut backdrops, frame, &art)
         }
+        None => backdrops.get(id, || a3_screens::classic::art(&game, dialog)),
     });
     let background = match dialog.frame {
         Some(frame) => classic_popup(under.as_deref(), &images, frame, &picture),
@@ -355,6 +361,7 @@ fn wide_popup(
     game: &Game,
     under: Option<&classic::ClassicDialog>,
     underlay: &Underlay,
+    backdrops: &mut backdrop::Backdrops,
     frame: Rect,
     picture: &RgbaImage,
 ) -> RgbaImage {
@@ -364,7 +371,7 @@ fn wide_popup(
     let parent = captured.or_else(|| {
         let id = parent?;
         let art = game.graphic(game.dialogs.get(&id)?.background).ok()?;
-        Some(backdrop::load(id, &art))
+        Some(backdrops.get(id, || art))
     });
     let mut wide =
         parent.unwrap_or_else(|| backdrop::load(0, &RgbaImage::from_pixel(640, 480, PLAIN)));
@@ -892,7 +899,7 @@ fn receive(game: Res<Game>, mut host: ResMut<OpenDialog>, mut shows: Shows) {
 struct Shows<'w, 's> {
     look: Res<'w, Look>,
     commands: Commands<'w, 's>,
-    fps: Query<'w, 's, &'static mut Visibility, With<crate::fps::FpsText>>,
+    overlay: Query<'w, 's, &'static mut Visibility, With<crate::overlay::Overlay>>,
     next: ResMut<'w, NextState<Screen>>,
 }
 
@@ -912,15 +919,16 @@ impl Shows<'_, '_> {
                 if popup && remastered::offers(to) && self.look.showing_remastered() {
                     // The remastered popup lies over the screen as it was
                     // drawn, which the next frame captures — without the
-                    // frame rate.
-                    self.fps.iter_mut().for_each(|mut v| *v = Visibility::Hidden);
+                    // overlay in the corner.
+                    self.overlay.iter_mut().for_each(|mut v| *v = Visibility::Hidden);
                     self.commands.spawn(Screenshot::primary_window()).observe(
                         move |captured: On<ScreenshotCaptured>,
                               mut underlay: ResMut<Underlay>,
-                              mut fps: Query<&mut Visibility, With<crate::fps::FpsText>>,
+                              shown: Res<crate::overlay::Shown>,
+                              mut overlay: Query<&mut Visibility, With<crate::overlay::Overlay>>,
                               mut next: ResMut<NextState<Screen>>| {
                             *underlay = Underlay { from, picture: canvas_of(&captured.image) };
-                            fps.iter_mut().for_each(|mut v| *v = Visibility::Inherited);
+                            overlay.iter_mut().for_each(|mut v| *v = shown.visibility());
                             next.set(Screen::Dialog(to));
                         },
                     );

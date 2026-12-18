@@ -2932,6 +2932,7 @@ impl Cycle {
                                 records,
                                 today.rem_euclid(7),
                                 &self.data.rules.discipline.mood,
+                                &self.data.rules.league,
                                 &mut season.random,
                             );
                         }

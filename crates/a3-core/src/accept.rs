@@ -32,6 +32,15 @@ const CONFIDENCE_MOST: i32 = 100;
 /// The second value's range and base (`FUN_006c6110`).
 const SECOND_ROLL: u32 = 0x14;
 const SECOND_BASE: i16 = 0x32;
+/// A human club's data areas, one for each of the four humans: the
+/// extra data's byte that marks it in use, two of its words set apart
+/// for a fresh club, the manager's word naming the area he took, and the
+/// third of the four blocks cleared with it, by its address.
+const AREA_IN_USE: usize = 0x20;
+const AREA_LOWEST: (usize, i32) = (0x2548, 999_999);
+const AREA_HIGHEST: (usize, i32) = (0x2558, 1_000_000_000);
+const MANAGER_AREA: usize = 0x1c;
+const AREA_BLOCK: u32 = 0xa53e38;
 /// The recursions of the lists' unlinking stop here; the original's
 /// `FUN_00703930` can call itself for ever on a list it fails to clear.
 const DEPTH: u8 = 8;
@@ -78,11 +87,12 @@ pub fn take(records: &mut Records, data: &crate::data::Data, slot: usize, random
 }
 
 /// A manager of a game held in records signs with `club`
-/// (`FUN_00751141`): his record names the club, the club's record him,
-/// the taking draws ([`take`]), the club's grounds are laid out new
-/// unless kept ([`crate::grounds::generate::new_grounds`], the map's
-/// `rand()` seeded `seed`) and the season follows the club as the records
-/// hold it. False when the manager or the club is not in the records.
+/// (`FUN_00751141`): the club takes a data area of its own
+/// ([`data_area`]), his record names the area and the club, the club's
+/// record him, the taking draws ([`take`]), the club's grounds are laid
+/// out new unless kept ([`crate::grounds::generate::new_grounds`], the
+/// map's `rand()` seeded `seed`) and the season follows the club as the
+/// records hold it. False when the manager or the club is not in the records.
 pub fn sign(
     season: &mut crate::season::Season,
     records: &mut Records,
@@ -95,7 +105,9 @@ pub fn sign(
         return false;
     };
     let number = club.1 as u16;
+    let area = data_area(records, (nation, number));
     let record = &mut records.managers[slot];
+    record.put::<u16>(MANAGER_AREA, area);
     record.set_status(crate::load::HIRED);
     record.set_country(nation);
     record.set_team(number);
@@ -115,6 +127,52 @@ pub fn sign(
         season.clubs.insert(club, followed);
     }
     true
+}
+
+/// The club a human signs with gets a data area of its own, first thing
+/// in the signing (`FUN_0063a4de` → `FUN_0063a3c9`): without one
+/// (team +0xb5 nought) it takes the first of the four whose extra data is
+/// not in use, cleared with the area's other three blocks, its two words
+/// set, marked in use and named in the club's +0xb5; the number it took
+/// is returned, and 0 for a club that kept its own or when all four are
+/// in use. The original's training, its load and its save find the
+/// human's plan and his men's own training there: a club left without one
+/// is trained as a computer's.
+pub fn data_area(records: &mut Records, (nation, number): (u16, u16)) -> u16 {
+    if records.team(nation, number).is_none_or(|team| team.human() != 0) {
+        return 0;
+    }
+    let Some(n) = records.extras.iter().take(crate::records::MANAGERS).position(|e| e.get::<u8>(AREA_IN_USE) == 0)
+    else {
+        tracing::warn!("Kein Datenbereich mehr frei");
+        return 0;
+    };
+    let zeros = |size: usize| vec![0u8; size];
+    if let Ok(extra) = crate::records::Extra::new(&zeros(crate::records::Extra::SIZE)) {
+        records.extras[n] = extra;
+    }
+    records.extras[n].put::<i32>(AREA_LOWEST.0, AREA_LOWEST.1);
+    records.extras[n].put::<i32>(AREA_HIGHEST.0, AREA_HIGHEST.1);
+    if let Some(team) = records.team_mut(nation, number) {
+        team.set_human(n as u8 + 1);
+    }
+    records.extras[n].put::<u8>(AREA_IN_USE, 1);
+    if let Some(block) = records.block_mut(&format!("{AREA_BLOCK:#x}[{n}]")) {
+        block.fill(0);
+    }
+    if let (Some(trikot), Ok(clear)) = (
+        records.trikots.get_mut(n),
+        crate::records::TrikotBlock::new(&zeros(crate::records::TrikotBlock::SIZE)),
+    ) {
+        *trikot = clear;
+    }
+    if let (Some(store), Ok(clear)) = (
+        records.individual.get_mut(n),
+        crate::records::IndividualStore::new(&zeros(crate::records::IndividualStore::SIZE)),
+    ) {
+        *store = clear;
+    }
+    n as u16 + 1
 }
 
 fn word(records: &Records, id: i16, at: usize) -> i16 {
@@ -451,6 +509,25 @@ mod tests {
         assert_eq!(list, [3, 4, 5]);
         // the first lost him too
         assert_eq!(word(&records, 2, FRIENDS), 0);
+    }
+
+    /// A club without a data area takes the first one not in use, cleared
+    /// and with its two words set, and is named in it; a club that has
+    /// one keeps it.
+    #[test]
+    fn a_signed_club_takes_the_first_free_data_area() {
+        let mut records = Records::blank();
+        records.extras[0].put::<u8>(AREA_IN_USE, 1);
+        records.extras[1].put::<u8>(0x100, 7);
+        assert_eq!(data_area(&mut records, (0, 0)), 2);
+        assert_eq!(records.team(0, 0).unwrap().human(), 2);
+        let area = &records.extras[1];
+        assert_eq!(area.get::<u8>(AREA_IN_USE), 1);
+        assert_eq!(area.get::<u8>(0x100), 0);
+        assert_eq!(area.get::<i32>(AREA_LOWEST.0), AREA_LOWEST.1);
+        assert_eq!(area.get::<i32>(AREA_HIGHEST.0), AREA_HIGHEST.1);
+        assert_eq!(data_area(&mut records, (0, 0)), 0);
+        assert_eq!(records.extras[2].get::<u8>(AREA_IN_USE), 0);
     }
 
     /// The new game's taking: from the generator as it stood when the

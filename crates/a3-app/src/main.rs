@@ -2,8 +2,8 @@
 //! it leaves, the "Spielvorbereitung" start
 //! menu and the screens behind it, the calculation of the first season, the
 //! job offers, and the preseason weeks up to the first matchday — every turn
-//! on the line-up with the game's menu bar — in the classic look and a
-//! remastered one, switched with F9 (see [`look`]).
+//! on the line-up with the game's menu bar — in the classic look, or with
+//! `--remastered` in a remastered one (see [`look`]).
 //!
 //! Some of the game's rules live in tables of its executable; they are read
 //! from the installed `anstoss3.exe` (see [`a3_files::exe`]).
@@ -14,10 +14,20 @@
 //! folder the program sits in, else from where GOG installs the game — the
 //! Bottles prefix on Linux, `C:\GOG Games` on Windows.
 //!
+//! F9 shows and hides an overlay, hidden at start, of what the program is
+//! doing: its frame rate, its memory, the screen on show, the original's
+//! build and its own version (see [`overlay`]).
+//!
+//! `--remastered` shows the remastered look on the screens that have one, for
+//! the whole run; it is kept for its development, while the game is played in
+//! the classic look.
+//!
 //! `--export-backgrounds` writes the artwork of every remastered dialog to the
 //! cache directory and exits, for `tools/outpaint.py` to extend to 16:9.
 //! `--script <file>` plays a script without a window, prints what came up
-//! and exits (see [`a3_screens::script`]); `--original <file>` plays it on
+//! and exits (see [`a3_screens::script`]); with it, `--shot <file>` saves
+//! the screen it ends on, in the classic look, and `--draws <file>` the
+//! random draws it made. `--original <file>` plays a script on
 //! the original instead, through the probe in it on `$A3PROBE_PORT` (see
 //! [`a3_screens::original`], `tools/oracle/run.sh`), and with `--explore`
 //! answers the dialogs the script does not know with OK. `--screens` prints the
@@ -25,17 +35,19 @@
 
 mod dialog;
 mod extro;
-mod fps;
 mod intro;
 mod look;
 mod music;
+mod overlay;
 mod pace;
 
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
+use bevy::window::{MonitorSelection, WindowMode};
 
 const EXPORT_FLAG: &str = "--export-backgrounds";
+const REMASTERED_FLAG: &str = "--remastered";
 const SCRIPT_FLAG: &str = "--script";
 const ORIGINAL_FLAG: &str = "--original";
 const EXPLORE_FLAG: &str = "--explore";
@@ -136,11 +148,13 @@ fn main() -> AppExit {
             primary_window: Some(Window {
                 title: "Anstoss 3.1".into(),
                 resolution: (1600, 900).into(),
+                mode: window_mode(),
                 ..default()
             }),
             ..default()
         }))
         .insert_resource(ClearColor(Color::BLACK))
+        .insert_resource(look::Look::new(args.remastered))
         .insert_resource(GameDir(dir))
         .insert_resource(game)
         .init_state::<Screen>()
@@ -150,11 +164,23 @@ fn main() -> AppExit {
             intro::plugin,
             extro::plugin,
             dialog::plugin,
-            fps::plugin,
+            overlay::plugin,
             pace::plugin,
         ))
         .add_plugins(music::plugin)
         .run()
+}
+
+/// On Windows the game fills the primary screen without a frame, as the
+/// original does. Borderless rather than exclusive fullscreen: the monitor
+/// keeps its resolution, which the canvas is letterboxed into anyway, and
+/// Alt+Tab to the console beside it is instant.
+fn window_mode() -> WindowMode {
+    if cfg!(windows) {
+        WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
+    } else {
+        WindowMode::Windowed
+    }
 }
 
 /// The command line: the game directory, if it names one, and what to do
@@ -162,6 +188,7 @@ fn main() -> AppExit {
 #[derive(Default)]
 struct Args {
     dir: Option<PathBuf>,
+    remastered: bool,
     export: bool,
     script: Option<PathBuf>,
     original: Option<PathBuf>,
@@ -179,7 +206,9 @@ impl Args {
         let mut args = Self::default();
         let mut words = std::env::args_os().skip(1);
         while let Some(word) = words.next() {
-            if word == EXPORT_FLAG {
+            if word == REMASTERED_FLAG {
+                args.remastered = true;
+            } else if word == EXPORT_FLAG {
                 args.export = true;
             } else if word == SCREENS_FLAG {
                 args.screens = true;

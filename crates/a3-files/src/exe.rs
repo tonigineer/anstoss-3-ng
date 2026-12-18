@@ -6,9 +6,19 @@ use std::path::Path;
 
 use crate::cpr::{invalid, u32_at};
 
+/// The builds of `anstoss3.exe` met so far, by when each was linked and its
+/// size, and where each comes from. GOG's copy of the 2003 build is patched
+/// and 4 KB larger than the CD's, so the size tells the two apart.
+const KNOWN: [(u32, usize, &str); 3] = [
+    (0x3f02_fbca, 4_984_899, "GOG"),
+    (0x3f02_fbca, 4_980_803, "CD"),
+    (0x3a77_2d54, 4_128_768, "patch 1.40"),
+];
+
 pub struct Exe {
     data: Vec<u8>,
     base: u32,
+    linked: u32,
     /// Each section's address, size in memory, and where and how much of it
     /// the file holds.
     sections: Vec<(u32, u32, usize, usize)>,
@@ -25,6 +35,7 @@ impl Exe {
         let count = u16_at(header + 6).ok_or_else(|| invalid("truncated header"))?;
         let optional = u16_at(header + 20).ok_or_else(|| invalid("truncated header"))?;
         let base = u32_at(&data, header + 24 + 28)?;
+        let linked = u32_at(&data, header + 8)?;
         let first = header + 24 + usize::from(optional);
         let sections = (0..usize::from(count))
             .map(|i| {
@@ -37,7 +48,31 @@ impl Exe {
                 ))
             })
             .collect::<io::Result<_>>()?;
-        Ok(Self { data, base, sections })
+        Ok(Self { data, base, linked, sections })
+    }
+
+    /// When the executable was linked, in seconds since 1970: the PE header's
+    /// time stamp.
+    pub fn linked(&self) -> u32 {
+        self.linked
+    }
+
+    /// The version the game names itself by, from the caption of its help
+    /// window, "%s Version 1.40/%s" (the help's version, then the
+    /// simulation's). The patch of 2001 has no such caption, and no version.
+    pub fn version(&self) -> Option<String> {
+        const CAPTION: &[u8] = b"%s Version ";
+        let start = self.data.windows(CAPTION.len()).position(|w| w == CAPTION)? + CAPTION.len();
+        let len = self.data[start..].iter().position(|&b| b == b'/' || b == 0)?;
+        Some(String::from_utf8_lossy(&self.data[start..start + len]).into_owned())
+    }
+
+    /// Where the build comes from, if it is one of the builds known.
+    pub fn edition(&self) -> Option<&'static str> {
+        KNOWN
+            .iter()
+            .find(|&&(linked, size, _)| linked == self.linked && size == self.data.len())
+            .map(|&(_, _, edition)| edition)
     }
 
     /// `len` bytes at the address `at`, as the file holds them.
@@ -78,5 +113,20 @@ impl Exe {
     pub fn u32s(&self, at: u32, count: usize) -> io::Result<Vec<u32>> {
         let bytes = self.bytes(at, 4 * count)?;
         Ok(bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "reads an installed game from $ANSTOSS3_DIR"]
+    fn names_the_build_it_was_given() {
+        let dir = std::path::PathBuf::from(std::env::var_os("ANSTOSS3_DIR").expect("ANSTOSS3_DIR"));
+        let exe = Exe::open(&dir.join("anstoss3.exe")).unwrap();
+        assert_eq!(exe.version().as_deref(), Some("1.40"));
+        assert_eq!(exe.linked(), 0x3f02_fbca);
+        assert!(matches!(exe.edition(), Some("GOG" | "CD")));
     }
 }

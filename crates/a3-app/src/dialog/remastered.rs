@@ -1,12 +1,12 @@
 //! The remastered look of a dialog: the artwork at the left of the 16:9
-//! canvas, cleaned of the interface painted into it (see [`backdrop`]), and
-//! the interface redrawn across the space right of it (see [`Layout`]); a
-//! dialog with a picture of its own spreads its interface over the whole
-//! width. The bars and rules of the original become shapes that run to the
-//! edge of the canvas, type is set in Open Sans, lists and panels sit in
-//! cards, numbers in steppers, chosen options turn black, players' boxes
-//! become rounded cards, the menu bar runs along the whole bottom, and the
-//! mascot buttons are smoothed.
+//! canvas, cleaned of the interface painted into it (see
+//! [`super::backdrop`]), and the interface redrawn across the space right of
+//! it (see [`Layout`]); a dialog with a picture of its own spreads its
+//! interface over the whole width. The bars and rules of the original become
+//! shapes that run to the edge of the canvas, type is set in Open Sans, lists
+//! and panels sit in cards, numbers in steppers, chosen options turn black,
+//! players' boxes become rounded cards, the menu bar runs along the whole
+//! bottom, and the mascot buttons are smoothed.
 
 use std::collections::HashMap;
 

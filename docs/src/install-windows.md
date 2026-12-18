@@ -62,6 +62,9 @@ Do one of these:
   .\anstoss-3-1.exe "D:\Games\ANSTOSS 3"
   ```
 
+Anstoss 3.1 fills the main screen, without a window frame or title bar.
+Alt+Tab switches away from it, and Alt+F4 closes it.
+
 [The game folder](introduction.md#the-game-folder) lists every place
 Anstoss 3.1 looks, in order, including the environment variable
 `ANSTOSS3_DIR`.
