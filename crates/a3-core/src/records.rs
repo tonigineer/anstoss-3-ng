@@ -1084,6 +1084,11 @@ record! {
     /// His nerves, 0 to 100 (the manager object's +0x32, `FUN_006be903`
     /// clamps them; the personal page's 5568).
     0x11e => nerves, set_nerves: i16;
+    /// The nerves of all the weeks that marked him summed, and the
+    /// count of those weeks (the manager object's +0x34 and +0x36,
+    /// `FUN_00417a8a`; what reads them stands unported).
+    0x120 => marks_sum, set_marks_sum: i16;
+    0x122 => marks_weeks, set_marks_weeks: i16;
     /// His years as a trainer ("Trainerjahre", the manager object's +0x38).
     0x124 => trainer_years, set_trainer_years: i16;
     /// The black cash box (the manager object's +0xec …, `FUN_006a426b`
@@ -1133,6 +1138,11 @@ record! {
     /// The confidence at the end of each of the last ten periods, oldest
     /// first, 0 where there was none yet (the manager object's +0xa5).
     0x18a => confidence_history, set_confidence_history: [u8; 10];
+    /// The board's confidences of the weeks that marked him summed,
+    /// and the count of those weeks (the manager object's +0xb0 and
+    /// +0xb2, `FUN_00417a8a`; what reads them stands unported).
+    0x194 => confidence_sum, set_confidence_sum: i16;
+    0x196 => confidence_weeks, set_confidence_weeks: i16;
     /// His options: the line-up's view in bits 0 to 3 (0 the pitch, else
     /// the list), the screen his turn starts on in bits 6 and 7, the
     /// short-term training as pictures in bit 8.
@@ -1220,6 +1230,11 @@ record! {
     /// What sets his standing apart from his level, in the bits of the
     /// byte its lowest stands in (`FUN_006a61e5`; ERFOLGE.md B.2).
     0x19c9 => level_bits, set_level_bits: u32;
+    /// One more each week a human club marks him (the manager object's
+    /// +0x17be, in the block the record keeps at +0x19ac,
+    /// `FUN_00417a8a`); the level's tasks it feeds stand unported
+    /// ([`crate::judging`]).
+    0x19ae => task_weeks, set_task_weeks: i16;
 }
 
 /// The bits of a manager's options that choose the line-up's view.

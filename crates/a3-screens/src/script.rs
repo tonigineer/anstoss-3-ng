@@ -20431,6 +20431,37 @@ mod tests {
                 .map(|(id, (t, r))| format!("man {id} of {:?}: {:#04x}/{:#04x}", t.club(), t.retiring(), r.retiring()))
                 .collect();
             assert!(marks.is_empty(), "{name}: {} men's R+0x26f stand apart (original/replica):\n{}", marks.len(), marks.join("\n"));
+            // The week's marks of the human managers (`FUN_00417a8a`,
+            // the second weekday): the popularity it costs, the
+            // confidence history with its sum and count, the nerves
+            // and the marks' sum and count, a clubless man's standing
+            // and the week's task word.
+            let marked = |m: &a3_core::records::Manager| {
+                (
+                    m.popularity(),
+                    m.confidence_history(),
+                    m.confidence_sum(),
+                    m.confidence_weeks(),
+                    m.nerves(),
+                    m.marks_sum(),
+                    m.marks_weeks(),
+                    m.standing_marks(),
+                    m.task_weeks(),
+                )
+            };
+            let manager_marks: Vec<String> = theirs
+                .managers
+                .iter()
+                .zip(&records.managers)
+                .enumerate()
+                .filter(|(slot, (t, r))| *slot < usize::from(records.globals.humans()) && marked(t) != marked(r))
+                .map(|(slot, (t, r))| format!("human {slot}: {:?}/{:?}", marked(t), marked(r)))
+                .collect();
+            assert!(
+                manager_marks.is_empty(),
+                "{name}: the week's marks of the managers stand apart (original/replica):\n{}",
+                manager_marks.join("\n")
+            );
             let (theirs_save, ours_save) = (a3_files::an3::Save::parse(&last).unwrap(), records.to_save());
             // The clubs' and the men's statistics tables, the crowds and
             // the referees stand equal but for what the original's stack
