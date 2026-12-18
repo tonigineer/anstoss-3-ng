@@ -12506,16 +12506,16 @@ mod tests {
     /// Probe1's week, each the matter of a part of its own: the computer
     /// clubs' injuries breaking out in their matches, whose draws follow
     /// the engine's (an injury run out heals as the original's, with the
-    /// kick-off's eleven and the club day's squads stored back), and the
-    /// condition and freshness their men's matches, friendlies
-    /// and tournament games leave (daily-reckoning-match-wear). The human
-    /// club's money agrees, its season tickets selling day by day.
-    const STILL_APART: [&str; 3] = ["injury", "condition", "freshness"];
+    /// kick-off's eleven and the club day's squads stored back). The
+    /// condition and freshness their men's matches, friendlies and
+    /// tournament games leave (daily-reckoning-match-wear) agree man by
+    /// man all week, as the human club's money and its season tickets do.
+    const STILL_APART: [&str; 1] = ["injury"];
 
-    /// What of [`STILL_APART`] parts only where a match did: the men of a
-    /// club that played one that day by the original's dumps, and the men
-    /// whose injury parts. Everywhere else the computer clubs' week, their
-    /// days off and the rest of the world's agree.
+    /// The fitness parts a match's wear explains: the men of a club that
+    /// played one that day by the original's dumps, and the men whose
+    /// injury parts. Everywhere else the computer clubs' week, their days
+    /// off and the rest of the world's agree.
     const MATCH_WEAR: [&str; 2] = ["condition", "freshness"];
 
     /// The oracle's week from Probe1 (`tools/oracle/check.sh` step 1,
@@ -12562,7 +12562,7 @@ mod tests {
         let script = include_str!("../../../tools/oracle/scripts/training-week.txt");
         let how = "the oracle's play.sh of tools/oracle/scripts/training-week.txt on Probe1";
         let Some(seen) = week_against_dumps(script, "runs/training-week", how, &[]) else { return };
-        assert!(seen.contains_key("condition"), "the computer clubs' condition still parts: {seen:?}");
+        assert!(seen.is_empty(), "the computer clubs' week parts: {seen:?}");
         // The week did train: the original's own days part in the human
         // squad's condition and its men's own training.
         let dumps = PathBuf::from(std::env::var_os("ANSTOSS3_ORACLE").unwrap()).join("runs/training-week");
